@@ -8,6 +8,8 @@
 use std::collections::HashMap;
 use std::ops::{BitAnd, BitOr};
 
+use tililix_i18n::{pgettext_noop, Msg};
+
 // ---------------------------------------------------------------------------
 // KeyModifiers
 // ---------------------------------------------------------------------------
@@ -863,13 +865,19 @@ pub enum ActionSection {
 }
 
 impl ActionSection {
-    /// Display name for this section in a shortcuts window.
-    pub fn label(self) -> &'static str {
+    /// The section's heading in the shortcuts window; `.tr()` at the display.
+    pub fn label(self) -> Msg {
         match self {
-            Self::Terminal => "Terminal",
-            Self::Search => "Search",
-            Self::Pane => "Pane",
-            Self::Tab => "Tab",
+            // Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
+            Self::Terminal => pgettext_noop("shortcut", "Terminal"),
+            Self::Search => Msg {
+                ctxt: "shortcut",
+                id: "Search",
+            },
+            // Translators: [group-title] Keyboard Shortcuts › Pane section. Shortcuts that split, focus and resize panes. Max 40 chars.
+            Self::Pane => pgettext_noop("shortcut", "Pane"),
+            // Translators: [group-title] Keyboard Shortcuts › Tab section. Shortcuts that create, close and switch tabs. Max 40 chars.
+            Self::Tab => pgettext_noop("shortcut", "Tab"),
         }
     }
 }
@@ -877,8 +885,9 @@ impl ActionSection {
 /// Human-readable metadata for a bindable action.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActionMeta {
-    /// Short label shown next to the key combo (e.g. "Split Right").
-    pub label: &'static str,
+    /// Short label next to the key combo, a `shortcut` msgid: `.tr()` in the
+    /// shortcuts window, `.english()` in `tililix list keys`.
+    pub label: Msg,
     /// Which section this action belongs to in a grouped shortcuts view.
     pub section: ActionSection,
     /// Sort position within the section (lower = earlier).
@@ -901,7 +910,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "terminal.copy",
         ActionMeta {
-            label: "Copy",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Copies the selected text to the clipboard. Max 40 chars.
+            label: pgettext_noop("shortcut", "Copy"),
             section: t,
             display_order: 0,
         },
@@ -909,7 +919,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "terminal.paste",
         ActionMeta {
-            label: "Paste",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Pastes the clipboard into the focused terminal. Max 40 chars.
+            label: pgettext_noop("shortcut", "Paste"),
             section: t,
             display_order: 1,
         },
@@ -917,16 +928,33 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "terminal.close",
         ActionMeta {
-            label: "Close Pane",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Closes the focused pane and ends its program. Max 40 chars.
+            label: pgettext_noop("shortcut", "Close Pane"),
             section: t,
             display_order: 2,
         },
     );
     for (action, label, display_order) in [
-        ("terminal.zoom-in", "Zoom In", 3),
-        ("terminal.zoom-out", "Zoom Out", 4),
-        ("terminal.zoom-normal", "Reset Zoom", 5),
-        ("terminal.insert-emoji", "Insert Emoji", 6),
+        // Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text larger. Max 40 chars.
+        ("terminal.zoom-in", pgettext_noop("shortcut", "Zoom In"), 3),
+        (
+            "terminal.zoom-out",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text smaller. Max 40 chars.
+            pgettext_noop("shortcut", "Zoom Out"),
+            4,
+        ),
+        (
+            "terminal.zoom-normal",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Returns the focused pane's text to the profile's font size. Max 40 chars.
+            pgettext_noop("shortcut", "Reset Zoom"),
+            5,
+        ),
+        (
+            "terminal.insert-emoji",
+            // Translators: [row-title] Keyboard Shortcuts › Terminal. Opens the emoji chooser to type an emoji into the terminal. Max 40 chars.
+            pgettext_noop("shortcut", "Insert Emoji"),
+            6,
+        ),
     ] {
         m.insert(
             action,
@@ -947,7 +975,10 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         m.insert(
             action,
             ActionMeta {
-                label,
+                label: Msg {
+                    ctxt: "shortcut",
+                    id: label,
+                },
                 section: search,
                 display_order,
             },
@@ -958,7 +989,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.split-right",
         ActionMeta {
-            label: "Split Right",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 40 chars.
+            label: pgettext_noop("shortcut", "Split Right"),
             section: p,
             display_order: 0,
         },
@@ -966,7 +998,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.split-down",
         ActionMeta {
-            label: "Split Down",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one below it. Max 40 chars.
+            label: pgettext_noop("shortcut", "Split Down"),
             section: p,
             display_order: 1,
         },
@@ -974,7 +1007,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.split-auto",
         ActionMeta {
-            label: "Split Auto",
+            // Translators: [row-title] Keyboard Shortcuts › Pane. Splits the pane along its longer side. Max 40 chars.
+            label: pgettext_noop("shortcut", "Split Auto"),
             section: p,
             display_order: 2,
         },
@@ -984,7 +1018,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.focus-up",
         ActionMeta {
-            label: "Focus Up",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane above. Max 40 chars.
+            label: pgettext_noop("shortcut", "Focus Up"),
             section: p,
             display_order: 10,
         },
@@ -992,7 +1027,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.focus-down",
         ActionMeta {
-            label: "Focus Down",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane below. Max 40 chars.
+            label: pgettext_noop("shortcut", "Focus Down"),
             section: p,
             display_order: 11,
         },
@@ -1000,7 +1036,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.focus-left",
         ActionMeta {
-            label: "Focus Left",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the left, also in right-to-left languages. Max 40 chars.
+            label: pgettext_noop("shortcut", "Focus Left"),
             section: p,
             display_order: 12,
         },
@@ -1008,7 +1045,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.focus-right",
         ActionMeta {
-            label: "Focus Right",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the right, also in right-to-left languages. Max 40 chars.
+            label: pgettext_noop("shortcut", "Focus Right"),
             section: p,
             display_order: 13,
         },
@@ -1018,7 +1056,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.resize-up",
         ActionMeta {
-            label: "Resize Up",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider upwards. Max 40 chars.
+            label: pgettext_noop("shortcut", "Resize Up"),
             section: p,
             display_order: 20,
         },
@@ -1026,7 +1065,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.resize-down",
         ActionMeta {
-            label: "Resize Down",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider downwards. Max 40 chars.
+            label: pgettext_noop("shortcut", "Resize Down"),
             section: p,
             display_order: 21,
         },
@@ -1034,7 +1074,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.resize-left",
         ActionMeta {
-            label: "Resize Left",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the left, also in right-to-left languages. Max 40 chars.
+            label: pgettext_noop("shortcut", "Resize Left"),
             section: p,
             display_order: 22,
         },
@@ -1042,7 +1083,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "pane.resize-right",
         ActionMeta {
-            label: "Resize Right",
+            // Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the right, also in right-to-left languages. Max 40 chars.
+            label: pgettext_noop("shortcut", "Resize Right"),
             section: p,
             display_order: 23,
         },
@@ -1052,7 +1094,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.new-tab",
         ActionMeta {
-            label: "New Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Opens a new tab. Max 40 chars.
+            label: pgettext_noop("shortcut", "New Tab"),
             section: tab,
             display_order: 0,
         },
@@ -1060,7 +1103,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.close-tab",
         ActionMeta {
-            label: "Close Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Closes the current tab and every pane in it. Max 40 chars.
+            label: pgettext_noop("shortcut", "Close Tab"),
             section: tab,
             display_order: 1,
         },
@@ -1068,7 +1112,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.next-tab",
         ActionMeta {
-            label: "Next Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab after the current one. Max 40 chars.
+            label: pgettext_noop("shortcut", "Next Tab"),
             section: tab,
             display_order: 2,
         },
@@ -1076,7 +1121,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.prev-tab",
         ActionMeta {
-            label: "Previous Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab before the current one. Max 40 chars.
+            label: pgettext_noop("shortcut", "Previous Tab"),
             section: tab,
             display_order: 3,
         },
@@ -1084,7 +1130,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.first-tab",
         ActionMeta {
-            label: "First Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Max 40 chars.
+            label: pgettext_noop("shortcut", "First Tab"),
             section: tab,
             display_order: 4,
         },
@@ -1092,7 +1139,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.last-tab",
         ActionMeta {
-            label: "Last Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the last tab. Max 40 chars.
+            label: pgettext_noop("shortcut", "Last Tab"),
             section: tab,
             display_order: 5,
         },
@@ -1100,7 +1148,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.toggle-overview",
         ActionMeta {
-            label: "Toggle Overview",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Shows the tab overview, or hides it when it is open. Max 40 chars.
+            label: pgettext_noop("shortcut", "Toggle Overview"),
             section: tab,
             display_order: 6,
         },
@@ -1108,7 +1157,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "tab.toggle-maximize",
         ActionMeta {
-            label: "Toggle Maximize",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Fills the tab with the focused pane, or restores the layout when it is maximized. Max 40 chars.
+            label: pgettext_noop("shortcut", "Toggle Maximize"),
             section: tab,
             display_order: 7,
         },
@@ -1116,7 +1166,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "tab.rename",
         ActionMeta {
-            label: "Rename Tab",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Opens the field to type a new title for the current tab. Max 40 chars.
+            label: pgettext_noop("shortcut", "Rename Tab"),
             section: tab,
             display_order: 8,
         },
@@ -1126,7 +1177,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-1",
         ActionMeta {
-            label: "Switch to Tab 1",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Keep the digit 1. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 1"),
             section: tab,
             display_order: 10,
         },
@@ -1134,7 +1186,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-2",
         ActionMeta {
-            label: "Switch to Tab 2",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the second tab. Keep the digit 2. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 2"),
             section: tab,
             display_order: 11,
         },
@@ -1142,7 +1195,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-3",
         ActionMeta {
-            label: "Switch to Tab 3",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the third tab. Keep the digit 3. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 3"),
             section: tab,
             display_order: 12,
         },
@@ -1150,7 +1204,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-4",
         ActionMeta {
-            label: "Switch to Tab 4",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fourth tab. Keep the digit 4. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 4"),
             section: tab,
             display_order: 13,
         },
@@ -1158,7 +1213,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-5",
         ActionMeta {
-            label: "Switch to Tab 5",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fifth tab. Keep the digit 5. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 5"),
             section: tab,
             display_order: 14,
         },
@@ -1166,7 +1222,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-6",
         ActionMeta {
-            label: "Switch to Tab 6",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the sixth tab. Keep the digit 6. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 6"),
             section: tab,
             display_order: 15,
         },
@@ -1174,7 +1231,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-7",
         ActionMeta {
-            label: "Switch to Tab 7",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the seventh tab. Keep the digit 7. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 7"),
             section: tab,
             display_order: 16,
         },
@@ -1182,7 +1240,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-8",
         ActionMeta {
-            label: "Switch to Tab 8",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the eighth tab. Keep the digit 8. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 8"),
             section: tab,
             display_order: 17,
         },
@@ -1190,7 +1249,8 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "win.switch-tab-9",
         ActionMeta {
-            label: "Switch to Tab 9",
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the ninth tab. Keep the digit 9. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Tab 9"),
             section: tab,
             display_order: 18,
         },
@@ -1206,6 +1266,17 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_labels_are_shortcut_msgids() {
+        let meta = &action_registry()["tab.rename"];
+        assert_eq!(meta.label.english(), "Rename Tab");
+        assert_eq!(meta.label.ctxt, "shortcut");
+        assert_eq!(
+            ActionSection::Pane.label(),
+            pgettext_noop("shortcut", "Pane")
+        );
+    }
 
     #[test]
     fn defaults_contains_expected_count() {
@@ -1263,7 +1334,6 @@ mod tests {
             .clone();
         assert_eq!(bound.action, "tab.rename");
         assert_eq!(bound.mode, ConsumptionMode::Consumed);
-        assert_eq!(action_registry()["tab.rename"].label, "Rename Tab");
 
         let mut table = KeybindTable::defaults();
         table.apply_config_overrides(&HashMap::from([("f2".to_string(), String::new())]));
@@ -1330,7 +1400,7 @@ mod tests {
         let mut search: Vec<(&str, &str, u16)> = registry
             .iter()
             .filter(|(_, m)| m.section == ActionSection::Search)
-            .map(|(a, m)| (*a, m.label, m.display_order))
+            .map(|(a, m)| (*a, m.label.english(), m.display_order))
             .collect();
         search.sort_by_key(|(_, _, order)| *order);
         assert_eq!(
@@ -1341,7 +1411,7 @@ mod tests {
                 ("terminal.find-previous", "Find Previous", 2),
             ]
         );
-        assert_eq!(ActionSection::Search.label(), "Search");
+        assert_eq!(ActionSection::Search.label().english(), "Search");
     }
 
     #[test]

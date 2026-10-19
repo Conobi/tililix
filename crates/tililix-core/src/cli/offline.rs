@@ -222,7 +222,7 @@ fn list_keys(config: &Config, json: bool, paint: Paint) -> String {
                 meta.map_or(u16::MAX, |m| m.display_order),
                 bound.action.clone(),
                 combo.to_config_str(),
-                meta.map_or("", |m| m.label),
+                meta.map_or("", |m| m.label.english()),
             )
         })
         .collect();

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 17:06+0200\n"
+"POT-Creation-Date: 2026-10-19 20:12+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -16,6 +16,253 @@ msgstr ""
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
+
+#. Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:845
+msgctxt "shortcut"
+msgid "Terminal"
+msgstr ""
+
+#. Translators: [group-title] Keyboard Shortcuts › Pane section. Shortcuts that split, focus and resize panes. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:847
+#: crates/tililix-core/src/keybinds.rs:1227
+msgctxt "shortcut"
+msgid "Pane"
+msgstr ""
+
+#. Translators: [group-title] Keyboard Shortcuts › Tab section. Shortcuts that create, close and switch tabs. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:849
+msgctxt "shortcut"
+msgid "Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Copies the selected text to the clipboard. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:883
+msgctxt "shortcut"
+msgid "Copy"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Pastes the clipboard into the focused terminal. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:892
+msgctxt "shortcut"
+msgid "Paste"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Closes the focused pane and ends its program. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:901
+msgctxt "shortcut"
+msgid "Close Pane"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text larger. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:908
+msgctxt "shortcut"
+msgid "Zoom In"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text smaller. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:912
+msgctxt "shortcut"
+msgid "Zoom Out"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Returns the focused pane's text to the profile's font size. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:918
+msgctxt "shortcut"
+msgid "Reset Zoom"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Terminal. Opens the emoji chooser to type an emoji into the terminal. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:924
+msgctxt "shortcut"
+msgid "Insert Emoji"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:943
+msgctxt "shortcut"
+msgid "Split Right"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one below it. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:952
+msgctxt "shortcut"
+msgid "Split Down"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Pane. Splits the pane along its longer side. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:961
+msgctxt "shortcut"
+msgid "Split Auto"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane above. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:972
+msgctxt "shortcut"
+msgid "Focus Up"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane below. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:981
+msgctxt "shortcut"
+msgid "Focus Down"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the left, also in right-to-left languages. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:990
+msgctxt "shortcut"
+msgid "Focus Left"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the right, also in right-to-left languages. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:999
+msgctxt "shortcut"
+msgid "Focus Right"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider upwards. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1010
+msgctxt "shortcut"
+msgid "Resize Up"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider downwards. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1019
+msgctxt "shortcut"
+msgid "Resize Down"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the left, also in right-to-left languages. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1028
+msgctxt "shortcut"
+msgid "Resize Left"
+msgstr ""
+
+#. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the right, also in right-to-left languages. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1037
+msgctxt "shortcut"
+msgid "Resize Right"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Opens a new tab. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1048
+msgctxt "shortcut"
+msgid "New Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Closes the current tab and every pane in it. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1057
+msgctxt "shortcut"
+msgid "Close Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab after the current one. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1066
+msgctxt "shortcut"
+msgid "Next Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab before the current one. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1075
+msgctxt "shortcut"
+msgid "Previous Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1084
+msgctxt "shortcut"
+msgid "First Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the last tab. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1093
+msgctxt "shortcut"
+msgid "Last Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Shows the tab overview, or hides it when it is open. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1102
+msgctxt "shortcut"
+msgid "Toggle Overview"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Fills the tab with the focused pane, or restores the layout when it is maximized. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1111
+msgctxt "shortcut"
+msgid "Toggle Maximize"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Opens the field to type a new title for the current tab. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1120
+msgctxt "shortcut"
+msgid "Rename Tab"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Keep the digit 1. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1131
+msgctxt "shortcut"
+msgid "Switch to Tab 1"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the second tab. Keep the digit 2. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1140
+msgctxt "shortcut"
+msgid "Switch to Tab 2"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the third tab. Keep the digit 3. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1149
+msgctxt "shortcut"
+msgid "Switch to Tab 3"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fourth tab. Keep the digit 4. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1158
+msgctxt "shortcut"
+msgid "Switch to Tab 4"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fifth tab. Keep the digit 5. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1167
+msgctxt "shortcut"
+msgid "Switch to Tab 5"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the sixth tab. Keep the digit 6. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1176
+msgctxt "shortcut"
+msgid "Switch to Tab 6"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the seventh tab. Keep the digit 7. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1185
+msgctxt "shortcut"
+msgid "Switch to Tab 7"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the eighth tab. Keep the digit 8. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1194
+msgctxt "shortcut"
+msgid "Switch to Tab 8"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the ninth tab. Keep the digit 9. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1203
+msgctxt "shortcut"
+msgid "Switch to Tab 9"
+msgstr ""
+
+#. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:62
+msgctxt "shortcut"
+msgid "Switch to Tab 1–9"
+msgstr ""
+
+#. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:139
+msgctxt "shortcut"
+msgid "Keyboard Shortcuts"
+msgstr ""
 
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
 #. of the icon button that opens a new tab in this window.
