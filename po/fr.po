@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:51+0200\n"
+"POT-Creation-Date: 2026-10-19 20:52+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -611,6 +611,113 @@ msgstr ""
 msgid "_Quit"
 msgstr ""
 
+#. Translators: [dialog-response] Open Link dialog. Closes the dialog and does nothing. Max 20 chars.
+#. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
+#. Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
+#: crates/tililix-gtk/src/link_open.rs:193
+#: crates/tililix-gtk/src/preferences.rs:332
+#: crates/tililix-gtk/src/preferences.rs:453
+#: crates/tililix-gtk/src/preferences/shaders.rs:344
+msgid "Cancel"
+msgstr ""
+
+#. Translators: [dialog-response] Open Link dialog. Opens the link with the program the dialog names. Max 20 chars.
+#: crates/tililix-gtk/src/link_open.rs:195
+msgid "Open"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. The link names a file on another computer. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:235
+msgid "File on Another Computer"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes around the host. {host}: the other computer's name, e.g. `fileserver.example`.
+#: crates/tililix-gtk/src/link_open.rs:238
+#, rust-format
+msgid ""
+"This link points to a file on “{host}”. Tililix opens files on this computer "
+"only."
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. The link is not a valid address. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:246
+msgid "Link Not Understood"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened.
+#: crates/tililix-gtk/src/link_open.rs:248
+msgid "This link is not a valid address, so no application can open it."
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. The link opens a file on this computer. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:253
+msgid "Open This File?"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. A local file may be a program; the user should open it only from a trusted source. {app}: the program that will open it, e.g. `Text Editor`.
+#: crates/tililix-gtk/src/link_open.rs:259
+#, rust-format
+msgid ""
+"{app} will open this file. Open it only if you trust where the link came "
+"from."
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. No program is registered for this file type, so the system picks one.
+#: crates/tililix-gtk/src/link_open.rs:266
+msgid ""
+"No application is set up for this kind of file; the system will decide what "
+"opens it."
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. No program handles this kind of link. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:279
+msgid "No Application for This Link"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes and the colon after the scheme. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+#: crates/tililix-gtk/src/link_open.rs:282
+#, rust-format
+msgid "No application is set up to open “{scheme}:” links."
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. A mail link that attaches a file from this computer. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:290
+msgid "Open This Email Link?"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file; the second sentence says the link was normalised and the dialog shows how it will open. {app}: the mail program, e.g. `Thunderbird`.
+#: crates/tililix-gtk/src/link_open.rs:294
+#, rust-format
+msgid ""
+"This link asks {app} to attach a file from this computer to the email. It is "
+"written unusually; this is how it will open."
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file. {app}: the mail program, e.g. `Thunderbird`.
+#: crates/tililix-gtk/src/link_open.rs:300
+#, rust-format
+msgid "This link asks {app} to attach a file from this computer to the email."
+msgstr ""
+
+#. Translators: [dialog-heading, security] Open Link dialog. The link opens in another program. Max 50 chars.
+#: crates/tililix-gtk/src/link_open.rs:307
+msgid "Open This Link?"
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. The second sentence says the link was normalised and the dialog shows how it will open. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+#: crates/tililix-gtk/src/link_open.rs:311
+#, rust-format
+msgid ""
+"{app} will open this “{scheme}:” link. It is written unusually; this is how "
+"it will open."
+msgstr ""
+
+#. Translators: [dialog-body, security] Open Link dialog. Names the program the link starts. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+#: crates/tililix-gtk/src/link_open.rs:317
+#, rust-format
+msgid "{app} will open this “{scheme}:” link."
+msgstr ""
+
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=e29736c59d53d50b note=bced60ec2b196ed2
 #. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
 #: crates/tililix-gtk/src/preferences.rs:186
@@ -645,14 +752,6 @@ msgstr ""
 #. Translators: [dialog-body] Preferences › Apply Changes dialog. Shown when closing with unapplied edits.
 #: crates/tililix-gtk/src/preferences.rs:328
 msgid "Your changes are not applied yet. Discarded changes are lost."
-msgstr ""
-
-#. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
-#. Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:332
-#: crates/tililix-gtk/src/preferences.rs:453
-#: crates/tililix-gtk/src/preferences/shaders.rs:344
-msgid "Cancel"
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Apply Changes dialog. Throws the edits away. Max 20 chars.

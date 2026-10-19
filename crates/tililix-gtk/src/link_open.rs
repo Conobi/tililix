@@ -10,6 +10,8 @@ use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 use tililix_core::link::{classify, scheme_for_log, LinkAction};
 use tililix_core::text::{escape_for_display, EscapeMode};
 
+use tililix_i18n::{gettext, gettext_f, Args};
+
 use crate::launcher_env::SchemeHandler;
 
 /// How a link leaves Tililix.
@@ -183,12 +185,14 @@ fn ask(
     on_open: Option<OnOpen>,
 ) {
     let (heading, body) = dialog_text(why, app);
-    let dialog = libadwaita::AlertDialog::new(Some(heading), None);
+    let dialog = libadwaita::AlertDialog::new(Some(&heading), None);
     dialog.set_prefer_wide_layout(true);
     let preview = crate::dialog_preview::preview_box(&shown(target), Some(&body));
     dialog.set_extra_child(Some(&preview.root));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("open", "Open");
+    // Translators: [dialog-response] Open Link dialog. Closes the dialog and does nothing. Max 20 chars.
+    dialog.add_response("cancel", &gettext("Cancel"));
+    // Translators: [dialog-response] Open Link dialog. Opens the link with the program the dialog names. Max 20 chars.
+    dialog.add_response("open", &gettext("Open"));
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
     dialog.set_response_enabled("open", on_open.is_some());
@@ -219,35 +223,47 @@ fn respond(on_open: &OnOpen, widget: &gtk4::Widget) {
 }
 
 /// Heading and body of the dialog for `why`; `app` is the application that
-/// would open the link, if the desktop has one. Host, file and application
-/// names are escaped like the target.
-fn dialog_text(why: &Ask<'_>, app: Option<&str>) -> (&'static str, String) {
-    let app = app.map(shown);
+/// would open the link, if the desktop has one. Host, scheme and application
+/// names are escaped like the target, then bidi-isolated under RTL.
+fn dialog_text(why: &Ask<'_>, app: Option<&str>) -> (String, String) {
+    let user = |s: &str| crate::bidi::user_text(&shown(s));
+    let app = app.map(user);
     let (scheme, attachment, rewritten) = match why {
         Ask::Foreign(host) => {
             return (
-                "File on Another Computer",
-                format!(
-                "This link points to a file on “{}”. Tililix opens files on this computer only.",
-                shown(host)
-            ),
-            )
+                // Translators: [dialog-heading, security] Open Link dialog. The link names a file on another computer. Max 50 chars.
+                gettext("File on Another Computer"),
+                gettext_f(
+                    // Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes around the host. {host}: the other computer's name, e.g. `fileserver.example`.
+                    "This link points to a file on “{host}”. Tililix opens files on this computer only.",
+                    &[("host", &user(host))],
+                ),
+            );
         }
         Ask::Unreadable => {
             return (
-                "Link Not Understood",
-                "This link is not a valid address, so no application can open it.".to_owned(),
-            )
+                // Translators: [dialog-heading, security] Open Link dialog. The link is not a valid address. Max 50 chars.
+                gettext("Link Not Understood"),
+                // Translators: [dialog-body, security] Open Link dialog. Nothing will be opened.
+                gettext("This link is not a valid address, so no application can open it."),
+            );
         }
         Ask::LocalFile => {
+            // Translators: [dialog-heading, security] Open Link dialog. The link opens a file on this computer. Max 50 chars.
+            let heading = gettext("Open This File?");
             return match app {
                 Some(app) => (
-                    "Open This File?",
-                    format!("{app} will open this file. Open it only if you trust where the link came from."),
+                    heading,
+                    gettext_f(
+                        // Translators: [dialog-body, security] Open Link dialog. A local file may be a program; the user should open it only from a trusted source. {app}: the program that will open it, e.g. `Text Editor`.
+                        "{app} will open this file. Open it only if you trust where the link came from.",
+                        &[("app", &app)],
+                    ),
                 ),
                 None => (
-                    "Open This File?",
-                    "No application is set up for this kind of file; the system will decide what opens it.".to_owned(),
+                    heading,
+                    // Translators: [dialog-body, security] Open Link dialog. No program is registered for this file type, so the system picks one.
+                    gettext("No application is set up for this kind of file; the system will decide what opens it."),
                 ),
             };
         }
@@ -255,29 +271,55 @@ fn dialog_text(why: &Ask<'_>, app: Option<&str>) -> (&'static str, String) {
             scheme,
             attachment,
             rewritten,
-        } => (shown(scheme), *attachment, *rewritten),
+        } => (user(scheme), *attachment, *rewritten),
     };
     let Some(app) = app else {
         return (
-            "No Application for This Link",
-            format!("No application is set up to open “{scheme}:” links."),
+            // Translators: [dialog-heading, security] Open Link dialog. No program handles this kind of link. Max 50 chars.
+            gettext("No Application for This Link"),
+            gettext_f(
+                // Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes and the colon after the scheme. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+                "No application is set up to open “{scheme}:” links.",
+                &[("scheme", &scheme)],
+            ),
         );
     };
-    let (heading, mut body) = if attachment {
-        (
-            "Open This Email Link?",
-            format!("This link asks {app} to attach a file from this computer to the email."),
-        )
+    let args: Args = &[("app", &app), ("scheme", &scheme)];
+    if attachment {
+        // Translators: [dialog-heading, security] Open Link dialog. A mail link that attaches a file from this computer. Max 50 chars.
+        let heading = gettext("Open This Email Link?");
+        let body = if rewritten {
+            gettext_f(
+                // Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file; the second sentence says the link was normalised and the dialog shows how it will open. {app}: the mail program, e.g. `Thunderbird`.
+                "This link asks {app} to attach a file from this computer to the email. It is written unusually; this is how it will open.",
+                args,
+            )
+        } else {
+            gettext_f(
+                // Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file. {app}: the mail program, e.g. `Thunderbird`.
+                "This link asks {app} to attach a file from this computer to the email.",
+                args,
+            )
+        };
+        (heading, body)
     } else {
-        (
-            "Open This Link?",
-            format!("{app} will open this “{scheme}:” link."),
-        )
-    };
-    if rewritten {
-        body.push_str(" It is written unusually; this is how it will open.");
+        // Translators: [dialog-heading, security] Open Link dialog. The link opens in another program. Max 50 chars.
+        let heading = gettext("Open This Link?");
+        let body = if rewritten {
+            gettext_f(
+                // Translators: [dialog-body, security] Open Link dialog. The second sentence says the link was normalised and the dialog shows how it will open. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+                "{app} will open this “{scheme}:” link. It is written unusually; this is how it will open.",
+                args,
+            )
+        } else {
+            gettext_f(
+                // Translators: [dialog-body, security] Open Link dialog. Names the program the link starts. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
+                "{app} will open this “{scheme}:” link.",
+                args,
+            )
+        };
+        (heading, body)
     }
-    (heading, body)
 }
 
 /// Starts `launch` on `widget`'s display; a failure logs a warning naming
@@ -355,7 +397,7 @@ mod tests {
         assert_eq!(
             dialog_text(&Ask::LocalFile, Some("Ed\u{202E}itor")),
             (
-                "Open This File?",
+                "Open This File?".to_owned(),
                 "Ed\\u{202E}itor will open this file. Open it only if you trust where the link came from.".to_owned()
             )
         );
