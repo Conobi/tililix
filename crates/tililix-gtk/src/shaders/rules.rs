@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use tililix_core::profile::SHADER_SUFFIX;
+use tililix_core::profile::{ShaderPathError, SHADER_SUFFIX};
 use tililix_core::shader_loads::{ListEntry, LoadTicket};
 use tililix_core::ShaderAnimation;
 use tililix_render::shader::dialect::map_info_log;
@@ -23,55 +23,49 @@ use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::FileStatus;
 use crate::shader_loader::LoadError;
+use tililix_i18n::{gettext, gettext_f, gettext_noop, Lang};
 
-/// Title of every failure notice; its body is the failure's first line.
-pub(crate) const NOTICE_TITLE: &str = "Custom shader failed";
-/// Appended to a compile error's first line on OpenGL ES.
-const ES_NOTE: &str = " (this display offers only OpenGL ES)";
+/// Title of every failure notice; its body is the failure's first line. A msgid:
+/// `gettext` it where shown.
+// Translators: [toast] Shader failure notification › Title. A custom shader of a pane stopped working. Max 40 chars.
+pub(crate) const NOTICE_TITLE: &str = gettext_noop("Custom shader failed");
 /// Headline of a shader failed by Tililix's own composite program, which stays broken until
 /// the GL context is recreated.
-const COMPOSITE_FAILED: &str =
-    "built-in shader composite failed; reloading won't help until Tililix restarts";
+const COMPOSITE_FAILED: &str = gettext_noop(
+    // Translators: [error] Shader failure notification and Preferences › Shaders list. Tililix's own shader code failed; only restarting Tililix fixes it.
+    "built-in shader composite failed; reloading won't help until Tililix restarts",
+);
 /// A read the loader had no room for.
-pub(crate) const LOADER_BUSY: &str = "loader busy";
+// Translators: [error] Shader failure notification and Preferences › Shaders list. Too many shader files were being read at once. {file}: the shader's name, e.g. `crt`.
+pub(crate) const LOADER_BUSY: &str = gettext_noop("{file}: loader busy");
 /// A library name with no file behind it.
-const NOT_IN_LIBRARY: &str = "not in the shader library";
+// Translators: [error] Shader failure notification and Preferences › Shaders list. The profile names a shader the library does not have. {file}: the shader's name, e.g. `crt`.
+const NOT_IN_LIBRARY: &str = gettext_noop("{file}: not in the shader library");
 /// A shader that needs float render targets on an OpenGL ES without them.
-pub(crate) const NEEDS_FLOAT_BUFFERS: &str =
-    "{file}: needs float buffers, which this display's OpenGL ES does not offer";
+pub(crate) const NEEDS_FLOAT_BUFFERS: &str = gettext_noop(
+    // Translators: [error] Shader failure notification and Preferences › Shaders list. Keep "OpenGL ES" as written. {file}: the shader's name, e.g. `crt`.
+    "{file}: needs float buffers, which this display's OpenGL ES does not offer",
+);
 /// A shader the renderer stopped in one pane after GL errors; `{detail}` is the error.
-pub(crate) const STOPPED_IN_PANE: &str =
-    "{file}: stopped in this pane after graphics errors ({detail})";
+pub(crate) const STOPPED_IN_PANE: &str = gettext_noop(
+    // Translators: [error] Shader failure notification and Preferences › Shaders list. The renderer stopped this shader in one pane. {file}: the shader's name, e.g. `crt`. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0505`.
+    "{file}: stopped in this pane after graphics errors ({detail})",
+);
 /// A shader whose allocations ran out of graphics memory in one pane.
-pub(crate) const OUT_OF_MEMORY: &str = "{file}: stopped in this pane: out of graphics memory";
+pub(crate) const OUT_OF_MEMORY: &str = gettext_noop(
+    // Translators: [error] Shader failure notification and Preferences › Shaders list. The shader used all the graphics card's memory, so this pane stopped it. {file}: the shader's name, e.g. `crt`.
+    "{file}: stopped in this pane: out of graphics memory",
+);
 /// A shader whose pane-sized buffer `{name}` is over the card's largest texture.
-pub(crate) const TOO_LARGE: &str = "{file}: buffer {name} is too large for this graphics card";
+pub(crate) const TOO_LARGE: &str = gettext_noop(
+    // Translators: [error] Shader failure notification and Preferences › Shaders list. A pane-sized buffer of the shader exceeds what the graphics card can hold. {file}: the shader's name, e.g. `crt`. {name}: the buffer's one-letter name, never translated, e.g. `A`.
+    "{file}: buffer {name} is too large for this graphics card",
+);
 /// A pane whose whole stack the renderer stopped without knowing which shader failed.
-pub(crate) const STACK_STOPPED: &str =
-    "shaders stopped in this pane after graphics errors ({detail})";
-
-/// `template` with each `{key}` of `values` replaced in one pass: inserted text is never
-/// scanned again, so a file name holding `{detail}` stays as written.
-fn fill(template: &str, values: &[(&str, &str)]) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = template;
-    'scan: while let Some(open) = rest.find('{') {
-        out.push_str(&rest[..open]);
-        let tail = &rest[open..];
-        for (key, value) in values {
-            let token = format!("{{{key}}}");
-            if let Some(after) = tail.strip_prefix(token.as_str()) {
-                out.push_str(value);
-                rest = after;
-                continue 'scan;
-            }
-        }
-        out.push('{');
-        rest = &tail[1..];
-    }
-    out.push_str(rest);
-    out
-}
+pub(crate) const STACK_STOPPED: &str = gettext_noop(
+    // Translators: [error] Shader failure notification. The renderer stopped every shader of one pane. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0502`.
+    "shaders stopped in this pane after graphics errors ({detail})",
+);
 
 /// Why a shader does not run, told in lines; the first is the notice body.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,9 +119,27 @@ pub(crate) fn shader_label(path: &Path, library: &Path) -> (String, bool) {
 /// the shader library".
 pub(crate) fn read_failure(label: &str, in_library: bool, error: &LoadError) -> Failure {
     match error {
-        LoadError::NotFound if in_library => Failure::one(format!("{label}: {NOT_IN_LIBRARY}")),
-        error => Failure::one(format!("{label}: {error}")),
+        LoadError::NotFound if in_library => {
+            Failure::one(gettext_f(NOT_IN_LIBRARY, &[("file", &label)]))
+        }
+        error => Failure::one(gettext_f(
+            // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
+            "{file}: {reason}",
+            &[("file", &label), ("reason", &error.message(Lang::Ui))],
+        )),
     }
+}
+
+/// A configured path that names no shader file: the entry's file name and why it is refused.
+pub(crate) fn path_failure(raw: &str, error: &ShaderPathError) -> String {
+    gettext_f(
+        // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
+        "{file}: {reason}",
+        &[
+            ("file", &file_label(Path::new(raw))),
+            ("reason", &error.message(Lang::Ui)),
+        ],
+    )
 }
 
 /// A shader the library could not make runnable: the driver's log mapped to `label` (on
@@ -137,20 +149,28 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
         FailureKind::Compile => {
             let mut lines = map_info_log(&failure.log.join("\n"), label);
             if lines.is_empty() {
-                lines.push(format!("{label}: compile or link failed"));
+                lines.push(gettext_f(
+                    // Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
+                    "{file}: compile or link failed",
+                    &[("file", &label)],
+                ));
             }
             if es {
                 if let Some(first) = lines.first_mut() {
-                    first.push_str(ES_NOTE);
+                    *first = gettext_f(
+                        // Translators: [error] Shader failure notification and Preferences › Shaders list. Added after the graphics driver's first error line; keep "OpenGL ES" as written. {line}: that line, in English, e.g. `crt:12: error: 'texture2D' undeclared`.
+                        "{line} (this display offers only OpenGL ES)",
+                        &[("line", &first.as_str())],
+                    );
                 }
             }
             Failure::new(lines)
         }
         FailureKind::NeedsFloatBuffers => {
-            Failure::one(fill(NEEDS_FLOAT_BUFFERS, &[("file", label)]))
+            Failure::one(gettext_f(NEEDS_FLOAT_BUFFERS, &[("file", &label)]))
         }
         FailureKind::Composite => {
-            let mut lines = vec![COMPOSITE_FAILED.to_owned()];
+            let mut lines = vec![gettext(COMPOSITE_FAILED)];
             lines.extend(failure.log.iter().cloned());
             Failure::new(lines)
         }
@@ -161,21 +181,21 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
 /// or the GL errors in `message`.
 pub(crate) fn runtime_notice(label: &str, message: &str) -> String {
     if message == stack::OUT_OF_MEMORY_MESSAGE {
-        return fill(OUT_OF_MEMORY, &[("file", label)]);
+        return gettext_f(OUT_OF_MEMORY, &[("file", &label)]);
     }
     if let Some(name) = stack::too_large_buffer(message) {
-        return fill(TOO_LARGE, &[("file", label), ("name", &name.to_string())]);
+        return gettext_f(TOO_LARGE, &[("file", &label), ("name", &name)]);
     }
-    fill(
+    gettext_f(
         STOPPED_IN_PANE,
-        &[("file", label), ("detail", &display_safe(message))],
+        &[("file", &label), ("detail", &display_safe(message))],
     )
 }
 
 /// The notice of a pane whose whole stack the renderer stopped without knowing which shader
 /// failed.
 pub(crate) fn stack_notice(message: &str) -> String {
-    fill(STACK_STOPPED, &[("detail", &display_safe(message))])
+    gettext_f(STACK_STOPPED, &[("detail", &display_safe(message))])
 }
 
 /// The editor row of a failed entry: the headline as subtitle, the rest in the tooltip.
@@ -1084,7 +1104,10 @@ mod tests {
             runtime_notice("{detail}.glsl", "{file}"),
             "{detail}.glsl: stopped in this pane after graphics errors ({file})"
         );
-        assert_eq!(fill("{a}{b}{", &[("a", "{b}"), ("b", "x")]), "{b}x{");
+        assert_eq!(
+            runtime_notice("{file}", stack::OUT_OF_MEMORY_MESSAGE),
+            "{file}: stopped in this pane: out of graphics memory"
+        );
     }
 
     use proptest::prelude::*;

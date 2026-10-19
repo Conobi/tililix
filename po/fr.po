@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:47+0200\n"
+"POT-Creation-Date: 2026-10-19 20:50+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -1480,6 +1480,79 @@ msgstr ""
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. Any other kind of file that is not plain data. Max 20 chars.
 #: crates/tililix-gtk/src/shader_loader.rs:211
 msgid "special file"
+msgstr ""
+
+#. Translators: [toast] Shader failure notification › Title. A custom shader of a pane stopped working. Max 40 chars.
+#: crates/tililix-gtk/src/shaders/rules.rs:28
+msgid "Custom shader failed"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. Tililix's own shader code failed; only restarting Tililix fixes it.
+#: crates/tililix-gtk/src/shaders/rules.rs:33
+msgid ""
+"built-in shader composite failed; reloading won't help until Tililix restarts"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. Too many shader files were being read at once. {file}: the shader's name, e.g. `crt`.
+#: crates/tililix-gtk/src/shaders/rules.rs:37
+#, rust-format
+msgid "{file}: loader busy"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. The profile names a shader the library does not have. {file}: the shader's name, e.g. `crt`.
+#: crates/tililix-gtk/src/shaders/rules.rs:40
+#, rust-format
+msgid "{file}: not in the shader library"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. Keep "OpenGL ES" as written. {file}: the shader's name, e.g. `crt`.
+#: crates/tililix-gtk/src/shaders/rules.rs:44
+#, rust-format
+msgid ""
+"{file}: needs float buffers, which this display's OpenGL ES does not offer"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. The renderer stopped this shader in one pane. {file}: the shader's name, e.g. `crt`. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0505`.
+#: crates/tililix-gtk/src/shaders/rules.rs:49
+#, rust-format
+msgid "{file}: stopped in this pane after graphics errors ({detail})"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. The shader used all the graphics card's memory, so this pane stopped it. {file}: the shader's name, e.g. `crt`.
+#: crates/tililix-gtk/src/shaders/rules.rs:54
+#, rust-format
+msgid "{file}: stopped in this pane: out of graphics memory"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. A pane-sized buffer of the shader exceeds what the graphics card can hold. {file}: the shader's name, e.g. `crt`. {name}: the buffer's one-letter name, never translated, e.g. `A`.
+#: crates/tililix-gtk/src/shaders/rules.rs:59
+#, rust-format
+msgid "{file}: buffer {name} is too large for this graphics card"
+msgstr ""
+
+#. Translators: [error] Shader failure notification. The renderer stopped every shader of one pane. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0502`.
+#: crates/tililix-gtk/src/shaders/rules.rs:64
+#, rust-format
+msgid "shaders stopped in this pane after graphics errors ({detail})"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
+#: crates/tililix-gtk/src/shaders/rules.rs:124
+#: crates/tililix-gtk/src/shaders/rules.rs:134
+#, rust-format
+msgid "{file}: {reason}"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
+#: crates/tililix-gtk/src/shaders/rules.rs:151
+#, rust-format
+msgid "{file}: compile or link failed"
+msgstr ""
+
+#. Translators: [error] Shader failure notification and Preferences › Shaders list. Added after the graphics driver's first error line; keep "OpenGL ES" as written. {line}: that line, in English, e.g. `crt:12: error: 'texture2D' undeclared`.
+#: crates/tililix-gtk/src/shaders/rules.rs:159
+#, rust-format
+msgid "{line} (this display offers only OpenGL ES)"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.

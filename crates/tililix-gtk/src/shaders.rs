@@ -13,7 +13,7 @@ mod rules;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,10 +31,11 @@ use crate::preferences::shaders::{FileStatus, ShaderStatusSource, StatusWatch};
 use crate::shader_loader::{FileOutcome, LoadResult, ShaderLoader};
 use crate::terminal_widget::TerminalWidget;
 use rules::{
-    commit_stack, compile_failure, failed_status, file_label, read_failure, reset_slots,
+    commit_stack, compile_failure, failed_status, path_failure, read_failure, reset_slots,
     runtime_notice, settle_list, settle_spec, shader_label, stack_notice, Failure, Identity,
     PaneSlot, Read, TicketState, LOADER_BUSY,
 };
+use tililix_i18n::{gettext, gettext_f};
 
 pub(crate) use rules::{
     animation_driver, paste_window, settle_allowed, settle_for_frame, settle_rearm, wake_action,
@@ -199,11 +200,12 @@ fn notify_window(pane: &TerminalWidget, key: &NoticeKey, body: &str) {
     let Some(app) = application() else {
         return;
     };
+    let title = gettext(NOTICE_TITLE);
     let content = crate::toast::ToastContent {
         origin: "",
         dot: None,
         colors: crate::notifications::window_toast_colors(&app, &window),
-        title: NOTICE_TITLE,
+        title: &title,
         body,
         target: None,
     };
@@ -355,7 +357,10 @@ impl ShaderRegistry {
                 return;
             };
             state.read = match outcome {
-                None => Read::Failed(Failure::one(format!("{}: {LOADER_BUSY}", state.label))),
+                None => Read::Failed(Failure::one(gettext_f(
+                    LOADER_BUSY,
+                    &[("file", &state.label)],
+                ))),
                 Some(FileOutcome::Loaded { path, source }) => {
                     log::debug!(
                         "profile {:?}: shader read from {}",
@@ -877,7 +882,7 @@ impl ShaderRegistry {
                 match (&entry.path, entry.ticket) {
                     (Err(error), _) if !entry.entry.optional => out.push((
                         (profile.clone(), None),
-                        format!("{}: {error}", file_label(Path::new(&entry.entry.raw))),
+                        path_failure(&entry.entry.raw, error),
                     )),
                     (Ok(_), Some(ticket)) => {
                         if let Some(Read::Failed(failure)) = tickets.get(&ticket).map(|t| &t.read) {
@@ -928,10 +933,7 @@ impl ShaderRegistry {
     fn entry_status(&self, entry: &ListEntry) -> FileStatus {
         match (&entry.path, entry.ticket) {
             (Err(_), _) if entry.entry.optional => FileStatus::Skipped,
-            (Err(error), _) => failed_status(&Failure::one(format!(
-                "{}: {error}",
-                file_label(Path::new(&entry.entry.raw))
-            ))),
+            (Err(error), _) => failed_status(&Failure::one(path_failure(&entry.entry.raw, error))),
             (Ok(_), None) => FileStatus::Pending,
             (Ok(_), Some(ticket)) => {
                 let read = self
