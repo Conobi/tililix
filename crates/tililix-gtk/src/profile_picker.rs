@@ -9,6 +9,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use tililix_core::Config;
+use tililix_i18n::{gettext, pgettext};
 
 /// Builds the creation picker: context-colour dots on top, then the profiles
 /// in [`Config::ordered_profile_names`] order, each with its color scheme
@@ -204,8 +205,11 @@ fn build_profile_row(
     if is_indicated {
         let check = gtk4::Image::from_icon_name("object-select-symbolic");
         check.set_halign(gtk4::Align::End);
-        check.set_tooltip_text(Some("Used when you do not choose"));
-        check.update_property(&[gtk4::accessible::Property::Label("Default profile")]);
+        // Translators: [tooltip] New-pane profile picker › Check mark. The marked profile is used when the user picks none. Max 40 chars.
+        check.set_tooltip_text(Some(&gettext("Used when you do not choose")));
+        // Translators: [a11y-name] New-pane profile picker › Check mark. Read by screen readers instead of the icon. Max 30 chars.
+        let a11y_name = pgettext("profile-picker", "Default profile");
+        check.update_property(&[gtk4::accessible::Property::Label(&a11y_name)]);
         hbox.append(&check);
     }
 

@@ -12,6 +12,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_core::notify::sound_theme::{readable_name, ThemeSound};
 use tililix_core::notify::{SoundChoice, SoundUse};
+use tililix_i18n::{gettext, gettext_f, pgettext, Lang};
 
 /// Names the file dialog offers; the content check decides in the end.
 const FILE_SUFFIXES: [&str; 3] = ["oga", "ogg", "wav"];
@@ -109,9 +110,17 @@ pub(crate) fn build_entries(
     file: Option<&Path>,
 ) -> Vec<Entry> {
     let entry = |label: String, choice: Option<SoundChoice>| Entry { label, choice };
-    let mut entries = vec![entry("None".into(), Some(SoundChoice::None))];
+    let mut entries = vec![entry(
+        // Translators: [option] Preferences › Sound combo. Plays no sound. Max 30 chars.
+        gettext("None"),
+        Some(SoundChoice::None),
+    )];
     if usage == SoundUse::Bell {
-        entries.push(entry("Desktop Bell".into(), Some(SoundChoice::DesktopBell)));
+        entries.push(entry(
+            // Translators: [option] Preferences › Bell › Sound combo. The desktop's own bell sound. Max 30 chars.
+            gettext("Desktop Bell"),
+            Some(SoundChoice::DesktopBell),
+        ));
     }
     entries.extend(
         themes
@@ -120,16 +129,25 @@ pub(crate) fn build_entries(
     );
     if let SoundChoice::Theme(id) = current {
         if !themes.iter().any(|t| &t.id == id) {
-            let label = format!("{} (not in current theme)", readable_name(id));
+            let label = gettext_f(
+                // Translators: [option] Preferences › Sound combo. A theme sound the current sound theme no longer has. {sound}: its name, e.g. `Message new instant`.
+                "{sound} (not in current theme)",
+                &[("sound", &crate::bidi::user_text(&readable_name(id)))],
+            );
             entries.push(entry(label, Some(current.clone())));
         }
     }
     entries.push(match file {
         Some(path) => entry(
-            "Custom File".into(),
+            // Translators: [option] Preferences › Sound combo. The sound file picked earlier; its path shows below. Max 30 chars.
+            gettext("Custom File"),
             Some(SoundChoice::File(path.to_path_buf())),
         ),
-        None => entry("Choose File…".into(), None),
+        None => entry(
+            // Translators: [option] Preferences › Sound combo. Opens a file dialog to pick a sound file. Max 30 chars.
+            gettext("Choose File…"),
+            None,
+        ),
     });
     entries
 }
@@ -206,7 +224,7 @@ impl Inner {
                 };
                 let still = matches!(&*inner.choice.borrow(), SoundChoice::File(p) if *p == path);
                 if let (true, Some(row)) = (still, inner.row.upgrade()) {
-                    row.set_subtitle(&format!("{}: {problem}", path.display()));
+                    row.set_subtitle(&refusal(&path, &problem));
                 }
             });
         }
@@ -256,7 +274,7 @@ impl Inner {
                 Err(problem) => {
                     inner.refresh();
                     if let Some(row) = inner.row.upgrade() {
-                        row.set_subtitle(&format!("{}: {problem}", path.display()));
+                        row.set_subtitle(&refusal(&path, &problem));
                     }
                 }
             }
@@ -265,7 +283,8 @@ impl Inner {
 
     fn ask_for_file(self: &Rc<Self>) {
         let filter = gtk4::FileFilter::new();
-        filter.set_name(Some("Ogg Vorbis or WAV"));
+        // Translators: [option] Preferences › Sound file dialog › File type filter. Keep “Ogg Vorbis” and “WAV”: format names. Max 30 chars.
+        filter.set_name(Some(&gettext("Ogg Vorbis or WAV")));
         for mime in FILE_MIME_TYPES {
             filter.add_mime_type(mime);
         }
@@ -275,8 +294,10 @@ impl Inner {
         let filters = gio::ListStore::new::<gtk4::FileFilter>();
         filters.append(&filter);
         let title = match self.usage {
-            SoundUse::Notification => "Choose a Notification Sound",
-            SoundUse::Bell => "Choose a Bell Sound",
+            // Translators: [window-title] Sound file dialog. Picks the file a notification plays. Max 40 chars.
+            SoundUse::Notification => gettext("Choose a Notification Sound"),
+            // Translators: [window-title] Sound file dialog. Picks the file the terminal bell plays. Max 40 chars.
+            SoundUse::Bell => gettext("Choose a Bell Sound"),
         };
         let dialog = gtk4::FileDialog::builder()
             .title(title)
@@ -318,9 +339,21 @@ impl SoundPicker {
         on_change: impl Fn(SoundChoice) + 'static,
     ) -> Self {
         let list = gtk4::StringList::new(&[]);
-        let row = adw::ComboRow::builder().title(title).model(&list).build();
-        let preview = flat_button("media-playback-start-symbolic", "Preview");
-        let choose = flat_button("document-open-symbolic", "Choose File…");
+        let row = adw::ComboRow::builder()
+            .title(title)
+            .use_markup(false)
+            .model(&list)
+            .build();
+        let preview = flat_button(
+            "media-playback-start-symbolic",
+            // Translators: [tooltip] Preferences › Sound row › Play button. Plays the selected sound once. Also the accessible name. Max 40 chars.
+            &pgettext("sound-picker", "Preview"),
+        );
+        let choose = flat_button(
+            "document-open-symbolic",
+            // Translators: [tooltip] Preferences › Sound row › Open button. Opens a file dialog to pick a sound file. Also the accessible name. Max 40 chars.
+            &pgettext("sound-picker", "Choose File…"),
+        );
         row.add_suffix(&preview);
         row.add_suffix(&choose);
         let file = match current {
@@ -374,14 +407,28 @@ impl SoundPicker {
     }
 }
 
+/// A flat icon button whose tooltip is also its accessible name.
 fn flat_button(icon: &str, tooltip: &str) -> gtk4::Button {
     let button = gtk4::Button::builder()
         .icon_name(icon)
         .tooltip_text(tooltip)
         .valign(gtk4::Align::Center)
         .build();
+    button.update_property(&[gtk4::accessible::Property::Label(tooltip)]);
     button.add_css_class("flat");
     button
+}
+
+/// The row's subtitle when the file at `path` is refused: the path, then why.
+fn refusal(path: &Path, problem: &crate::event_sound::FileProblem) -> String {
+    gettext_f(
+        // Translators: [row-subtitle] Preferences › Sound row. The chosen file was refused. {path}: the file's path, e.g. `~/Music/ding.mp3`. {reason}: why, e.g. `MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV`.
+        "{path}: {reason}",
+        &[
+            ("path", &crate::bidi::user_text(&path.display().to_string())),
+            ("reason", &problem.message(Lang::Ui)),
+        ],
+    )
 }
 
 #[cfg(test)]

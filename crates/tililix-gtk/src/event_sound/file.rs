@@ -16,33 +16,78 @@ use std::path::Path;
 use tililix_core::notify::{
     classify, is_file_path, FileStamp, Sniffed, MAX_SOUND_FILE_BYTES, SNIFF_BYTES,
 };
+use tililix_i18n::{gettext_in, gettext_in_f, Lang};
 
-/// Why a custom sound file is refused. Shown on the preferences row and in
-/// log lines after the path.
+/// Why a custom sound file is refused. Shown on the preferences row (in the
+/// session language, through [`FileProblem::message`]) and in log lines (in
+/// English, through `Display`) after the path.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum FileProblem {
-    #[error("The path isn't absolute")]
     NotAbsolute,
-    #[error("The file name isn't valid UTF-8")]
     NotUtf8,
-    #[error("The settings can't store this path: it is too long or has control characters")]
     NotStorable,
-    #[error("The file can't be read ({0})")]
+    /// System text, inserted as is.
     Unreadable(String),
-    #[error("This isn't a regular file")]
     NotRegular,
-    #[error("The file is larger than 5 MiB")]
     TooLarge,
-    #[error("{0} isn't supported for event sounds — convert it to Ogg Vorbis or WAV")]
+    /// A format name ("MP3", "Ogg Opus"), inserted as is.
     Unsupported(&'static str),
-    #[error("This file isn't Ogg Vorbis or WAV — convert it to one of them")]
     UnknownFormat,
     /// The sound thread did not answer in time; says nothing of the file.
-    #[error("Couldn't check this file right now")]
     CheckTimedOut,
     /// No thread could read the file; says nothing of the file.
-    #[error("Couldn't check this file right now (no thread could read it)")]
     CheckUnavailable,
+}
+
+impl FileProblem {
+    /// Why the file is refused, after "<file path>: ", in `lang`.
+    pub(crate) fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen path does not start at the root folder.
+            Self::NotAbsolute => gettext_in(lang, "The path isn't absolute"),
+            // Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's name is not valid text.
+            Self::NotUtf8 => gettext_in(lang, "The file name isn't valid UTF-8"),
+            Self::NotStorable => gettext_in(
+                lang,
+                // Translators: [error] Preferences › Sound row. After “<file path>: ”. The path cannot be written to the settings file.
+                "The settings can't store this path: it is too long or has control characters",
+            ),
+            Self::Unreadable(why) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Sound row. After “<file path>: ”. The file could not be opened or read. {reason}: the system's error, e.g. `permission denied`.
+                "The file can't be read ({reason})",
+                &[("reason", why)],
+            ),
+            // Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen file is not a regular file (a folder, a device).
+            Self::NotRegular => gettext_in(lang, "This isn't a regular file"),
+            // Translators: [error] Preferences › Sound row. After “<file path>: ”. The file is over the size limit; keep “MiB” or use your language's unit symbol.
+            Self::TooLarge => gettext_in(lang, "The file is larger than 5 MiB"),
+            Self::Unsupported(format) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Sound row. After “<file path>: ”. Keep “Ogg Vorbis” and “WAV”: format names. {format}: the file's format, e.g. `MP3`.
+                "{format} isn't supported for event sounds — convert it to Ogg Vorbis or WAV",
+                &[("format", format)],
+            ),
+            Self::UnknownFormat => gettext_in(
+                lang,
+                // Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's content is no known sound format. Keep “Ogg Vorbis” and “WAV”: format names.
+                "This file isn't Ogg Vorbis or WAV — convert it to one of them",
+            ),
+            // Translators: [error] Preferences › Sound row. After “<file path>: ”. The check took too long; says nothing about the file.
+            Self::CheckTimedOut => gettext_in(lang, "Couldn't check this file right now"),
+            Self::CheckUnavailable => gettext_in(
+                lang,
+                // Translators: [error] Preferences › Sound row. After “<file path>: ”. No background task could read the file; says nothing about the file.
+                "Couldn't check this file right now (no thread could read it)",
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for FileProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// Checks `path` and returns what identifies this version of the file.
@@ -107,6 +152,18 @@ mod tests {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
     use tililix_core::notify::SoundUse;
+
+    #[test]
+    fn file_problems_render_english_by_default() {
+        assert_eq!(
+            FileProblem::Unsupported("MP3").to_string(),
+            "MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV"
+        );
+        assert_eq!(
+            FileProblem::TooLarge.message(tililix_i18n::Lang::English),
+            "The file is larger than 5 MiB"
+        );
+    }
 
     #[test]
     fn supported_files_pass_even_through_a_link() {

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:43+0200\n"
+"POT-Creation-Date: 2026-10-19 20:47+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -485,6 +485,60 @@ msgstr ""
 #: crates/tililix-core/src/size_hint.rs:26
 #, rust-format
 msgid "{cols} × {rows}"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen path does not start at the root folder.
+#: crates/tililix-gtk/src/event_sound/file.rs:47
+msgid "The path isn't absolute"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's name is not valid text.
+#: crates/tililix-gtk/src/event_sound/file.rs:49
+msgid "The file name isn't valid UTF-8"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The path cannot be written to the settings file.
+#: crates/tililix-gtk/src/event_sound/file.rs:53
+msgid ""
+"The settings can't store this path: it is too long or has control characters"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file could not be opened or read. {reason}: the system's error, e.g. `permission denied`.
+#: crates/tililix-gtk/src/event_sound/file.rs:58
+#, rust-format
+msgid "The file can't be read ({reason})"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen file is not a regular file (a folder, a device).
+#: crates/tililix-gtk/src/event_sound/file.rs:62
+msgid "This isn't a regular file"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file is over the size limit; keep “MiB” or use your language's unit symbol.
+#: crates/tililix-gtk/src/event_sound/file.rs:64
+msgid "The file is larger than 5 MiB"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. Keep “Ogg Vorbis” and “WAV”: format names. {format}: the file's format, e.g. `MP3`.
+#: crates/tililix-gtk/src/event_sound/file.rs:68
+#, rust-format
+msgid ""
+"{format} isn't supported for event sounds — convert it to Ogg Vorbis or WAV"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's content is no known sound format. Keep “Ogg Vorbis” and “WAV”: format names.
+#: crates/tililix-gtk/src/event_sound/file.rs:74
+msgid "This file isn't Ogg Vorbis or WAV — convert it to one of them"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. The check took too long; says nothing about the file.
+#: crates/tililix-gtk/src/event_sound/file.rs:77
+msgid "Couldn't check this file right now"
+msgstr ""
+
+#. Translators: [error] Preferences › Sound row. After “<file path>: ”. No background task could read the file; says nothing about the file.
+#: crates/tililix-gtk/src/event_sound/file.rs:81
+msgid "Couldn't check this file right now (no thread could read it)"
 msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=e29736c59d53d50b note=bced60ec2b196ed2
@@ -1343,6 +1397,17 @@ msgid_plural "The chain already holds {n} shaders"
 msgstr[0] ""
 msgstr[1] ""
 
+#. Translators: [tooltip] New-pane profile picker › Check mark. The marked profile is used when the user picks none. Max 40 chars.
+#: crates/tililix-gtk/src/profile_picker.rs:204
+msgid "Used when you do not choose"
+msgstr ""
+
+#. Translators: [a11y-name] New-pane profile picker › Check mark. Read by screen readers instead of the icon. Max 30 chars.
+#: crates/tililix-gtk/src/profile_picker.rs:206
+msgctxt "profile-picker"
+msgid "Default profile"
+msgstr ""
+
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
 #: crates/tililix-gtk/src/shader_library.rs:113
 msgid "its file name is not UTF-8"
@@ -1432,6 +1497,65 @@ msgstr ""
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr "Raccourcis clavier"
+
+#. Translators: [option] Preferences › Sound combo. Plays no sound. Max 30 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:115
+msgid "None"
+msgstr ""
+
+#. Translators: [option] Preferences › Bell › Sound combo. The desktop's own bell sound. Max 30 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:121
+msgid "Desktop Bell"
+msgstr ""
+
+#. Translators: [option] Preferences › Sound combo. A theme sound the current sound theme no longer has. {sound}: its name, e.g. `Message new instant`.
+#: crates/tililix-gtk/src/sound_picker.rs:134
+#, rust-format
+msgid "{sound} (not in current theme)"
+msgstr ""
+
+#. Translators: [option] Preferences › Sound combo. The sound file picked earlier; its path shows below. Max 30 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:143
+msgid "Custom File"
+msgstr ""
+
+#. Translators: [option] Preferences › Sound combo. Opens a file dialog to pick a sound file. Max 30 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:148
+msgid "Choose File…"
+msgstr ""
+
+#. Translators: [option] Preferences › Sound file dialog › File type filter. Keep “Ogg Vorbis” and “WAV”: format names. Max 30 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:287
+msgid "Ogg Vorbis or WAV"
+msgstr ""
+
+#. Translators: [window-title] Sound file dialog. Picks the file a notification plays. Max 40 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:298
+msgid "Choose a Notification Sound"
+msgstr ""
+
+#. Translators: [window-title] Sound file dialog. Picks the file the terminal bell plays. Max 40 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:300
+msgid "Choose a Bell Sound"
+msgstr ""
+
+#. Translators: [tooltip] Preferences › Sound row › Play button. Plays the selected sound once. Also the accessible name. Max 40 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:350
+msgctxt "sound-picker"
+msgid "Preview"
+msgstr ""
+
+#. Translators: [tooltip] Preferences › Sound row › Open button. Opens a file dialog to pick a sound file. Also the accessible name. Max 40 chars.
+#: crates/tililix-gtk/src/sound_picker.rs:355
+msgctxt "sound-picker"
+msgid "Choose File…"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Sound row. The chosen file was refused. {path}: the file's path, e.g. `~/Music/ding.mp3`. {reason}: why, e.g. `MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV`.
+#: crates/tililix-gtk/src/sound_picker.rs:426
+#, rust-format
+msgid "{path}: {reason}"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
