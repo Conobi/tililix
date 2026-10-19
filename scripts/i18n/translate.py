@@ -1,0 +1,392 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = ["polib>=1.2"]
+# ///
+"""Machine-translate po/<lang>.po: export → backend → validate → crash-safe merge.
+
+    translate.py [--lang CODE]… [--all] [--config P] [--batch-size 40] [--batch-chars 12000]
+                 [--retries 2] [--dry-run] [--export-dir D] [--import FILE] [--report P]
+                 [--allow-bad-notes]
+    translate.py glossary --lang CODE [--config P]
+
+Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
+3 backend unavailable.
+"""
+
+import argparse
+import json
+import os
+import sys
+import time
+import tomllib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from i18nlib.backends import Backend, BackendError, BackendUnavailable, Task, make_backend
+from i18nlib.codes import CodeError, checked_code
+from i18nlib.config import ConfigError, config_path, parse_config
+from i18nlib.export import Export, Target, batches, build_request, export, plural_forms_for
+from i18nlib.glossary import CONTEXT, GlossaryEditError, glossary_entry, insert_targets, missing_terms, pick_reference
+from i18nlib.languages import GLOSSARY_TERMS, Language, Languages, LanguagesError, parse_languages
+from i18nlib.locks import file_lock, language_lock, lock_dir
+from i18nlib.merge import MergeResult, apply_translations
+from i18nlib.notes import NoteError, check_entries
+from i18nlib.pipeline import Job, LangReport, Options, run_language
+from i18nlib.plural import PluralError, PluralForms
+from i18nlib.pofile import ToolError, commit_po, load_po, new_po, remove_stale_temps
+from i18nlib.references import ReferenceIndex, load_references
+from i18nlib.schema import RESPONSE, RESPONSE_ID
+from i18nlib.validate import Policy
+
+ROOT = Path(__file__).resolve().parents[2]
+LOCALE_ROOT = Path("/usr/share/locale")
+OK, UNTRANSLATED, USAGE, UNAVAILABLE = 0, 1, 2, 3
+IMPORT_CAP = 16 * 1024 * 1024
+
+
+class Usage(Exception):
+    """A usage or configuration problem: exit 2 before any request."""
+
+
+@dataclass(frozen=True)
+class Context:
+    """The run's environment, injectable for tests."""
+
+    root: Path
+    env: Mapping[str, str]
+    now: datetime
+    locale_root: Path
+    sleep: Callable[[float], None]
+
+    @property
+    def po_dir(self) -> Path:
+        """`<root>/po`."""
+        return self.root / "po"
+
+
+def _code(value: str) -> str:
+    """argparse type: a validated language code."""
+    try:
+        return checked_code(value)
+    except CodeError as err:
+        raise argparse.ArgumentTypeError(str(err)) from None
+
+
+def _positive(value: str) -> int:
+    """argparse type: an integer of at least 1."""
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be at least 1")
+    return number
+
+
+def translate_parser() -> argparse.ArgumentParser:
+    """Options of the main command."""
+    parser = argparse.ArgumentParser(prog="translate.py", description=__doc__.splitlines()[0])
+    parser.add_argument("--lang", type=_code, action="append", default=[], help="language code (repeatable)")
+    parser.add_argument("--all", action="store_true", help="every language in po/languages.toml")
+    parser.add_argument("--config", help="backend config (default $TILILIX_I18N_CONFIG or ~/.config/tililix-i18n/translate.toml)")
+    parser.add_argument("--batch-size", type=_positive, default=40)
+    parser.add_argument("--batch-chars", type=_positive, default=12000)
+    parser.add_argument("--retries", type=int, choices=range(0, 10), default=2)
+    parser.add_argument("--dry-run", action="store_true", help="write the requests, call no backend")
+    parser.add_argument("--export-dir", help="dry-run output (default target/i18n/export)")
+    parser.add_argument("--import", dest="import_file", help="merge a response file instead of calling the backend")
+    parser.add_argument("--report", help="report path (default target/i18n/translate-report.json)")
+    parser.add_argument("--allow-bad-notes", action="store_true", help="export even if the notes check fails")
+    return parser
+
+
+def glossary_parser() -> argparse.ArgumentParser:
+    """Options of `translate.py glossary`."""
+    parser = argparse.ArgumentParser(prog="translate.py glossary",
+                                     description="Fill missing glossary targets; never overwrites.")
+    parser.add_argument("--lang", type=_code, required=True)
+    parser.add_argument("--config")
+    return parser
+
+
+def load_languages(ctx: Context) -> Languages:
+    """Parsed `po/languages.toml`; Usage on any problem."""
+    try:
+        return parse_languages(tomllib.loads((ctx.po_dir / "languages.toml").read_text(encoding="utf-8")))
+    except (OSError, tomllib.TOMLDecodeError, LanguagesError) as err:
+        raise Usage(f"po/languages.toml: {err}") from None
+
+
+def load_backend(ctx: Context, cli_config: str | None, required: bool = True) -> tuple[Backend | None, str]:
+    """The configured backend and its tag label; `(None, "none")` when optional and absent."""
+    path = config_path(cli_config, ctx.env, Path(ctx.env.get("HOME", str(Path.home()))))
+    if not required and not path.exists():
+        return None, "none"
+    try:
+        config = parse_config(tomllib.loads(path.read_text(encoding="utf-8")))
+        return make_backend(config, ctx.env, ctx.sleep), config.model_label
+    except (OSError, tomllib.TOMLDecodeError, ConfigError) as err:
+        raise Usage(f"{path}: {err}") from None
+
+
+def check_notes(ctx: Context, allow_bad: bool) -> None:
+    """Refuse to export from a catalogue whose notes fail the lint."""
+    try:
+        problems = check_entries(load_po(ctx.po_dir / "tililix.pot"))
+    except OSError as err:
+        raise Usage(f"po/tililix.pot: {err}") from None
+    if problems and not allow_bad:
+        shown = "\n  ".join(problems[:20])
+        raise Usage(f"the notes check fails ({len(problems)} problems; --allow-bad-notes to export anyway):\n  {shown}")
+
+
+def open_catalog(ctx: Context, lang: Language, write: bool):
+    """Under the language lock: stale temps removed, the po created with msginit if
+    missing (written only when `write`), and its plural forms parsed."""
+    remove_stale_temps(ctx.po_dir, lang.code)
+    path = ctx.po_dir / f"{lang.code}.po"
+    try:
+        if path.exists():
+            po = load_po(path)
+        else:
+            po = new_po(ctx.po_dir / "tililix.pot", lang.code, lang.plural_forms)
+            if write:
+                commit_po(po, path)
+        return path, po, plural_forms_for(po, lang)
+    except PluralError as err:
+        raise Usage(f"{lang.code}: Plural-Forms: {err} (set plural_forms in po/languages.toml)") from None
+    except (OSError, ToolError) as err:
+        raise Usage(f"{lang.code}: {err}") from None
+
+
+def make_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool) -> Job:
+    """Export one language and bundle what its run needs (references, policy, request base)."""
+    terms = [*GLOSSARY_TERMS, *(t for t, _ in lang.glossary)]
+    index = ReferenceIndex(load_references(ctx.locale_root, lang.code, langs.reference_domains), terms)
+    try:
+        exported = export(po, plural, index, lenient)
+    except NoteError as err:
+        raise Usage(f"{lang.code}: {err}") from None
+    policy = Policy(lang.code, plural.nplurals, langs.do_not_translate, lang.glossary,
+                    lang.strict_glossary, lang.max_length_ratio)
+    base = build_request(lang, plural, style_guide(ctx), langs.do_not_translate, [])
+    return Job(lang, policy, base, exported)
+
+
+def style_guide(ctx: Context) -> str:
+    """`po/style-guide.md`, or empty before it exists."""
+    path = ctx.po_dir / "style-guide.md"
+    return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def committer(ctx: Context, path: Path, job: Job, model: str):
+    """Merge accepted translations into a fresh read of the po and commit it."""
+    def commit(accepted: dict[str, list[str]]) -> MergeResult:
+        """Merge accepted translations into a fresh read of the po and commit it."""
+        po = load_po(path)
+        result = apply_translations(po, accepted, job.export.targets, model, ctx.now, job.language.plural_forms)
+        if result.applied:
+            commit_po(po, path)
+        return result
+    return commit
+
+
+class Replay:
+    """Answers the translate call with an imported response; reviews go to `backend`."""
+
+    def __init__(self, response: dict, backend: Backend | None):
+        """Keeps the imported reply and the optional backend for security reviews."""
+        self.response, self.backend = response, backend
+
+    def call(self, task: Task) -> dict:
+        """The imported reply for translate tasks; the backend for reviews."""
+        if task.name == "translate":
+            return self.response
+        if self.backend is None:
+            raise BackendError("no backend configured")
+        return self.backend.call(task)
+
+
+def write_report(ctx: Context, target: str | None, model: str, reports: list[LangReport]) -> Path:
+    """Write the JSON report (no secrets: keys, msgids and reasons only)."""
+    path = Path(target) if target else ctx.root / "target" / "i18n" / "translate-report.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {"date": ctx.now.isoformat(), "model": model, "languages": [r.to_json() for r in reports]}
+    path.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return path
+
+
+def summary(report: LangReport) -> str:
+    """One stdout line per language."""
+    return (f"{report.code}: {report.exported} exported, {len(report.translated)} translated, "
+            f"{len(report.untranslated)} untranslated, {len(report.warnings)} with warnings"
+            + (" (low confidence)" if report.confidence == "low" else ""))
+
+
+def selected_languages(args, langs: Languages) -> list[Language]:
+    """The languages `--lang`/`--all` select, all known to languages.toml."""
+    codes = sorted(langs.langs) if args.all else args.lang
+    if not codes:
+        raise Usage("give --lang CODE or --all")
+    unknown = [c for c in codes if c not in langs.langs]
+    if unknown:
+        raise Usage(f"not in po/languages.toml: {', '.join(unknown)}")
+    return [langs.langs[c] for c in dict.fromkeys(codes)]
+
+
+def dry_run(ctx: Context, args, langs: Languages, selected: list[Language]) -> int:
+    """Write each language's requests under the export dir; no backend, no po change."""
+    out_root = Path(args.export_dir) if args.export_dir else ctx.root / "target" / "i18n" / "export"
+    reports = []
+    for lang in selected:
+        with language_lock(ctx.root, lang.code):
+            _, po, plural = open_catalog(ctx, lang, write=False)
+            job = make_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
+        out = out_root / lang.code
+        out.mkdir(parents=True, exist_ok=True)
+        for old in out.glob("batch-*.json"):
+            old.unlink()
+        parts = batches(job.export.entries, args.batch_size, args.batch_chars)
+        for number, entries in enumerate(parts, 1):
+            request = {**job.base, "entries": entries}
+            (out / f"batch-{number:03d}.json").write_text(json.dumps(request, ensure_ascii=False, indent=1) + "\n",
+                                                         encoding="utf-8")
+        reports.append(LangReport(lang.code, lang.confidence, exported=len(job.export.entries)))
+        print(f"{lang.code}: {len(job.export.entries)} entries in {len(parts)} batch(es) under {out}")
+    write_report(ctx, args.report, "dry-run", reports)
+    return OK
+
+
+def import_response(ctx: Context, args, langs: Languages) -> int:
+    """Validate and merge a response file through the same pipeline as a backend reply."""
+    path = Path(args.import_file)
+    try:
+        with path.open("rb") as f:
+            raw = f.read(IMPORT_CAP + 1)
+        if len(raw) > IMPORT_CAP:
+            raise Usage(f"{path}: larger than {IMPORT_CAP} bytes")
+        response = json.loads(raw)
+    except (OSError, json.JSONDecodeError) as err:
+        raise Usage(f"{path}: {err}") from None
+    if errors := RESPONSE.errors(response):
+        raise Usage(f"{path}: not a {RESPONSE_ID} document: {errors[:3]}")
+    code = response["language"]
+    if code not in langs.langs:
+        raise Usage(f"{path}: language {code!r} is not in po/languages.toml")
+    backend, model = load_backend(ctx, args.config, required=False)
+    lang = langs.langs[code]
+    with language_lock(ctx.root, code):
+        po_path, po, plural = open_catalog(ctx, lang, write=True)
+        job = make_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
+        size = max(1, len(job.export.entries))
+        report = run_language(job, Replay(response, backend), Options(size, 1 << 62, 0),
+                              committer(ctx, po_path, job, f"import/{model}"))
+    print(summary(report))
+    print(f"report: {write_report(ctx, args.report, f'import/{model}', [report])}")
+    return UNTRANSLATED if report.untranslated else OK
+
+
+def translate(ctx: Context, args, langs: Languages, selected: list[Language]) -> int:
+    """Run every selected language; configuration errors surface before the first request."""
+    backend, model = load_backend(ctx, args.config)
+    options = Options(args.batch_size, args.batch_chars, args.retries)
+    for lang in selected:  # configuration errors surface before any request
+        with language_lock(ctx.root, lang.code):
+            open_catalog(ctx, lang, write=True)
+    reports: list[LangReport] = []
+    try:
+        for lang in selected:
+            with language_lock(ctx.root, lang.code):
+                po_path, po, plural = open_catalog(ctx, lang, write=True)
+                job = make_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
+                reports.append(run_language(job, backend, options, committer(ctx, po_path, job, model)))
+            print(summary(reports[-1]))
+    except BackendUnavailable as err:
+        print(f"backend unavailable: {err}", file=sys.stderr)
+        write_report(ctx, args.report, model, reports)
+        return UNAVAILABLE
+    print(f"report: {write_report(ctx, args.report, model, reports)}")
+    return UNTRANSLATED if any(r.untranslated for r in reports) else OK
+
+
+def fill_glossary(ctx: Context, argv: list[str]) -> int:
+    """`translate.py glossary`: fill missing targets from references, then the backend."""
+    args = glossary_parser().parse_args(argv)
+    langs = load_languages(ctx)
+    if args.lang not in langs.langs:
+        raise Usage(f"not in po/languages.toml: {args.lang}")
+    lang = langs.langs[args.lang]
+    terms = missing_terms(GLOSSARY_TERMS, lang.glossary)
+    if not terms:
+        print(f"{lang.code}: glossary complete")
+        return OK
+    refs = load_references(ctx.locale_root, lang.code, langs.reference_domains)
+    found = {t: v for t in terms if (v := pick_reference(refs, t))}
+    remaining = [t for t in terms if t not in found]
+    report = LangReport(lang.code, lang.confidence)
+    if remaining:
+        backend, _ = load_backend(ctx, args.config)
+        with language_lock(ctx.root, lang.code):
+            _, po, plural = open_catalog(ctx, lang, write=False)
+        index = ReferenceIndex(refs, remaining)
+        entries = [glossary_entry(t, index) for t in remaining]
+        job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate),
+                  build_request(lang, plural, style_guide(ctx), langs.do_not_translate, []),
+                  _glossary_export(entries))
+        by_key = {e["key"]: e["msgid"] for e in entries}
+
+        def collect(accepted):
+            """Record accepted glossary targets instead of writing a po."""
+            found.update({by_key[k]: forms[0] for k, forms in accepted.items()})
+            return MergeResult(applied=list(accepted))
+        try:
+            report = run_language(job, backend, Options(), collect)
+        except BackendUnavailable as err:
+            print(f"backend unavailable: {err}", file=sys.stderr)
+            return UNAVAILABLE
+    if found:
+        with file_lock(lock_dir(ctx.root) / "languages.lock"):
+            toml_path = ctx.po_dir / "languages.toml"
+            try:
+                text = insert_targets(toml_path.read_text(encoding="utf-8"), lang.code, found)
+            except GlossaryEditError as err:
+                raise Usage(str(err)) from None
+            tmp = toml_path.with_name(f".languages.toml.tmp.{os.getpid()}")
+            tmp.write_text(text, encoding="utf-8")
+            os.replace(tmp, toml_path)
+    print(f"{lang.code}: {len(found)} glossary target(s) filled, {len(report.untranslated)} left")
+    return UNTRANSLATED if report.untranslated else OK
+
+
+def _glossary_export(entries: list[dict]) -> Export:
+    """Merge targets for glossary entries (they never reach a po)."""
+    return Export(entries, {e["key"]: Target(e["key"], CONTEXT, e["msgid"], None, "") for e in entries})
+
+
+def main(argv: list[str] | None = None, *, root: Path = ROOT, env: Mapping[str, str] | None = None,
+         now: datetime | None = None, locale_root: Path = LOCALE_ROOT,
+         sleep: Callable[[float], None] = time.sleep) -> int:
+    """Entry point; returns the exit code. Keyword arguments exist for tests."""
+    argv = sys.argv[1:] if argv is None else argv
+    ctx = Context(root, os.environ if env is None else env, now or datetime.now(timezone.utc), locale_root, sleep)
+    try:
+        if argv[:1] == ["glossary"]:
+            return fill_glossary(ctx, argv[1:])
+        args = translate_parser().parse_args(argv)
+        langs = load_languages(ctx)
+        check_notes(ctx, args.allow_bad_notes)
+        if args.import_file:
+            return import_response(ctx, args, langs)
+        selected = selected_languages(args, langs)
+        if args.dry_run:
+            return dry_run(ctx, args, langs, selected)
+        return translate(ctx, args, langs, selected)
+    except Usage as err:
+        print(f"translate.py: {err}", file=sys.stderr)
+        return USAGE
+    except SystemExit as exit_:
+        return USAGE if exit_.code else OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
