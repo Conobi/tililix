@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:03+0200\n"
+"POT-Creation-Date: 2026-10-19 21:06+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -369,6 +369,7 @@ msgstr ""
 
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
+#: crates/tililix-gtk/src/tab_rename.rs:52
 #, rust-format
 msgid "Tab {n}"
 msgstr ""
@@ -1892,6 +1893,83 @@ msgstr ""
 msgid "{path}: {reason}"
 msgstr ""
 
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=73cd9fe820d74e4b note=089711ec9ca44199
+#. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes side by side. Max 30 chars.
+#: crates/tililix-gtk/src/tab.rs:1031
+#, fuzzy
+#| msgctxt "header-bar"
+#| msgid "Split Horizontally"
+msgid "Split horizontal"
+msgstr "Diviser horizontalement"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=b5ffc93f528ae267 note=c16f691914bc5a76
+#. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes stacked top to bottom. Max 30 chars.
+#: crates/tililix-gtk/src/tab.rs:1033
+#, fuzzy
+#| msgctxt "header-bar"
+#| msgid "Split Vertically"
+msgid "Split vertical"
+msgstr "Diviser verticalement"
+
+#. Translators: [default-title] Pane header. Title of a pane whose program set none. {n}: the pane's number, e.g. `2`. Max 30 chars.
+#: crates/tililix-gtk/src/tab.rs:1638
+#, rust-format
+msgid "Terminal {n}"
+msgstr ""
+
+#. Translators: [tooltip] Pane header › Maximize button. Makes the pane fill the whole tab. Max 20 chars.
+#: crates/tililix-gtk/src/tab.rs:1653 crates/tililix-gtk/src/tab.rs:4167
+msgid "Maximize"
+msgstr ""
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
+#. Translators: [tooltip] Pane header › Close button. Closes this pane and ends its program. Max 20 chars.
+#: crates/tililix-gtk/src/tab.rs:1659
+#, fuzzy
+#| msgctxt "header-bar"
+#| msgid "New Tab"
+msgid "Close"
+msgstr "Nouvel onglet"
+
+#. Translators: [a11y-name] Pane header › Context badge. Read by screen readers for the coloured dot showing the pane's context colour. Max 30 chars.
+#: crates/tililix-gtk/src/tab.rs:1674
+msgid "Context badge"
+msgstr ""
+
+#. Translators: [a11y-name] Pane header. Read by screen readers for the pane's toolbar. {title}: the pane's title, e.g. `vim`.
+#: crates/tililix-gtk/src/tab.rs:1702 crates/tililix-gtk/src/tab.rs:1838
+#, rust-format
+msgid "Pane header: {title}"
+msgstr ""
+
+#. Translators: [menu-item] Tab menu. Opens a field to type a new title for this tab; the ellipsis says more input follows. Max 30 chars.
+#: crates/tililix-gtk/src/tab.rs:3210
+msgid "Rename Tab…"
+msgstr ""
+
+#. Translators: [tooltip] Pane header › Maximize button, while maximized. Brings back the tab's other panes. Max 20 chars.
+#: crates/tililix-gtk/src/tab.rs:4163
+msgid "Restore"
+msgstr ""
+
+#. Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title holds control characters. Max 40 chars.
+#: crates/tililix-gtk/src/tab_rename.rs:62
+msgid "No control characters"
+msgstr ""
+
+#. Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title is too long. {n}: the limit, e.g. `256`. Max 40 chars.
+#: crates/tililix-gtk/src/tab_rename.rs:67
+#, rust-format
+msgid "At most {n} character"
+msgid_plural "At most {n} characters"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: [a11y-name] Rename Tab popover › Text field. Read by screen readers for the field holding the tab's new title. Max 30 chars.
+#: crates/tililix-gtk/src/tab_rename.rs:90
+msgid "Tab title"
+msgstr ""
+
 #. Translators: [label, security] Clipboard dialog › Preview. Shown instead of the text when the program asks to empty the clipboard.
 #: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:66
 msgid "(empty: the clipboard will be cleared)"
@@ -1994,6 +2072,17 @@ msgid ""
 "This command downloads code from the internet and runs it right away with "
 "administrative access, without giving you a chance to read it first. Only "
 "paste it if you absolutely trust the source."
+msgstr ""
+
+#. Translators: [a11y-name] Terminal pane. Read by screen readers; the number tells panes apart and matches `tililix list`. {n}: the pane's number, e.g. `2`.
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:50
+#, rust-format
+msgid "Terminal pane {n}"
+msgstr ""
+
+#. Translators: [a11y-name] Terminal pane. Read by screen readers for a pane that has no number yet.
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:52
+msgid "Terminal pane"
 msgstr ""
 
 #. Translators: [tooltip] Notification toast › Close button. Also the accessible name. Max 20 chars.

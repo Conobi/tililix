@@ -32,6 +32,7 @@ use glib::Object;
 use gtk4::prelude::WidgetExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tililix_core::search::matches::Nav;
+use tililix_i18n::{gettext, gettext_f};
 
 /// Sets what the next `TerminalWidget::new()` spawns, and the pane number
 /// exported to it as `TILILIX_PANE` (`None` exports none).
@@ -47,8 +48,10 @@ pub(crate) fn set_pending_launch(launch: tililix_pty::Launch, pane_number: Optio
 /// accepts. Unnumbered (no application) panes are just "Terminal pane".
 fn accessible_label(pane_number: Option<u32>) -> String {
     match pane_number {
-        Some(n) => format!("Terminal pane {n}"),
-        None => "Terminal pane".to_string(),
+        // Translators: [a11y-name] Terminal pane. Read by screen readers; the number tells panes apart and matches `tililix list`. {n}: the pane's number, e.g. `2`.
+        Some(n) => gettext_f("Terminal pane {n}", &[("n", &n)]),
+        // Translators: [a11y-name] Terminal pane. Read by screen readers for a pane that has no number yet.
+        None => gettext("Terminal pane"),
     }
 }
 

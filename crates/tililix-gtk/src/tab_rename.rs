@@ -7,6 +7,7 @@
 
 use gtk4::prelude::*;
 use tililix_core::{check_title, TabId, TitleError, MAX_TITLE_CHARS};
+use tililix_i18n::{gettext, gettext_f, ngettext_f};
 
 use crate::tab::TabWidget;
 
@@ -47,7 +48,8 @@ fn default_anchor(tab: &TabWidget) -> Option<gtk4::Widget> {
 fn shown_title(tab: &TabWidget) -> String {
     let title = tab.focused_title();
     if title.is_empty() {
-        format!("Tab {}", tab.tab_number())
+        // Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
+        gettext_f("Tab {n}", &[("n", &tab.tab_number())])
     } else {
         title
     }
@@ -56,8 +58,18 @@ fn shown_title(tab: &TabWidget) -> String {
 /// The entry's warning tooltip while its text breaks a title rule.
 fn error_text(error: TitleError) -> String {
     match error {
-        TitleError::Control => "No control characters".into(),
-        TitleError::TooLong => format!("At most {MAX_TITLE_CHARS} characters"),
+        // Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title holds control characters. Max 40 chars.
+        TitleError::Control => gettext("No control characters"),
+        TitleError::TooLong => {
+            let n: u32 = MAX_TITLE_CHARS.try_into().unwrap_or(u32::MAX);
+            ngettext_f(
+                // Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title is too long. {n}: the limit, e.g. `256`. Max 40 chars.
+                "At most {n} character",
+                "At most {n} characters",
+                n,
+                &[("n", &n)],
+            )
+        }
     }
 }
 
@@ -74,7 +86,8 @@ fn show(tab: &TabWidget, anchor: &gtk4::Widget) {
         .text(&current)
         .width_chars(28)
         .build();
-    entry.update_property(&[gtk4::accessible::Property::Label("Tab title")]);
+    // Translators: [a11y-name] Rename Tab popover › Text field. Read by screen readers for the field holding the tab's new title. Max 30 chars.
+    entry.update_property(&[gtk4::accessible::Property::Label(&gettext("Tab title"))]);
     // The error lives inside the entry (icon + tooltip), not on a line of its
     // own, which would leave a gap under a valid title.
     let content = gtk4::Box::new(gtk4::Orientation::Vertical, 0);

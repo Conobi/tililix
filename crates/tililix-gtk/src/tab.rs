@@ -603,6 +603,7 @@ use glib::Object;
 use gtk4::prelude::*;
 
 use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, PanedModel, SplitDirection};
+use tililix_i18n::{gettext, gettext_f};
 
 /// A pane's context badge or rule: the area and the colour its draw
 /// function paints, which [`TabWidget`] sets before queueing a redraw.
@@ -1004,10 +1005,12 @@ fn new_split_paned(direction: SplitDirection) -> gtk4::Paned {
     paned.set_vexpand(true);
 
     let orientation_label = match direction {
-        SplitDirection::Horizontal => "Split horizontal",
-        SplitDirection::Vertical => "Split vertical",
+        // Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes side by side. Max 30 chars.
+        SplitDirection::Horizontal => gettext("Split horizontal"),
+        // Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes stacked top to bottom. Max 30 chars.
+        SplitDirection::Vertical => gettext("Split vertical"),
     };
-    paned.update_property(&[gtk4::accessible::Property::Label(orientation_label)]);
+    paned.update_property(&[gtk4::accessible::Property::Label(&orientation_label)]);
 
     paned
 }
@@ -1696,7 +1699,8 @@ impl TabWidget {
         let pane_number = imp.next_pane_number.get();
         imp.next_pane_number.set(pane_number + 1);
 
-        let default_title = format!("Terminal {pane_number}");
+        // Translators: [default-title] Pane header. Title of a pane whose program set none. {n}: the pane's number, e.g. `2`. Max 30 chars.
+        let default_title = gettext_f("Terminal {n}", &[("n", &pane_number)]);
         let header_label = gtk4::Label::new(Some(&default_title));
         header_label.set_halign(gtk4::Align::Start);
         header_label.set_margin_start(8);
@@ -1710,12 +1714,14 @@ impl TabWidget {
         let maximize_btn = gtk4::Button::from_icon_name("tililix-fullscreen-symbolic");
         maximize_btn.add_css_class("flat");
         maximize_btn.add_css_class("circular");
-        maximize_btn.set_tooltip_text(Some("Maximize"));
+        // Translators: [tooltip] Pane header › Maximize button. Makes the pane fill the whole tab. Max 20 chars.
+        maximize_btn.set_tooltip_text(Some(&gettext("Maximize")));
 
         let close_btn = gtk4::Button::from_icon_name("tililix-close-symbolic");
         close_btn.add_css_class("flat");
         close_btn.add_css_class("circular");
-        close_btn.set_tooltip_text(Some("Close"));
+        // Translators: [tooltip] Pane header › Close button. Closes this pane and ends its program. Max 20 chars.
+        close_btn.set_tooltip_text(Some(&gettext("Close")));
 
         btn_box.append(&maximize_btn);
         btn_box.append(&close_btn);
@@ -1729,7 +1735,8 @@ impl TabWidget {
         badge.set_margin_start(4);
         badge.set_margin_end(2);
         badge.set_accessible_role(gtk4::AccessibleRole::Img);
-        badge.update_property(&[gtk4::accessible::Property::Label("Context badge")]);
+        // Translators: [a11y-name] Pane header › Context badge. Read by screen readers for the coloured dot showing the pane's context colour. Max 30 chars.
+        badge.update_property(&[gtk4::accessible::Property::Label(&gettext("Context badge"))]);
 
         let badge_color: std::rc::Rc<std::cell::Cell<(u8, u8, u8)>> =
             std::rc::Rc::new(std::cell::Cell::new((128, 128, 128)));
@@ -1755,8 +1762,10 @@ impl TabWidget {
         // label that mirrors the current pane title so screen readers announce
         // something more useful than "unlabeled box".
         header_box.set_accessible_role(gtk4::AccessibleRole::Toolbar);
-        header_box.update_property(&[gtk4::accessible::Property::Label(&format!(
-            "Pane header: {default_title}"
+        header_box.update_property(&[gtk4::accessible::Property::Label(&gettext_f(
+            // Translators: [a11y-name] Pane header. Read by screen readers for the pane's toolbar. {title}: the pane's title, e.g. `vim`.
+            "Pane header: {title}",
+            &[("title", &crate::bidi::user_text(&default_title))],
         ))]);
 
         let revealer = gtk4::Revealer::new();
@@ -1889,8 +1898,10 @@ impl TabWidget {
                 label.set_text(display_title);
             }
             if let Some(header_box) = header_box_weak.upgrade() {
-                header_box.update_property(&[gtk4::accessible::Property::Label(&format!(
-                    "Pane header: {display_title}"
+                header_box.update_property(&[gtk4::accessible::Property::Label(&gettext_f(
+                    // Translators: [a11y-name] Pane header. Read by screen readers for the pane's toolbar. {title}: the pane's title, e.g. `vim`.
+                    "Pane header: {title}",
+                    &[("title", &crate::bidi::user_text(display_title))],
                 ))]);
             }
             None
@@ -3274,7 +3285,11 @@ impl TabWidget {
         // menu here, right under the context dots.
         if let Some(menu) = popover.menu_model().and_downcast::<gio::Menu>() {
             let rename = gio::Menu::new();
-            rename.append_item(&crate::menu_row::menu_row("Rename Tab…", "tab.rename"));
+            rename.append_item(&crate::menu_row::menu_row(
+                // Translators: [menu-item] Tab menu. Opens a field to type a new title for this tab; the ellipsis says more input follows. Max 30 chars.
+                &gettext("Rename Tab…"),
+                "tab.rename",
+            ));
             menu.insert_section(1, None, &rename);
             crate::menu_row::attach_rows(&popover, &rename);
         }
@@ -4258,10 +4273,12 @@ impl TabWidget {
         for (id, button) in &buttons {
             if maximized == Some(*id) {
                 button.set_icon_name("tililix-fullscreen-exit-symbolic");
-                button.set_tooltip_text(Some("Restore"));
+                // Translators: [tooltip] Pane header › Maximize button, while maximized. Brings back the tab's other panes. Max 20 chars.
+                button.set_tooltip_text(Some(&gettext("Restore")));
             } else {
                 button.set_icon_name("tililix-fullscreen-symbolic");
-                button.set_tooltip_text(Some("Maximize"));
+                // Translators: [tooltip] Pane header › Maximize button. Makes the pane fill the whole tab. Max 20 chars.
+                button.set_tooltip_text(Some(&gettext("Maximize")));
             }
         }
     }
