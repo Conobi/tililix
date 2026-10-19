@@ -122,7 +122,7 @@ name = "French"
 formality = "formal"
 confidence = "normal"
 direction = "ltr"
-notes = "Address the user as vous, as gtk40 does (Voulez-vous le remplacer ?). No-break space before : ; ? ! and inside « », typographic apostrophe ’, as GNOME's French catalogues do. Prefer GNOME French wording. \"Toggle X\" is \"Afficher/masquer X\" or a specific verb, never \"Basculer\". A focused or unfocused pane is \"actif\" or \"inactif\", never \"focus\". \"Accent Colour\" is \"couleur d'accentuation\", \"Resize\" is \"Redimensionner\", \"import\" as a noun is \"importation\". Settings subtitles that describe (\"How X…\") become noun phrases (\"Degré de…\", \"Apparence du…\"); subtitles of actions use the infinitive."
+notes = "Address the user as vous, as gtk40 does (Voulez-vous le remplacer ?). No-break space before : ; ? ! and inside « », typographic apostrophe ’, as GNOME's French catalogues do. Prefer GNOME French wording. \"Toggle X\" is \"Afficher/masquer X\" or a specific verb, never \"Basculer\". A focused or unfocused pane is \"actif\" or \"inactif\", never \"focus\". \"Accent Colour\" is \"couleur d'accentuation\", \"Resize\" is \"Redimensionner\", \"import\" as a noun is \"importation\". Settings subtitles that describe (\"How X…\") become noun phrases (\"Degré de…\", \"Apparence du…\"); subtitles of actions use the infinitive. The terminal bell is \"le bip du terminal\" in sentences (\"quand le bip du terminal retentit\") and \"Bip\" alone in short labels."
 
 [lang.fr.glossary]
 pane = "panneau"
