@@ -1,8 +1,8 @@
 //! The profile editor's "Shaders" section, the last of the profile page: one list
-//! of every library shader with a check box, the ticked ones first in apply
-//! order (drag handle, Alt+Up/Down), the rest alphabetically; header icon
-//! buttons to import a shader, open the shader folder and reload; "Shaders
-//! animation" below. Edits go to the draft until Apply; file statuses come from
+//! of every library shader with a check box on the right, the ticked ones first
+//! in apply order (drag handle on the left, Alt+Up/Down), the rest
+//! alphabetically; header icon buttons to import a shader, open the shader
+//! folder and reload; "Shaders animation" below. Edits go to the draft until Apply; file statuses come from
 //! the running app through [`ShaderStatusSource`] and describe the applied
 //! profile. The ordering rules live in `tililix_core::shader_chain`. The editor
 //! never touches GL or the loader, and adds library names only: path entries
@@ -17,10 +17,11 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_core::config::shader_entry_text;
+use tililix_core::list::move_entry;
 use tililix_core::profile::MAX_SHADERS;
 use tililix_core::profile::{library_entry_text, resolve_shader_path};
 use tililix_core::shader_chain::{
-    list_summary, move_entry, readable_title, shader_rows, tick, untick, ShaderRow, TickOutcome,
+    list_summary, readable_title, shader_rows, tick, untick, ShaderRow, TickOutcome,
 };
 use tililix_core::{ShaderAnimation, ShaderPath};
 use tililix_render::text::display_safe;
@@ -992,7 +993,7 @@ impl ShaderRows {
         self.request_descriptions(false);
     }
 
-    /// A ticked row: check box, name or path, status subtitle, drag handle; Alt+Up/Down and
+    /// A ticked row: drag handle, name or path, status subtitle, check box; Alt+Up/Down and
     /// drops reorder it.
     fn ticked_row(
         self: &Rc<Self>,
@@ -1023,7 +1024,6 @@ impl ShaderRows {
             .valign(gtk4::Align::Center)
             .build();
         check.update_property(&[gtk4::accessible::Property::Label(&title)]);
-        row.add_prefix(&check);
         row.set_activatable_widget(Some(&check));
         {
             let rows = Rc::downgrade(self);
@@ -1039,7 +1039,8 @@ impl ShaderRows {
         handle.set_tooltip_text(Some("Drag to reorder (Alt+Up / Alt+Down)"));
         handle.update_property(&[gtk4::accessible::Property::Label("Reorder")]);
         handle.set_cursor_from_name(Some("grab"));
-        row.add_suffix(&handle);
+        row.add_prefix(&handle);
+        row.add_suffix(&check);
 
         let drag = gtk4::DragSource::new();
         drag.set_actions(gdk4::DragAction::MOVE);
@@ -1094,7 +1095,7 @@ impl ShaderRows {
         (row, check, status)
     }
 
-    /// An unticked row: check box and name; ticking appends it to the chain. Insensitive
+    /// An unticked row: name and check box; ticking appends it to the chain. Insensitive
     /// while the chain is full.
     fn unticked_row(
         self: &Rc<Self>,
@@ -1116,7 +1117,7 @@ impl ShaderRows {
         if full {
             row.set_tooltip_text(Some(CHAIN_FULL));
         }
-        row.add_prefix(&check);
+        row.add_suffix(&check);
         row.set_activatable_widget(Some(&check));
         let rows = Rc::downgrade(self);
         let name = name.to_owned();
@@ -1614,6 +1615,35 @@ mod tests {
         })
     }
 
+    /// The order of `row`'s handle, title, status label and check box, left
+    /// to right.
+    fn layout(row: &adw::ActionRow) -> Vec<&'static str> {
+        let title = row.title();
+        descendants(row.upcast_ref())
+            .iter()
+            .filter_map(|w| {
+                if w.is::<gtk4::CheckButton>() {
+                    Some("check")
+                } else if w.widget_name() == STATUS_LABEL_NAME {
+                    Some("status")
+                } else if w
+                    .downcast_ref::<gtk4::Label>()
+                    .is_some_and(|l| l.label() == title)
+                {
+                    Some("title")
+                } else if w
+                    .downcast_ref::<gtk4::Image>()
+                    .and_then(gtk4::Image::icon_name)
+                    .is_some_and(|name| name == "list-drag-handle-symbolic")
+                {
+                    Some("handle")
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// The first controller of type `T` on `widget`.
     fn controller<T: IsA<glib::Object>>(widget: &impl IsA<gtk4::Widget>) -> Option<T> {
         let list = widget.observe_controllers();
@@ -1793,6 +1823,16 @@ mod tests {
         assert!(
             !has_handle(&list_row(&group, "Vhs")),
             "no handle when unticked"
+        );
+        assert_eq!(
+            layout(&list_row(&group, "Crt")),
+            ["handle", "title", "status", "check"],
+            "a ticked row leads with its handle and ends with its check box"
+        );
+        assert_eq!(
+            layout(&list_row(&group, "Vhs")),
+            ["title", "check"],
+            "an unticked row ends with its check box"
         );
         assert_eq!(
             list_row(&group, "<b>b").tooltip_text().as_deref(),

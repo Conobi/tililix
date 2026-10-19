@@ -36,6 +36,7 @@ pub mod ids;
 pub mod key_repeat;
 pub mod keybinds;
 pub mod link;
+pub mod list;
 pub mod logfmt;
 pub mod notify;
 pub mod osc7;

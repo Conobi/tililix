@@ -91,24 +91,6 @@ pub fn untick(chain: &mut Vec<ShaderPath>, index: usize) -> bool {
     true
 }
 
-/// Moves the entry at `from` to position `to` (clamped to the last one); false when nothing
-/// moved, so a no-op never counts as an edit.
-pub fn move_entry(chain: &mut [ShaderPath], from: usize, to: usize) -> bool {
-    let Some(last) = chain.len().checked_sub(1) else {
-        return false;
-    };
-    let to = to.min(last);
-    if from > last || from == to {
-        return false;
-    }
-    if from < to {
-        chain[from..=to].rotate_left(1);
-    } else {
-        chain[to..=from].rotate_right(1);
-    }
-    true
-}
-
 /// A library name as a row title: underscores and dashes become spaces and the first
 /// character is capitalised; the rest is kept as written (`cursor_tail` → "Cursor tail").
 pub fn readable_title(name: &str) -> String {
@@ -137,6 +119,7 @@ pub fn list_summary(active: usize, available: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::list::move_entry;
     use proptest::prelude::*;
 
     /// A valid entry.

@@ -3003,7 +3003,7 @@ impl TabWidget {
         else {
             return;
         };
-        let profile_names = sorted_profile_names();
+        let profile_names = menu_profile_names();
 
         let link = self
             .terminal_for(pane_id)
@@ -3081,7 +3081,7 @@ impl TabWidget {
         else {
             return;
         };
-        let profile_names = sorted_profile_names();
+        let profile_names = menu_profile_names();
 
         let popover = crate::context_menu::build_chrome_popover(
             &wrapper,
@@ -3181,7 +3181,7 @@ impl TabWidget {
             return;
         };
         self.sync_profile_action_state(self.focused_pane());
-        let profile_names = sorted_profile_names();
+        let profile_names = menu_profile_names();
         let popover = crate::context_menu::build_chrome_popover(
             anchor,
             &profile,
@@ -4595,16 +4595,13 @@ impl Default for TabWidget {
     }
 }
 
-/// The configured profile names, sorted, for the popovers' radio submenu.
-fn sorted_profile_names() -> Vec<String> {
-    let Some(app) = gio::Application::default()
+/// The profile names for the popovers' radio submenu, in the user's order
+/// ([`tililix_core::Config::ordered_profile_names`]); empty without the app.
+fn menu_profile_names() -> Vec<String> {
+    gio::Application::default()
         .and_then(|a| a.downcast::<crate::application::Application>().ok())
-    else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = app.config().profiles.keys().cloned().collect();
-    names.sort();
-    names
+        .map(|app| app.config().ordered_profile_names())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -5847,6 +5844,71 @@ mod tests {
 
         dialog.force_close();
         // The save is debounced by 500 ms: let it land in the scratch home.
+        pump(800);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Preferences opened on a window show its focused pane's profile in the
+    /// "Current" group: the pane's override, else the default when the
+    /// override names no profile; no group when the pane runs on the
+    /// built-in fallback.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh profile_list_current_follows_the_focused_pane"]
+    fn profile_list_current_follows_the_focused_pane() {
+        use libadwaita::prelude::*;
+        let home = scratch_config_home("current");
+        let (app, tid, tab) = seeded_app();
+        let mut config = tililix_core::Config::default();
+        for name in ["default", "work", "home"] {
+            config.profiles.remove(name);
+            config
+                .add_profile(name.to_string(), tililix_core::Profile::default())
+                .expect("a fresh profile name");
+        }
+        app.set_config_for_test(config.clone());
+        let pane = tab.focused_pane();
+        let wid = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows()[0].id
+        };
+        let window = app.window_widget(wid).expect("the window");
+        let shown_current = || {
+            crate::preferences::show_preferences(&window);
+            pump(300);
+            let dialog = window.visible_dialog().expect("the preferences dialog");
+            let title = find_descendant(
+                dialog.upcast_ref::<gtk4::Widget>(),
+                &|g: &libadwaita::PreferencesGroup| g.title().as_str() == "Current",
+            )
+            .and_then(|group| {
+                find_descendant(
+                    group.upcast_ref::<gtk4::Widget>(),
+                    &|_: &libadwaita::ActionRow| true,
+                )
+            })
+            .map(|row| row.title().to_string());
+            dialog.force_close();
+            pump(100);
+            title
+        };
+        let set_override = |profile: Option<&str>| {
+            let _ = app.workspace().borrow_mut().set_pane_profile(
+                tid,
+                pane,
+                profile.map(str::to_string),
+            );
+        };
+
+        set_override(Some("work"));
+        assert_eq!(shown_current().as_deref(), Some("work"));
+        set_override(Some("gone"));
+        assert_eq!(shown_current().as_deref(), Some("default"));
+        set_override(None);
+        config.default_profile = "missing".to_string();
+        app.set_config_for_test(config);
+        assert_eq!(shown_current(), None, "the built-in fallback");
+
         pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -1454,12 +1454,8 @@ impl Application {
             .push(banner.downgrade());
     }
 
-    /// Dispatches config changes to the appropriate subsystems.
-    ///
-    /// Each flag in `changes` gates one subsystem update, so unchanged
-    /// sections incur zero work. Order matters only insofar as keybinds
-    /// should reload before any action that might trigger a bound key.
     /// Replaces the current config, diffs, applies changes, and persists.
+    /// Any non-empty change is written, a `PROFILE_ORDER`-only one included.
     pub(crate) fn apply_and_persist_config(&self, new_config: tililix_core::Config) {
         let changes = {
             let old = self.imp().config.borrow();
@@ -1474,6 +1470,13 @@ impl Application {
         self.schedule_config_write();
     }
 
+    /// Dispatches config changes to the appropriate subsystems.
+    ///
+    /// Each flag in `changes` gates one subsystem update, so unchanged
+    /// sections incur zero work. Order matters only insofar as keybinds
+    /// should reload before any action that might trigger a bound key.
+    /// `PROFILE_ORDER` needs nothing here: the menus, the creation picker and
+    /// Preferences read the order each time they open.
     pub(crate) fn apply_config_changes(
         &self,
         config: &tililix_core::Config,

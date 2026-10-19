@@ -28,6 +28,7 @@ fn strip_scroll_controller(widget: &gtk4::Scale) {
 use libadwaita::prelude::*;
 
 mod font_features;
+mod profile_list;
 pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
 
@@ -42,6 +43,9 @@ struct DraftState {
     /// holds the last accepted one (e.g. "Wor" while "Work" is taken).
     refused: Cell<bool>,
     renames: RefCell<Vec<(String, String)>>,
+    /// The profile the opening window's focused pane runs on, under its
+    /// draft name (it follows renames); `None` leaves out the Current group.
+    current_profile: RefCell<Option<String>>,
     apply_buttons: RefCell<Vec<gtk4::Button>>,
     /// The sound theme's listing, shared by every sound row of this dialog.
     themes: std::cell::OnceCell<Rc<crate::sound_picker::ThemeList>>,
@@ -54,6 +58,7 @@ impl DraftState {
             dirty: Cell::new(false),
             refused: Cell::new(false),
             renames: RefCell::new(Vec::new()),
+            current_profile: RefCell::new(None),
             apply_buttons: RefCell::new(Vec::new()),
             themes: std::cell::OnceCell::new(),
         })
@@ -67,9 +72,38 @@ impl DraftState {
         )
     }
 
+    /// Keeps the current profile pointing at its profile through a rename.
+    fn follow_rename(&self, old: &str, new: &str) {
+        let mut current = self.current_profile.borrow_mut();
+        if current.as_deref() == Some(old) {
+            *current = Some(new.to_string());
+        }
+    }
+
+    /// Gives the current profile its saved name back; called before a
+    /// discard drops the pending renames. A name the core mapping refuses
+    /// (a profile only the draft has) leaves out the Current group.
+    fn revert_current_profile(&self) {
+        let saved =
+            self.current_profile.borrow().as_deref().and_then(|name| {
+                tililix_core::config::live_profile_name(&self.renames.borrow(), name)
+            });
+        *self.current_profile.borrow_mut() = saved;
+    }
+
     fn mark_dirty(&self) {
         self.dirty.set(true);
         self.refresh_apply_buttons();
+    }
+
+    /// Clears the dirty mark (and turns Apply off) once the draft matches
+    /// `live` with no rename pending: an edit undone by another, such as
+    /// deleting a profile only the draft had.
+    fn recheck_dirty(&self, live: &tililix_core::Config) {
+        if self.renames.borrow().is_empty() && *self.config.borrow() == *live {
+            self.dirty.set(false);
+            self.refresh_apply_buttons();
+        }
     }
 
     /// Marks whether a field shows a refused value, which holds Apply off.
@@ -105,6 +139,7 @@ impl DraftState {
     /// Drops every unapplied edit: the draft becomes the live config again.
     fn discard(&self, app: &crate::application::Application) {
         *self.config.borrow_mut() = app.config();
+        self.revert_current_profile();
         self.renames.borrow_mut().clear();
         self.dirty.set(false);
         self.refused.set(false);
@@ -142,15 +177,36 @@ impl DraftState {
     }
 }
 
-/// Presents the preferences dialog on the given window.
+/// Presents the preferences dialog on the given window, with the profile its
+/// focused pane runs on as the "Current" profile.
 pub(crate) fn show_preferences(window: &crate::window::Window) {
     let app: crate::application::Application = window
         .application()
         .and_downcast::<crate::application::Application>()
         .expect("window always belongs to an Application");
     let config = app.config();
+    let pane_profile = window
+        .selected_tab()
+        .and_then(|tab| tab.focused_pane_profile());
+    let current = current_profile_name(pane_profile.as_deref(), &config);
     let draft = DraftState::new(config);
+    *draft.current_profile.borrow_mut() = current;
     show_preferences_from_draft(window, &draft, None);
+}
+
+/// The profile a pane with override `pane_profile` runs on, picked as
+/// [`tililix_core::resolve_profile`] does: the override if the config has
+/// it, else the default if the config has it; `None` on the built-in
+/// fallback.
+fn current_profile_name(
+    pane_profile: Option<&str>,
+    config: &tililix_core::Config,
+) -> Option<String> {
+    [pane_profile, Some(config.default_profile.as_str())]
+        .into_iter()
+        .flatten()
+        .find(|name| config.profiles.contains_key(*name))
+        .map(str::to_string)
 }
 
 /// Collects all available color scheme names (bundled + user-defined), sorted.
@@ -356,25 +412,37 @@ fn apply_on_entry_activated(row: &adw::EntryRow, apply: &gtk4::Button) {
     });
 }
 
+/// The saved name of the profile the draft calls `draft_name`, if `live`
+/// has it (see [`tililix_core::config::live_profile_name`]); `None` for a
+/// profile only the draft has (added or cloned, not applied yet).
+fn live_counterpart(
+    live: &tililix_core::Config,
+    renames: &[(String, String)],
+    draft_name: &str,
+) -> Option<String> {
+    tililix_core::config::live_profile_name(renames, draft_name)
+        .filter(|name| live.profiles.contains_key(name))
+}
+
 /// Removes the profile the draft calls `draft_name` from both configs.
 ///
-/// `live` gets only the deletion, under the profile's saved name (a staged
-/// rename is undone through `renames`), so the draft's other edits stay
-/// staged. The rename staged for the deleted profile is dropped. Nothing
-/// changes on error, e.g. for the default profile. Returns the saved name.
+/// `live` gets only the deletion, under the profile's saved name (see
+/// [`tililix_core::config::live_profile_name`]), so the draft's other edits
+/// stay staged. A profile only the draft has (added or cloned, not applied
+/// yet) leaves `live` alone. The rename staged for the deleted profile is
+/// dropped. Nothing changes on error, e.g. for the default profile. Returns
+/// the saved name, `None` for a profile only the draft had.
 fn delete_from_configs(
     live: &mut tililix_core::Config,
     draft: &mut tililix_core::Config,
     renames: &mut Vec<(String, String)>,
     draft_name: &str,
-) -> Result<String, String> {
-    let live_name = renames
-        .iter()
-        .find(|(_, new)| new == draft_name)
-        .map_or(draft_name, |(old, _)| old.as_str())
-        .to_string();
+) -> Result<Option<String>, String> {
+    let live_name = live_counterpart(live, renames, draft_name);
     let mut next_live = live.clone();
-    next_live.delete_profile(&live_name)?;
+    if let Some(live_name) = &live_name {
+        next_live.delete_profile(live_name)?;
+    }
     let mut next_draft = draft.clone();
     next_draft.delete_profile(draft_name)?;
     *live = next_live;
@@ -385,8 +453,9 @@ fn delete_from_configs(
 
 /// Deletes `draft_name` from the live config and from the draft at once.
 ///
-/// Panes on the deleted profile move to the default one. The rest of the
-/// draft stays staged for a later Apply.
+/// Panes on the deleted profile move to the default one. A profile only the
+/// draft has is deleted from the draft alone. The rest of the draft stays
+/// staged for a later Apply; Apply turns off when nothing is left.
 fn delete_profile_now(
     app: &crate::application::Application,
     draft: &DraftState,
@@ -399,12 +468,49 @@ fn delete_profile_now(
         &mut draft.renames.borrow_mut(),
         draft_name,
     )?;
-    let _ = app
-        .workspace()
-        .borrow_mut()
-        .rename_profile(&live_name, &live.default_profile);
-    app.apply_and_persist_config(live);
+    if let Some(live_name) = live_name {
+        let _ = app
+            .workspace()
+            .borrow_mut()
+            .rename_profile(&live_name, &live.default_profile);
+        app.apply_and_persist_config(live);
+    }
+    draft.recheck_dirty(&app.config());
     Ok(())
+}
+
+/// Makes the profile the draft calls `draft_name` the default at once: the
+/// live config under its saved name (saved to disk), the draft under its
+/// draft name. False, and nothing changes, when the profile has no live
+/// counterpart (see [`live_counterpart`]).
+fn set_default_now(
+    app: &crate::application::Application,
+    draft: &DraftState,
+    draft_name: &str,
+) -> bool {
+    let mut live = app.config();
+    let Some(live_name) = live_counterpart(&live, &draft.renames.borrow(), draft_name) else {
+        return false;
+    };
+    if live.set_default_profile(&live_name).is_err() {
+        return false;
+    }
+    app.apply_and_persist_config(live);
+    draft.config.borrow_mut().default_profile = draft_name.to_string();
+    true
+}
+
+/// Gives the live config the draft's profile order at once, under saved
+/// names (pending renames undone, profiles only the draft has left out), and
+/// saves it. The draft's pending state is untouched: an order is not an edit
+/// waiting for Apply.
+fn reorder_live_now(app: &crate::application::Application, draft: &DraftState) {
+    let order = draft.config.borrow().ordered_profile_names();
+    let renames = draft.renames.borrow().clone();
+    let mut live = app.config();
+    let live_order = tililix_core::config::live_profile_order(&order, &renames, &live.profiles);
+    live.set_profile_order(live_order);
+    app.apply_and_persist_config(live);
 }
 
 /// An alert asking to delete profile `name`; cancel is the default.
@@ -456,199 +562,30 @@ fn confirm_profile_deletion(
     alert
 }
 
-/// Builds the Profiles page listing all configured profiles.
+/// Builds the Profiles page: the profile groups (see [`profile_list`]) and
+/// the Add Profile button below the list.
 fn build_profiles_page(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
     nav: &adw::NavigationView,
     dialog: &adw::Dialog,
 ) -> adw::PreferencesPage {
-    let config = draft.config.borrow().clone();
-
     let page = adw::PreferencesPage::builder()
         .title("Profiles")
         .icon_name("system-users-symbolic")
         .build();
+    let add_button = add_profile_button(app, draft, dialog);
+    profile_list::add_profile_groups(&page, &add_button, app, draft, nav, dialog);
+    page
+}
 
-    let group = adw::PreferencesGroup::builder()
-        .title("Profiles")
-        .description("Manage terminal presets.")
-        .build();
-
-    let ordered = config.ordered_profile_names();
-
-    // Track all star buttons so the click handler can update them in-place.
-    let star_buttons: Rc<RefCell<Vec<(String, gtk4::Button)>>> = Rc::new(RefCell::new(Vec::new()));
-
-    for name in &ordered {
-        let Some(profile) = config.profiles.get(name) else {
-            continue;
-        };
-
-        // Fix #1: build a meaningful subtitle instead of echoing the scheme name.
-        let subtitle = {
-            let font_info = format!("{} · {}pt", profile.font_family, profile.font_size as u32);
-            if profile.color_scheme == *name {
-                font_info
-            } else {
-                format!("{font_info} — {}", profile.color_scheme)
-            }
-        };
-
-        let row = adw::ActionRow::builder()
-            .title(name.as_str())
-            .subtitle(&subtitle)
-            .activatable(true)
-            .build();
-
-        // Fix #3: star toggle button on every row (not just the default).
-        let star_icon = if *name == config.default_profile {
-            "starred-symbolic"
-        } else {
-            "non-starred-symbolic"
-        };
-        let star_btn = gtk4::Button::from_icon_name(star_icon);
-        star_btn.add_css_class("flat");
-        star_btn.set_valign(gtk4::Align::Center);
-        star_btn.set_tooltip_text(Some(if *name == config.default_profile {
-            "Default profile"
-        } else {
-            "Set as default"
-        }));
-        {
-            let profile_name_star = name.clone();
-            let stars = Rc::clone(&star_buttons);
-            let draft_star = Rc::clone(draft);
-            let app_star = app.downgrade();
-            star_btn.connect_clicked(move |_btn| {
-                let Some(app) = app_star.upgrade() else {
-                    return;
-                };
-                let mut live = app.config();
-                if live.set_default_profile(&profile_name_star).is_ok() {
-                    app.apply_and_persist_config(live.clone());
-                    draft_star.config.borrow_mut().default_profile = profile_name_star.clone();
-
-                    for (btn_name, btn) in stars.borrow().iter() {
-                        if *btn_name == profile_name_star {
-                            btn.set_icon_name("starred-symbolic");
-                            btn.set_tooltip_text(Some("Default profile"));
-                        } else {
-                            btn.set_icon_name("non-starred-symbolic");
-                            btn.set_tooltip_text(Some("Set as default"));
-                        }
-                    }
-                }
-            });
-        }
-        star_buttons
-            .borrow_mut()
-            .push((name.clone(), star_btn.clone()));
-        row.add_prefix(&star_btn);
-
-        // Mini palette strip: bg rounded rect with 8 ANSI color dots on top.
-        let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
-        let palette_colors: Vec<(f64, f64, f64)> =
-            scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
-        let bg_color = scheme.background.to_f64();
-        let fg_color = scheme.foreground.to_f64();
-
-        let dot_r = 3.0_f64;
-        let dot_spacing = 10.0_f64;
-        let dot_count = palette_colors.len();
-        let strip_w = (dot_count as f64 * dot_spacing) + 4.0;
-        let strip_h = 18.0_f64;
-
-        let palette_strip = gtk4::DrawingArea::new();
-        palette_strip.set_content_width(strip_w as i32);
-        palette_strip.set_content_height(strip_h as i32);
-        palette_strip.set_valign(gtk4::Align::Center);
-        palette_strip.set_draw_func(move |_da, cr, w, h| {
-            let w = w as f64;
-            let h = h as f64;
-            let radius = 4.0;
-
-            // Rounded rectangle background.
-            cr.new_sub_path();
-            cr.arc(
-                w - radius,
-                radius,
-                radius,
-                -std::f64::consts::FRAC_PI_2,
-                0.0,
-            );
-            cr.arc(
-                w - radius,
-                h - radius,
-                radius,
-                0.0,
-                std::f64::consts::FRAC_PI_2,
-            );
-            cr.arc(
-                radius,
-                h - radius,
-                radius,
-                std::f64::consts::FRAC_PI_2,
-                std::f64::consts::PI,
-            );
-            cr.arc(
-                radius,
-                radius,
-                radius,
-                std::f64::consts::PI,
-                3.0 * std::f64::consts::FRAC_PI_2,
-            );
-            cr.close_path();
-            cr.set_source_rgb(bg_color.0, bg_color.1, bg_color.2);
-            let _ = cr.fill_preserve();
-            // 1px border so the strip is visible on dark backgrounds.
-            cr.set_source_rgba(0.5, 0.5, 0.5, 0.4);
-            cr.set_line_width(1.0);
-            let _ = cr.stroke();
-
-            // Foreground color "Aa" text preview.
-            cr.set_source_rgb(fg_color.0, fg_color.1, fg_color.2);
-            cr.set_font_size(9.0);
-            cr.move_to(3.0, 8.0);
-            let _ = cr.show_text("Aa");
-
-            // 8 ANSI color dots along the bottom.
-            let dot_y = h - dot_r - 2.0;
-            for (i, &(r, g, b)) in palette_colors.iter().enumerate() {
-                let dot_x = (i as f64 * dot_spacing) + dot_r + 2.0;
-                cr.arc(dot_x, dot_y, dot_r, 0.0, 2.0 * std::f64::consts::PI);
-                cr.set_source_rgb(r, g, b);
-                let _ = cr.fill();
-            }
-        });
-
-        let chevron = gtk4::Image::from_icon_name("go-next-symbolic");
-        row.add_suffix(&palette_strip);
-        row.add_suffix(&chevron);
-
-        let nav_weak = nav.downgrade();
-        let dialog_weak = dialog.downgrade();
-        let draft_row = Rc::clone(draft);
-        let app_clone = app.clone();
-        let profile_name = name.clone();
-        row.connect_activated(move |_| {
-            let Some(nav) = nav_weak.upgrade() else {
-                return;
-            };
-            let Some(dlg) = dialog_weak.upgrade() else {
-                return;
-            };
-            let config = draft_row.config.borrow().clone();
-            let subpage =
-                build_profile_editor(&profile_name, &config, &app_clone, &draft_row, &nav, &dlg);
-            nav.push(&subpage);
-        });
-
-        group.add(&row);
-    }
-
-    // Fix #4: Add Profile button with proper margin and styling.
+/// "Add Profile": adds a copy of the default profile to the draft under a
+/// free name and reopens the preferences on its editor.
+fn add_profile_button(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+    dialog: &adw::Dialog,
+) -> gtk4::Button {
     let add_btn = gtk4::Button::builder()
         .label("Add Profile")
         .halign(gtk4::Align::Start)
@@ -684,10 +621,17 @@ fn build_profiles_page(
             }
         }
     });
+    add_btn
+}
 
-    group.add(&add_btn);
-    page.add(&group);
-    page
+/// Records in `renames` that the editor opened on `original` renamed its
+/// profile from `old` to `new`. One pair per editor session: the session's
+/// own previous pair `(original, old)` is replaced, so only original→current
+/// is tracked. Another profile's pair that starts at the same name (it freed
+/// `original` before this profile took it) is kept.
+fn record_rename(renames: &mut Vec<(String, String)>, original: &str, old: &str, new: &str) {
+    renames.retain(|(saved, current)| (saved.as_str(), current.as_str()) != (original, old));
+    renames.push((original.to_string(), new.to_string()));
 }
 
 /// The General group: the Name row renames the profile in the draft as the
@@ -732,12 +676,14 @@ fn build_general_group(
             if renamed.is_err() || new_name == old_name {
                 return;
             }
-            // Collapse renames: only track original→current.
-            let mut renames = draft_name.renames.borrow_mut();
-            renames.retain(|(old, _)| *old != original_name);
-            renames.push((original_name.clone(), new_name.clone()));
-            drop(renames);
+            record_rename(
+                &mut draft_name.renames.borrow_mut(),
+                &original_name,
+                &old_name,
+                &new_name,
+            );
             *current_name.borrow_mut() = new_name.clone();
+            draft_name.follow_rename(&old_name, &new_name);
             draft_name.mark_dirty();
             if let Some(nav) = nav_weak.upgrade() {
                 if let Some(page) = nav.visible_page() {
@@ -1955,7 +1901,7 @@ mod tests {
 
         let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "work");
 
-        assert_eq!(deleted.as_deref(), Ok("work"));
+        assert_eq!(deleted, Ok(Some("work".to_string())));
         assert!(!live.profiles.contains_key("work"));
         assert!(!draft.profiles.contains_key("work"));
         assert_ne!(
@@ -1976,7 +1922,7 @@ mod tests {
 
         let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "night");
 
-        assert_eq!(deleted.as_deref(), Ok("work"));
+        assert_eq!(deleted, Ok(Some("work".to_string())));
         assert!(!live.profiles.contains_key("work"));
         assert!(!draft.profiles.contains_key("night"));
         assert!(renames.is_empty(), "no rename left for a deleted profile");
@@ -1994,6 +1940,174 @@ mod tests {
         assert!(deleted.is_err());
         assert_eq!(live.profiles.len(), live_before.profiles.len());
         assert_eq!(draft.profiles.len(), draft_before.profiles.len());
+    }
+
+    #[test]
+    fn deleting_a_profile_renamed_twice_removes_its_saved_name() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        draft
+            .rename_profile_config("work", "night")
+            .expect("free name");
+        draft
+            .rename_profile_config("night", "day")
+            .expect("free name");
+        let mut renames = vec![
+            ("work".to_string(), "night".to_string()),
+            ("night".to_string(), "day".to_string()),
+        ];
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "day");
+
+        assert_eq!(deleted, Ok(Some("work".to_string())));
+        assert!(!live.profiles.contains_key("work"));
+        assert!(!draft.profiles.contains_key("day"));
+    }
+
+    /// A draft-only profile that took the name a pending rename freed is not
+    /// the saved profile of that name: deleting it removes it from the draft
+    /// only, not the renamed saved profile.
+    #[test]
+    fn deleting_a_profile_that_took_a_freed_name_leaves_the_live_profile_alone() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        draft
+            .rename_profile_config("work", "office")
+            .expect("free name");
+        draft
+            .add_profile("work".to_string(), tililix_core::Profile::default())
+            .expect("a freed name");
+        let mut renames = vec![("work".to_string(), "office".to_string())];
+        let (live_before, draft_before) = (live.clone(), draft.clone());
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut renames, "work");
+
+        assert_eq!(deleted, Ok(None), "only the draft has this profile");
+        assert_eq!(
+            live, live_before,
+            "the saved \"work\" is the draft's \"office\""
+        );
+        assert!(!draft.profiles.contains_key("work"));
+        assert_eq!(draft.profiles["office"], draft_before.profiles["office"]);
+        assert_eq!(renames, [("work".to_string(), "office".to_string())]);
+    }
+
+    #[test]
+    fn the_current_profile_is_the_override_else_the_default() {
+        let config = three_profiles();
+        assert_eq!(
+            current_profile_name(Some("work"), &config).as_deref(),
+            Some("work")
+        );
+        assert_eq!(
+            current_profile_name(Some("gone"), &config).as_deref(),
+            Some("default"),
+            "a deleted override falls back to the default"
+        );
+        assert_eq!(
+            current_profile_name(None, &config).as_deref(),
+            Some("default")
+        );
+        let mut fallback = config.clone();
+        fallback.default_profile = "missing".to_string();
+        assert_eq!(
+            current_profile_name(None, &fallback),
+            None,
+            "built-in fallback"
+        );
+        assert_eq!(current_profile_name(Some("gone"), &fallback), None);
+    }
+
+    /// A profile added in the draft and not applied yet is deleted from the
+    /// draft alone: the live config never had it.
+    #[test]
+    fn deleting_a_profile_only_the_draft_has_removes_it_from_the_draft() {
+        let mut live = three_profiles();
+        let mut draft = live.clone();
+        draft
+            .add_profile("Profile".to_string(), tililix_core::Profile::default())
+            .expect("a fresh name");
+        let live_before = live.clone();
+
+        let deleted = delete_from_configs(&mut live, &mut draft, &mut Vec::new(), "Profile");
+
+        assert_eq!(deleted, Ok(None));
+        assert!(!draft.profiles.contains_key("Profile"));
+        assert_eq!(live, live_before);
+    }
+
+    /// The draft stops being dirty once it matches the live config with no
+    /// rename pending, and only then.
+    #[test]
+    fn a_draft_back_to_the_live_config_has_nothing_to_apply() {
+        let live = three_profiles();
+        let draft = DraftState::new(live.clone());
+        draft
+            .config
+            .borrow_mut()
+            .add_profile("Profile".to_string(), tililix_core::Profile::default())
+            .expect("a fresh name");
+        draft.mark_dirty();
+        draft.recheck_dirty(&live);
+        assert!(draft.dirty.get(), "the added profile is pending");
+
+        draft
+            .config
+            .borrow_mut()
+            .delete_profile("Profile")
+            .expect("not the default");
+        draft
+            .renames
+            .borrow_mut()
+            .push(("work".to_string(), "work".to_string()));
+        draft.recheck_dirty(&live);
+        assert!(draft.dirty.get(), "a rename is pending");
+
+        draft.renames.borrow_mut().clear();
+        draft.recheck_dirty(&live);
+        assert!(!draft.dirty.get());
+    }
+
+    #[test]
+    fn the_current_profile_follows_renames_and_reverts_to_its_saved_name() {
+        let draft = DraftState::new(three_profiles());
+        assert_eq!(*draft.current_profile.borrow(), None, "none until told");
+        *draft.current_profile.borrow_mut() = Some("work".to_string());
+
+        draft.follow_rename("home", "house");
+        assert_eq!(draft.current_profile.borrow().as_deref(), Some("work"));
+
+        draft.follow_rename("work", "night");
+        draft
+            .renames
+            .borrow_mut()
+            .push(("work".to_string(), "night".to_string()));
+        assert_eq!(draft.current_profile.borrow().as_deref(), Some("night"));
+
+        draft.revert_current_profile();
+        assert_eq!(draft.current_profile.borrow().as_deref(), Some("work"));
+    }
+
+    /// A pending rename that freed a name another profile then took belongs
+    /// to its own profile: renaming the newcomer again must keep it.
+    #[test]
+    fn renaming_a_profile_keeps_the_pending_rename_of_the_one_it_replaced() {
+        let mut renames = Vec::new();
+        record_rename(&mut renames, "a", "a", "t");
+        record_rename(&mut renames, "b", "b", "a");
+        record_rename(&mut renames, "a", "a", "c");
+        record_rename(&mut renames, "a", "c", "cd");
+
+        let pair = |old: &str, new: &str| (old.to_string(), new.to_string());
+        assert_eq!(renames, [pair("a", "t"), pair("b", "a"), pair("a", "cd")]);
+        assert_eq!(
+            tililix_core::config::live_profile_name(&renames, "t").as_deref(),
+            Some("a")
+        );
+        assert_eq!(
+            tililix_core::config::live_profile_name(&renames, "cd").as_deref(),
+            Some("b")
+        );
     }
 
     /// Return in an entry row presses Apply only while it is enabled, i.e.

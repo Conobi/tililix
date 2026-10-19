@@ -1,18 +1,18 @@
 //! Profile creation picker popover.
 //!
-//! Context-colour dots at the top, then a sorted profile list with color
-//! scheme swatches. Choosing a profile row hands the name and the armed
-//! colour to one callback and closes the popover.
+//! Context-colour dots at the top, then the profiles in the user's order
+//! with color scheme swatches. Choosing a profile row hands the name and the
+//! armed colour to one callback and closes the popover.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use tililix_core::{ColorScheme, Profile};
+use tililix_core::Config;
 
-/// Builds the creation picker: context-colour dots on top, then a sorted
-/// profile list with color scheme swatches.
+/// Builds the creation picker: context-colour dots on top, then the profiles
+/// in [`Config::ordered_profile_names`] order, each with its color scheme
+/// swatch.
 ///
 /// `indicated_profile` is the profile creation would resolve to on its own —
 /// the global default for a new tab, the parent pane's profile for a split.
@@ -20,11 +20,9 @@ use tililix_core::{ColorScheme, Profile};
 /// Clicking a dot arms a colour (clicking the armed colour disarms it);
 /// clicking a profile row calls `on_choice(name, armed_context)` and closes.
 pub fn build_creation_picker(
-    profiles: &HashMap<String, Profile>,
-    _default_profile: &str,
+    config: &Config,
     indicated_profile: &str,
     anchor: &impl IsA<gtk4::Widget>,
-    color_schemes: &HashMap<String, ColorScheme>,
     dots_profile: tililix_core::context::SchemeColorProfile,
     on_choice: impl Fn(String, Option<tililix_core::context::ContextTag>) + 'static,
 ) -> gtk4::Popover {
@@ -47,13 +45,7 @@ pub fn build_creation_picker(
         }
     };
 
-    let page = build_picker_page(
-        profiles,
-        color_schemes,
-        &popover,
-        indicated_profile,
-        on_select,
-    );
+    let page = build_picker_page(config, &popover, indicated_profile, on_select);
 
     render_arming_row(&page.dot_slot, &dots_profile, &armed);
 
@@ -96,8 +88,7 @@ struct PickerPage {
 /// Builds the picker page: arming dot slot at the top, separator, then the
 /// profile list with scheme swatches.
 fn build_picker_page(
-    profiles: &HashMap<String, Profile>,
-    color_schemes: &HashMap<String, ColorScheme>,
+    config: &Config,
     popover: &gtk4::Popover,
     indicated: &str,
     on_select: impl Fn(String) + 'static,
@@ -120,11 +111,11 @@ fn build_picker_page(
     list_box.set_selection_mode(gtk4::SelectionMode::None);
     list_box.add_css_class("boxed-list");
 
-    let sorted_names = Rc::new(RefCell::new(Vec::<String>::new()));
-    refresh_picker_list(&list_box, profiles, color_schemes, &sorted_names, indicated);
+    let row_names = Rc::new(RefCell::new(Vec::<String>::new()));
+    refresh_picker_list(&list_box, config, &row_names, indicated);
 
     let popover_weak = popover.downgrade();
-    let names_ref = Rc::clone(&sorted_names);
+    let names_ref = Rc::clone(&row_names);
     list_box.connect_row_activated(move |_, row| {
         let idx = row.index();
         let names = names_ref.borrow();
@@ -150,32 +141,31 @@ fn build_picker_page(
     }
 }
 
-/// Refreshes the picker list rows from current state.
+/// Refills the list rows from `config`, in the user's profile order, and
+/// stores the names in `row_names` by row index for the activation handler.
 fn refresh_picker_list(
     list_box: &gtk4::ListBox,
-    profiles: &HashMap<String, Profile>,
-    color_schemes: &HashMap<String, ColorScheme>,
-    sorted_names: &Rc<RefCell<Vec<String>>>,
+    config: &Config,
+    row_names: &Rc<RefCell<Vec<String>>>,
     indicated: &str,
 ) {
     while let Some(row) = list_box.row_at_index(0) {
         list_box.remove(&row);
     }
 
-    let mut names: Vec<String> = profiles.keys().cloned().collect();
-    names.sort();
-
+    let names = config.ordered_profile_names();
     for name in &names {
-        let scheme_name = profiles
+        let scheme_name = config
+            .profiles
             .get(name)
             .map(|p| p.color_scheme.as_str())
             .unwrap_or(tililix_core::DEFAULT_SCHEME);
-        let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, color_schemes);
+        let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
         let row = build_profile_row(name, name == indicated, scheme);
         list_box.append(&row);
     }
 
-    *sorted_names.borrow_mut() = names;
+    *row_names.borrow_mut() = names;
 }
 
 /// Builds a single profile row: name on the left, optional check mark, and
@@ -274,4 +264,64 @@ fn build_scheme_swatch(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea 
         }
     });
     swatch
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// The first `ListBox` under `root`.
+    fn list_box(root: &gtk4::Widget) -> Option<gtk4::ListBox> {
+        if let Ok(list) = root.clone().downcast::<gtk4::ListBox>() {
+            return Some(list);
+        }
+        std::iter::successors(root.first_child(), |w| w.next_sibling())
+            .find_map(|child| list_box(&child))
+    }
+
+    /// The profile names the rows show, top to bottom.
+    fn row_names(list: &gtk4::ListBox) -> Vec<String> {
+        std::iter::successors(list.row_at_index(0), |row| {
+            list.row_at_index(row.index() + 1)
+        })
+        .filter_map(|row| row.child()?.first_child()?.downcast::<gtk4::Label>().ok())
+        .map(|label| label.text().to_string())
+        .collect()
+    }
+
+    /// Rows follow the user's order (unlisted last), and a row hands its own
+    /// name to the callback.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_creation_picker_lists_profiles_in_the_user_order"]
+    fn the_creation_picker_lists_profiles_in_the_user_order() {
+        crate::test_display::init_test_display();
+        let mut config = Config::default();
+        for name in ["zulu", "alpha", "mike"] {
+            config
+                .add_profile(name.to_string(), tililix_core::Profile::default())
+                .expect("a new name");
+        }
+        config.set_profile_order(["mike", "zulu"].map(String::from).to_vec());
+
+        let window = gtk4::Window::new();
+        let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        window.set_child(Some(&anchor));
+        let (scheme, _) =
+            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &config.color_schemes);
+        let dots = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
+        let chosen: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let picker = build_creation_picker(&config, "zulu", &anchor, dots, {
+            let chosen = Rc::clone(&chosen);
+            move |name, _| *chosen.borrow_mut() = Some(name)
+        });
+
+        let list = list_box(picker.upcast_ref()).expect("the profile list");
+        assert_eq!(row_names(&list), ["mike", "zulu", "alpha"]);
+        let first = list.row_at_index(0).expect("a first row");
+        list.emit_by_name::<()>("row-activated", &[&first]);
+        assert_eq!(chosen.borrow().as_deref(), Some("mike"));
+    }
 }

@@ -1429,6 +1429,9 @@ bitflags::bitflags! {
         const NOTIFICATIONS_GLOBAL = 0b0100_0000_0000;
         /// The `[clipboard]` table changed (write and read settings).
         const CLIPBOARD = 0b1000_0000_0000;
+        /// Only `profile_order` changed. Lists of profiles read it when they
+        /// are shown, so nothing is redrawn; the change is only persisted.
+        const PROFILE_ORDER = 0b0001_0000_0000_0000;
     }
 }
 
@@ -1442,9 +1445,11 @@ impl Config {
         if profiles_without_notifications(&self.profiles)
             != profiles_without_notifications(&other.profiles)
             || self.default_profile != other.default_profile
-            || self.profile_order != other.profile_order
         {
             changes |= ConfigChange::PROFILES;
+        }
+        if self.profile_order != other.profile_order {
+            changes |= ConfigChange::PROFILE_ORDER;
         }
         if notifications_by_profile(&self.profiles) != notifications_by_profile(&other.profiles)
             || self.default_profile != other.default_profile
@@ -2363,33 +2368,91 @@ impl Config {
         Ok(())
     }
 
-    /// Replace the profile display order.
-    #[cfg(test)]
+    /// Replaces the profile display order as given. Names that do not exist,
+    /// or repeat, are skipped by [`Self::ordered_profile_names`], not removed.
     pub fn set_profile_order(&mut self, order: Vec<String>) {
         self.profile_order = order;
     }
 
-    /// Return profile names respecting `profile_order`, then remaining
-    /// profiles sorted alphabetically.
+    /// Profile names in display order: the `profile_order` names that exist,
+    /// each at its first place only, then the unlisted ones alphabetically.
+    /// Every list of profiles shown to the user uses this order.
     pub fn ordered_profile_names(&self) -> Vec<String> {
-        let mut result: Vec<String> = self
-            .profile_order
-            .iter()
-            .filter(|n| self.profiles.contains_key(n.as_str()))
-            .cloned()
-            .collect();
-        let ordered_set: std::collections::HashSet<&str> =
-            result.iter().map(|s| s.as_str()).collect();
+        let mut result: Vec<String> = Vec::new();
+        for name in &self.profile_order {
+            if self.profiles.contains_key(name) && !result.contains(name) {
+                result.push(name.clone());
+            }
+        }
         let mut remaining: Vec<String> = self
             .profiles
             .keys()
-            .filter(|k| !ordered_set.contains(k.as_str()))
+            .filter(|name| !result.contains(name))
             .cloned()
             .collect();
         remaining.sort();
         result.extend(remaining);
         result
     }
+
+    /// Moves the profile at `from` to `to` (clamped to the last place), both
+    /// positions in [`Self::ordered_profile_names`]. A move writes that whole
+    /// sequence into `profile_order`, so profiles that were unlisted become
+    /// listed where they were shown. False when nothing moved, and then
+    /// `profile_order` is left as it was.
+    pub fn move_profile(&mut self, from: usize, to: usize) -> bool {
+        let mut order = self.ordered_profile_names();
+        if !crate::list::move_entry(&mut order, from, to) {
+            return false;
+        }
+        self.profile_order = order;
+        true
+    }
+}
+
+/// The saved name of the profile a Preferences draft calls `draft_name`, so
+/// an edit can reach the live config while renames are still staged.
+///
+/// `renames` holds the staged `(saved, draft)` pairs oldest first, the order
+/// Apply replays them in, so they are undone newest first: chained and
+/// swapped names map back. `None` when a rename freed `draft_name`: the
+/// draft's profile of that name was created in the draft. `Some` does not
+/// promise the live config has the name (a never-renamed added profile keeps
+/// its draft name), so callers look it up.
+pub fn live_profile_name(renames: &[(String, String)], draft_name: &str) -> Option<String> {
+    let mut name = draft_name;
+    for (saved, draft) in renames.iter().rev() {
+        if draft.as_str() == name {
+            name = saved.as_str();
+        } else if saved.as_str() == name {
+            return None;
+        }
+    }
+    Some(name.to_string())
+}
+
+/// The live config's names for a Preferences draft's profile order, so an
+/// order change can take effect while other edits are still staged.
+///
+/// Each draft name goes through [`live_profile_name`]. Names it refuses and
+/// names the live config lacks are dropped. Each live name appears once.
+/// Live profiles the draft does not list are left out and sort last when
+/// shown.
+pub fn live_profile_order(
+    draft_order: &[String],
+    renames: &[(String, String)],
+    live_profiles: &HashMap<String, crate::profile::Profile>,
+) -> Vec<String> {
+    let mut order: Vec<String> = Vec::new();
+    for live_name in draft_order
+        .iter()
+        .filter_map(|draft_name| live_profile_name(renames, draft_name))
+    {
+        if live_profiles.contains_key(&live_name) && !order.contains(&live_name) {
+            order.push(live_name);
+        }
+    }
+    order
 }
 
 #[cfg(test)]
@@ -3345,6 +3408,180 @@ bright_white = "#eff1f5"
     }
 
     #[test]
+    fn ordered_profile_names_lists_a_repeated_name_once() {
+        let mut cfg = Config::default();
+        for name in ["a", "b", "c"] {
+            cfg.add_profile(name.to_string(), crate::profile::Profile::default())
+                .unwrap();
+        }
+        // As a hand-edited `profile_order = ["b", "a", "b", "gone", "a"]` loads.
+        cfg.set_profile_order(["b", "a", "b", "gone", "a"].map(String::from).to_vec());
+        assert_eq!(cfg.ordered_profile_names(), ["b", "a", "c"]);
+    }
+
+    /// Profiles `a`–`d`; `profile_order` lists c, a, b and leaves d out.
+    fn four_profiles() -> Config {
+        let mut cfg = Config::default();
+        for name in ["a", "b", "c", "d"] {
+            cfg.profiles
+                .insert(name.to_string(), crate::profile::Profile::default());
+        }
+        cfg.set_profile_order(["c", "a", "b"].map(String::from).to_vec());
+        cfg
+    }
+
+    #[test]
+    fn move_profile_moves_up_and_down() {
+        let mut cfg = four_profiles();
+        assert!(cfg.move_profile(2, 0));
+        assert_eq!(cfg.ordered_profile_names(), ["b", "c", "a", "d"]);
+        assert!(cfg.move_profile(0, 1));
+        assert_eq!(cfg.ordered_profile_names(), ["c", "b", "a", "d"]);
+    }
+
+    #[test]
+    fn move_profile_lists_every_profile() {
+        let mut cfg = four_profiles();
+        assert!(cfg.move_profile(3, 0), "an unlisted profile moves too");
+        assert_eq!(cfg.profile_order, ["d", "c", "a", "b"]);
+        let mut cfg = four_profiles();
+        assert!(cfg.move_profile(0, 1));
+        assert_eq!(
+            cfg.profile_order,
+            ["a", "c", "b", "d"],
+            "a move writes the whole order"
+        );
+    }
+
+    #[test]
+    fn move_profile_clamps_and_reports_no_ops() {
+        let mut cfg = four_profiles();
+        assert!(!cfg.move_profile(1, 1), "same place");
+        assert_eq!(cfg.profile_order, ["c", "a", "b"], "a no-op writes nothing");
+        assert!(cfg.move_profile(0, 99), "past the end: to the end");
+        assert_eq!(cfg.profile_order, ["a", "b", "d", "c"]);
+        assert!(!cfg.move_profile(3, 99), "already last");
+        assert!(!cfg.move_profile(4, 0), "no such profile");
+        assert_eq!(cfg.profile_order, ["a", "b", "d", "c"]);
+        let mut empty = Config::default();
+        assert!(!empty.move_profile(0, 0));
+        assert!(empty.profile_order.is_empty());
+    }
+
+    /// Live profiles named `names`, all default.
+    fn live_named(names: &[&str]) -> HashMap<String, crate::profile::Profile> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), crate::profile::Profile::default()))
+            .collect()
+    }
+
+    /// Owned copies of `names`.
+    fn owned(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    /// An owned `(saved, draft)` rename pair.
+    fn pair(saved: &str, draft: &str) -> (String, String) {
+        (saved.to_string(), draft.to_string())
+    }
+
+    #[test]
+    fn live_profile_name_undoes_pending_renames_newest_first() {
+        assert_eq!(live_profile_name(&[], "work").as_deref(), Some("work"));
+        let chain = [pair("work", "night"), pair("night", "day")];
+        assert_eq!(live_profile_name(&chain, "day").as_deref(), Some("work"));
+        assert_eq!(
+            live_profile_name(&chain, "home").as_deref(),
+            Some("home"),
+            "not renamed"
+        );
+        // work→tmp, home→work, tmp→home swaps the two names.
+        let swap = [
+            pair("work", "tmp"),
+            pair("home", "work"),
+            pair("tmp", "home"),
+        ];
+        assert_eq!(live_profile_name(&swap, "home").as_deref(), Some("work"));
+        assert_eq!(live_profile_name(&swap, "work").as_deref(), Some("home"));
+    }
+
+    #[test]
+    fn live_profile_name_has_none_for_a_name_a_rename_freed() {
+        // The draft's "work" is a new profile that took the name the saved
+        // "work" (now staged as "office") left free.
+        assert_eq!(live_profile_name(&[pair("work", "office")], "work"), None);
+        // "night" was freed by the second rename of the chain.
+        let chain = [pair("work", "night"), pair("night", "day")];
+        assert_eq!(live_profile_name(&chain, "night"), None);
+        // A session that renamed "a" away and back stores ("a", "a").
+        assert_eq!(
+            live_profile_name(&[pair("a", "a")], "a").as_deref(),
+            Some("a")
+        );
+    }
+
+    #[test]
+    fn live_profile_order_maps_a_pending_rename_back() {
+        let renames = vec![pair("work", "office")];
+        assert_eq!(
+            live_profile_order(
+                &owned(&["office", "home"]),
+                &renames,
+                &live_named(&["work", "home"])
+            ),
+            ["work", "home"]
+        );
+    }
+
+    #[test]
+    fn live_profile_order_drops_draft_only_names() {
+        // "new" was never saved. The draft's "work" is a new profile that took
+        // the name the saved "work" (now staged as "office") left free.
+        let renames = vec![pair("work", "office")];
+        assert_eq!(
+            live_profile_order(
+                &owned(&["new", "work", "office", "home"]),
+                &renames,
+                &live_named(&["work", "home"])
+            ),
+            ["work", "home"]
+        );
+    }
+
+    #[test]
+    fn live_profile_order_follows_chained_renames() {
+        let renames = vec![pair("work", "night"), pair("night", "day")];
+        assert_eq!(
+            live_profile_order(
+                &owned(&["home", "day"]),
+                &renames,
+                &live_named(&["work", "home"])
+            ),
+            ["home", "work"]
+        );
+    }
+
+    #[test]
+    fn live_profile_order_follows_a_staged_swap() {
+        // a -> t, b -> a, t -> b, one pair per editor session as Preferences
+        // stores them.
+        let renames = vec![pair("a", "t"), pair("b", "a"), pair("t", "b")];
+        assert_eq!(
+            live_profile_order(&owned(&["a", "b"]), &renames, &live_named(&["a", "b"])),
+            ["b", "a"]
+        );
+    }
+
+    #[test]
+    fn live_profile_order_lists_each_name_once() {
+        assert_eq!(
+            live_profile_order(&owned(&["a", "b", "a"]), &[], &live_named(&["a", "b"])),
+            ["a", "b"]
+        );
+    }
+
+    #[test]
     fn unique_profile_name_appends_counter() {
         let mut cfg = Config::default();
         cfg.add_profile("base".to_string(), crate::profile::Profile::default())
@@ -3894,6 +4131,63 @@ unfocused_text_desaturation = -0.3
         let d = a.diff(&b);
         assert!(d.contains(ConfigChange::PROFILES));
         assert!(!d.contains(ConfigChange::NOTIFICATIONS));
+    }
+
+    #[test]
+    fn an_order_change_sets_only_the_profile_order_flag() {
+        let mut a = Config::default();
+        for name in ["a", "b"] {
+            a.add_profile(name.to_string(), crate::profile::Profile::default())
+                .unwrap();
+        }
+        let mut moved = a.clone();
+        assert!(moved.move_profile(1, 0));
+        assert_eq!(a.diff(&moved), ConfigChange::PROFILE_ORDER);
+        let mut added = a.clone();
+        added
+            .add_profile("c".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        // A new profile also brings its notification settings, so the diff
+        // carries NOTIFICATIONS too; what matters is that it still recolours.
+        assert!(
+            a.diff(&added)
+                .contains(ConfigChange::PROFILES | ConfigChange::PROFILE_ORDER),
+            "a new profile still recolours"
+        );
+    }
+
+    #[test]
+    fn a_moved_order_rewrites_only_the_order_line() {
+        let existing = "default_profile = \"a\"\n\
+                        profile_order = [\"a\", \"b\", \"c\"]\n\n\
+                        [profiles.a]\ncolor_scheme = \"nord\"\n\n\
+                        [profiles.b]\ncolor_scheme = \"dracula\"\n\n\
+                        [profiles.c]\ncolor_scheme = \"nord\"\n";
+        let (mut cfg, warnings) = Config::from_toml(existing);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let write = |text: &str, cfg: &Config| {
+            Config::write_profiles_to_toml(
+                text,
+                &cfg.default_profile,
+                &cfg.profile_order,
+                &cfg.profiles,
+            )
+            .unwrap()
+        };
+        let baseline = write(existing, &cfg);
+        assert!(cfg.move_profile(2, 0));
+        let text = write(&baseline, &cfg);
+        assert_eq!(
+            text,
+            baseline.replace(
+                "profile_order = [\"a\", \"b\", \"c\"]",
+                "profile_order = [\"c\", \"a\", \"b\"]"
+            ),
+            "the tables stay where they are"
+        );
+        let (reloaded, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.ordered_profile_names(), ["c", "a", "b"]);
     }
 
     // -----------------------------------------------------------------------

@@ -266,8 +266,9 @@ pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl 
 /// native GTK styling; the action items are [`MenuRow`](crate::menu_row::MenuRow)s
 /// showing their shortcut from the live keybind table, read at build time.
 /// The dot menu is embedded as a custom widget above the menu items.
-/// `profile_names` (sorted by the caller) become a radio submenu on the
-/// stateful `terminal.profile` action; an empty list omits the submenu.
+/// `profile_names` (in the caller's order, the user's profile order) become a
+/// radio submenu on the stateful `terminal.profile` action; an empty list
+/// omits the submenu.
 pub fn build_terminal_popover(
     parent: &impl IsA<gtk4::Widget>,
     profile: &SchemeColorProfile,

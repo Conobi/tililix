@@ -1190,11 +1190,9 @@ impl Window {
             });
         let indicated = indicated_profile.unwrap_or_else(|| config.default_profile.clone());
         crate::profile_picker::build_creation_picker(
-            &config.profiles,
-            &config.default_profile,
+            &config,
             &indicated,
             anchor,
-            &config.color_schemes,
             dots_profile,
             on_choice,
         )
@@ -3162,6 +3160,101 @@ mod tests {
                 menu.popdown();
                 pump(300);
             }
+        }
+    }
+
+    /// The terminal, pane-header and tab menus list the profiles in the
+    /// user's order, unlisted ones last and alphabetical, each name once.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh context_menus_list_profiles_in_the_user_order"]
+    fn context_menus_list_profiles_in_the_user_order() {
+        let (app, window) = seeded_window();
+        window.set_default_size(1000, 700);
+        // A second tab, so the tab bar and its tab menu show.
+        gio::prelude::ActionGroupExt::activate_action(&window, "new-tab", None);
+        pump(400);
+
+        let old = app.config();
+        let mut config = old.clone();
+        config.profiles = ["zulu", "alpha", "mike"]
+            .into_iter()
+            .map(|name| (name.to_string(), tililix_core::Profile::default()))
+            .collect();
+        config.default_profile = "zulu".to_string();
+        config.set_profile_order(["mike", "zulu", "mike"].map(String::from).to_vec());
+        app.set_config_for_test(config.clone());
+        app.apply_config_changes(&config, old.diff(&config));
+        pump(300);
+
+        // The open menu: the one visible PopoverMenu in the window.
+        let open_menu = || {
+            let mut stack = vec![window.clone().upcast::<gtk4::Widget>()];
+            while let Some(widget) = stack.pop() {
+                if let Ok(menu) = widget.clone().downcast::<gtk4::PopoverMenu>() {
+                    if menu.is_visible() {
+                        return menu;
+                    }
+                }
+                stack.extend(std::iter::successors(widget.first_child(), |w| {
+                    w.next_sibling()
+                }));
+            }
+            panic!("no open menu");
+        };
+        // The item labels of a menu's Profile submenu, top to bottom.
+        let profile_items = |menu: &gtk4::PopoverMenu| -> Vec<String> {
+            let label = |model: &gio::MenuModel, i: i32| {
+                model
+                    .item_attribute_value(i, "label", Some(glib::VariantTy::STRING))
+                    .and_then(|v| v.get::<String>())
+            };
+            let model = menu.menu_model().expect("a menu model");
+            let submenu = (0..model.n_items())
+                .find(|&i| label(&model, i).as_deref() == Some("Profile"))
+                .and_then(|i| model.item_link(i, "submenu"))
+                .expect("a Profile submenu");
+            (0..submenu.n_items())
+                .filter_map(|i| label(&submenu, i))
+                .collect()
+        };
+
+        let tab = window.selected_tab().expect("a tab");
+        let pane = tab.focused_pane();
+        let tab_bar = window.tab_bar().expect("the tab bar");
+        // A menu's name, and how the user opens it.
+        type Opener = (&'static str, Box<dyn Fn()>);
+        let openers: [Opener; 3] = [
+            ("terminal", {
+                let tab = tab.clone();
+                Box::new(move || tab.show_terminal_context_popover(pane, 10.0, 10.0))
+            }),
+            ("pane header", {
+                let tab = tab.clone();
+                Box::new(move || tab.show_chrome_context_popover(pane, 10.0, 10.0))
+            }),
+            ("tab", {
+                let tab = tab.clone();
+                Box::new(move || {
+                    let adw_tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
+                        .into_iter()
+                        .next()
+                        .expect("an AdwTab");
+                    let (anchor, x, y) = crate::tab_bar::tab_popover_anchor(&adw_tab, 8.0, 8.0);
+                    tab.show_tab_context_popover(&anchor, x, y);
+                })
+            }),
+        ];
+        for (name, open) in openers {
+            open();
+            pump(300);
+            let menu = open_menu();
+            assert_eq!(
+                profile_items(&menu),
+                ["mike", "zulu", "alpha"],
+                "{name} menu"
+            );
+            menu.popdown();
+            pump(300);
         }
     }
 
