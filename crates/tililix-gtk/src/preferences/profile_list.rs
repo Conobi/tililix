@@ -13,6 +13,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use tililix_i18n::{gettext, gettext_f};
 
 use super::DraftState;
 
@@ -43,8 +44,10 @@ pub(super) fn add_profile_groups(
     dialog: &adw::Dialog,
 ) {
     let group = adw::PreferencesGroup::builder()
-        .title("Profiles")
-        .description("Manage terminal presets.")
+        // Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Profiles")).as_str())
+        // Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
+        .description(glib::markup_escape_text(&gettext("Manage terminal presets.")).as_str())
         .build();
     let list = Rc::new(ProfileList {
         id: NEXT_LIST_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
@@ -456,10 +459,12 @@ fn show_star(star: &gtk4::Button, is_default: bool) {
         star.set_tooltip_text(Some("Apply first to make this the default"));
     } else if is_default {
         star.set_icon_name("starred-symbolic");
-        star.set_tooltip_text(Some("Default profile"));
+        // Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
+        star.set_tooltip_text(Some(&gettext("Default profile")));
     } else {
         star.set_icon_name("non-starred-symbolic");
-        star.set_tooltip_text(Some("Set as default"));
+        // Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
+        star.set_tooltip_text(Some(&gettext("Set as default")));
     }
 }
 
@@ -470,20 +475,27 @@ fn chevron() -> gtk4::Image {
 
 /// The stored family and size, then `theme` (the theme's display name) when the theme's slug
 /// is not the profile's own name. The family is shown as stored, without a catalogue lookup:
-/// the list stays cheap to build. Config text loses its control and format characters; show
-/// the result as plain text.
+/// the list stays cheap to build. Config text loses its control and format characters (then
+/// is bidi-isolated in a right-to-left UI); show the result as plain text.
 fn profile_subtitle(name: &str, profile: &tililix_core::Profile, theme: &str) -> String {
-    let font_info = format!(
-        "{} \u{b7} {} pt",
-        profile.font_family,
-        size_label(profile.font_size)
+    let user = |text: &str| crate::bidi::user_text(&tililix_render::text::display_safe(text));
+    let font_info = gettext_f(
+        // Translators: [row-subtitle] Preferences › Profiles list. The profile's font. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, e.g. `12` or `10.5`.
+        "{family} · {size} pt",
+        &[
+            ("family", &user(&profile.font_family)),
+            ("size", &size_label(profile.font_size)),
+        ],
     );
-    let text = if profile.color_scheme == name {
+    if profile.color_scheme == name {
         font_info
     } else {
-        format!("{font_info} \u{2014} {theme}")
-    };
-    tililix_render::text::display_safe(&text)
+        gettext_f(
+            // Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour theme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12 pt`. {scheme}: colour theme name, e.g. `Nord`.
+            "{font} — {scheme}",
+            &[("font", &font_info), ("scheme", &user(theme))],
+        )
+    }
 }
 
 /// `points` at the Size field's precision, without trailing zeros: 10, 10.5, 10.25.

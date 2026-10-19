@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:30+0200\n"
+"POT-Creation-Date: 2026-10-19 20:35+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -485,6 +485,121 @@ msgstr ""
 #: crates/tililix-core/src/size_hint.rs:26
 #, rust-format
 msgid "{cols} × {rows}"
+msgstr ""
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=e29736c59d53d50b note=bced60ec2b196ed2
+#. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:186
+#: crates/tililix-gtk/src/preferences.rs:229
+#: crates/tililix-gtk/src/preferences.rs:271
+#, fuzzy
+#| msgctxt "main-menu"
+#| msgid "Preferences"
+msgctxt "preferences"
+msgid "Preferences"
+msgstr "Préférences"
+
+#. Translators: [label] Preferences › Page switcher. The page listing the profiles. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:202
+#: crates/tililix-gtk/src/preferences.rs:498
+msgctxt "preferences-page"
+msgid "Profiles"
+msgstr ""
+
+#. Translators: [label] Preferences › Page switcher. The page with settings shared by every profile. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:211
+msgctxt "preferences-page"
+msgid "General"
+msgstr ""
+
+#. Translators: [dialog-heading] Preferences › Apply Changes dialog. Asks whether to apply the edits before leaving. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:325
+msgid "Apply Changes?"
+msgstr ""
+
+#. Translators: [dialog-body] Preferences › Apply Changes dialog. Shown when closing with unapplied edits.
+#: crates/tililix-gtk/src/preferences.rs:328
+msgid "Your changes are not applied yet. Discarded changes are lost."
+msgstr ""
+
+#. Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:332
+#: crates/tililix-gtk/src/preferences.rs:453
+msgid "Cancel"
+msgstr ""
+
+#. Translators: [dialog-response] Preferences › Apply Changes dialog. Throws the edits away. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:334
+msgid "Discard"
+msgstr ""
+
+#. Translators: [dialog-response] Preferences › Apply Changes dialog. Saves the edits, then leaves. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:336
+msgid "Apply"
+msgstr ""
+
+#. Translators: [dialog-heading] Preferences › Delete Profile dialog. Asks before deleting the profile. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:445
+msgid "Delete Profile?"
+msgstr ""
+
+#. Translators: [dialog-body] Preferences › Delete Profile dialog. Deletion cannot be undone; keep the typographic quotes of your language. {name}: the profile's name, e.g. `work`.
+#: crates/tililix-gtk/src/preferences.rs:448
+#, rust-format
+msgid ""
+"“{name}” is deleted right away. Panes using it switch to the default profile."
+msgstr ""
+
+#. Translators: [dialog-response] Preferences › Delete Profile dialog. Deletes the profile. Max 20 chars.
+#: crates/tililix-gtk/src/preferences.rs:455
+msgid "Delete"
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:504
+msgid "Profiles"
+msgstr ""
+
+#. Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
+#: crates/tililix-gtk/src/preferences.rs:506
+msgid "Manage terminal presets."
+msgstr ""
+
+#. Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:514
+msgid "Default profile"
+msgstr ""
+
+#. Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:516
+msgid "Set as default"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profiles list. The profile's font. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, e.g. `12`.
+#: crates/tililix-gtk/src/preferences.rs:527
+#, rust-format
+msgid "{family} · {size}pt"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour scheme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12pt`. {scheme}: colour scheme name, e.g. `Nord`.
+#: crates/tililix-gtk/src/preferences.rs:538
+#, rust-format
+msgid "{font} — {scheme}"
+msgstr ""
+
+#. Translators: [button] Preferences › Profiles. Creates a new profile from the default one. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:706
+msgid "Add Profile"
+msgstr ""
+
+#. Translators: [group-title] Preferences › Profile › General group. Holds the profile's name. Max 40 chars.
+#: crates/tililix-gtk/src/preferences.rs:760
+msgid "General"
+msgstr ""
+
+#. Translators: [row-title] Preferences › Profile › General. The profile's name. Max 30 chars.
+#: crates/tililix-gtk/src/preferences.rs:765
+msgid "Name"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.

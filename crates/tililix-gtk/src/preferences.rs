@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
-use tililix_i18n::Lang;
+use tililix_i18n::{gettext, gettext_f, pgettext, Lang};
 
 /// Removes the built-in scroll controller from a Scale so scroll events
 /// propagate to the parent ScrolledWindow instead of adjusting the slider.
@@ -293,7 +293,8 @@ fn show_preferences_from_draft(
         .expect("window always belongs to an Application");
 
     let dialog = adw::Dialog::new();
-    dialog.set_title("Preferences");
+    // Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
+    dialog.set_title(&pgettext("preferences", "Preferences"));
     dialog.set_content_width(640);
     dialog.set_content_height(700);
     dialog.add_css_class("preferences");
@@ -305,11 +306,21 @@ fn show_preferences_from_draft(
     let pages_stack = adw::ViewStack::new();
 
     let profiles_page = build_profiles_page(&app, draft, &nav, &dialog);
-    let vsp = pages_stack.add_titled(&profiles_page, Some("profiles"), "Profiles");
+    let vsp = pages_stack.add_titled(
+        &profiles_page,
+        Some("profiles"),
+        // Translators: [label] Preferences › Page switcher. The page listing the profiles. Max 20 chars.
+        &pgettext("preferences-page", "Profiles"),
+    );
     vsp.set_icon_name(Some("system-users-symbolic"));
 
     let general_page = build_general_page(&app, draft);
-    let vsp = pages_stack.add_titled(&general_page, Some("general"), "General");
+    let vsp = pages_stack.add_titled(
+        &general_page,
+        Some("general"),
+        // Translators: [label] Preferences › Page switcher. The page with settings shared by every profile. Max 20 chars.
+        &pgettext("preferences-page", "General"),
+    );
     vsp.set_icon_name(Some("preferences-system-symbolic"));
 
     // ── Header bar ─────────────────────────────────────────────────
@@ -325,7 +336,8 @@ fn show_preferences_from_draft(
     switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
     title_stack.add_named(&switcher, Some("wide"));
 
-    let title_label = adw::WindowTitle::new("Preferences", "");
+    // Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
+    let title_label = adw::WindowTitle::new(&pgettext("preferences", "Preferences"), "");
     title_stack.add_named(&title_label, Some("narrow"));
     title_stack.set_visible_child_name("wide");
 
@@ -365,7 +377,9 @@ fn show_preferences_from_draft(
     breakpoint_bin.add_breakpoint(breakpoint);
 
     // ── Navigation ─────────────────────────────────────────────────
-    let main_page = adw::NavigationPage::new(&breakpoint_bin, "Preferences");
+    // Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
+    let main_page =
+        adw::NavigationPage::new(&breakpoint_bin, &pgettext("preferences", "Preferences"));
     nav.push(&main_page);
 
     if let Some(profile_name) = navigate_to_profile {
@@ -418,12 +432,19 @@ fn ask_about_unapplied(
         return;
     }
     let alert = adw::AlertDialog::new(
-        Some("Apply Changes?"),
-        Some("Your changes are not applied yet. Discarded changes are lost."),
+        // Translators: [dialog-heading] Preferences › Apply Changes dialog. Asks whether to apply the edits before leaving. Max 40 chars.
+        Some(&gettext("Apply Changes?")),
+        Some(&gettext(
+            // Translators: [dialog-body] Preferences › Apply Changes dialog. Shown when closing with unapplied edits.
+            "Your changes are not applied yet. Discarded changes are lost.",
+        )),
     );
-    alert.add_response("cancel", "Cancel");
-    alert.add_response("discard", "Discard");
-    alert.add_response("apply", "Apply");
+    // Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
+    alert.add_response("cancel", &gettext("Cancel"));
+    // Translators: [dialog-response] Preferences › Apply Changes dialog. Throws the edits away. Max 20 chars.
+    alert.add_response("discard", &gettext("Discard"));
+    // Translators: [dialog-response] Preferences › Apply Changes dialog. Saves the edits, then leaves. Max 20 chars.
+    alert.add_response("apply", &gettext("Apply"));
     alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
     alert.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
     let can_apply = draft.can_apply();
@@ -451,6 +472,7 @@ fn ask_about_unapplied(
 /// until a save succeeds, which is what the GNOME HIG gives banners.
 fn save_error_banner(app: &crate::application::Application) -> adw::Banner {
     let banner = adw::Banner::new("");
+    banner.set_use_markup(false);
     app.track_save_banner(&banner);
     banner
 }
@@ -580,13 +602,18 @@ fn confirm_profile_deletion(
     name: String,
 ) -> adw::AlertDialog {
     let alert = adw::AlertDialog::new(
-        Some("Delete Profile?"),
-        Some(&format!(
-            "\u{201c}{name}\u{201d} is deleted right away. Panes using it switch to the default profile."
+        // Translators: [dialog-heading] Preferences › Delete Profile dialog. Asks before deleting the profile. Max 40 chars.
+        Some(&gettext("Delete Profile?")),
+        Some(&gettext_f(
+            // Translators: [dialog-body] Preferences › Delete Profile dialog. Deletion cannot be undone; keep the typographic quotes of your language. {name}: the profile's name, e.g. `work`.
+            "\u{201c}{name}\u{201d} is deleted right away. Panes using it switch to the default profile.",
+            &[("name", &crate::bidi::user_text(&name))],
         )),
     );
-    alert.add_response("cancel", "Cancel");
-    alert.add_response("delete", "Delete");
+    // Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
+    alert.add_response("cancel", &gettext("Cancel"));
+    // Translators: [dialog-response] Preferences › Delete Profile dialog. Deletes the profile. Max 20 chars.
+    alert.add_response("delete", &gettext("Delete"));
     alert.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
     alert.set_default_response(Some("cancel"));
     alert.set_close_response("cancel");
@@ -627,7 +654,8 @@ fn build_profiles_page(
     dialog: &adw::Dialog,
 ) -> adw::PreferencesPage {
     let page = adw::PreferencesPage::builder()
-        .title("Profiles")
+        // Translators: [label] Preferences › Page switcher. The page listing the profiles. Max 20 chars.
+        .title(pgettext("preferences-page", "Profiles"))
         .icon_name("system-users-symbolic")
         .build();
     let add_button = add_profile_button(app, draft, dialog);
@@ -643,7 +671,8 @@ fn add_profile_button(
     dialog: &adw::Dialog,
 ) -> gtk4::Button {
     let add_btn = gtk4::Button::builder()
-        .label("Add Profile")
+        // Translators: [button] Preferences › Profiles. Creates a new profile from the default one. Max 30 chars.
+        .label(gettext("Add Profile"))
         .halign(gtk4::Align::Start)
         .margin_top(12)
         .build();
@@ -664,6 +693,7 @@ fn add_profile_button(
                 .get(&cfg.default_profile)
                 .cloned()
                 .unwrap_or_default();
+            // i18n-ignore: base name of new profiles, stored in config.toml
             new_name = cfg.unique_profile_name("Profile");
             let _ = cfg.add_profile(new_name.clone(), default);
         }
@@ -701,9 +731,16 @@ fn build_general_group(
     draft: &Rc<DraftState>,
     nav: &adw::NavigationView,
 ) -> (adw::PreferencesGroup, adw::EntryRow) {
-    let general_group = adw::PreferencesGroup::builder().title("General").build();
+    let general_group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › General group. Holds the profile's name. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("General")).as_str())
+        .build();
 
-    let name_row = adw::EntryRow::builder().title("Name").build();
+    let name_row = adw::EntryRow::builder()
+        // Translators: [row-title] Preferences › Profile › General. The profile's name. Max 30 chars.
+        .title(gettext("Name"))
+        .use_markup(false)
+        .build();
     name_row.set_text(profile_name);
 
     {
@@ -719,12 +756,9 @@ fn build_general_group(
                 .config
                 .borrow_mut()
                 .rename_profile_config(&old_name, &new_name);
-            let reason = renamed
-                .as_ref()
-                .err()
-                .map(|e| glib::markup_escape_text(&e.message(Lang::Ui)));
+            let reason = renamed.as_ref().err().map(|e| e.message(Lang::Ui));
             if let Some(group) = group_weak.upgrade() {
-                group.set_description(reason.as_deref());
+                group.set_description(reason.as_deref().map(glib::markup_escape_text).as_deref());
             }
             if reason.is_some() {
                 row.add_css_class("error");
