@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:52+0200\n"
+"POT-Creation-Date: 2026-10-19 20:54+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -603,10 +603,12 @@ msgstr ""
 #. Translators: [dialog-response] Open Link dialog. Closes the dialog and does nothing. Max 20 chars.
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
 #. Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
+#. Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
 #: crates/tililix-gtk/src/link_open.rs:193
 #: crates/tililix-gtk/src/preferences.rs:332
 #: crates/tililix-gtk/src/preferences.rs:453
 #: crates/tililix-gtk/src/preferences/shaders.rs:344
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:96
 msgid "Cancel"
 msgstr ""
 
@@ -1774,6 +1776,110 @@ msgstr ""
 #: crates/tililix-gtk/src/sound_picker.rs:426
 #, rust-format
 msgid "{path}: {reason}"
+msgstr ""
+
+#. Translators: [label, security] Clipboard dialog › Preview. Shown instead of the text when the program asks to empty the clipboard.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:66
+msgid "(empty: the clipboard will be cleared)"
+msgstr ""
+
+#. Translators: [label] Clipboard dialog › Preview. Under a cut preview of the text. {n}: characters not shown, e.g. `120`.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:75
+#, rust-format
+msgid "+{n} more character"
+msgid_plural "+{n} more characters"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: [dialog-response, security] Clipboard dialog. Refuses the program's clipboard request. Max 20 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:98
+msgctxt "dialog"
+msgid "Deny"
+msgstr ""
+
+#. Translators: [dialog-response, security] Clipboard dialog. Lets the program set or read the clipboard this once. Max 20 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:101
+msgctxt "dialog"
+msgid "Allow"
+msgstr ""
+
+#. Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
+#. Translators: [check-label] Paste warning. Stops this kind of warning for the current tab only. Max 50 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:436
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:619
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:135
+msgid "Don't ask again in this tab"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to replace the clipboard's content. Max 50 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:439
+msgid "Allow this pane to set your clipboard?"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to read the clipboard's content. Max 50 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:622
+msgid "Allow this pane to read your clipboard?"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Paste warning. The text about to be pasted holds control characters that could act as commands. Max 40 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:86
+msgid "Confirm Paste"
+msgstr ""
+
+#. Translators: [dialog-body, security] Paste warning. Shown above a preview of the text about to be pasted; the user should read it before pasting.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:91
+msgid "This content may be unsafe to paste. Review it before proceeding."
+msgstr ""
+
+#. Translators: [dialog-response] Paste warning. Pastes the text as it is. Max 20 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:98
+msgctxt "dialog"
+msgid "Paste"
+msgstr ""
+
+#. Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:140
+msgid "Don't Paste"
+msgstr ""
+
+#. Translators: [dialog-response, security] Paste warning. Pastes the risky command despite the warning. Max 20 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:142
+msgid "Paste Anyway"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Paste warning. The pasted text runs a command as administrator (sudo, su, doas). Max 40 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:222
+msgid "Administrative Access"
+msgstr ""
+
+#. Translators: [dialog-heading, security] Paste warning. The pasted command downloads a script and runs it at once. Max 40 chars.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:224
+msgid "Run a Downloaded Script?"
+msgstr ""
+
+#. Translators: [dialog-body, security] Paste warning. The pasted text runs a command as administrator; keep the blank line between the two paragraphs.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:232
+msgid ""
+"This command is asking for administrative access to your computer. Copying "
+"commands from the internet can be dangerous.\n"
+"\n"
+"Be sure you understand what each part of this command does."
+msgstr ""
+
+#. Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it without showing it first.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:238
+msgid ""
+"This command downloads code from the internet and runs it right away, "
+"without giving you a chance to read it first. Only paste it if you "
+"absolutely trust the source."
+msgstr ""
+
+#. Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it as administrator without showing it first.
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:244
+msgid ""
+"This command downloads code from the internet and runs it right away with "
+"administrative access, without giving you a chance to read it first. Only "
+"paste it if you absolutely trust the source."
 msgstr ""
 
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name

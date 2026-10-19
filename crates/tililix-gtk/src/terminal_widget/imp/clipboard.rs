@@ -10,6 +10,7 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 use tililix_core::clipboard::{decide, AllowGate, ClipboardConfig, ClipboardDecision};
+use tililix_i18n::{gettext, ngettext_f, pgettext};
 use tililix_vt::clipboard::{ClipboardRead, ClipboardShared, ClipboardTarget, ClipboardWrite};
 
 /// How long a program's read waits for the clipboard owner's text before it
@@ -60,14 +61,22 @@ impl PreviewWidgets {
     /// `None` is a clear.
     fn show(&self, text: Option<&str>) {
         let Some(text) = text else {
-            self.text.set_text("(empty: the clipboard will be cleared)");
+            self.text
+                // Translators: [label, security] Clipboard dialog › Preview. Shown instead of the text when the program asks to empty the clipboard.
+                .set_text(&gettext("(empty: the clipboard will be cleared)"));
             self.more.set_visible(false);
             return;
         };
         let preview = tililix_core::clipboard::preview(text);
         self.text.set_text(&preview.text);
-        self.more
-            .set_text(&format!("+{} more characters", preview.hidden_chars));
+        let n: u32 = preview.hidden_chars.try_into().unwrap_or(u32::MAX);
+        self.more.set_text(&ngettext_f(
+            // Translators: [label] Clipboard dialog › Preview. Under a cut preview of the text. {n}: characters not shown, e.g. `120`.
+            "+{n} more character",
+            "+{n} more characters",
+            n,
+            &[("n", &n)],
+        ));
         self.more.set_visible(preview.hidden_chars > 0);
     }
 }
@@ -85,8 +94,12 @@ fn permission_dialog(
     preview.root.append(dont_ask);
     dialog.set_extra_child(Some(&preview.root));
 
-    dialog.add_response(DENY, "Deny");
-    dialog.add_response(ALLOW, "Allow");
+    // Translators: [dialog-response, security] Clipboard dialog. Refuses the program's clipboard request. Max 20 chars.
+    let deny = pgettext("dialog", "Deny");
+    dialog.add_response(DENY, &deny);
+    // Translators: [dialog-response, security] Clipboard dialog. Lets the program set or read the clipboard this once. Max 20 chars.
+    let allow = pgettext("dialog", "Allow");
+    dialog.add_response(ALLOW, &allow);
     dialog.set_default_response(Some(DENY));
     dialog.set_close_response(DENY);
     dialog
@@ -419,9 +432,11 @@ impl super::TerminalWidget {
         let preview = PreviewWidgets::new();
         preview.show(write.text.as_deref());
         let pending = Rc::new(RefCell::new(write));
-        let dont_ask = gtk4::CheckButton::with_label("Don't ask again in this tab");
+        // Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
+        let dont_ask = gtk4::CheckButton::with_label(&gettext("Don't ask again in this tab"));
         let dialog = permission_dialog(
-            "Allow this pane to set your clipboard?",
+            // Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to replace the clipboard's content. Max 50 chars.
+            &gettext("Allow this pane to set your clipboard?"),
             &preview,
             &dont_ask,
         );
@@ -600,9 +615,11 @@ impl super::TerminalWidget {
     fn ask_clipboard_read(&self, read: ClipboardRead, text: String) {
         let preview = PreviewWidgets::new();
         preview.show(Some(&text));
-        let dont_ask = gtk4::CheckButton::with_label("Don't ask again in this tab");
+        // Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
+        let dont_ask = gtk4::CheckButton::with_label(&gettext("Don't ask again in this tab"));
         let dialog = permission_dialog(
-            "Allow this pane to read your clipboard?",
+            // Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to read the clipboard's content. Max 50 chars.
+            &gettext("Allow this pane to read your clipboard?"),
             &preview,
             &dont_ask,
         );

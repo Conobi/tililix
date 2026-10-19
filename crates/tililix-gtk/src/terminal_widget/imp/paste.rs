@@ -3,6 +3,7 @@
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
+use tililix_i18n::{gettext, pgettext};
 
 impl super::TerminalWidget {
     /// Pastes the text of `clipboard` (the clipboard, or PRIMARY for a middle click) into the PTY.
@@ -84,16 +85,22 @@ impl super::TerminalWidget {
     ) {
         use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-        let dialog = libadwaita::AlertDialog::new(Some("Confirm Paste"), None);
-        dialog.set_prefer_wide_layout(true);
-        let preview = crate::dialog_preview::preview_box(
-            &text,
-            Some("This content may be unsafe to paste. Review it before proceeding."),
+        let dialog = libadwaita::AlertDialog::new(
+            // Translators: [dialog-heading, security] Paste warning. The text about to be pasted holds control characters that could act as commands. Max 40 chars.
+            Some(&gettext("Confirm Paste")),
+            None,
         );
+        dialog.set_prefer_wide_layout(true);
+        // Translators: [dialog-body, security] Paste warning. Shown above a preview of the text about to be pasted; the user should read it before pasting.
+        let body = gettext("This content may be unsafe to paste. Review it before proceeding.");
+        let preview = crate::dialog_preview::preview_box(&text, Some(&body));
         dialog.set_extra_child(Some(&preview.root));
 
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("paste", "Paste");
+        // Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
+        dialog.add_response("cancel", &gettext("Cancel"));
+        // Translators: [dialog-response] Paste warning. Pastes the text as it is. Max 20 chars.
+        let paste = pgettext("dialog", "Paste");
+        dialog.add_response("paste", &paste);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("paste", libadwaita::ResponseAppearance::Destructive);
@@ -125,15 +132,18 @@ impl super::TerminalWidget {
     ) {
         use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 
-        let dialog = libadwaita::AlertDialog::new(Some(warning.heading()), None);
+        let dialog = libadwaita::AlertDialog::new(Some(&warning.heading()), None);
         dialog.set_prefer_wide_layout(true);
-        let preview = crate::dialog_preview::preview_box(&text, Some(warning.body()));
-        let dont_ask = gtk4::CheckButton::with_label("Don't ask again in this tab");
+        let preview = crate::dialog_preview::preview_box(&text, Some(&warning.body()));
+        // Translators: [check-label] Paste warning. Stops this kind of warning for the current tab only. Max 50 chars.
+        let dont_ask = gtk4::CheckButton::with_label(&gettext("Don't ask again in this tab"));
         preview.root.append(&dont_ask);
         dialog.set_extra_child(Some(&preview.root));
 
-        dialog.add_response("cancel", "Don't Paste");
-        dialog.add_response("paste", "Paste Anyway");
+        // Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
+        dialog.add_response("cancel", &gettext("Don't Paste"));
+        // Translators: [dialog-response, security] Paste warning. Pastes the risky command despite the warning. Max 20 chars.
+        dialog.add_response("paste", &gettext("Paste Anyway"));
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("paste", libadwaita::ResponseAppearance::Destructive);
@@ -210,30 +220,35 @@ impl RiskyPaste {
         }
     }
 
-    fn heading(self) -> &'static str {
+    fn heading(self) -> String {
         match self {
-            Self::Privileged => "Administrative Access",
-            Self::RemoteScript { .. } => "Run a Downloaded Script?",
+            // Translators: [dialog-heading, security] Paste warning. The pasted text runs a command as administrator (sudo, su, doas). Max 40 chars.
+            Self::Privileged => gettext("Administrative Access"),
+            // Translators: [dialog-heading, security] Paste warning. The pasted command downloads a script and runs it at once. Max 40 chars.
+            Self::RemoteScript { .. } => gettext("Run a Downloaded Script?"),
         }
     }
 
-    fn body(self) -> &'static str {
+    fn body(self) -> String {
         match self {
-            Self::Privileged => {
+            Self::Privileged => gettext(
+                // Translators: [dialog-body, security] Paste warning. The pasted text runs a command as administrator; keep the blank line between the two paragraphs.
                 "This command is asking for administrative access to your computer. \
                  Copying commands from the internet can be dangerous.\n\n\
-                 Be sure you understand what each part of this command does."
-            }
-            Self::RemoteScript { privileged: false } => {
+                 Be sure you understand what each part of this command does.",
+            ),
+            Self::RemoteScript { privileged: false } => gettext(
+                // Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it without showing it first.
                 "This command downloads code from the internet and runs it right away, \
                  without giving you a chance to read it first. \
-                 Only paste it if you absolutely trust the source."
-            }
-            Self::RemoteScript { privileged: true } => {
+                 Only paste it if you absolutely trust the source.",
+            ),
+            Self::RemoteScript { privileged: true } => gettext(
+                // Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it as administrator without showing it first.
                 "This command downloads code from the internet and runs it right away \
                  with administrative access, without giving you a chance to read it first. \
-                 Only paste it if you absolutely trust the source."
-            }
+                 Only paste it if you absolutely trust the source.",
+            ),
         }
     }
 }
