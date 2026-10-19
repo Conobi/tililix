@@ -2,6 +2,9 @@
 # Installs Tililix's desktop entry and icons for the current user, pointing at
 # a binary in this checkout. GNOME Shell drops the notifications of an app whose
 # desktop entry it cannot find, so a development build needs this.
+# The desktop entry is the translated one (build-mo.py --desktop), which needs
+# msgfmt and uv. No catalogue is installed: a cargo-built binary reads its own
+# from the build dir, and a copy next to it would shadow them.
 #
 # Usage:
 #   scripts/install-desktop-file.sh               # Exec = target/release/tililix
@@ -44,12 +47,22 @@ BIN="$(realpath -m "${1:-$ROOT/target/release/tililix}")"
   exit 2
 }
 
+for tool in msgfmt uv; do
+  command -v "$tool" >/dev/null 2>&1 || {
+    echo "install-desktop-file: $tool not found; the translated desktop entry needs gettext (msgfmt) and uv." >&2
+    exit 2
+  }
+done
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+uv run --script "$ROOT/scripts/i18n/build-mo.py" --desktop "$WORK/$APP_ID.desktop"
+
 mkdir -p "$APPS"
 sed -e "s|^Exec=.*|Exec=$BIN|" -e "s|^TryExec=.*|TryExec=$BIN|" \
-  "$ROOT/data/$APP_ID.desktop" >"$APPS/$APP_ID.desktop"
+  "$WORK/$APP_ID.desktop" >"$APPS/$APP_ID.desktop"
 install -Dm644 "$ROOT/data/icons/hicolor/scalable/apps/$APP_ID.svg" \
   "$ICONS/scalable/apps/$APP_ID.svg"
 install -Dm644 "$ROOT/data/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
   "$ICONS/symbolic/apps/$APP_ID-symbolic.svg"
 refresh
-echo "Installed $APPS/$APP_ID.desktop (Exec=$BIN)"
+echo "Installed $APPS/$APP_ID.desktop (Exec=$BIN, translated)"
