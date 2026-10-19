@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:19+0200\n"
+"POT-Creation-Date: 2026-10-19 21:22+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -2293,14 +2293,17 @@ msgid ""
 "front()"
 msgstr ""
 
-#: data/bi.cono.tililix.Tililix.desktop:4
+#. Translators: [desktop] Application launcher › Generic name. What kind of program this is, as menus show under the name. Max 30 chars.
+#: data/bi.cono.tililix.Tililix.desktop:5
 msgid "Terminal"
 msgstr ""
 
-#: data/bi.cono.tililix.Tililix.desktop:5
+#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. Max 80 chars.
+#: data/bi.cono.tililix.Tililix.desktop:7
 msgid "A tiling terminal emulator"
 msgstr ""
 
-#: data/bi.cono.tililix.Tililix.desktop:6
+#. Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.
+#: data/bi.cono.tililix.Tililix.desktop:9
 msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
