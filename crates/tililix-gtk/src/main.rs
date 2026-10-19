@@ -213,15 +213,28 @@ fn check() -> ExitCode {
 /// the request before any window exists (failure → exit 1), then runs with
 /// only `argv[0]` so GOption never sees, or strips, our arguments.
 ///
-/// Desktop GL is asked of GDK first, while no thread exists yet: logging,
-/// the session bus (GDBus's worker thread) and GTK all start after it.
+/// The locale is set from the environment first, then desktop GL is asked of
+/// GDK, while no thread exists yet: logging, the session bus (GDBus's worker
+/// thread) and GTK all start after them. GTK's own `setlocale` is turned off
+/// unless ours was refused, so the locale is set once.
 ///
 /// `--no-shaders` starts this process without shaders; with an instance running it prints
 /// one line and exits 1. Without a session bus the instance is always separate, so it simply
 /// starts without shaders.
 fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
+    let started = std::time::Instant::now();
+    let dev_catalogues = option_env!("TILILIX_DEV_LOCALEDIR").map(std::path::Path::new);
+    let i18n = tililix_i18n::init(dev_catalogues);
+    let i18n_time = started.elapsed();
+    if !matches!(i18n.locale, tililix_i18n::LocaleOutcome::Refused { .. }) {
+        gtk4::disable_setlocale();
+    }
     launcher_env::prefer_desktop_gl();
     logging::init();
+    if let Some(line) = i18n.warning() {
+        log::warn!("{line}");
+    }
+    log::debug!("i18n: {i18n:?} in {i18n_time:?}");
     gio::resources_register_include!("tililix.gresource")
         .expect("failed to register bundled resources");
 

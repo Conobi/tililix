@@ -14,9 +14,9 @@ static ORIGINAL: OnceLock<Option<OsString>> = OnceLock::new();
 /// Guards the one `set_var`.
 static PREFERRED: Once = Once::new();
 
-/// First statement of `launch()`, before any thread exists: stores the original `GDK_DEBUG`
-/// once (byte-exact) and sets `with_prefer_gl(original)`. Idempotent. The user's
-/// `GDK_DISABLE=gl-api`, or a display without desktop GL, still ends on GLES.
+/// Runs in `launch()` right after the locale setup, before any thread exists: stores the
+/// original `GDK_DEBUG` once (byte-exact) and sets `with_prefer_gl(original)`. Idempotent. The
+/// user's `GDK_DISABLE=gl-api`, or a display without desktop GL, still ends on GLES.
 pub(crate) fn prefer_desktop_gl() {
     let original = original();
     PREFERRED.call_once(|| std::env::set_var(GDK_DEBUG_VAR, with_prefer_gl(original)));
