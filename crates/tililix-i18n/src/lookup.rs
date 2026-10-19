@@ -135,6 +135,9 @@ fn context_key(msgctxt: &str, msgid: &str) -> String {
     format!("{msgctxt}\u{4}{msgid}")
 }
 
+/// The shared body of `gettext`/`pgettext`: the translation of `msgid` keyed
+/// under `msgctxt` when given, else `msgid` itself. An empty msgid gives `""`
+/// (and trips a debug assertion) rather than the catalogue header.
 fn lookup(msgctxt: Option<&str>, msgid: &str) -> String {
     if msgid.is_empty() {
         // An empty msgid would return the catalogue's header.
@@ -148,6 +151,8 @@ fn lookup(msgctxt: Option<&str>, msgid: &str) -> String {
     ffi::translate(&key).unwrap_or_else(|| msgid.to_owned())
 }
 
+/// The shared body of `ngettext`/`npgettext`: the catalogue's form for `n`,
+/// else English's rule on the msgids. Empty `msgid` handled as in [`lookup`].
 fn lookup_plural(msgctxt: Option<&str>, msgid: &str, msgid_plural: &str, n: u32) -> String {
     if msgid.is_empty() {
         debug_assert!(false, "ngettext called with an empty msgid");

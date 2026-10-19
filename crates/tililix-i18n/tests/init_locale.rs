@@ -22,6 +22,8 @@ const DIRS: &str = "TILILIX_I18N_TEST_DIRS";
 /// Locales the cases need (`locale -a` spelling).
 const LOCALES: [&str; 3] = ["fr_FR.utf8", "en_US.utf8", "de_AT.utf8"];
 
+/// A child when [`CHILD`] is set (one case, one JSON line), else the parent
+/// driving every case (`harness = false`).
 fn main() -> ExitCode {
     match std::env::var(CHILD) {
         Ok(case) => child(&case),
@@ -223,6 +225,7 @@ fn good(f: &Fixtures) -> Vec<PathBuf> {
 
 const FR: &[(&str, &str)] = &[("LANG", "fr_FR.UTF-8")];
 
+/// Every scenario the parent runs; each name needs an entry in [`expected`].
 fn cases() -> Vec<Case> {
     let case = |name, env, dirs| Case { name, env, dirs };
     vec![
