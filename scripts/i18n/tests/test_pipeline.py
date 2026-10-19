@@ -1,0 +1,114 @@
+from i18nlib.backends import BackendError
+from i18nlib.export import Export, Target
+from i18nlib.languages import Language
+from i18nlib.merge import MergeResult
+from i18nlib.pipeline import Job, Options, run_language
+from i18nlib.validate import Policy
+from rule_fixtures import APP, TAB, Fixture
+
+FR = Language("fr", "French", "formal", "normal", "ltr", "", 2.0, False, "", ())
+BASE = {"schema": "tililix-i18n-request/1", "language": {"code": "fr", "name": "French", "nplurals": 2}}
+
+
+class Stub:
+    """Answers translate calls from a list of handlers (request → reply), recording requests."""
+
+    def __init__(self, *handlers, verdict="same"):
+        self.handlers, self.requests, self.verdict = list(handlers), [], verdict
+
+    def call(self, task):
+        if task.name == "review":
+            self.requests.append(("review", task.payload))
+            return {"schema": "tililix-i18n-review-response/1", "language": "fr", "reviews": [
+                {"key": e["key"], "back_translation": e["msgstr"], "verdict": self.verdict}
+                for e in task.payload["entries"]]}
+        self.requests.append(("translate", task.payload))
+        return self.handlers.pop(0)(task.payload)
+
+
+def ok(prefix="« "):
+    def handler(request):
+        return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
+            {"key": e["key"], "msgstr": [prefix + e["msgid"]]} for e in request["entries"]]}
+    return handler
+
+
+def job(*fixtures):
+    entries = [f.entry() for f in fixtures]
+    targets = {e["key"]: Target(e["key"], None, e["msgid"], None, "n") for e in entries}
+    return Job(FR, Policy("fr", 2, ("Tililix",)), BASE, Export(entries, targets))
+
+
+def committer(log):
+    def commit(accepted):
+        log.append(dict(accepted))
+        return MergeResult(applied=list(accepted))
+    return commit
+
+
+A = Fixture("a", "fr", "New Tab", TAB, [])
+B = Fixture("b", "fr", "About Tililix", "Translators: [menu-item] Main menu. Opens About.", [])
+S = Fixture("s", "fr", "Paste for {app}?", APP.replace("[dialog-heading]", "[dialog-heading, security]"), [],
+            flags=["rust-format"])
+
+
+def test_all_accepted_in_one_batch():
+    commits = []
+    report = run_language(job(A, B), Stub(ok()), Options(), committer(commits))
+    assert len(commits) == 1 and report.translated == list(commits[0]) and not report.untranslated
+
+
+def test_rejected_entry_is_retried_alone_with_feedback():
+    def drop_name(request):
+        reply = ok()(request)
+        for t in reply["translations"]:
+            t["msgstr"] = [t["msgstr"][0].replace("Tililix", "Tililique")]
+        return reply
+    stub, commits = Stub(drop_name, ok()), []
+    report = run_language(job(A, B), stub, Options(retries=1), committer(commits))
+    second = stub.requests[1][1]
+    assert [e["msgid"] for e in second["entries"]] == ["About Tililix"]
+    assert any("Tililix" in f for f in second["entries"][0]["feedback"])
+    assert not report.untranslated and len(report.translated) == 2
+
+
+def test_failures_after_retries_are_reported_untranslated():
+    def broken(request):
+        raise BackendError("HTTP 503")
+    report = run_language(job(A), Stub(broken, broken, broken), Options(retries=2), committer([]))
+    assert report.untranslated[A.entry()["key"]]["reasons"] == ["backend: HTTP 503"]
+
+
+def test_batch_size_halves_on_retry():
+    def missing_all(request):
+        return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": []}
+    entries = [Fixture(str(i), "fr", f"Tab {chr(65 + i)}", TAB, []) for i in range(4)]
+    stub = Stub(*[missing_all] * 7)
+    run_language(job(*entries), stub, Options(batch_size=4, retries=2), committer([]))
+    assert [len(r[1]["entries"]) for r in stub.requests] == [4, 2, 2, 1, 1, 1, 1]
+
+
+def test_security_entry_rejected_by_review_stays_english():
+    commits = []
+    report = run_language(job(A, S), Stub(ok(), verdict="different"), Options(), committer(commits))
+    s_key = S.entry()["key"]
+    assert s_key not in commits[0] and "different" in report.untranslated[s_key]["reasons"][0]
+
+
+def test_security_entry_accepted_when_review_agrees():
+    commits = []
+    stub = Stub(ok(), verdict="same")
+    run_language(job(S), stub, Options(), committer(commits))
+    assert stub.requests[1][0] == "review" and S.entry()["key"] in commits[0]
+
+
+def test_merge_failure_retries_the_batch():
+    calls = []
+
+    def flaky(accepted):
+        calls.append(accepted)
+        if len(calls) == 1:
+            raise OSError("disk full")
+        return MergeResult(applied=list(accepted))
+    report = run_language(job(A), Stub(ok(), ok()), Options(retries=1), flaky)
+    assert len(calls) == 2 and report.translated == [A.entry()["key"]]
