@@ -11,13 +11,31 @@ use std::time::{Duration, Instant};
 
 const BIN: &str = env!("CARGO_BIN_EXE_tililix");
 
+/// A scratch directory, removed with everything in it when dropped, so a
+/// failing test cleans up too.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh directory under the system temp dir, unique to this test.
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let dir =
         std::env::temp_dir().join(format!("tililix-completion-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+    Scratch(dir)
 }
 
 /// `tililix` with an isolated environment: its own config dir, no pane, and
@@ -188,7 +206,7 @@ fn pane_without_an_instance_offers_only_focused_and_stays_fast() {
 }
 
 /// A directory holding an executable `tililix-fake-cmd` and a plain `notes.txt`.
-fn fake_bin(name: &str) -> PathBuf {
+fn fake_bin(name: &str) -> Scratch {
     let dir = scratch(name);
     let exe = dir.join("tililix-fake-cmd");
     std::fs::write(&exe, "#!/bin/sh\n").expect("write");
@@ -246,7 +264,7 @@ fn bash_completes_the_word_at_its_index_not_the_last_one() {
             .env("COMPLETE", "bash")
             .env("_CLAP_COMPLETE_INDEX", index)
             .env("_CLAP_IFS", "\n")
-            .env("PATH", &dir)
+            .env("PATH", &*dir)
             .arg("--")
             .arg("tililix")
             .args(words)

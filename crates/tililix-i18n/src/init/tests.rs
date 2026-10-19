@@ -2,12 +2,30 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
+/// A scratch directory, removed with everything in it when dropped, so a
+/// failing test cleans up too.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// A fresh scratch dir for one test.
-fn scratch(name: &str) -> PathBuf {
+fn scratch(name: &str) -> Scratch {
     let dir = std::env::temp_dir().join(format!("tililix-i18n-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+    Scratch(dir)
 }
 
 /// Writes an empty `<dir>/<lang>/LC_MESSAGES/tililix.mo`.
@@ -74,7 +92,7 @@ fn another_domains_catalogue_does_not_count() {
     let messages = root.join("fr/LC_MESSAGES");
     std::fs::create_dir_all(&messages).expect("mkdir");
     std::fs::write(messages.join("gtk40.mo"), b"").expect("write");
-    assert_eq!(find_catalog_dir(&[root]), None);
+    assert_eq!(find_catalog_dir(&[root.to_path_buf()]), None);
 }
 
 #[test]
