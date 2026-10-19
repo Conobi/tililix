@@ -1,5 +1,12 @@
 """Backend configuration (`translate.toml`): parsing, URL policy, key lookup.
 
+Top level: `backend` ("openai", "anthropic" or "command"), `timeout_s`,
+`max_response_bytes`. `[openai]` and `[anthropic]` take `base_url`, `model`,
+`api_key_env`, `json_schema` and `max_tokens`; `[openai]` also takes an
+optional `reasoning_effort` (one of REASONING_EFFORTS), sent as is so a
+reasoning model (Mistral, OpenAI) can be told not to think. `[command]` takes
+`argv`, `stdin` and `result_pointer`. Unknown keys are refused.
+
 API keys come only from the environment variable the config names; they are
 never read from files, written to requests, reports or logs.
 """
@@ -14,6 +21,9 @@ LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 BACKENDS = ("openai", "anthropic", "command")
 _TOP_KEYS = {"backend", "timeout_s", "max_response_bytes", *BACKENDS}
 _HTTP_KEYS = {"base_url", "model", "api_key_env", "json_schema", "max_tokens"}
+_SECTION_KEYS = {"openai": _HTTP_KEYS | {"reasoning_effort"}, "anthropic": _HTTP_KEYS}
+# Chat-completions values OpenAI documents; other providers (Mistral) may accept only a subset.
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _COMMAND_KEYS = {"argv", "stdin", "result_pointer"}
 # Flags that would hand the model tools, MCP servers or permissions.
 _CLAUDE_FORBIDDEN = (
@@ -29,13 +39,18 @@ class ConfigError(ValueError):
 
 @dataclass(frozen=True)
 class HttpConfig:
-    """An HTTP provider section; `api_key_env` names the variable holding the key."""
+    """An HTTP provider section; `api_key_env` names the variable holding the key.
+
+    `reasoning_effort` is only ever set for `[openai]`; None means the field is
+    left out of the request and the server's default applies.
+    """
 
     base_url: str
     model: str
     api_key_env: str | None
     json_schema: bool
     max_tokens: int
+    reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -171,7 +186,7 @@ def parse_config(data: Mapping) -> BackendConfig:
         command = CommandConfig(tuple(argv), stdin, pointer or None)
         check_claude_argv(command.argv)
         return BackendConfig(backend, timeout, cap, None, command)
-    section = _section(data, backend, _HTTP_KEYS)
+    section = _section(data, backend, _SECTION_KEYS[backend])
     base_url = check_url(str(section.get("base_url", "")))
     model = section.get("model")
     if not isinstance(model, str) or not model or any(c.isspace() for c in model):
@@ -184,12 +199,16 @@ def parse_config(data: Mapping) -> BackendConfig:
     json_schema = section.get("json_schema", True)
     if not isinstance(json_schema, bool):
         raise ConfigError(f"[{backend}] json_schema must be true or false")
+    effort = section.get("reasoning_effort")
+    if effort is not None and effort not in REASONING_EFFORTS:
+        raise ConfigError(f"[{backend}] reasoning_effort must be one of {list(REASONING_EFFORTS)}")
     http = HttpConfig(
         base_url=base_url,
         model=model,
         api_key_env=key_env,
         json_schema=json_schema,
         max_tokens=int(_positive(section.get("max_tokens", 16000), "max_tokens")),
+        reasoning_effort=effort,
     )
     return BackendConfig(backend, timeout, cap, http, None)
 

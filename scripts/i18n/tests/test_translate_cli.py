@@ -211,6 +211,8 @@ def test_bad_responses_leave_the_po_untouched(repo, mode):
     after = (repo.po / "fr.po").read_bytes()
     if mode in ("drop-first", "duplicate-first"):
         assert code == 1 and entries_by_msgid(repo.po / "fr.po")["New Tab"].msgstr == ""
+    elif mode in ("fail", "garbage"):  # every request failed on the backend
+        assert code == 3 and after == before
     else:
         assert code == 1 and after == before
 
@@ -395,3 +397,25 @@ def _install_gtk_reference(repo, pairs):
     out = repo.locale_root / "fr" / "LC_MESSAGES"
     out.mkdir(parents=True, exist_ok=True)
     subprocess.run(["msgfmt", "-o", str(out / "gtk40.mo"), str(po)], check=True)
+
+
+def test_a_run_where_every_request_fails_is_reported_and_exits_3(repo, capsys):
+    repo.configure("--mode", "fail")
+    assert repo.run("--lang", "fr", "--retries", "0") == 3
+    err = capsys.readouterr().err
+    assert "fr: every request failed" in err and "exited with 4: boom" in err
+    assert json.loads((repo.root / "target/i18n/translate-report.json").read_text())["languages"][0]["untranslated"]
+
+
+def test_glossary_reports_each_unfilled_term_and_exits_3_when_the_backend_always_fails(repo, capsys):
+    _install_gtk_reference(repo, {"Tab": "Onglet"})
+    repo.configure("--mode", "fail")
+    assert repo.run("glossary", "--lang", "fr") == 3
+    import tomllib
+    glossary = tomllib.loads((repo.po / "languages.toml").read_text())["lang"]["fr"]["glossary"]
+    assert glossary["tab"] == "Onglet"
+    lines = capsys.readouterr().err.splitlines()
+    unfilled = [t for t in GLOSSARY_TERMS if t not in ("pane", "tab")]
+    for term in unfilled:
+        assert any(line.startswith(f"fr: glossary term {term!r} not filled: backend: ") for line in lines), term
+    assert any("every request failed" in line for line in lines)

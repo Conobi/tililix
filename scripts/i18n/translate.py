@@ -11,7 +11,11 @@
     translate.py glossary --lang CODE [--config P]
 
 Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
-3 backend unavailable.
+3 backend unavailable, or every request of the run failed on the backend (the
+cause is printed on stderr). The backend config (`--config`, else
+$TILILIX_I18N_CONFIG, else ~/.config/tililix-i18n/translate.toml) is
+documented in i18nlib/config.py; e.g. `reasoning_effort = "none"` under
+`[openai]` stops a reasoning model from thinking before it answers.
 """
 
 import argparse
@@ -227,6 +231,12 @@ def write_report(ctx: Context, target: str | None, model: str, reports: list[Lan
     return path
 
 
+def report_backend_failure(report: LangReport) -> None:
+    """Say on stderr that every request for `report`'s language failed, and why."""
+    reason = next(iter(report.untranslated.values()))["reasons"][-1]
+    print(f"{report.code}: every request failed: {reason}", file=sys.stderr)
+
+
 def summary(report: LangReport) -> str:
     """One stdout line per language."""
     return (f"{report.code}: {report.exported} exported, {len(report.translated)} translated, "
@@ -316,7 +326,13 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
         print(f"backend unavailable: {err}", file=sys.stderr)
         write_report(ctx, args.report, model, reports)
         return UNAVAILABLE
+    for report in reports:
+        if report.backend_failed:
+            report_backend_failure(report)
     print(f"report: {write_report(ctx, args.report, model, reports)}")
+    attempted = [r for r in reports if r.exported]
+    if attempted and all(r.backend_failed for r in attempted):
+        return UNAVAILABLE
     return UNTRANSLATED if any(r.untranslated for r in reports) else OK
 
 
@@ -364,7 +380,13 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
                 write_atomically(toml_path, insert_targets(toml_path.read_text(encoding="utf-8"), lang.code, found))
             except (OSError, GlossaryEditError) as err:
                 raise Usage(f"po/languages.toml: {err}") from None
+    for item in report.untranslated.values():
+        why = "; ".join(item["reasons"]) or "no reason recorded"
+        print(f"{lang.code}: glossary term {item['msgid']!r} not filled: {why}", file=sys.stderr)
     print(f"{lang.code}: {len(found)} glossary target(s) filled, {len(report.untranslated)} left")
+    if report.backend_failed:
+        report_backend_failure(report)
+        return UNAVAILABLE
     return UNTRANSLATED if report.untranslated else OK
 
 

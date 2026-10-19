@@ -3,6 +3,7 @@
 import http.client
 import json
 import ssl
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -56,14 +57,25 @@ def _read_capped(reply, cap: int, deadline: float) -> bytes:
     return bytes(raw)
 
 
+def _short_reason(err: BaseException, timeout: float, secrets: list[str]) -> str:
+    """A one-line cause for a failed attempt: HTTP status, timeout, or the (redacted) network error."""
+    if isinstance(err, urllib.error.HTTPError):
+        return f"HTTP {err.code} {err.reason}"
+    if isinstance(err, TimeoutError) or isinstance(getattr(err, "reason", None), TimeoutError):
+        return f"timed out after {timeout:g} s"
+    return redact(str(getattr(err, "reason", err)), secrets)[:200]
+
+
 def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dict[str, str],
-              timeout: float, cap: int, sleep: Callable[[float], None]) -> dict:
+              timeout: float, cap: int, sleep: Callable[[float], None], label: str | None = None) -> dict:
     """POST `body`; return the decoded JSON object of a 2xx reply.
 
     `timeout` bounds each attempt's whole body read, not only each socket
     operation. Raises BackendUnavailable for 3xx, 401, 403 and 404,
     BackendError for other failures (non-JSON body included) once 429/5xx/
-    network retries (3, with backoff) are exhausted.
+    network retries (3, with backoff) are exhausted. Each attempt that will be
+    retried is reported on stderr as `<label>: attempt n/N failed: <cause>`
+    (`label` defaults to `url`); bodies and headers are never printed.
     """
     check_url(url)
     secrets = list(secret_headers.values())
@@ -73,7 +85,7 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
         request = urllib.request.Request(url, data=data, method="POST", headers=headers)
         for name, value in secret_headers.items():
             request.add_unredirected_header(name, value)
-        delay = None
+        delay, short = None, ""
         try:
             deadline = time.monotonic() + timeout
             with opener().open(request, timeout=timeout) as reply:
@@ -86,9 +98,11 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
             if err.code != 429 and err.code < 500:
                 raise BackendError(f"{url}: {last}") from None
             delay = retry_delay(err.headers.get("Retry-After") if err.headers else None, attempt)
+            short = _short_reason(err, timeout, secrets)
         except (OSError, http.client.HTTPException) as err:  # URLError, timeouts, TLS, cut-off bodies
             last = redact(str(getattr(err, "reason", err)), secrets)
             delay = retry_delay(None, attempt)
+            short = _short_reason(err, timeout, secrets)
         else:
             if len(raw) > cap:
                 raise BackendError(f"{url}: reply larger than {cap} bytes")
@@ -100,5 +114,7 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
                 raise BackendError(f"{url}: reply is not a JSON object")
             return value
         if attempt < RETRIES:
+            print(f"{label or url}: attempt {attempt + 1}/{RETRIES + 1} failed: {short}; retrying in {delay:g} s",
+                  file=sys.stderr)
             sleep(delay)
     raise BackendError(f"{url}: gave up after {RETRIES} retries: {last}")

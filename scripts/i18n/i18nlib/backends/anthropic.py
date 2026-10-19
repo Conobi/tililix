@@ -29,7 +29,7 @@ class AnthropicBackend:
         }
         headers = {"Content-Type": "application/json", "anthropic-version": API_VERSION}
         reply = post_json(self.config.base_url.rstrip("/") + "/v1/messages", body, headers,
-                          {"x-api-key": self.key}, self.timeout, self.cap, self.sleep)
+                          {"x-api-key": self.key}, self.timeout, self.cap, self.sleep, label="anthropic")
         if reply.get("stop_reason") == "max_tokens":
             raise BackendError("reply truncated (stop_reason=max_tokens)")
         for block in reply.get("content") or []:

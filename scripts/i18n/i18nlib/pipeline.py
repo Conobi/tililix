@@ -17,6 +17,7 @@ from .schema import RESPONSE, REVIEW_REQUEST_ID, REVIEW_RESPONSE
 from .validate import Policy, entry_flags, validate_response
 
 Commit = Callable[[dict[str, list[str]]], MergeResult]
+BACKEND_REASON = "backend: "
 
 
 @dataclass(frozen=True)
@@ -55,6 +56,14 @@ class LangReport:
         """The report as a JSON-ready dict."""
         return dict(self.__dict__)
 
+    @property
+    def backend_failed(self) -> bool:
+        """Nothing was translated and every entry's last failure was a backend error
+        (as opposed to a reply the validator rejected)."""
+        return bool(self.untranslated) and not self.translated and all(
+            item["reasons"] and all(r.startswith(BACKEND_REASON) for r in item["reasons"])
+            for item in self.untranslated.values())
+
 
 def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str, list[str]]) -> dict[str, str]:
     """Back-translation check of accepted `security` entries; returns rejected key → reason.
@@ -92,7 +101,7 @@ def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report
     try:
         reply = backend.call(Task("translate", TRANSLATE_INSTRUCTIONS, request, RESPONSE.json_schema()))
     except BackendError as err:
-        reasons.update(dict.fromkeys(keys, [f"backend: {err}"]))
+        reasons.update(dict.fromkeys(keys, [f"{BACKEND_REASON}{err}"]))
         return keys
     outcome = validate_response(request, reply, job.policy)
     if outcome.batch_error:

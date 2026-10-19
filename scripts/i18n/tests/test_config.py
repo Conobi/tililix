@@ -94,3 +94,25 @@ def test_config_path_precedence(tmp_path):
     assert config_path("a.toml", {"TILILIX_I18N_CONFIG": "b.toml"}, tmp_path) == Path("a.toml")
     assert config_path(None, {"TILILIX_I18N_CONFIG": "b.toml"}, tmp_path) == Path("b.toml")
     assert config_path(None, {}, tmp_path) == tmp_path / ".config/tililix-i18n/translate.toml"
+
+
+def _openai(**extra):
+    """An openai section with `extra` keys merged in."""
+    return {"backend": "openai", "openai": {"base_url": "http://localhost", "model": "m", **extra}}
+
+
+def test_reasoning_effort_is_read_from_the_openai_section():
+    assert parse_config(_openai(reasoning_effort="none")).http.reasoning_effort == "none"
+    assert parse_config(_openai()).http.reasoning_effort is None
+
+
+@pytest.mark.parametrize("value", ["", "max", "NONE", 1, True])
+def test_an_unknown_reasoning_effort_is_refused(value):
+    with pytest.raises(ConfigError, match="reasoning_effort must"):
+        parse_config(_openai(reasoning_effort=value))
+
+
+def test_the_anthropic_section_refuses_reasoning_effort():
+    with pytest.raises(ConfigError, match="unknown keys"):
+        parse_config({"backend": "anthropic", "anthropic": {
+            "base_url": "https://api.anthropic.com", "model": "m", "api_key_env": "K", "reasoning_effort": "low"}})

@@ -102,12 +102,13 @@ def _drip(handler):
         pass
 
 
-def test_the_timeout_bounds_the_whole_read(server):
+def test_the_timeout_bounds_the_whole_read(server, capsys):
     server.reply(200, _drip)
     start = time.monotonic()
     with pytest.raises(BackendError):
         _post(server.url, [], timeout=0.3)
     assert time.monotonic() - start < 1.5
+    assert "attempt 1/4 failed: timed out after 0.3 s" in capsys.readouterr().err
 
 
 def test_success_sends_secret_header(server):
@@ -131,6 +132,19 @@ def test_429_honours_retry_after_then_succeeds(server):
     sleeps = []
     assert _post(server.url, sleeps) == {"ok": 1}
     assert sleeps == [7.0]
+
+
+def test_each_failed_attempt_is_reported_before_the_retry_without_secrets(server, capsys):
+    server.reply(503, b"busy sk-SECRET")
+    server.reply(502, b"down")
+    server.reply(200, {"ok": 1})
+    assert _post(server.url, [], ) == {"ok": 1}
+    err = capsys.readouterr().err
+    assert err.splitlines() == [
+        f"{server.url}: attempt 1/4 failed: HTTP 503 Service Unavailable; retrying in 1 s",
+        f"{server.url}: attempt 2/4 failed: HTTP 502 Bad Gateway; retrying in 2 s",
+    ]
+    assert "sk-SECRET" not in err
 
 
 def test_5xx_retries_three_times_then_fails(server):
@@ -206,3 +220,39 @@ def test_anthropic_truncated_or_toolless_reply_fails(server):
         backend.call(TASK)
     with pytest.raises(BackendError, match="no submit_translate"):
         backend.call(TASK)
+
+
+def _openai_backend(server, reasoning_effort=None):
+    """An OpenAIBackend on the scripted server."""
+    config = HttpConfig(server.url + "/v1", "m", "K", True, 100, reasoning_effort)
+    return OpenAIBackend(config, "sk-1", 5, 10_000, lambda s: None)
+
+
+def test_openai_sends_reasoning_effort_only_when_configured(server):
+    reply = {"choices": [{"finish_reason": "stop", "message": {"content": '{"a": 1}'}}]}
+    server.reply(200, reply)
+    server.reply(200, reply)
+    _openai_backend(server, "none").call(TASK)
+    _openai_backend(server).call(TASK)
+    assert server.seen[0][2]["reasoning_effort"] == "none"
+    assert "reasoning_effort" not in server.seen[1][2]
+
+
+def test_openai_joins_the_text_chunks_of_a_chunked_reply(server):
+    server.reply(200, {"choices": [{"finish_reason": "stop", "message": {"content": [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "{not json"}]},
+        {"type": "text", "text": '{"a": '},
+        {"type": "text", "text": "1}"}]}}]})
+    assert _openai_backend(server).call(TASK) == {"a": 1}
+
+
+@pytest.mark.parametrize("content", [
+    [{"type": "thinking", "thinking": "hm"}],
+    [],
+    [{"type": "text", "text": 3}],
+    ["text"],
+], ids=["thinking-only", "empty", "non-string-text", "bare-string-chunk"])
+def test_openai_chunked_reply_without_text_is_a_shape_error(server, content):
+    server.reply(200, {"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
+    with pytest.raises(BackendError, match="reply shape"):
+        _openai_backend(server).call(TASK)
