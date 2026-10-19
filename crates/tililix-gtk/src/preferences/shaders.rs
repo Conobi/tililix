@@ -24,6 +24,7 @@ use tililix_core::shader_chain::{
     list_summary, readable_title, shader_rows, tick, untick, ShaderRow, TickOutcome,
 };
 use tililix_core::{ShaderAnimation, ShaderPath};
+use tililix_i18n::{gettext, gettext_f, gettext_noop, ngettext_f, Lang};
 use tililix_render::text::display_safe;
 
 use super::{profile_editor, DraftState, ProfileEdit};
@@ -100,8 +101,17 @@ pub(super) fn status_source() -> ShaderStatus {
     crate::shaders::registry()
 }
 
-/// The Animation combo's entries, in [`animation_index`] order.
-const ANIMATION_LABELS: [&str; 3] = ["Off", "When focused", "Always"];
+/// The "Shaders animation" combo's label for `mode`, in [`animation_index`] order.
+fn animation_label(mode: ShaderAnimation) -> String {
+    match mode {
+        // Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
+        ShaderAnimation::Off => gettext("Off"),
+        // Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
+        ShaderAnimation::Focused => gettext("When focused"),
+        // Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
+        ShaderAnimation::Always => gettext("Always"),
+    }
+}
 
 /// Error lines a failed row's tooltip shows after the entry, past the subtitle's.
 const TOOLTIP_LINES: usize = 4;
@@ -193,11 +203,15 @@ fn row_text(entry: &ShaderPath, state: &RowState) -> RowText {
         tooltip: Some(written.clone()),
     };
     match state {
-        RowState::NotApplied => status("Not applied yet"),
+        // Translators: [status] Preferences › Shaders list › Shader row. The shader was added or changed and Apply was not pressed yet. Max 40 chars.
+        RowState::NotApplied => status(&gettext("Not applied yet")),
         RowState::Unknown => status(""),
-        RowState::Status(FileStatus::Pending) => status("Compiling…"),
-        RowState::Status(FileStatus::Ready) => status("Ready"),
-        RowState::Status(FileStatus::Skipped) => status("Skipped: file not found"),
+        // Translators: [status] Preferences › Shaders list › Shader row. The shader is being compiled. Max 40 chars.
+        RowState::Status(FileStatus::Pending) => status(&gettext("Compiling…")),
+        // Translators: [status] Preferences › Shaders list › Shader row. The shader compiled and runs. Max 40 chars.
+        RowState::Status(FileStatus::Ready) => status(&gettext("Ready")),
+        // Translators: [status] Preferences › Shaders list › Shader row. The shader file is missing, so the shader is left out. Max 40 chars.
+        RowState::Status(FileStatus::Skipped) => status(&gettext("Skipped: file not found")),
         RowState::Status(FileStatus::Failed { first, more }) => RowText {
             subtitle: first.clone(),
             tooltip: Some(
@@ -244,17 +258,21 @@ pub(crate) type ShaderLibrary = Rc<dyn ShaderLibrarySource>;
 /// folder (the shipped shaders are already in the library).
 fn import_dialog() -> gtk4::FileDialog {
     let glsl = gtk4::FileFilter::new();
-    glsl.set_name(Some("GLSL shaders"));
+    // Translators: [option] Preferences › Import Shader dialog › File type filter. Keep “GLSL”: a language name. Max 30 chars.
+    glsl.set_name(Some(&gettext("GLSL shaders")));
     glsl.add_pattern("*.glsl");
     let all = gtk4::FileFilter::new();
-    all.set_name(Some("All files"));
+    // Translators: [option] Preferences › Import Shader dialog › File type filter. Shows every file. Max 30 chars.
+    all.set_name(Some(&gettext("All files")));
     all.add_pattern("*");
     let filters = gio::ListStore::new::<gtk4::FileFilter>();
     filters.append(&glsl);
     filters.append(&all);
     let dialog = gtk4::FileDialog::builder()
-        .title("Import Shader")
-        .accept_label("Import")
+        // Translators: [window-title] Import Shader dialog. Picks a shader file to copy into the shader library. Max 40 chars.
+        .title(gettext("Import Shader"))
+        // Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
+        .accept_label(gettext("Import"))
         .modal(true)
         .filters(&filters)
         .default_filter(&glsl)
@@ -310,10 +328,21 @@ impl ShaderLibrarySource for DiskLibrary {
     /// An `adw::AlertDialog`; its heading is plain text.
     fn confirm_replace(&self, anchor: &gtk4::Widget, name: &str, done: Box<dyn FnOnce(bool)>) {
         let dialog = adw::AlertDialog::new(
-            Some(&format!("Replace “{}”?", display_safe(name))),
-            Some("The shader library already has a shader with this name."),
+            Some(&gettext_f(
+                // Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
+                "Replace “{name}”?",
+                &[("name", &crate::bidi::user_text(&display_safe(name)))],
+            )),
+            Some(&gettext(
+                // Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.
+                "The shader library already has a shader with this name.",
+            )),
         );
-        dialog.add_responses(&[("cancel", "Cancel"), ("replace", "Replace")]);
+        // Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
+        let cancel = gettext("Cancel");
+        // Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
+        let replace = gettext("Replace");
+        dialog.add_responses(&[("cancel", &cancel), ("replace", &replace)]);
         dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
@@ -375,7 +404,7 @@ pub(super) fn build_shaders_group(
         Rc::new(DiskLibrary),
     );
     if let Some(note) = session_note(crate::shaders::registry().disabled()) {
-        group.set_description(Some(note));
+        group.set_description(Some(glib::markup_escape_text(&note).as_str()));
     }
     group
 }
@@ -399,23 +428,27 @@ const EMPTY_ROW_NAME: &str = "shader-empty";
 const IMPORT_ROW_NAME: &str = "shader-import";
 /// Widget name of a ticked row's status label.
 const STATUS_LABEL_NAME: &str = "shader-status";
-/// The "Shaders animation" row's subtitle, in the combo's option order.
-const ANIMATION_HELP: &str =
-    "When shaders animate: in the focused pane only, in every visible pane, or never.";
+/// The "Shaders animation" row's subtitle, in the combo's option order (a msgid).
+const ANIMATION_HELP: &str = gettext_noop(
+    // Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
+    "When shaders animate: in the focused pane only, in every visible pane, or never.",
+);
 
-/// The empty library's one row.
-const EMPTY_LIBRARY: &str =
-    "No shaders yet. Import a .glsl file or drop it into the shader folder.";
+/// The empty library's one row (a msgid).
+const EMPTY_LIBRARY: &str = gettext_noop(
+    // Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
+    "No shaders yet. Import a .glsl file or drop it into the shader folder.",
+);
 
-/// Tooltip of an unticked check box while the chain is full.
-const CHAIN_FULL: &str = "The chain already holds 16 shaders";
-
-/// The section's description in a session started with `--no-shaders`.
-const OFF_FOR_SESSION: &str = "Shaders are off for this session (started with --no-shaders). Changes are saved and apply at the next normal start.";
+/// The section's description in a session started with `--no-shaders` (a msgid).
+const OFF_FOR_SESSION: &str = gettext_noop(
+    // Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
+    "Shaders are off for this session (started with --no-shaders). Changes are saved and apply at the next normal start.",
+);
 
 /// What the section says above its list: why no shader runs, in a `--no-shaders` session.
-fn session_note(disabled: bool) -> Option<&'static str> {
-    disabled.then_some(OFF_FOR_SESSION)
+fn session_note(disabled: bool) -> Option<String> {
+    disabled.then(|| gettext(OFF_FOR_SESSION))
 }
 
 /// What a drag of a ticked row's handle carries: the section it left and the entry, so a drop
@@ -482,9 +515,20 @@ fn build_group_with(
     applied: AppliedShaders,
     library: ShaderLibrary,
 ) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Shaders").build();
-    let open_folder = icon_button("folder-open-symbolic", "Open shader folder");
-    let reload = icon_button("view-refresh-symbolic", "Reload shaders");
+    let group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Shaders")).as_str())
+        .build();
+    let open_folder = icon_button(
+        "folder-open-symbolic",
+        // Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
+        &gettext("Open shader folder"),
+    );
+    let reload = icon_button(
+        "view-refresh-symbolic",
+        // Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
+        &gettext("Reload shaders"),
+    );
     let header = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     header.append(&open_folder);
     header.append(&reload);
@@ -492,12 +536,14 @@ fn build_group_with(
 
     // One boxed list: the collapsible shader list, then the animation mode.
     let expander = adw::ExpanderRow::builder()
-        .title("Shaders list")
+        // Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
+        .title(gettext("Shaders list"))
         .expanded(false)
         .use_markup(false)
         .build();
     let import = adw::ActionRow::builder()
-        .title("Import…")
+        // Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
+        .title(gettext("Import…"))
         .activatable(true)
         .use_markup(false)
         .name(IMPORT_ROW_NAME)
@@ -506,9 +552,20 @@ fn build_group_with(
     expander.add_row(&import);
     group.add(&expander);
     let animation = adw::ComboRow::builder()
-        .title("Shaders animation")
-        .subtitle(ANIMATION_HELP)
-        .model(&gtk4::StringList::new(&ANIMATION_LABELS))
+        // Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
+        .title(gettext("Shaders animation"))
+        .subtitle(gettext(ANIMATION_HELP))
+        .model(&gtk4::StringList::new(
+            &[
+                ShaderAnimation::Off,
+                ShaderAnimation::Focused,
+                ShaderAnimation::Always,
+            ]
+            .map(animation_label)
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ))
         .selected(animation_index(profile.custom_shader_animation))
         .use_markup(false)
         .build();
@@ -578,14 +635,14 @@ fn build_group_with(
         let rows = Rc::downgrade(&rows);
         open_folder.connect_clicked(move |_| {
             if let Some(rows) = rows.upgrade() {
-                let note = rows
-                    .library
-                    .open_folder()
-                    .err()
-                    .map(|e| format!("Could not open the folder: {e}"));
-                if let Some(note) = &note {
-                    log::warn!("{note}");
-                }
+                let note = rows.library.open_folder().err().map(|e| {
+                    log::warn!("could not open the shader folder: {e}");
+                    gettext_f(
+                        // Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the shader library folder shaders is not an absolute path`.
+                        "Could not open the folder: {reason}",
+                        &[("reason", &e)],
+                    )
+                });
                 *rows.library_note.borrow_mut() = note;
                 rows.refresh();
             }
@@ -862,9 +919,13 @@ impl ShaderRows {
                         *rows.library_names.borrow_mut() = rows.library.names();
                         let full = rows.tick_name(&name) == TickOutcome::Full;
                         *rows.library_note.borrow_mut() = full.then(|| {
-                            format!(
-                                "Imported {name}; not added: the chain already holds \
-                                 {MAX_SHADERS} shaders"
+                            let max: u32 = MAX_SHADERS.try_into().unwrap_or(u32::MAX);
+                            ngettext_f(
+                                // Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
+                                "Imported {name}; not added: the chain already holds {n} shader",
+                                "Imported {name}; not added: the chain already holds {n} shaders",
+                                max,
+                                &[("name", &crate::bidi::user_text(&name)), ("n", &max)],
                             )
                         });
                         rows.refresh();
@@ -882,10 +943,14 @@ impl ShaderRows {
                             }),
                         );
                     }
+                    // i18n-error: ImportError
                     Err(error) => {
-                        let note = format!("Import failed: {error}");
-                        log::warn!("{note}");
-                        *rows.library_note.borrow_mut() = Some(note);
+                        log::warn!("shader import failed: {error}");
+                        *rows.library_note.borrow_mut() = Some(gettext_f(
+                            // Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
+                            "Import failed: {reason}",
+                            &[("reason", &error.message(Lang::Ui))],
+                        ));
                         rows.refresh();
                     }
                 }
@@ -951,7 +1016,7 @@ impl ShaderRows {
         }
         if library.is_empty() {
             let empty = adw::ActionRow::builder()
-                .title(EMPTY_LIBRARY)
+                .title(gettext(EMPTY_LIBRARY))
                 .use_markup(false)
                 .activatable(false)
                 .name(EMPTY_ROW_NAME)
@@ -1024,8 +1089,20 @@ impl ShaderRows {
 
         row.add_suffix(&status);
         let handle = gtk4::Image::from_icon_name("list-drag-handle-symbolic");
-        handle.set_tooltip_text(Some("Drag to reorder (Alt+Up / Alt+Down)"));
-        handle.update_property(&[gtk4::accessible::Property::Label("Reorder")]);
+        let keys = format!(
+            "{} / {}",
+            crate::kbd::accel_label(gdk4::Key::Up, gdk4::ModifierType::ALT_MASK),
+            crate::kbd::accel_label(gdk4::Key::Down, gdk4::ModifierType::ALT_MASK),
+        );
+        handle.set_tooltip_text(Some(&gettext_f(
+            // Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
+            "Drag to reorder ({keys})",
+            &[("keys", &keys)],
+        )));
+        handle.update_property(&[gtk4::accessible::Property::Label(&gettext(
+            // Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
+            "Reorder",
+        ))]);
         handle.set_cursor_from_name(Some("grab"));
         row.add_prefix(&handle);
         row.add_suffix(&check);
@@ -1103,7 +1180,14 @@ impl ShaderRows {
             .build();
         check.update_property(&[gtk4::accessible::Property::Label(&title)]);
         if full {
-            row.set_tooltip_text(Some(CHAIN_FULL));
+            let max: u32 = MAX_SHADERS.try_into().unwrap_or(u32::MAX);
+            row.set_tooltip_text(Some(&ngettext_f(
+                // Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
+                "The chain already holds {n} shader",
+                "The chain already holds {n} shaders",
+                max,
+                &[("n", &max)],
+            )));
         }
         row.add_suffix(&check);
         row.set_activatable_widget(Some(&check));
@@ -1137,7 +1221,7 @@ mod tests {
     fn the_section_says_when_shaders_are_off_for_the_session() {
         assert_eq!(session_note(false), None);
         assert_eq!(
-            session_note(true),
+            session_note(true).as_deref(),
             Some("Shaders are off for this session (started with --no-shaders). Changes are saved and apply at the next normal start.")
         );
     }
@@ -1278,7 +1362,15 @@ mod tests {
 
     #[test]
     fn animation_entries_follow_the_setting() {
-        assert_eq!(ANIMATION_LABELS, ["Off", "When focused", "Always"]);
+        assert_eq!(
+            [
+                ShaderAnimation::Off,
+                ShaderAnimation::Focused,
+                ShaderAnimation::Always
+            ]
+            .map(animation_label),
+            ["Off", "When focused", "Always"]
+        );
         for (index, mode) in [
             ShaderAnimation::Off,
             ShaderAnimation::Focused,
@@ -1789,6 +1881,13 @@ mod tests {
             "ticked in chain order with a status, then the rest alphabetically"
         );
         assert!(has_handle(&list_row(&group, "Crt")));
+        assert!(
+            descendants(list_row(&group, "Crt").upcast_ref())
+                .iter()
+                .any(|w| w.tooltip_text().as_deref()
+                    == Some("Drag to reorder (Alt+Up / Alt+Down)")),
+            "the handle names the keys the row binds"
+        );
         assert!(
             !has_handle(&list_row(&group, "Vhs")),
             "no handle when unticked"
