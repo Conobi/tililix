@@ -1,6 +1,7 @@
 import http.server
 import json
 import threading
+import time
 
 import pytest
 
@@ -24,6 +25,9 @@ class Server:
                 outer.seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}, json.loads(self.rfile.read(length) or b"null")))
                 status, headers, body = outer.script.pop(0) if outer.script else (500, {}, b"")
                 self.send_response(status)
+                if callable(body):
+                    body(self)
+                    return
                 for k, v in headers.items():
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(body)))
@@ -38,19 +42,72 @@ class Server:
         threading.Thread(target=self.httpd.serve_forever, args=(0.05,), daemon=True).start()
 
     def reply(self, status=200, body=None, **headers):
-        raw = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
+        """Queue one answer; `body` is bytes, a JSON value, or a callable writing headers and body itself."""
+        raw = body if isinstance(body, bytes) or callable(body) else json.dumps(body or {}).encode()
         self.script.append((status, headers, raw))
 
 
 @pytest.fixture
 def server():
+    """A scripted loopback server, shut down after the test."""
     s = Server()
     yield s
     s.httpd.shutdown()
 
 
-def _post(url, sleeps, cap=10_000, secret="sk-SECRET"):
-    return post_json(url, {"q": 1}, {"Content-Type": "application/json"}, {"x-api-key": secret}, 5, cap, sleeps.append)
+def _post(url, sleeps, cap=10_000, secret="sk-SECRET", timeout=5):
+    """post_json with a fixed body and secret; `sleeps` records the backoff delays."""
+    return post_json(url, {"q": 1}, {"Content-Type": "application/json"}, {"x-api-key": secret}, timeout, cap,
+                     sleeps.append)
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"a": ' + b"1" * 5000 + b"}",
+    b"[" * 100_000 + b"]" * 100_000,
+    b'{"a": "\xff\xfe"}',
+], ids=["huge-int", "deep-nesting", "not-utf8"])
+def test_hostile_reply_body_fails_the_batch(server, raw):
+    server.reply(200, raw)
+    with pytest.raises(BackendError, match="not JSON"):
+        _post(server.url, [], cap=1_000_000)
+
+
+def _truncated(handler):
+    """Promise 100 bytes, send 10, close: the read fails mid-body."""
+    handler.send_header("Content-Length", "100")
+    handler.end_headers()
+    handler.wfile.write(b'{"a": 1, "')
+    handler.close_connection = True
+
+
+def test_a_reply_cut_mid_body_is_a_network_error(server):
+    for _ in range(4):
+        server.reply(200, _truncated)
+    sleeps = []
+    with pytest.raises(BackendError, match="gave up"):
+        _post(server.url, sleeps)
+    assert len(sleeps) == 3
+
+
+def _drip(handler):
+    """Send a 40-byte body one byte every 50 ms: each read is quick, the whole is slow."""
+    handler.send_header("Content-Length", "40")
+    handler.end_headers()
+    try:
+        for _ in range(40):
+            handler.wfile.write(b" ")
+            handler.wfile.flush()
+            time.sleep(0.05)
+    except OSError:
+        pass
+
+
+def test_the_timeout_bounds_the_whole_read(server):
+    server.reply(200, _drip)
+    start = time.monotonic()
+    with pytest.raises(BackendError):
+        _post(server.url, [], timeout=0.3)
+    assert time.monotonic() - start < 1.5
 
 
 def test_success_sends_secret_header(server):

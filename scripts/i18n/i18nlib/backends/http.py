@@ -1,13 +1,15 @@
 """JSON-over-HTTPS POST with no redirects, unredirected auth, capped reads, retries."""
 
+import http.client
 import json
-import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
 
 from ..config import check_url
+from ..prompt import DecodeError, loads
 from . import BackendError, BackendUnavailable, redact
 
 RETRIES = 3
@@ -35,12 +37,33 @@ def retry_delay(retry_after: str | None, attempt: int) -> float:
     return min(MAX_DELAY, float(2**attempt))
 
 
+def _read_capped(reply, cap: int, deadline: float) -> bytes:
+    """Up to `cap + 1` bytes of the body; a socket timeout once `deadline` passes.
+
+    The socket timeout bounds each read, so a server dripping one byte at a
+    time would otherwise hold the call open indefinitely.
+    """
+    raw = bytearray()
+    while len(raw) <= cap:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("reply not complete before the timeout")
+        chunk = reply.read1(min(65536, cap + 1 - len(raw)))
+        if not chunk:
+            if reply.length:  # Content-Length promised more than arrived
+                raise http.client.IncompleteRead(bytes(raw), reply.length)
+            break
+        raw.extend(chunk)
+    return bytes(raw)
+
+
 def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dict[str, str],
               timeout: float, cap: int, sleep: Callable[[float], None]) -> dict:
     """POST `body`; return the decoded JSON object of a 2xx reply.
 
-    Raises BackendUnavailable for 3xx, 401, 403 and 404, BackendError for other
-    failures once 429/5xx/network retries (3, with backoff) are exhausted.
+    `timeout` bounds each attempt's whole body read, not only each socket
+    operation. Raises BackendUnavailable for 3xx, 401, 403 and 404,
+    BackendError for other failures (non-JSON body included) once 429/5xx/
+    network retries (3, with backoff) are exhausted.
     """
     check_url(url)
     secrets = list(secret_headers.values())
@@ -52,8 +75,9 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
             request.add_unredirected_header(name, value)
         delay = None
         try:
+            deadline = time.monotonic() + timeout
             with opener().open(request, timeout=timeout) as reply:
-                raw = reply.read(cap + 1)
+                raw = _read_capped(reply, cap, deadline)
         except urllib.error.HTTPError as err:
             detail = redact(err.read(2000).decode("utf-8", "replace") if err.fp else "", secrets)
             last = f"HTTP {err.code} {err.reason}: {detail}"
@@ -62,15 +86,15 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
             if err.code != 429 and err.code < 500:
                 raise BackendError(f"{url}: {last}") from None
             delay = retry_delay(err.headers.get("Retry-After") if err.headers else None, attempt)
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as err:
+        except (OSError, http.client.HTTPException) as err:  # URLError, timeouts, TLS, cut-off bodies
             last = redact(str(getattr(err, "reason", err)), secrets)
             delay = retry_delay(None, attempt)
         else:
             if len(raw) > cap:
                 raise BackendError(f"{url}: reply larger than {cap} bytes")
             try:
-                value = json.loads(raw)
-            except json.JSONDecodeError:
+                value = loads(raw)
+            except DecodeError:
                 raise BackendError(f"{url}: reply is not JSON") from None
             if not isinstance(value, dict):
                 raise BackendError(f"{url}: reply is not a JSON object")

@@ -46,3 +46,10 @@ def test_command_output_through_pointer():
 
 def test_json_pointer_escapes_and_indexes():
     assert json_pointer({"a/b": [{"~": 5}]}, "/a~1b/0/~0") == 5
+
+
+@pytest.mark.parametrize("text", ['{"a": ' + "1" * 5000 + "}", "[" * 100_000 + "]" * 100_000],
+                         ids=["huge-int", "deep-nesting"])
+def test_hostile_output_is_a_decode_error(text):
+    with pytest.raises(DecodeError):
+        decode_object(text)

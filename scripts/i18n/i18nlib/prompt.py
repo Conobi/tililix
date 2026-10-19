@@ -88,12 +88,24 @@ def json_pointer(document, pointer: str):
     return node
 
 
-def decode_object(text: str) -> dict:
-    """Parse model text (one fence stripped) into a JSON object."""
+def loads(data: str | bytes):
+    """`json.loads` where every failure on hostile input is a DecodeError.
+
+    Besides malformed JSON this covers integers past Python's digit limit
+    (ValueError), nesting deeper than the recursion limit (RecursionError) and
+    bytes that are not UTF-8 (UnicodeDecodeError, itself a ValueError).
+    """
     try:
-        value = json.loads(strip_fence(text))
+        return json.loads(data)
     except json.JSONDecodeError as err:
         raise DecodeError(f"not JSON: {err.msg} at {err.pos}") from None
+    except (ValueError, RecursionError) as err:
+        raise DecodeError(f"not JSON: {type(err).__name__}") from None
+
+
+def decode_object(text: str) -> dict:
+    """Parse model text (one fence stripped) into a JSON object."""
+    value = loads(strip_fence(text))
     if not isinstance(value, dict):
         raise DecodeError("JSON is not an object")
     return value
