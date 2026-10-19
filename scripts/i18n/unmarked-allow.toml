@@ -1,0 +1,166 @@
+# Literals that look like prose but never reach a GTK widget. Prefer an
+# `// i18n-ignore: <reason>` comment for a single site; use an entry here for a
+# whole file or a family of literals. `path` is a glob (`*` crosses `/`),
+# `pattern` a regex searched in the literal's decoded value.
+
+# English by design: CLI, D-Bus replies, process-level messages.
+[[allow]]
+path = "crates/tililix-core/src/cli/*"
+reason = "CLI stays English"
+
+[[allow]]
+path = "crates/tililix-gtk/src/cli_server.rs"
+reason = "D-Bus replies stay English"
+
+[[allow]]
+path = "crates/tililix-gtk/src/cli_ops.rs"
+reason = "D-Bus replies and `list` output stay English"
+
+[[allow]]
+path = "crates/tililix-gtk/src/cli_client.rs"
+reason = "CLI stays English"
+
+[[allow]]
+path = "crates/tililix-gtk/src/completion.rs"
+reason = "shell completions stay English"
+
+[[allow]]
+path = "crates/tililix-gtk/src/main.rs"
+reason = "stderr before the GUI starts stays English"
+
+# Logs, bench protocol, test plumbing.
+[[allow]]
+path = "crates/tililix-core/src/logfmt.rs"
+reason = "log formatting"
+
+[[allow]]
+path = "crates/tililix-*/src/bench.rs"
+reason = "bench protocol lines parsed by scripts/bench"
+
+[[allow]]
+path = "crates/tililix-gtk/src/logging.rs"
+reason = "log setup messages"
+
+[[allow]]
+path = "crates/tililix-gtk/src/test_display.rs"
+reason = "display-test guard messages"
+
+[[allow]]
+path = "crates/tililix-gtk/src/event_sound/test_files.rs"
+reason = "test fixture bytes"
+
+# Config warnings: `tililix check` output and logs only.
+[[allow]]
+path = "crates/tililix-core/src/config.rs"
+pattern = '^(expected |value must|unknown |move |at most |not a feature|entry |bell = |default profile|duplicate binding|invalid key|profile |source profile|cannot delete|\{key\}: invalid|\[keybindings\]|\[\{section\}\])'
+reason = "ConfigWarning and CRUD errors: log, CLI and D-Bus only"
+
+[[allow]]
+path = "crates/tililix-core/src/profile.rs"
+pattern = '^(profile not found|default profile|color scheme)'
+reason = "ConfigWarning text: log and CLI only"
+
+# File-format tokens and protocol names.
+[[allow]]
+path = "crates/tililix-core/src/notify/sound_format.rs"
+reason = "audio format names (product names, shown verbatim)"
+
+[[allow]]
+path = "crates/tililix-core/src/notify/sound_theme.rs"
+pattern = '^(Sound Theme|Inherits|Directories|OutputProfile)$'
+reason = "index.theme keys"
+
+[[allow]]
+path = "crates/tililix-core/src/notify/event_sound.rs"
+pattern = '^Tililix$'
+reason = "libcanberra application.name property"
+
+[[allow]]
+path = "crates/tililix-core/src/paste_risk.rs"
+reason = "shell command tokens"
+
+[[allow]]
+path = "crates/tililix-gtk/src/desktop_notify/*"
+pattern = '^(GetCapabilities|Notify|ActivationToken|ActionInvoked|NotificationClosed|CloseNotification|GetNameOwner|ListActivatableNames|Tililix)$'
+reason = "D-Bus member names and the FDO app_name"
+
+[[allow]]
+path = "crates/tililix-gtk/src/keybinds.rs"
+reason = "GDK key names and accelerator strings"
+
+[[allow]]
+path = "crates/tililix-gtk/src/kbd.rs"
+pattern = '^(Control|Alt|Shift|Meta)$'
+reason = "WAI-ARIA aria-keyshortcuts tokens (kbd.rs:112-115 only; :171 takes modifier_label)"
+
+[[allow]]
+path = "crates/tililix-gtk/src/window.rs"
+pattern = '^(Tililix|the tab has no model id|a reconcile is in flight)$'
+reason = "product name in the window title; refusal reasons logged at debug level"
+
+# Internals whose text is technical detail or log-only.
+[[allow]]
+path = "crates/tililix-gtk/src/ffi.rs"
+reason = "libcanberra/Pango FFI errors, logged only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/priority.rs"
+reason = "realtime-priority errors, logged only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/event_sound/worker.rs"
+reason = "sound worker state, logged only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/launcher_env.rs"
+reason = "launcher refusal, logged only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/presenter.rs"
+reason = "GSK renderer type names"
+
+[[allow]]
+path = "crates/tililix-gtk/src/shader_library.rs"
+pattern = '^(cannot read the shader library|skipped \{skipped\} shader file)'
+reason = "library listing warnings, logged only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/shader_loader.rs"
+pattern = '^cannot reopen through /proc/self/fd$'
+reason = "internal invariant failure kept as technical detail"
+
+[[allow]]
+path = "crates/tililix-pty/src/*"
+reason = "pty internals: child-side diagnostics, panics and log-only PtyError text"
+
+[[allow]]
+path = "crates/tililix-render/src/ffi.rs"
+reason = "GL FFI invariants: technical detail"
+
+[[allow]]
+path = "crates/tililix-render/src/frame/*"
+reason = "GL internals: technical detail"
+
+[[allow]]
+path = "crates/tililix-render/src/gl/*"
+reason = "GL internals and GLSL source: technical detail"
+
+[[allow]]
+path = "crates/tililix-render/src/testing.rs"
+reason = "surfaceless-EGL test harness"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/stack.rs"
+reason = "GL internals; OUT_OF_MEMORY_MESSAGE/too_large_message are sentinels parsed by shaders/rules.rs, never shown"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/library.rs"
+reason = "driver-log prefixes: technical detail in parentheses stays English"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/dialect.rs"
+reason = "compiler-style log lines and GLSL source"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/tililix.rs"
+reason = "GLSL source"
