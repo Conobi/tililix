@@ -18,7 +18,8 @@ _COMMAND_KEYS = {"argv", "stdin", "result_pointer"}
 # Flags that would hand the model tools, MCP servers or permissions.
 _CLAUDE_FORBIDDEN = (
     "--mcp-config", "--allowedTools", "--allowed-tools", "--add-dir", "--dangerously-skip-permissions",
-    "--permission-mode", "--plugin-dir", "--agents", "--settings",
+    "--allow-dangerously-skip-permissions", "--permission-mode", "--permission-prompt-tool", "--plugin-dir",
+    "--agents", "--agent", "--settings", "--chrome", "--ide",
 )
 
 
@@ -88,19 +89,40 @@ def check_url(url: str) -> str:
     raise ConfigError(f"refusing {url!r}: only https, or http to localhost/127.0.0.1/::1")
 
 
+def _option_values(argv: tuple[str, ...], flag: str) -> list[str | None]:
+    """Every value given to `flag`, as `flag value` or `flag=value` (None when the value is missing).
+
+    A bare word right after `flag value` is reported as a value too: claude
+    reads `--tools` as variadic, so `--tools "" Bash` would enable Bash.
+    """
+    values: list[str | None] = []
+    for index, arg in enumerate(argv):
+        if arg.startswith(flag + "="):
+            values.append(arg[len(flag) + 1:])
+        elif arg == flag:
+            values.append(argv[index + 1] if index + 1 < len(argv) else None)
+            if index + 2 < len(argv) and not argv[index + 2].startswith("-"):
+                values.append(argv[index + 2])
+    return values
+
+
 def check_claude_argv(argv: tuple[str, ...]) -> None:
-    """Refuse a `claude` argv that could give the model tools, MCP servers or turns."""
+    """Refuse a `claude` argv that could give the model tools, MCP servers or turns.
+
+    `--tools` and `--max-turns` must each appear exactly once, with the empty
+    value and 1: a repeat could override the safe value.
+    """
     if Path(argv[0]).name != "claude":
         return
     problems = []
     if "-p" not in argv and "--print" not in argv:
         problems.append("-p")
-    if not any(a == "--tools" and i + 1 < len(argv) and argv[i + 1] == "" for i, a in enumerate(argv)):
-        problems.append('--tools ""')
+    if _option_values(argv, "--tools") != [""]:
+        problems.append('--tools "" (once)')
     if "--strict-mcp-config" not in argv:
         problems.append("--strict-mcp-config")
-    if not any(a == "--max-turns" and i + 1 < len(argv) and argv[i + 1] == "1" for i, a in enumerate(argv)):
-        problems.append("--max-turns 1")
+    if _option_values(argv, "--max-turns") != ["1"]:
+        problems.append("--max-turns 1 (once)")
     forbidden = [a for a in argv if a.split("=", 1)[0] in _CLAUDE_FORBIDDEN]
     if problems or forbidden:
         raise ConfigError(
@@ -159,11 +181,14 @@ def parse_config(data: Mapping) -> BackendConfig:
         raise ConfigError(f"[{backend}] api_key_env is required for {base_url}")
     if key_env is not None and (not isinstance(key_env, str) or not key_env):
         raise ConfigError(f"[{backend}] api_key_env must name an environment variable")
+    json_schema = section.get("json_schema", True)
+    if not isinstance(json_schema, bool):
+        raise ConfigError(f"[{backend}] json_schema must be true or false")
     http = HttpConfig(
         base_url=base_url,
         model=model,
         api_key_env=key_env,
-        json_schema=bool(section.get("json_schema", True)),
+        json_schema=json_schema,
         max_tokens=int(_positive(section.get("max_tokens", 16000), "max_tokens")),
     )
     return BackendConfig(backend, timeout, cap, http, None)

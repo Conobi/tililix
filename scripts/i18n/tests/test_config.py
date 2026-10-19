@@ -21,10 +21,24 @@ def test_spec_command_example_parses():
     (CLAUDE + ["--mcp-config", "x.json"], "--mcp-config"),
     (CLAUDE + ["--allowedTools=Bash"], "--allowedTools"),
     (CLAUDE + ["--dangerously-skip-permissions"], "dangerously"),
+    (CLAUDE + ["--tools", "Bash"], '--tools ""'),
+    (CLAUDE + ["--tools=Bash,Write"], '--tools ""'),
+    (CLAUDE[:4] + ["--tools=Bash,Write"] + CLAUDE[6:], '--tools ""'),
+    (CLAUDE[:6] + ["Bash"] + CLAUDE[6:], '--tools ""'),
+    (CLAUDE + ["--max-turns", "50"], "--max-turns 1"),
+    (CLAUDE + ["--max-turns=50"], "--max-turns 1"),
+    (CLAUDE + ["--allow-dangerously-skip-permissions"], "dangerously"),
+    (CLAUDE + ["--permission-prompt-tool", "mcp__x"], "--permission-prompt-tool"),
+    (CLAUDE + ["--agent", "x"], "--agent"),
 ])
 def test_unsafe_claude_argv_is_refused(argv, needle):
     with pytest.raises(ConfigError, match=needle):
         parse_config({"backend": "command", "command": {"argv": argv}})
+
+
+def test_equals_forms_of_the_safety_flags_are_accepted():
+    argv = ["claude", "-p", "--tools=", "--max-turns=1", "--strict-mcp-config"]
+    assert parse_config({"backend": "command", "command": {"argv": argv}}).command.argv == tuple(argv)
 
 
 def test_other_programs_are_not_second_guessed():
@@ -57,6 +71,8 @@ def test_urls_allowed(url):
     ({"backend": "anthropic", "anthropic": {"base_url": "http://localhost", "model": "m"}}, "api_key_env"),
     ({"backend": "openai", "openai": {"base_url": "https://x.example", "model": "m", "api_key": "sk"}}, "unknown"),
     ({"backend": "command", "command": {"argv": "claude -p"}}, "argv"),
+    ({"backend": "openai", "openai": {"base_url": "http://localhost", "model": "m", "json_schema": "false"}},
+     "json_schema"),
     ({"backend": "command", "command": {"argv": ["x"], "stdin": "file"}}, "stdin"),
     ({"backend": "command", "timeout_s": 0, "command": {"argv": ["x"]}}, "timeout_s"),
     ({"backend": "command", "secret": 1, "command": {"argv": ["x"]}}, "unknown"),
