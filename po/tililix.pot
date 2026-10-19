@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:50+0200\n"
+"POT-Creation-Date: 2026-10-19 20:51+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -528,6 +528,76 @@ msgstr ""
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. No background task could read the file; says nothing about the file.
 #: crates/tililix-gtk/src/event_sound/file.rs:81
 msgid "Couldn't check this file right now (no thread could read it)"
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `GL support disabled via GDK_DISABLE`.
+#: crates/tililix-gtk/src/gl_context.rs:57
+#, rust-format
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers no OpenGL "
+"context ({detail})."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `unable to create a GL context`.
+#: crates/tililix-gtk/src/gl_context.rs:62
+#, rust-format
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL context "
+"failed to start ({detail})."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. The display offers an OpenGL version too old for Tililix; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {found}: the version the display offers, e.g. `OpenGL ES 2.0`.
+#: crates/tililix-gtk/src/gl_context.rs:67
+#, rust-format
+msgid "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers {found}."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. A system library is missing; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {library}: a library file name, e.g. `libepoxy.so.0`.
+#: crates/tililix-gtk/src/gl_context.rs:72
+#, rust-format
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; {library} could not be loaded."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL lacks a function Tililix needs; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {symbol}: an OpenGL function name, e.g. `glBlitFramebuffer`.
+#: crates/tililix-gtk/src/gl_context.rs:77
+#, rust-format
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL lacks "
+"{symbol}."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. The graphics context failed twice in a row; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written.
+#: crates/tililix-gtk/src/gl_context.rs:82
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; the OpenGL context was lost twice "
+"within 10 seconds."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL reported an error; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the graphics error, in English, e.g. `GL error 0x0505`.
+#: crates/tililix-gtk/src/gl_context.rs:86
+#, rust-format
+msgid ""
+"Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL failed: "
+"{detail}."
+msgstr ""
+
+#. Translators: [dialog-body] OpenGL Unavailable alert, second paragraph. Tells how to start without custom shaders. {command}: the command to type, never translated, e.g. `tililix --no-shaders`.
+#: crates/tililix-gtk/src/gl_context.rs:93
+#, rust-format
+msgid ""
+"A custom shader may have caused this. To start Tililix without shaders, run: "
+"{command}"
+msgstr ""
+
+#. Translators: [dialog-heading] OpenGL Unavailable alert. Tililix cannot start on this display. Max 40 chars.
+#: crates/tililix-gtk/src/gl_context.rs:403
+msgid "OpenGL Unavailable"
+msgstr ""
+
+#. Translators: [dialog-response, mnemonic] OpenGL Unavailable alert. Quits Tililix; keep exactly one underscore before the access key.
+#: crates/tililix-gtk/src/gl_context.rs:407
+msgid "_Quit"
 msgstr ""
 
 #. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.

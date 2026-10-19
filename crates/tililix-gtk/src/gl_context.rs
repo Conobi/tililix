@@ -14,16 +14,17 @@ use std::time::{Duration, Instant};
 use gdk4::prelude::*;
 use gtk4::prelude::*;
 use libadwaita::prelude::*;
+use tililix_i18n::{gettext, gettext_f};
 use tililix_render::font::system::FontSystem;
 use tililix_render::gl::{Gl, GlApi};
 use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::types::GlError;
 
-/// The requirement, as the alert words it.
+/// The requirement, for the log line only (the alert words it per cause).
+// i18n-ignore: log line only
 const REQUIREMENT: &str = "Tililix needs OpenGL 3.3 or OpenGL ES 3.0";
-/// Appended to the alert, after a blank line, once a custom shader ran in this process.
-const ALERT_SHADERS: &str =
-    "A custom shader may have caused this. To start Tililix without shaders, run: tililix --no-shaders";
+/// The command that starts Tililix without custom shaders.
+const NO_SHADERS_COMMAND: &str = "tililix --no-shaders";
 
 /// A second context loss within this window is fatal.
 const LOSS_WINDOW: Duration = Duration::from_secs(10);
@@ -47,25 +48,52 @@ pub(crate) enum GlUnavailable {
 }
 
 impl GlUnavailable {
-    /// "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers …", then, when
-    /// `shaders_ran`, a blank line and how to start without shaders.
+    /// The alert body: why, in the session language, then, when `shaders_ran`, a blank line
+    /// and how to start without shaders.
     pub(crate) fn user_message(&self, shaders_ran: bool) -> String {
-        let offer = match self {
-            Self::Create(e) => format!("this display offers no OpenGL context ({e})"),
-            Self::Realize(e) => format!("this display's OpenGL context failed to start ({e})"),
-            Self::Load(GlError::Version { found }) => format!("this display offers {found}"),
-            Self::Load(GlError::Load(library)) => format!("{library} could not be loaded"),
-            Self::Load(GlError::MissingSymbol(name)) => {
-                format!("this display's OpenGL lacks {name}")
-            }
-            Self::Load(GlError::ContextLost) => {
-                "the OpenGL context was lost twice within 10 seconds".to_owned()
-            }
-            Self::Load(other) => format!("this display's OpenGL failed: {other}"),
+        let message = match self {
+            Self::Create(e) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `GL support disabled via GDK_DISABLE`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers no OpenGL context ({detail}).",
+                &[("detail", e)],
+            ),
+            Self::Realize(e) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `unable to create a GL context`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL context failed to start ({detail}).",
+                &[("detail", e)],
+            ),
+            Self::Load(GlError::Version { found }) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. The display offers an OpenGL version too old for Tililix; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {found}: the version the display offers, e.g. `OpenGL ES 2.0`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers {found}.",
+                &[("found", found)],
+            ),
+            Self::Load(GlError::Load(library)) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. A system library is missing; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {library}: a library file name, e.g. `libepoxy.so.0`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; {library} could not be loaded.",
+                &[("library", library)],
+            ),
+            Self::Load(GlError::MissingSymbol(name)) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL lacks a function Tililix needs; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {symbol}: an OpenGL function name, e.g. `glBlitFramebuffer`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL lacks {symbol}.",
+                &[("symbol", name)],
+            ),
+            Self::Load(GlError::ContextLost) => gettext(
+                // Translators: [dialog-body] OpenGL Unavailable alert. The graphics context failed twice in a row; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; the OpenGL context was lost twice within 10 seconds.",
+            ),
+            Self::Load(other) => gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL reported an error; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the graphics error, in English, e.g. `GL error 0x0505`.
+                "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL failed: {detail}.",
+                &[("detail", other)],
+            ),
         };
-        let message = format!("{REQUIREMENT}; {offer}.");
         if shaders_ran {
-            format!("{message}\n\n{ALERT_SHADERS}")
+            let hint = gettext_f(
+                // Translators: [dialog-body] OpenGL Unavailable alert, second paragraph. Tells how to start without custom shaders. {command}: the command to type, never translated, e.g. `tililix --no-shaders`.
+                "A custom shader may have caused this. To start Tililix without shaders, run: {command}",
+                &[("command", &NO_SHADERS_COMMAND)],
+            );
+            format!("{message}\n\n{hint}")
         } else {
             message
         }
@@ -80,6 +108,7 @@ fn dialect(api: gdk4::GLAPI, version: (i32, i32)) -> Result<GlApi, GlUnavailable
             return Ok(GlApi::Gles30);
         }
         return Err(GlError::Version {
+            // i18n-ignore: product name and version
             found: format!("OpenGL ES {major}.{minor}"),
         }
         .into());
@@ -88,6 +117,7 @@ fn dialect(api: gdk4::GLAPI, version: (i32, i32)) -> Result<GlApi, GlUnavailable
         return Ok(GlApi::Gl33Core);
     }
     Err(GlError::Version {
+        // i18n-ignore: product name and version
         found: format!("OpenGL {major}.{minor}"),
     }
     .into())
@@ -97,6 +127,7 @@ fn dialect(api: gdk4::GLAPI, version: (i32, i32)) -> Result<GlApi, GlUnavailable
 fn gles_warning(api: GlApi, version: (u32, u32)) -> Option<String> {
     (api == GlApi::Gles30).then(|| {
         format!(
+            // i18n-ignore: log line only
             "desktop OpenGL is not available on this display; using OpenGL ES {}.{} \
              — some custom shaders may not compile",
             version.0, version.1
@@ -374,10 +405,12 @@ pub(crate) fn show_unavailable(app: &crate::application::Application, err: &GlUn
     }
     log::error!("{err}; {REQUIREMENT}");
     let alert = libadwaita::AlertDialog::new(
-        Some("OpenGL Unavailable"),
+        // Translators: [dialog-heading] OpenGL Unavailable alert. Tililix cannot start on this display. Max 40 chars.
+        Some(&gettext("OpenGL Unavailable")),
         Some(&err.user_message(shaders_ran())),
     );
-    alert.add_response("quit", "_Quit");
+    // Translators: [dialog-response, mnemonic] OpenGL Unavailable alert. Quits Tililix; keep exactly one underscore before the access key.
+    alert.add_response("quit", &gettext("_Quit"));
     alert.set_default_response(Some("quit"));
     alert.set_close_response("quit");
     // No window holds the application while the alert is the only one.
