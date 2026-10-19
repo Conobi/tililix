@@ -70,8 +70,8 @@ pub use font_zoom::FontZoom;
 pub use ids::{IdSource, TabId, WindowId};
 pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
-    action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode, Key,
-    KeyCombo, KeyModifiers, KeybindTable, NamedKey,
+    action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode,
+    DisplayPart, Key, KeyCombo, KeyModifiers, KeybindTable, NamedKey,
 };
 pub use pane_indicators::{
     header_exists, pane_indicators, PaneIndicator, ProgressBadge, ProgressGlyph,

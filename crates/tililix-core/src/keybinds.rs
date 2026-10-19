@@ -180,7 +180,36 @@ pub struct KeyCombo {
     pub mods: KeyModifiers,
 }
 
+/// One part of a combo as a user reads it; see [`KeyCombo::display_parts`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisplayPart {
+    /// A single modifier flag (`KeyModifiers::CTRL`, `ALT`, `SHIFT` or `SUPER`).
+    Modifier(KeyModifiers),
+    /// The key itself.
+    Key(Key),
+}
+
 impl KeyCombo {
+    /// The combo as a user reads it: modifiers in the order Ctrl, Alt,
+    /// Shift, Super, then the key, whatever order they were typed in.
+    /// Empty for the `'\0'` sentinel, which names no key.
+    pub fn display_parts(&self) -> Vec<DisplayPart> {
+        if self.key == Key::Char('\0') {
+            return Vec::new();
+        }
+        [
+            KeyModifiers::CTRL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+            KeyModifiers::SUPER,
+        ]
+        .into_iter()
+        .filter(|flag| self.mods.contains(*flag))
+        .map(DisplayPart::Modifier)
+        .chain(std::iter::once(DisplayPart::Key(self.key)))
+        .collect()
+    }
+
     /// Parse a keybinding combo string like `"ctrl+shift+c"`.
     ///
     /// Modifiers are case-insensitive and order-independent.
@@ -386,7 +415,25 @@ pub struct BoundAction {
 /// [`bind`]: KeybindTable::bind
 /// [`unbind`]: KeybindTable::unbind
 pub struct KeybindTable {
-    bindings: HashMap<KeyCombo, BoundAction>,
+    bindings: HashMap<KeyCombo, Binding>,
+}
+
+/// Where a binding came from, in display preference order: when an action has
+/// several combos, [`KeybindTable::display_combo`] shows the lowest origin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Origin {
+    /// Bound by the user's `[keybindings]` config.
+    User,
+    /// Bound with [`KeybindTable::bind`]; the default table's primary combos.
+    Primary,
+    /// A default table's secondary combo for an action that has a primary one.
+    Alternate,
+}
+
+/// A table entry: the dispatched action plus the origin that ranks it for display.
+struct Binding {
+    bound: BoundAction,
+    origin: Origin,
 }
 
 impl KeybindTable {
@@ -399,13 +446,19 @@ impl KeybindTable {
 
     /// Inserts or replaces a binding for the given key combination.
     pub fn bind(&mut self, combo: KeyCombo, action: impl Into<String>, mode: ConsumptionMode) {
-        self.bindings.insert(
-            combo,
-            BoundAction {
-                action: action.into(),
-                mode,
-            },
-        );
+        self.insert(combo, action.into(), mode, Origin::Primary);
+    }
+
+    /// Binds a secondary combo, never shown as the action's hint while a
+    /// primary or user combo for it remains.
+    fn bind_alternate(&mut self, combo: KeyCombo, action: &str, mode: ConsumptionMode) {
+        self.insert(combo, action.to_string(), mode, Origin::Alternate);
+    }
+
+    /// Binds `combo`, replacing its previous action and origin.
+    fn insert(&mut self, combo: KeyCombo, action: String, mode: ConsumptionMode, origin: Origin) {
+        let bound = BoundAction { action, mode };
+        self.bindings.insert(combo, Binding { bound, origin });
     }
 
     /// Removes the binding for `combo`, if any.
@@ -415,12 +468,27 @@ impl KeybindTable {
 
     /// Looks up the action bound to `combo`, returning `None` if unbound.
     pub fn lookup(&self, combo: &KeyCombo) -> Option<&BoundAction> {
-        self.bindings.get(combo)
+        self.bindings.get(combo).map(|b| &b.bound)
     }
 
     /// Iterates over all `(combo, action)` pairs in the table.
     pub fn iter(&self) -> impl Iterator<Item = (&KeyCombo, &BoundAction)> {
-        self.bindings.iter()
+        self.bindings.iter().map(|(combo, b)| (combo, &b.bound))
+    }
+
+    /// The one combo to show as `action`'s shortcut hint, `None` when nothing
+    /// is bound to it.
+    ///
+    /// A combo from the user's config wins over the defaults, a default
+    /// primary over its alternates (Ctrl+= over Ctrl+plus); a remaining tie
+    /// goes to the smallest [`KeyCombo::to_config_str`], so the hint never
+    /// depends on hash order.
+    pub fn display_combo(&self, action: &str) -> Option<KeyCombo> {
+        self.bindings
+            .iter()
+            .filter(|(_, b)| b.bound.action == action)
+            .min_by_key(|(combo, b)| (b.origin, combo.to_config_str()))
+            .map(|(combo, _)| *combo)
     }
 
     /// Builds the default keybind table with Tilix-style shortcuts.
@@ -458,7 +526,6 @@ impl KeybindTable {
         // Font zoom (Tilix action names). Ctrl+equal is the unshifted key of
         // Ctrl+plus on US-like layouts.
         for (ch, action) in [
-            ('+', "terminal.zoom-in"),
             ('=', "terminal.zoom-in"),
             ('-', "terminal.zoom-out"),
             ('0', "terminal.zoom-normal"),
@@ -472,6 +539,14 @@ impl KeybindTable {
                 consumed,
             );
         }
+        table.bind_alternate(
+            KeyCombo {
+                key: Key::Char('+'),
+                mods: KeyModifiers::CTRL,
+            },
+            "terminal.zoom-in",
+            consumed,
+        );
         // GTK's emoji-chooser key in text widgets. Ctrl+semicolon is left to
         // the terminal so that fewer Kitty-protocol keys are taken.
         table.bind(
@@ -636,7 +711,7 @@ impl KeybindTable {
             "win.prev-tab",
             consumed,
         );
-        table.bind(
+        table.bind_alternate(
             KeyCombo {
                 key: Key::Named(NamedKey::PageUp),
                 mods: KeyModifiers::CTRL,
@@ -644,7 +719,7 @@ impl KeybindTable {
             "win.prev-tab",
             consumed,
         );
-        table.bind(
+        table.bind_alternate(
             KeyCombo {
                 key: Key::Named(NamedKey::PageDown),
                 mods: KeyModifiers::CTRL,
@@ -712,7 +787,7 @@ impl KeybindTable {
                 self.unbind(&combo);
             } else {
                 let mode = canonical_mode(action);
-                self.bind(combo, action.clone(), mode);
+                self.insert(combo, action.clone(), mode, Origin::User);
             }
         }
     }
@@ -814,7 +889,7 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
     m.insert(
         "terminal.close",
         ActionMeta {
-            label: "Close Terminal",
+            label: "Close Pane",
             section: t,
             display_order: 2,
         },
@@ -1359,6 +1434,129 @@ mod tests {
         }
         let shifted = KeyCombo::from_config_str("ctrl+shift+plus").expect("parses");
         assert!(table.lookup(&shifted).is_none(), "no shifted duplicate");
+    }
+
+    fn combo(s: &str) -> KeyCombo {
+        KeyCombo::from_config_str(s).expect(s)
+    }
+
+    fn overrides(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|&(c, a)| (c.to_string(), a.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn display_combo_prefers_the_default_primary_over_alternates() {
+        let table = KeybindTable::defaults();
+        for (action, shown) in [
+            ("terminal.zoom-in", "ctrl+equal"),
+            ("win.next-tab", "ctrl+tab"),
+            ("win.prev-tab", "ctrl+shift+iso_left_tab"),
+            ("pane.split-right", "ctrl+alt+r"),
+        ] {
+            assert_eq!(table.display_combo(action), Some(combo(shown)), "{action}");
+        }
+    }
+
+    #[test]
+    fn display_combo_shows_a_user_combo_over_the_defaults() {
+        let mut table = KeybindTable::defaults();
+        table.rebuild_with_overrides(&overrides(&[("ctrl+shift+r", "pane.split-right")]));
+        assert_eq!(
+            table.display_combo("pane.split-right"),
+            Some(combo("ctrl+shift+r"))
+        );
+        // The default combo still dispatches; only the hint moves.
+        assert!(table.lookup(&combo("ctrl+alt+r")).is_some());
+    }
+
+    #[test]
+    fn display_combo_falls_back_then_hides_as_the_user_unbinds() {
+        let mut table = KeybindTable::defaults();
+        table.rebuild_with_overrides(&overrides(&[("ctrl+tab", "")]));
+        assert_eq!(
+            table.display_combo("win.next-tab"),
+            Some(combo("ctrl+page_down"))
+        );
+
+        table.rebuild_with_overrides(&overrides(&[("ctrl+alt+r", "")]));
+        assert_eq!(table.display_combo("pane.split-right"), None);
+        // Rebinding a combo to another action moves it away too.
+        table.rebuild_with_overrides(&overrides(&[("ctrl+shift+t", "pane.split-down")]));
+        assert_eq!(table.display_combo("win.new-tab"), None);
+        assert_eq!(table.display_combo("no.such-action"), None);
+    }
+
+    #[test]
+    fn display_combo_breaks_ties_by_config_string() {
+        let user = overrides(&[
+            ("ctrl+shift+y", "pane.split-down"),
+            ("ctrl+shift+b", "pane.split-down"),
+            ("ctrl+shift+k", "pane.split-down"),
+        ]);
+        for _ in 0..20 {
+            let mut table = KeybindTable::defaults();
+            table.rebuild_with_overrides(&user);
+            assert_eq!(
+                table.display_combo("pane.split-down"),
+                Some(combo("ctrl+shift+b"))
+            );
+        }
+        let mut plain = KeybindTable::new();
+        plain.bind(combo("ctrl+z"), "x.y", ConsumptionMode::Consumed);
+        plain.bind(combo("ctrl+a"), "x.y", ConsumptionMode::Consumed);
+        assert_eq!(plain.display_combo("x.y"), Some(combo("ctrl+a")));
+    }
+
+    #[test]
+    fn display_combo_shows_a_combo_bound_under_a_renamed_action() {
+        let (cfg, _) = crate::config::Config::from_toml(
+            "[keybindings]\n\"ctrl+shift+e\" = \"session.add-right\"\n",
+        );
+        let mut table = KeybindTable::defaults();
+        table.rebuild_with_overrides(&cfg.keybindings);
+        assert_eq!(
+            table.display_combo("pane.split-right"),
+            Some(combo("ctrl+shift+e"))
+        );
+    }
+
+    #[test]
+    fn display_parts_order_modifiers_ctrl_alt_shift_super_then_the_key() {
+        use DisplayPart::{Key as K, Modifier as M};
+        let (ctrl, alt, shift, sup) = (
+            KeyModifiers::CTRL,
+            KeyModifiers::ALT,
+            KeyModifiers::SHIFT,
+            KeyModifiers::SUPER,
+        );
+        for (spelled, parts) in [
+            ("ctrl+shift+c", vec![M(ctrl), M(shift), K(Key::Char('c'))]),
+            ("shift+ctrl+t", vec![M(ctrl), M(shift), K(Key::Char('t'))]),
+            ("ctrl+alt+r", vec![M(ctrl), M(alt), K(Key::Char('r'))]),
+            (
+                "super+shift+alt+ctrl+x",
+                vec![M(ctrl), M(alt), M(shift), M(sup), K(Key::Char('x'))],
+            ),
+            (
+                "ctrl+page_down",
+                vec![M(ctrl), K(Key::Named(NamedKey::PageDown))],
+            ),
+            ("f2", vec![K(Key::Named(NamedKey::F2))]),
+        ] {
+            assert_eq!(combo(spelled).display_parts(), parts, "{spelled}");
+        }
+    }
+
+    #[test]
+    fn display_parts_of_the_sentinel_are_empty() {
+        let sentinel = KeyCombo {
+            key: Key::Char('\0'),
+            mods: KeyModifiers::CTRL,
+        };
+        assert!(sentinel.display_parts().is_empty());
     }
 
     #[test]
