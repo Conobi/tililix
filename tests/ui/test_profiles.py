@@ -285,8 +285,8 @@ def test_split_from_the_picker_colours_the_new_pane(profile_app):
 def test_profile_submenu_switches_only_the_clicked_pane(profile_app):
     """The terminal popover's Profile radio retags exactly one pane.
 
-    The items carry no accessible name under GTK4, so they are addressed by
-    position: the terminal popover holds seven items — Copy, Paste, Find…,
+    The profile radios are native model items with no accessible name under
+    GTK4, so items are addressed by position: the terminal popover holds seven items — Copy, Paste, Find…,
     Split Right, Split Down, the Profile submenu, Close Pane — and the submenu
     page holds its own header plus one item per profile, sorted (`default`,
     `work`).
