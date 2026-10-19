@@ -1,0 +1,80 @@
+from pathlib import Path
+
+import pytest
+
+from i18nlib.config import ConfigError, api_key, check_url, config_path, parse_config
+
+CLAUDE = ["claude", "-p", "--output-format", "json", "--tools", "", "--max-turns", "1", "--strict-mcp-config"]
+
+
+def test_spec_command_example_parses():
+    config = parse_config({"backend": "command", "timeout_s": 300, "max_response_bytes": 4194304,
+                           "command": {"argv": CLAUDE, "stdin": "prompt", "result_pointer": "/result"}})
+    assert config.command.argv == tuple(CLAUDE)
+    assert config.model_label == "command/claude"
+
+
+@pytest.mark.parametrize("argv, needle", [
+    ([a for a in CLAUDE if a != "--strict-mcp-config"], "--strict-mcp-config"),
+    (CLAUDE[:4] + CLAUDE[6:], '--tools ""'),
+    (CLAUDE[:6] + CLAUDE[8:], "--max-turns 1"),
+    (CLAUDE + ["--mcp-config", "x.json"], "--mcp-config"),
+    (CLAUDE + ["--allowedTools=Bash"], "--allowedTools"),
+    (CLAUDE + ["--dangerously-skip-permissions"], "dangerously"),
+])
+def test_unsafe_claude_argv_is_refused(argv, needle):
+    with pytest.raises(ConfigError, match=needle):
+        parse_config({"backend": "command", "command": {"argv": argv}})
+
+
+def test_other_programs_are_not_second_guessed():
+    assert parse_config({"backend": "command", "command": {"argv": ["my-llm"]}}).command.stdin == "prompt"
+
+
+def test_http_sections():
+    config = parse_config({"backend": "anthropic", "anthropic": {
+        "base_url": "https://api.anthropic.com", "model": "m-1", "api_key_env": "ANTHROPIC_API_KEY"}})
+    assert config.model_label == "anthropic/m-1"
+    assert config.http.max_tokens == 16000
+    local = parse_config({"backend": "openai", "openai": {"base_url": "http://127.0.0.1:8080/v1", "model": "q"}})
+    assert local.http.api_key_env is None
+
+
+@pytest.mark.parametrize("url", ["http://api.example.com/v1", "ftp://x", "file:///etc/passwd", "https://", ""])
+def test_urls_refused(url):
+    with pytest.raises(ConfigError):
+        check_url(url)
+
+
+@pytest.mark.parametrize("url", ["https://api.openai.com/v1", "http://localhost:1234", "http://[::1]:8000/v1"])
+def test_urls_allowed(url):
+    assert check_url(url) == url
+
+
+@pytest.mark.parametrize("data, needle", [
+    ({"backend": "gemini"}, "backend"),
+    ({"backend": "openai", "openai": {"base_url": "https://x.example", "model": "m"}}, "api_key_env"),
+    ({"backend": "anthropic", "anthropic": {"base_url": "http://localhost", "model": "m"}}, "api_key_env"),
+    ({"backend": "openai", "openai": {"base_url": "https://x.example", "model": "m", "api_key": "sk"}}, "unknown"),
+    ({"backend": "command", "command": {"argv": "claude -p"}}, "argv"),
+    ({"backend": "command", "command": {"argv": ["x"], "stdin": "file"}}, "stdin"),
+    ({"backend": "command", "timeout_s": 0, "command": {"argv": ["x"]}}, "timeout_s"),
+    ({"backend": "command", "secret": 1, "command": {"argv": ["x"]}}, "unknown"),
+])
+def test_bad_configs(data, needle):
+    with pytest.raises(ConfigError, match=needle):
+        parse_config(data)
+
+
+def test_api_key_only_from_env():
+    config = parse_config({"backend": "openai", "openai": {
+        "base_url": "https://x.example", "model": "m", "api_key_env": "K"}})
+    assert api_key(config, {"K": "secret"}) == "secret"
+    with pytest.raises(ConfigError, match="K is not set"):
+        api_key(config, {})
+
+
+def test_config_path_precedence(tmp_path):
+    assert config_path("a.toml", {"TILILIX_I18N_CONFIG": "b.toml"}, tmp_path) == Path("a.toml")
+    assert config_path(None, {"TILILIX_I18N_CONFIG": "b.toml"}, tmp_path) == Path("b.toml")
+    assert config_path(None, {}, tmp_path) == tmp_path / ".config/tililix-i18n/translate.toml"
