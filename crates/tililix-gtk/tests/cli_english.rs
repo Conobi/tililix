@@ -25,13 +25,24 @@ fn french_locale_generated() -> bool {
     })
 }
 
-/// A fresh, empty config dir.
-fn scratch(name: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("tililix-cli-english-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    dir
+/// A fresh, empty config dir, removed when dropped (also when an assertion
+/// unwinds).
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("tililix-cli-english-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// `tililix args` with a cleared environment: `locale`, `extra`, its own
@@ -64,7 +75,7 @@ fn cli_output_is_the_same_under_french_and_c() {
         french_locale_generated(),
         "fr_FR.UTF-8 is not generated (locale-gen)"
     );
-    let config = scratch("outputs");
+    let config = Scratch::new("outputs");
     let french = [("LANG", "fr_FR.UTF-8"), ("LANGUAGE", "fr")];
     let c = [("LC_ALL", "C")];
     let cases: &[Case] = &[
@@ -81,8 +92,8 @@ fn cli_output_is_the_same_under_french_and_c() {
         (&[], &["maximize", "--pane", "1"]),
     ];
     for (extra, args) in cases {
-        let under_c = run(&config, &c, extra, args);
-        let under_french = run(&config, &french, extra, args);
+        let under_c = run(&config.0, &c, extra, args);
+        let under_french = run(&config.0, &french, extra, args);
         assert_eq!(
             under_french.status.code(),
             under_c.status.code(),
