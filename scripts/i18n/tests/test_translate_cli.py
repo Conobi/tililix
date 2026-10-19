@@ -324,3 +324,12 @@ def test_glossary_fills_from_references_then_backend(repo):
     glossary = tomllib.loads((repo.po / "languages.toml").read_text())["lang"]["fr"]["glossary"]
     assert glossary["pane"] == "panneau" and glossary["tab"] == "Onglet"
     assert glossary["colour scheme"] == "« colour scheme" and len(glossary) == 16
+
+
+def test_hostile_plural_forms_override_exits_2(repo, capsys):
+    toml = repo.po / "languages.toml"
+    toml.write_text(toml.read_text().replace(
+        '[lang.fr]\n', f'[lang.fr]\nplural_forms = "nplurals=2; plural={"(" * 3000}n{")" * 3000};"\n'))
+    assert repo.run("--lang", "fr") == 2
+    assert "Plural-Forms" in capsys.readouterr().err
+    assert repo.calls() == 0

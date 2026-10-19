@@ -4,6 +4,10 @@ A recursive-descent parser for gettext's expression grammar (`n`, integers,
 `! % * / + - < <= > >= == != && || ?: ( )`), evaluated in wrapping u64 like
 glibc; division by zero is an error. `sample_slots` picks the `n` values the
 prompt shows for each plural slot.
+
+Headers come from po files and languages.toml, so input is bounded before it
+reaches the recursive parser: real headers stay under 200 characters and a
+few levels of nesting.
 """
 
 import re
@@ -11,6 +15,9 @@ from dataclasses import dataclass
 
 U64 = (1 << 64) - 1
 SAMPLE_CANDIDATES = (*range(1, 1001), 0, 1_000_000)
+MAX_HEADER = 512  # also bounds the AST depth `evaluate` recurses through
+MAX_DEPTH = 32  # nested `( )`, `!` and `?:`
+_MAX_DIGITS = len(str(U64))
 _HEADER_RE = re.compile(r"\s*nplurals\s*=\s*(\d+)\s*;\s*plural\s*=\s*(.+?)\s*;?\s*")
 _TOKEN_RE = re.compile(r"\s*(?:(\d+)|(n)|(&&|\|\||==|!=|<=|>=|[!%*/+\-<>?:()]))")
 _BINARY = (  # lowest to highest precedence, all left-associative
@@ -53,7 +60,7 @@ def _tokenize(text: str) -> list[tuple[str, str]]:
             raise PluralError(f"unexpected character at {pos}: {text[pos:pos + 10]!r}")
         number, var, op = match.groups()
         if number is not None:
-            if int(number) > U64:
+            if len(number.lstrip("0")) > _MAX_DIGITS or int(number) > U64:
                 raise PluralError(f"integer too large: {number}")
             tokens.append(("num", number))
         elif var:
@@ -68,7 +75,13 @@ class _Parser:
     """Recursive descent over gettext's precedence levels (`?:` lowest, `!` highest)."""
     def __init__(self, tokens: list[tuple[str, str]]):
         """Starts at the first token."""
-        self.tokens, self.pos = tokens, 0
+        self.tokens, self.pos, self.depth = tokens, 0, 0
+
+    def nest(self) -> None:
+        """Count one more level of nesting; refuse past MAX_DEPTH."""
+        self.depth += 1
+        if self.depth > MAX_DEPTH:
+            raise PluralError(f"plural expression nested deeper than {MAX_DEPTH}")
 
     def peek(self) -> str | None:
         """The next token's text, or None at the end."""
@@ -89,9 +102,12 @@ class _Parser:
         cond = self.binary(0)
         if self.peek() == "?" and self.tokens[self.pos][0] == "op":
             self.take("?")
+            self.nest()
             then = self.ternary()
             self.take(":")
-            return ("?:", cond, then, self.ternary())
+            node = ("?:", cond, then, self.ternary())
+            self.depth -= 1
+            return node
         return cond
 
     def binary(self, level: int) -> tuple:
@@ -108,21 +124,28 @@ class _Parser:
         """`!x`, a number, `n`, or a parenthesised expression."""
         if self.pos < len(self.tokens) and self.tokens[self.pos] == ("op", "!"):
             self.take()
-            return ("!", self.unary())
+            self.nest()
+            node = ("!", self.unary())
+            self.depth -= 1
+            return node
         kind, value = self.take()
         if kind == "num":
             return ("num", int(value))
         if kind == "n":
             return ("n",)
         if value == "(":
+            self.nest()
             node = self.ternary()
             self.take(")")
+            self.depth -= 1
             return node
         raise PluralError(f"unexpected {value!r}")
 
 
 def parse_expression(text: str) -> tuple:
-    """Parse a plural expression into a nested-tuple AST."""
+    """Parse a plural expression of at most MAX_HEADER characters into a nested-tuple AST."""
+    if len(text) > MAX_HEADER:
+        raise PluralError(f"plural expression longer than {MAX_HEADER} characters")
     parser = _Parser(_tokenize(text))
     node = parser.ternary()
     if parser.pos != len(parser.tokens):
@@ -165,8 +188,10 @@ def evaluate(node: tuple, n: int) -> int:
 
 def parse_plural_forms(header: str | None) -> PluralForms:
     """Parse a `Plural-Forms` header value such as `nplurals=2; plural=(n > 1);`."""
+    if header is not None and len(header) > MAX_HEADER:
+        raise PluralError(f"Plural-Forms longer than {MAX_HEADER} characters")
     match = _HEADER_RE.fullmatch(header or "")
-    if not match:
+    if not match or len(match.group(1)) > 2:
         raise PluralError(f"unparsable Plural-Forms {header!r}")
     nplurals = int(match.group(1))
     if not 1 <= nplurals <= 10:

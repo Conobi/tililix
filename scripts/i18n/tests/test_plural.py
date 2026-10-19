@@ -170,3 +170,25 @@ def test_parser_matches_reference_evaluator(node, n):
             evaluate(parsed, n)
         return
     assert evaluate(parsed, n) == expected
+
+
+@pytest.mark.parametrize("expression", [
+    "(" * 3000 + "n" + ")" * 3000,
+    "!" * 5000 + "n",
+    "+".join(["n"] * 20000),
+    "1" * 5000,
+], ids=["nested-parens", "bangs", "long-sum", "huge-literal"])
+def test_hostile_expressions_are_plural_errors(expression):
+    with pytest.raises(PluralError):
+        parse_plural_forms(f"nplurals=2; plural={expression};")
+
+
+def test_hostile_nplurals_is_a_plural_error():
+    with pytest.raises(PluralError):
+        parse_plural_forms(f"nplurals={'2' * 5000}; plural=0;")
+
+
+def test_a_long_real_expression_still_parses():
+    arabic = ("nplurals=6; plural=(n==0 ? 0 : n==1 ? 1 : n==2 ? 2 : n%100>=3 && n%100<=10 ? 3 "
+              ": n%100>=11 ? 4 : 5);")
+    assert parse_plural_forms(arabic).nplurals == 6
