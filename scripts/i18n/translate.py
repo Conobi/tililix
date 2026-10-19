@@ -191,9 +191,9 @@ def style_guide(ctx: Context) -> str:
 
 
 def committer(ctx: Context, path: Path, job: Job, model: str):
-    """Merge accepted translations into a fresh read of the po and commit it."""
+    """A commit callback merging accepted translations into a fresh read of the po, then committing it."""
     def commit(accepted: dict[str, list[str]]) -> MergeResult:
-        """Merge accepted translations into a fresh read of the po and commit it."""
+        """Called once per accepted batch; reading the po afresh keeps edits made since the export."""
         po = load_po(path)
         result = apply_translations(po, accepted, job.export.targets, model, ctx.now, job.language.plural_forms)
         if result.applied:

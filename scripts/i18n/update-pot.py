@@ -101,6 +101,7 @@ def merge(po: Path, locks: ExitStack) -> None:
 
 
 def main() -> int:
+    """Regenerate the pot and merge it into every po; with --check, only report a stale pot (exit 1)."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare only, write nothing")
     args = parser.parse_args()

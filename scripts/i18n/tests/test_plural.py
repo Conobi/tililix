@@ -137,6 +137,7 @@ def render(node) -> str:
 
 
 def reference(node, n):
+    """An independent evaluator over the generated AST (raises ZeroDivisionError), the oracle for `evaluate`."""
     op = node[0]
     if op == "n":
         return n

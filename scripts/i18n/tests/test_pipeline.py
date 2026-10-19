@@ -17,6 +17,7 @@ class Stub:
         self.handlers, self.requests, self.verdict = list(handlers), [], verdict
 
     def call(self, task):
+        """Reviews answer `verdict` for every entry; translate calls pop the next handler."""
         if task.name == "review":
             self.requests.append(("review", task.payload))
             return {"schema": "tililix-i18n-review-response/1", "language": "fr", "reviews": [
@@ -27,6 +28,7 @@ class Stub:
 
 
 def ok(prefix="« "):
+    """A handler translating every entry as `prefix + msgid`."""
     def handler(request):
         return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
             {"key": e["key"], "msgstr": [prefix + e["msgid"]]} for e in request["entries"]]}
@@ -34,12 +36,14 @@ def ok(prefix="« "):
 
 
 def job(*fixtures):
+    """A French Job exporting `fixtures`, with Tililix as do-not-translate."""
     entries = [f.entry() for f in fixtures]
     targets = {e["key"]: Target(e["key"], None, e["msgid"], None, "n") for e in entries}
     return Job(FR, Policy("fr", 2, ("Tililix",)), BASE, Export(entries, targets))
 
 
 def committer(log):
+    """A commit callback that applies everything and records each accepted batch in `log`."""
     def commit(accepted):
         log.append(dict(accepted))
         return MergeResult(applied=list(accepted))

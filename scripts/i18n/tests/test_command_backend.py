@@ -16,6 +16,7 @@ TASK = Task("translate", "Translate.", REQUEST, {"type": "object"})
 
 
 def backend(*args, stdin="prompt", pointer=None, timeout=10.0, cap=1_000_000):
+    """A CommandBackend running fake_backend.py with `args` under this interpreter."""
     return CommandBackend(CommandConfig((sys.executable, FAKE, *args), stdin, pointer), timeout, cap)
 
 

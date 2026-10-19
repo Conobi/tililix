@@ -79,6 +79,7 @@ LANGUAGES = textwrap.dedent('''\
 
 
 def pot_text(entries) -> str:
+    """A pot with one block per (note, msgid, msgid_plural, flags) tuple."""
     blocks = [HEADER]
     for number, (note, msgid, plural, flags) in enumerate(entries, 1):
         lines = [f"#. {line}" for line in textwrap.wrap(note, 76)] + [f"#: crates/x.rs:{number}"]
@@ -110,6 +111,7 @@ class Repo:
         self.configure("--mode", "ok")
 
     def configure(self, *fake_args, pointer=None, text=None):
+        """Write translate.toml for fake_backend.py with `fake_args`, or the raw `text`."""
         argv = [sys.executable, FAKE, "--record", str(self.record), *fake_args]
         command = {"argv": argv, "stdin": "prompt"} | ({"result_pointer": pointer} if pointer else {})
         body = text or "backend = \"command\"\ntimeout_s = 30\n[command]\n" + "\n".join(
@@ -129,15 +131,18 @@ class Repo:
                               env=environment, now=NOW, locale_root=self.locale_root, sleep=lambda s: None)
 
     def calls(self) -> int:
+        """How many requests the fake backend has recorded."""
         return len(self.record.read_text().splitlines()) if self.record.exists() else 0
 
 
 @pytest.fixture
 def repo(tmp_path):
+    """A Repo with fr.po and the fake backend in `ok` mode."""
     return Repo(tmp_path)
 
 
 def entries_by_msgid(path):
+    """The po at `path` as a msgid -> entry dict."""
     return {e.msgid: e for e in load_po(path)}
 
 

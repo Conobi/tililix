@@ -44,6 +44,7 @@ def test_cjk_mnemonic_suffix_is_accepted():
 
 
 def _request(entries, code="fr"):
+    """The request fields the validator reads."""
     return {"language": {"code": code}, "entries": entries}
 
 
@@ -89,6 +90,7 @@ TEXT = st.text(alphabet="abc éß ", max_size=4)
 
 
 def build(tokens):
+    """A source string from (kind, value) tokens; `name` tokens become `{value}`."""
     return "".join(f"{{{v}}}" if kind == "name" else v for kind, v in tokens)
 
 

@@ -34,6 +34,7 @@ POT = textwrap.dedent('''\
 
 @pytest.fixture
 def po_dir(tmp_path):
+    """A po/ directory holding the test pot and a committed, untranslated fr.po."""
     (tmp_path / "po").mkdir()
     (tmp_path / "po" / "tililix.pot").write_text(POT, encoding="utf-8")
     po = new_po(tmp_path / "po" / "tililix.pot", "fr", "")
@@ -42,6 +43,7 @@ def po_dir(tmp_path):
 
 
 def _translate(po):
+    """Fill two entries, one long enough that gettext wraps it."""
     po.find("New Tab").msgstr = "Nouvel onglet avec un texte assez long pour que gettext le replie sur deux lignes"
     po.find("{n} file").msgstr_plural = {0: "{n} fichier", 1: "{n} fichiers"}
 

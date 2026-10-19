@@ -91,6 +91,7 @@ def test_dropping_structure_is_rejected(note, piece):
 
 
 def _entry(msgid, comment, *, plural=None, ctxt=None, flags=(), occ=(("a.rs", "1"),)):
+    """A pot entry with `comment` as its extracted note."""
     return polib.POEntry(msgid=msgid, msgid_plural=plural or "", msgctxt=ctxt, comment=comment,
                          flags=list(flags), occurrences=list(occ))
 

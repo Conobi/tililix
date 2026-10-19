@@ -15,6 +15,7 @@ NOTE = "Translators: [button] Header bar. Does it."
 
 
 def _tag(msgid, plural=None, note=NOTE, **changes):
+    """A machine tag for `msgid` whose fields match the entry unless overridden by `changes`."""
     fields = {"src": entry_key(None, msgid, plural), "note": note_hash([note])} | changes
     return machine_tag("x/y", "2026-10-19", fields["src"], fields["note"])
 
