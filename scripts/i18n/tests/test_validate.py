@@ -143,6 +143,7 @@ AR = Policy("ar", 6, DNT, (("pane", "لوحة"), ("tab", "لسان")))
 JA = Policy("ja", 1, DNT, (("split", "分割"), ("tab", "タブ"), ("profile", "プロファイル")))
 LABEL = "Translators: [label] Settings › Appearance. Names the option."
 KEYWORDS = "Translators: [desktop, semicolon-list] Desktop file › Keywords. Search words."
+APP_NOTE = "Translators: [dialog-heading] Paste dialog. Asks first. {app}: program name."
 
 
 def _check(policy, msgid, form, note=LABEL):
@@ -205,3 +206,25 @@ def test_length_error_says_how_much_to_shorten():
     errors, _ = _check(POLICIES["fr"], "Custom color", "Couleur personnalisée",
                        "Translators: [label] Colour menu. Names the item. Max 20 chars.")
     assert errors == ["form 0: 21 chars, note allows at most 20: shorten by at least 1"]
+
+
+def test_french_answers_are_typeset_before_checks_and_merge():
+    from rule_fixtures import Fixture
+    paste = Fixture("p", "fr", "Paste for {app}?", APP_NOTE, [], flags=["rust-format"]).entry()
+    keys = Fixture("k", "fr", "terminal;shell;", KEYWORDS, []).entry()
+    response = {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
+        {"key": paste["key"], "msgstr": ["Coller pour {app}?"]},
+        {"key": keys["key"], "msgstr": ["terminal;shell;console;"]}]}
+    outcome = validate_response(_request([paste, keys]), response, POLICIES["fr"])
+    assert outcome.accepted == {paste["key"]: ["Coller pour {app} ?"], keys["key"]: ["terminal;shell;console;"]}
+
+
+def test_typesetting_counts_towards_the_length_limit():
+    errors, _ = _check(POLICIES["fr"], "Quit?", "Quitter?", "Translators: [button] Dialog. Quits. Max 8 chars.")
+    assert errors == []
+    from rule_fixtures import Fixture
+    entry = Fixture("q", "fr", "Quit?", "Translators: [button] Dialog. Quits. Max 8 chars.", []).entry()
+    response = {"schema": "tililix-i18n-response/1", "language": "fr",
+                "translations": [{"key": entry["key"], "msgstr": ["Quitter?"]}]}
+    outcome = validate_response(_request([entry]), response, POLICIES["fr"])
+    assert outcome.rejected[entry["key"]] == ["form 0: 9 chars, note allows at most 8: shorten by at least 1"]

@@ -23,7 +23,7 @@ def backend(*args, stdin="prompt", pointer=None, timeout=10.0, cap=1_000_000):
 def test_prompt_mode_round_trip_in_an_empty_temp_dir(tmp_path):
     record = tmp_path / "record.jsonl"
     reply = backend("--record", str(record)).call(TASK)
-    assert reply["translations"] == [{"key": "20913a622bb16ad0", "msgstr": ["« New Tab"]}]
+    assert reply["translations"] == [{"key": "20913a622bb16ad0", "msgstr": ["≈ New Tab"]}]
     seen = json.loads(record.read_text())
     assert seen["listing"] == [] and seen["cwd"] != os.getcwd()
     assert not Path(seen["cwd"]).exists()

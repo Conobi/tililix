@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 from .markup import markup_tags
 from .placeholders import names_of, scan, strip_placeholders
 from .schema import RESPONSE
+from .typography import normalise
 from .textrules import (
     control_problems, foreign_words, grapheme_len, has_term, has_word, latin_words, markup_hints,
     mnemonic_count, remove_words, script_share, source_has_term, unsafe_tokens,
@@ -144,8 +145,17 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
     return errors, warnings
 
 
+def typeset(entry: dict, forms: list[str], code: str) -> list[str]:
+    """`forms` with the language's typography applied; keyword lists stay as given."""
+    if "semicolon-list" in entry_flags(entry):
+        return forms
+    source = entry["msgid"] + "\n" + (entry["msgid_plural"] or "")
+    return [normalise(code, form, source) for form in forms]
+
+
 def validate_response(request: dict, response, policy: Policy) -> Outcome:
-    """Sort every requested key into accepted, rejected or missing."""
+    """Sort every requested key into accepted, rejected or missing; forms are
+    typeset first, so the checks see (and the merge writes) the final text."""
     outcome = Outcome()
     if errors := RESPONSE.errors(response):
         outcome.batch_error = "response does not match the schema: " + "; ".join(errors[:5])
@@ -161,12 +171,13 @@ def validate_response(request: dict, response, policy: Policy) -> Outcome:
         if key not in forms_by_key:
             outcome.missing.append(key)
             continue
-        errors, warnings = check_forms(entry, forms_by_key[key], policy)
+        forms = forms_by_key[key] = typeset(entry, forms_by_key[key], policy.code)
+        errors, warnings = check_forms(entry, forms, policy)
         if warnings:
             outcome.warnings[key] = warnings
         if errors:
             outcome.rejected[key] = errors
-            outcome.rejected_forms[key] = forms_by_key[key]
+            outcome.rejected_forms[key] = forms
         else:
-            outcome.accepted[key] = forms_by_key[key]
+            outcome.accepted[key] = forms
     return outcome

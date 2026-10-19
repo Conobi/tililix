@@ -21,7 +21,7 @@ def read_request(text: str) -> dict:
 
 
 def translate(request: dict, prefix: str) -> dict:
-    """A valid reply: each form is the source text prefixed with `« `."""
+    """A valid reply: each form is the source text prefixed with `≈ `."""
     code, nplurals = request["language"]["code"], request["language"]["nplurals"]
     out = []
     for e in request["entries"]:
@@ -65,7 +65,7 @@ def main() -> int:
         return 0
     if args.sleep:
         time.sleep(args.sleep)
-    reply = translate(request, "« ")
+    reply = translate(request, "≈ ")
     match args.mode:
         case "ok":
             pass

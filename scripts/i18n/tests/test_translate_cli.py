@@ -158,8 +158,8 @@ def test_full_run_tags_every_translation_and_keeps_gettext_layout(repo):
         assert tag["note"] == note_hash(split_notes(e.comment))
         assert tag["date"] == "2026-10-19"
         assert "fuzzy" not in e.flags
-    assert po["{n} unread notification"].msgstr_plural == {0: "« {n} unread notification",
-                                                           1: "« {n} unread notifications"}
+    assert po["{n} unread notification"].msgstr_plural == {0: "≈ {n} unread notification",
+                                                           1: "≈ {n} unread notifications"}
     assert po["translator-credits"].msgstr == "" and po["→"].msgstr == ""
     subprocess.run(["msgfmt", "-c", "-o", os.devnull, str(path)], check=True)
     merged = repo.root / "merged.po"
@@ -179,7 +179,7 @@ def test_fuzzy_entries_are_retranslated_and_never_left_fuzzy(repo):
     assert repo.run("--lang", "fr") == 0
     text = path.read_text(encoding="utf-8")
     assert "#, fuzzy" not in text and "#|" not in text
-    assert entries_by_msgid(path)["New Tab"].msgstr == "« New Tab"
+    assert entries_by_msgid(path)["New Tab"].msgstr == "≈ New Tab"
 
 
 def test_second_run_has_nothing_to_export(repo, capsys):
@@ -229,7 +229,7 @@ def test_security_dialog_stays_english_when_review_disagrees(repo):
     assert repo.run("--lang", "fr") == 1
     po = entries_by_msgid(repo.po / "fr.po")
     assert po["Paste a Command for {app}?"].msgstr == ""
-    assert po["New Tab"].msgstr == "« New Tab"
+    assert po["New Tab"].msgstr == "≈ New Tab"
 
 
 def test_claude_shaped_output_through_result_pointer(repo):
@@ -278,13 +278,13 @@ def test_import_merges_a_response_file(repo):
     assert repo.run("--lang", "fr", "--dry-run") == 0
     request = json.loads((repo.root / "target/i18n/export/fr/batch-001.json").read_text())
     response = {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
-        {"key": e["key"], "msgstr": ["« " + e["msgid"]] if e["msgid_plural"] is None
-         else ["« " + e["msgid"], "« " + e["msgid_plural"]]} for e in request["entries"]]}
+        {"key": e["key"], "msgstr": ["≈ " + e["msgid"]] if e["msgid_plural"] is None
+         else ["≈ " + e["msgid"], "≈ " + e["msgid_plural"]]} for e in request["entries"]]}
     file = repo.root / "response.json"
     file.write_text(json.dumps(response))
     assert repo.run("--import", str(file), config=None) == 1  # the security entry needs a backend for its review
     po = entries_by_msgid(repo.po / "fr.po")
-    assert po["New Tab"].msgstr == "« New Tab"
+    assert po["New Tab"].msgstr == "≈ New Tab"
     assert parse_tag(po["New Tab"].tcomment)["model"] == "import/none"
     assert po["Paste a Command for {app}?"].msgstr == ""
 
@@ -331,8 +331,8 @@ def test_glossary_sends_reference_translations_to_the_backend_instead_of_copying
     assert repo.run("glossary", "--lang", "fr") == 0
     import tomllib
     glossary = tomllib.loads((repo.po / "languages.toml").read_text())["lang"]["fr"]["glossary"]
-    assert glossary["pane"] == "panneau" and glossary["tab"] == "« tab"
-    assert glossary["colour scheme"] == "« colour scheme" and len(glossary) == 16
+    assert glossary["pane"] == "panneau" and glossary["tab"] == "≈ tab"
+    assert glossary["colour scheme"] == "≈ colour scheme" and len(glossary) == 16
     stdin = json.loads(repo.record.read_text().splitlines()[0])["stdin"]
     request = json.loads(stdin.split("<request>\n", 1)[1].rsplit("\n</request>", 1)[0])
     tab = next(e for e in request["entries"] if e["msgid"] == "tab")

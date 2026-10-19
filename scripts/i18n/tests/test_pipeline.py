@@ -31,7 +31,7 @@ class Stub:
         return self.handlers.pop(0)(task.payload)
 
 
-def ok(prefix="« "):
+def ok(prefix="≈ "):
     """A handler translating every entry as `prefix + msgid`."""
     def handler(request):
         return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
@@ -104,7 +104,7 @@ def test_security_entry_rejected_by_review_stays_english():
     assert all(s_key not in c for c in commits)
     item = report.untranslated[s_key]
     assert "different" in item["reasons"][0] and "names another program" in item["reasons"][0]
-    assert item["rejected"] == ["« Paste for {app}?"] and item["back_translation"] == ["Back: « Paste for {app}?"]
+    assert item["rejected"] == ["≈ Paste for {app}\u00a0?"] and item["back_translation"] == ["Back: ≈ Paste for {app}\u00a0?"]
 
 
 def test_security_rejection_is_retried_with_the_back_translation_as_feedback():
@@ -113,8 +113,8 @@ def test_security_rejection_is_retried_with_the_back_translation_as_feedback():
     report = run_language(job(S), stub, Options(retries=1), committer(commits))
     retry = [p for name, p in stub.requests if name == "translate"][1]
     feedback = " ".join(retry["entries"][0]["feedback"])
-    assert "names another program" in feedback and "« Paste for {app}?" in feedback
-    assert "Back: « Paste for {app}?" in feedback
+    assert "names another program" in feedback and "≈ Paste for {app}\u00a0?" in feedback
+    assert "Back: ≈ Paste for {app}\u00a0?" in feedback
     assert report.translated == [S.entry()["key"]] and not report.untranslated
 
 
