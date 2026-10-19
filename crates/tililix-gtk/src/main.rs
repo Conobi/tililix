@@ -338,7 +338,7 @@ mod tests {
         }
 
         #[test]
-        #[ignore = "needs a private session bus; run via scripts/bus-test.sh no_shaders_refused_while_running"]
+        #[ignore = "needs a private session bus; run via scripts/bus-test.sh"]
         fn no_shaders_refused_while_running() {
             let client = private_bus();
             assert!(
