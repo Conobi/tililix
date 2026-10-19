@@ -40,7 +40,7 @@ def test_generated_schema_is_strict_json_schema():
 def valid(node: Node):
     """A strategy producing values `node` accepts."""
     if isinstance(node, Str):
-        if node.pattern == "^[0-9a-f]{16}$":
+        if node.pattern == "[0-9a-f]{16}":
             return st.from_regex(r"[0-9a-f]{16}", fullmatch=True)
         if node.pattern:
             return st.sampled_from(["fr", "pt_BR", "sr@latin"])
@@ -102,3 +102,10 @@ def test_valid_documents_pass_both(data):
     value = data.draw(valid(shape))
     assert shape.errors(value) == []
     assert jsonschema.Draft202012Validator(shape.json_schema()).is_valid(value)
+
+
+def test_a_trailing_newline_does_not_satisfy_a_pattern():
+    response = {**VALID_RESPONSE, "language": "fr\n"}
+    response["translations"] = [{"key": "abababababababab\n", "msgstr": ["x"]}]
+    errors = RESPONSE.errors(response)
+    assert any("$.language" in e for e in errors) and any("$.translations[0].key" in e for e in errors)

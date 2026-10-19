@@ -34,7 +34,12 @@ class Node:
 
 @dataclass(frozen=True)
 class Str(Node):
-    """A string, optionally matching `pattern` (searched, as JSON Schema does)."""
+    """A string, optionally matching `pattern` as a whole.
+
+    The pattern is written unanchored; Python checks it with fullmatch and the
+    JSON Schema gets `^(?:…)$`, which in ECMA-262 also ends only at the end of
+    the string (Python's `$` would accept a trailing newline).
+    """
 
     pattern: str | None = None
 
@@ -42,13 +47,13 @@ class Str(Node):
         """Problems with `value` as `path: message` lines; empty when it is valid."""
         if not isinstance(value, str):
             return [f"{path}: expected a string"]
-        if self.pattern and not re.search(self.pattern, value):
+        if self.pattern and not re.fullmatch(self.pattern, value):
             return [f"{path}: does not match {self.pattern}"]
         return []
 
     def json_schema(self):
         """This node as JSON Schema (draft 2020-12 subset providers accept)."""
-        return {"type": "string", **({"pattern": self.pattern} if self.pattern else {})}
+        return {"type": "string", **({"pattern": f"^(?:{self.pattern})$"} if self.pattern else {})}
 
 
 @dataclass(frozen=True)
@@ -167,8 +172,8 @@ class Obj(Node):
         }
 
 
-CODE = Str(pattern=f"^{CODE_PATTERN}$")
-KEY = Str(pattern="^[0-9a-f]{16}$")
+CODE = Str(pattern=CODE_PATTERN)
+KEY = Str(pattern="[0-9a-f]{16}")
 NOTE = Obj(
     kind=Enum(KINDS),
     flags=Arr(Enum(FLAGS)),
