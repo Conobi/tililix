@@ -12,6 +12,7 @@ use std::sync::{Mutex, PoisonError};
 use tililix_core::profile::{
     check_shader_name, library_names, shader_library_dir, ShaderPathError, SHADER_SUFFIX,
 };
+use tililix_i18n::{gettext_f, gettext_in, gettext_in_f, Lang};
 
 use std::collections::HashMap;
 
@@ -74,17 +75,42 @@ pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
 /// Why an import wrote nothing.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ImportError {
-    #[error("its file name is not UTF-8")]
     NotUtf8Name,
-    #[error(transparent)]
     BadName(#[from] ShaderPathError),
-    #[error(transparent)]
     Load(#[from] LoadError),
     /// The library already holds this name; the caller asks before replacing it.
-    #[error("the library already has a shader named {0}")]
     Exists(String),
-    #[error("{0}")]
+    /// The copy task ended without an answer.
+    Interrupted,
+    /// System text, shown as is.
     Io(String),
+}
+
+impl ImportError {
+    /// Why nothing was imported, after "Import failed: ", in `lang`.
+    pub(crate) fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
+            Self::NotUtf8Name => gettext_in(lang, "its file name is not UTF-8"),
+            Self::BadName(e) => e.message(lang),
+            Self::Load(e) => e.message(lang),
+            Self::Exists(name) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. {name}: the shader's name, e.g. `crt`.
+                "the library already has a shader named {name}",
+                &[("name", &crate::bidi::user_text_in(lang, name))],
+            ),
+            // Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The copy stopped before it finished.
+            Self::Interrupted => gettext_in(lang, "the import stopped unexpectedly"),
+            Self::Io(text) => text.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for ImportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// What an import did.
@@ -110,15 +136,19 @@ pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
 }
 
 /// `dir` when it may be handed to `xdg-open`: an absolute path, which can never start with
-/// `-` and be read as an option. Otherwise the reason, naming no particular folder: the
-/// Shader Library and the themes and shaders rows all show it.
+/// `-` and be read as an option. Otherwise the reason in the session language, naming no
+/// particular folder: the Shader Library and the themes and shaders rows all show it.
 pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
     if dir.is_absolute() {
         Ok(dir)
     } else {
-        Err(format!(
-            "the folder {} is not an absolute path",
-            dir.display()
+        Err(gettext_f(
+            // Translators: [error] Preferences › Shaders note, General › Themes and Shaders toast, and first-run setup. Follows “Could not open the folder: ”. {folder}: the folder, e.g. `shaders`.
+            "the folder {folder} is not an absolute path",
+            &[(
+                "folder",
+                &crate::bidi::user_text(&dir.display().to_string()),
+            )],
         ))
     }
 }
@@ -266,6 +296,19 @@ fn publish(temp: &Path, dest: &Path, bytes: &[u8], replace: bool) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_errors_nest_their_causes() {
+        let bad = ImportError::BadName(ShaderPathError::HiddenName);
+        assert_eq!(
+            bad.message(tililix_i18n::Lang::English),
+            "a shader name cannot start with `.`"
+        );
+        assert_eq!(
+            ImportError::Interrupted.to_string(),
+            "the import stopped unexpectedly"
+        );
+    }
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, PermissionsExt};

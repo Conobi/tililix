@@ -303,11 +303,7 @@ impl ShaderLibrarySource for DiskLibrary {
         let copy =
             gio::spawn_blocking(move || crate::shader_library::import(&source, &folder, replace));
         glib::spawn_future_local(async move {
-            done(copy.await.unwrap_or_else(|_| {
-                Err(ImportError::Io(
-                    "the import stopped unexpectedly".to_owned(),
-                ))
-            }));
+            done(copy.await.unwrap_or(Err(ImportError::Interrupted)));
         });
     }
 

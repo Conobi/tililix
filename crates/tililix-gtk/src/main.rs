@@ -13,6 +13,7 @@ mod application;
 mod atomic_file;
 #[cfg(feature = "bench")]
 mod bench;
+mod bidi;
 mod cli_client;
 mod cli_ops;
 mod cli_server;

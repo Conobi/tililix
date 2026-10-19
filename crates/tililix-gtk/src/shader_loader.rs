@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 
 use tililix_core::shader_loads::LoadTicket;
+use tililix_i18n::{gettext_in, gettext_in_f, gettext_noop, Lang};
 use tililix_render::shader::source::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
 
 /// What `fstat` says an opened path is.
@@ -32,21 +33,46 @@ pub(crate) enum FileKind {
 /// Why one shader file did not load. Messages never name the path (the caller has it).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum LoadError {
-    #[error("file not found")]
     NotFound,
-    /// "FIFO" | "device" | "directory" | "socket" | "special file".
-    #[error("not a regular file ({0})")]
+    /// A `gettext_noop` msgid ("FIFO", "device", "directory", "socket", "special file"),
+    /// translated by `message`.
     NotRegular(&'static str),
-    #[error("permission denied")]
     Permission,
-    #[error("too many symbolic links")]
     SymlinkLoop,
-    #[error("larger than 4 MiB")]
     TooLarge,
-    #[error("{0}")]
+    /// System or library text, shown as is.
     Io(String),
-    #[error(transparent)]
     Invalid(#[from] SourceError),
+}
+
+impl LoadError {
+    /// Why the file did not load, without its path (the caller prefixes it), in `lang`.
+    pub(crate) fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”.
+            Self::NotFound => gettext_in(lang, "file not found"),
+            Self::NotRegular(kind) => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The path is not a file that can be read. {kind}: what the path is instead, e.g. `device`.
+                "not a regular file ({kind})",
+                &[("kind", &gettext_in(lang, kind))],
+            ),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”.
+            Self::Permission => gettext_in(lang, "permission denied"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The path loops through symbolic links.
+            Self::SymlinkLoop => gettext_in(lang, "too many symbolic links"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
+            Self::TooLarge => gettext_in(lang, "larger than 4 MiB"),
+            Self::Io(text) => text.clone(),
+            Self::Invalid(source) => source.message(lang),
+        }
+    }
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// One requested file's fate.
@@ -192,11 +218,26 @@ fn open_checked(ops: &dyn FileOps, path: &Path) -> Result<OwnedFd, LoadError> {
     let fd = ops.open_path(path).map_err(open_error)?;
     let refused = match ops.kind(&fd).map_err(|e| LoadError::Io(e.to_string()))? {
         FileKind::Regular => None,
-        FileKind::Fifo => Some("FIFO"),
-        FileKind::Device => Some("device"),
-        FileKind::Directory => Some("directory"),
-        FileKind::Socket => Some("socket"),
-        FileKind::Other => Some("special file"),
+        FileKind::Fifo => Some(
+            // Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A named pipe. Max 20 chars.
+            gettext_noop("FIFO"),
+        ),
+        FileKind::Device => Some(
+            // Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A device file. Max 20 chars.
+            gettext_noop("device"),
+        ),
+        FileKind::Directory => Some(
+            // Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A folder. Max 20 chars.
+            gettext_noop("directory"),
+        ),
+        FileKind::Socket => Some(
+            // Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A network or local socket file. Max 20 chars.
+            gettext_noop("socket"),
+        ),
+        FileKind::Other => Some(
+            // Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. Any other kind of file that is not plain data. Max 20 chars.
+            gettext_noop("special file"),
+        ),
     };
     match refused {
         Some(what) => Err(LoadError::NotRegular(what)),
@@ -624,6 +665,19 @@ fn deliver(loader: u64, id: u64, result: LoadResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_errors_render_english_by_default() {
+        assert_eq!(
+            LoadError::NotRegular("device").to_string(),
+            "not a regular file (device)"
+        );
+        let nested = LoadError::Invalid(SourceError::Empty);
+        assert_eq!(
+            nested.message(tililix_i18n::Lang::English),
+            "empty or comments only"
+        );
+    }
     use std::io::Write;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};

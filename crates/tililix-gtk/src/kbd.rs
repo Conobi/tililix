@@ -80,6 +80,16 @@ pub(crate) fn modifier_label(modifier: KeyModifiers) -> String {
     label.strip_suffix('+').unwrap_or(label).to_string()
 }
 
+/// GTK's label for `key` with `mods` ("Alt+Up"; "Alt+Haut" in French), for
+/// key names written inside prose, so they match the keycaps' language.
+#[expect(
+    dead_code,
+    reason = "first caller: the shader drag handle's tooltip, marked with the Shaders page"
+)]
+pub(crate) fn accel_label(key: gdk4::Key, mods: gdk4::ModifierType) -> String {
+    gtk4::accelerator_get_label(key, mods).into()
+}
+
 /// GTK's label for `key` with no modifiers, letters uppercase (`"T"`,
 /// `"Page Down"`); its GTK name when GTK cannot parse it.
 fn key_label(key: tililix_core::Key) -> String {
