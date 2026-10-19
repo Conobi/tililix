@@ -1,0 +1,91 @@
+# SOME DESCRIPTIVE TITLE.
+# Copyright (C) YEAR THE PACKAGE'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the tililix package.
+# FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
+#
+#, fuzzy
+msgid ""
+msgstr ""
+"Project-Id-Version: tililix\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-19 17:06+0200\n"
+"PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
+"Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
+"Language-Team: LANGUAGE <LL@li.org>\n"
+"Language: \n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+
+#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
+#. of the icon button that opens a new tab in this window.
+#: crates/tililix-gtk/src/window.rs:246
+msgctxt "header-bar"
+msgid "New Tab"
+msgstr ""
+
+#. Translators: [a11y-name] Header bar › Split vertically button.
+#. Screen-reader name of the icon button that splits the focused pane in
+#. two, one above the other.
+#: crates/tililix-gtk/src/window.rs:252
+msgctxt "header-bar"
+msgid "Split Vertically"
+msgstr ""
+
+#. Translators: [a11y-name] Header bar › Split horizontally button.
+#. Screen-reader name of the icon button that splits the focused pane in
+#. two, side by side.
+#: crates/tililix-gtk/src/window.rs:258
+msgctxt "header-bar"
+msgid "Split Horizontally"
+msgstr ""
+
+#. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
+#. button that opens the main menu; screen readers also read it as the
+#. button's name.
+#: crates/tililix-gtk/src/window.rs:443
+msgid "Main Menu"
+msgstr ""
+
+#. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
+#: crates/tililix-gtk/src/window.rs:1036
+msgctxt "main-menu"
+msgid "New Tab"
+msgstr ""
+
+#. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
+#: crates/tililix-gtk/src/window.rs:1041
+msgctxt "main-menu"
+msgid "New Window"
+msgstr ""
+
+#. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
+#: crates/tililix-gtk/src/window.rs:1048
+msgctxt "main-menu"
+msgid "Preferences"
+msgstr ""
+
+#. Translators: [menu-item] Header bar › Main menu. Opens the window listing
+#. every keyboard shortcut.
+#: crates/tililix-gtk/src/window.rs:1054
+msgctxt "main-menu"
+msgid "Keyboard Shortcuts"
+msgstr ""
+
+#. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
+#: crates/tililix-gtk/src/window.rs:1059
+msgctxt "main-menu"
+msgid "About Tililix"
+msgstr ""
+
+#: data/bi.cono.tililix.Tililix.desktop:4
+msgid "Terminal"
+msgstr ""
+
+#: data/bi.cono.tililix.Tililix.desktop:5
+msgid "A tiling terminal emulator"
+msgstr ""
+
+#: data/bi.cono.tililix.Tililix.desktop:6
+msgid "terminal;shell;prompt;command;commandline;tiling;"
+msgstr ""

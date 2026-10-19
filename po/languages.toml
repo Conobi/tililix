@@ -1,0 +1,18 @@
+# Languages Tililix ships, with the settings the translation pipeline reads.
+# Every po/<code>.po is shipped (a glob); this file describes how to translate.
+
+[defaults]
+reference_domains = ["gtk40", "libadwaita", "vte-2.91", "nautilus", "gnome-terminal", "ptyxis"]
+max_length_ratio = 2.0          # warning threshold, msgstr chars / msgid chars
+do_not_translate = ["Tililix", "GTK", "OSC", "GLSL", "Pango"]
+
+[lang.fr]
+name = "French"                 # English name, for prompts and reports
+formality = "formal"            # formal | informal | impersonal | neutral
+confidence = "normal"           # normal | low (reported; low is still shipped)
+direction = "ltr"               # ltr | rtl
+notes = "Narrow no-break space before : ; ? ! and inside « »."
+
+[lang.fr.glossary]              # English term (lowercase) → target term
+pane = "panneau"
+tab = "onglet"

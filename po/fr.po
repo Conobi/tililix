@@ -1,0 +1,100 @@
+# French translations for tililix package.
+# Copyright (C) 2026 THE tililix'S COPYRIGHT HOLDER
+# This file is distributed under the same license as the tililix package.
+# Automatically generated, 2026.
+#
+msgid ""
+msgstr ""
+"Project-Id-Version: tililix\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-10-19 16:07+0200\n"
+"PO-Revision-Date: 2026-10-19 16:07+0200\n"
+"Last-Translator: Automatically generated\n"
+"Language-Team: none\n"
+"Language: fr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
+#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
+#. of the icon button that opens a new tab in this window.
+#: crates/tililix-gtk/src/window.rs:246
+msgctxt "header-bar"
+msgid "New Tab"
+msgstr "Nouvel onglet"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=b5ffc93f528ae267 note=c16f691914bc5a76
+#. Translators: [a11y-name] Header bar › Split vertically button.
+#. Screen-reader name of the icon button that splits the focused pane in
+#. two, one above the other.
+#: crates/tililix-gtk/src/window.rs:252
+msgctxt "header-bar"
+msgid "Split Vertically"
+msgstr "Diviser verticalement"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=73cd9fe820d74e4b note=089711ec9ca44199
+#. Translators: [a11y-name] Header bar › Split horizontally button.
+#. Screen-reader name of the icon button that splits the focused pane in
+#. two, side by side.
+#: crates/tililix-gtk/src/window.rs:258
+msgctxt "header-bar"
+msgid "Split Horizontally"
+msgstr "Diviser horizontalement"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=9710cdb096122b06 note=d5fcc85d34b6d844
+#. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
+#. button that opens the main menu; screen readers also read it as the
+#. button's name.
+#: crates/tililix-gtk/src/window.rs:443
+msgid "Main Menu"
+msgstr "Menu principal"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=69e284369106c7df note=4b7715ed34f5a656
+#. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
+#: crates/tililix-gtk/src/window.rs:1036
+msgctxt "main-menu"
+msgid "New Tab"
+msgstr "Nouvel onglet"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=dd91ee0497de136b note=d58726b1edd95954
+#. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
+#: crates/tililix-gtk/src/window.rs:1041
+msgctxt "main-menu"
+msgid "New Window"
+msgstr "Nouvelle fenêtre"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=e29736c59d53d50b note=bced60ec2b196ed2
+#. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
+#: crates/tililix-gtk/src/window.rs:1048
+msgctxt "main-menu"
+msgid "Preferences"
+msgstr "Préférences"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=ae81405056bf6c91 note=945cd2d3931f9fcb
+#. Translators: [menu-item] Header bar › Main menu. Opens the window listing
+#. every keyboard shortcut.
+#: crates/tililix-gtk/src/window.rs:1054
+msgctxt "main-menu"
+msgid "Keyboard Shortcuts"
+msgstr "Raccourcis clavier"
+
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=20a62eb453dc95ba note=eab1c99f5b824e88
+#. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
+#: crates/tililix-gtk/src/window.rs:1059
+msgctxt "main-menu"
+msgid "About Tililix"
+msgstr "À propos de Tililix"
+
+#: data/bi.cono.tililix.Tililix.desktop:4
+msgid "Terminal"
+msgstr ""
+
+#: data/bi.cono.tililix.Tililix.desktop:5
+msgid "A tiling terminal emulator"
+msgstr ""
+
+#: data/bi.cono.tililix.Tililix.desktop:6
+msgid "terminal;shell;prompt;command;commandline;tiling;"
+msgstr ""
