@@ -27,8 +27,8 @@ fn main() {
 /// gettext tools it prints one warning and the build shows English only; a
 /// po that `msgfmt -c` rejects is skipped with a warning.
 fn compile_catalogues() {
-    let out =
-        PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR")).join("locale");
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let out = out_dir.join("locale");
     let po_dir = Path::new("../../po");
     println!("cargo:rerun-if-changed={}", po_dir.display());
     println!("cargo:rerun-if-changed=../../scripts/i18n/en-identity.sh");
@@ -49,7 +49,9 @@ fn compile_catalogues() {
         compile_po(po, &out);
     }
     let pot = po_dir.join("tililix.pot");
+    // The script's `mktemp -d` honours TMPDIR: keep its scratch dir in OUT_DIR.
     let identity = Command::new("bash")
+        .env("TMPDIR", &out_dir)
         .arg("../../scripts/i18n/en-identity.sh")
         .arg(&pot)
         .arg(&out)
