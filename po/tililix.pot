@@ -1113,6 +1113,58 @@ msgstr ""
 msgid "Hovering a link shows where it leads."
 msgstr ""
 
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a digit. Singular, used as a category. Max 20 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:84
+msgid "Digit"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a letter. Singular, used as a category. Max 20 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:86
+msgid "Letter"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a symbol or punctuation mark. Singular, used as a category. Max 20 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:88
+msgid "Symbol"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a sequence of characters such as “->”. Singular, used as a category. Max 20 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:90
+msgid "Sequence"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: groups of characters. Max 30 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:92
+msgid "Several characters"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row: the kind of character, then the feature. {kind}: what the feature changes, e.g. `Letter`. {feature}: the feature's name from the font, e.g. `Character variant 1`.
+#: crates/tililix-gtk/src/preferences/font_features.rs:152
+#, rust-format
+msgid "{kind} · {feature}"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row for a feature that changes several characters. {glyphs}: the characters it changes, separated by spaces, e.g. `0 1 2 3`.
+#: crates/tililix-gtk/src/preferences/font_features.rs:160
+#, rust-format
+msgid "Changes: {glyphs}"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. The chosen font offers no feature to switch.
+#: crates/tililix-gtk/src/preferences/font_features.rs:333
+msgid "This font has no optional features."
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Font Features. Explains the list below.
+#: crates/tililix-gtk/src/preferences/font_features.rs:336
+msgid "Alternative glyph styles this font offers."
+msgstr ""
+
+#. Translators: [option] Preferences › Profile › Font Features › Style combo. Keeps the font's own glyphs. Max 20 chars.
+#: crates/tililix-gtk/src/preferences/font_features.rs:413
+msgid "Default"
+msgstr ""
+
 #. Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/shaders.rs:107
 msgid "Off"

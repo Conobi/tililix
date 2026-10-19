@@ -13,6 +13,7 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_core::profile::{LIGATURE_TAGS, MAX_FONT_FEATURES};
 use tililix_core::FeatureTag;
+use tililix_i18n::{gettext, gettext_f};
 use tililix_render::types::FeatureInfo;
 
 use super::ProfileEdit;
@@ -77,13 +78,18 @@ impl Section {
     }
 
     /// What the row restyles, in words.
-    fn label(self) -> &'static str {
+    fn label(self) -> String {
         match self {
-            Self::Digits => "Digit",
-            Self::Letters => "Letter",
-            Self::Symbols => "Symbol",
-            Self::Sequences => "Sequence",
-            Self::Sets => "Several characters",
+            // Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a digit. Singular, used as a category. Max 20 chars.
+            Self::Digits => gettext("Digit"),
+            // Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a letter. Singular, used as a category. Max 20 chars.
+            Self::Letters => gettext("Letter"),
+            // Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a symbol or punctuation mark. Singular, used as a category. Max 20 chars.
+            Self::Symbols => gettext("Symbol"),
+            // Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a sequence of characters such as “->”. Singular, used as a category. Max 20 chars.
+            Self::Sequences => gettext("Sequence"),
+            // Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: groups of characters. Max 30 chars.
+            Self::Sets => gettext("Several characters"),
         }
     }
 }
@@ -141,9 +147,20 @@ impl Control {
                 section,
                 subject: Some(_),
                 feature,
-            } => format!("{} \u{b7} {}", section.label(), feature.name),
-            Self::Switch { feature, .. } => format!("Changes: {}", feature.changes.join(" ")),
-            Self::Choice { section, .. } => section.label().to_owned(),
+            } => gettext_f(
+                // Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row: the kind of character, then the feature. {kind}: what the feature changes, e.g. `Letter`. {feature}: the feature's name from the font, e.g. `Character variant 1`.
+                "{kind} \u{b7} {feature}",
+                &[
+                    ("kind", &section.label()),
+                    ("feature", &crate::bidi::user_text(&feature.name)),
+                ],
+            ),
+            Self::Switch { feature, .. } => gettext_f(
+                // Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row for a feature that changes several characters. {glyphs}: the characters it changes, separated by spaces, e.g. `0 1 2 3`.
+                "Changes: {glyphs}",
+                &[("glyphs", &feature.changes.join(" "))],
+            ),
+            Self::Choice { section, .. } => section.label(),
         }
     }
 }
@@ -312,9 +329,11 @@ pub(super) fn fill(
     expander.set_sensitive(!rows.is_empty());
     if rows.is_empty() {
         expander.set_expanded(false);
-        expander.set_subtitle("This font has no optional features.");
+        // Translators: [row-subtitle] Preferences › Profile › Font Features. The chosen font offers no feature to switch.
+        expander.set_subtitle(&gettext("This font has no optional features."));
     } else {
-        expander.set_subtitle("Alternative glyph styles this font offers.");
+        // Translators: [row-subtitle] Preferences › Profile › Font Features. Explains the list below.
+        expander.set_subtitle(&gettext("Alternative glyph styles this font offers."));
     }
     for control in rows {
         let tags = control.tags();
@@ -390,7 +409,9 @@ fn choice_row(
     edit: &ProfileEdit,
     shown: &ShownFeatures,
 ) -> adw::ComboRow {
-    let names: Vec<&str> = std::iter::once("Default")
+    // Translators: [option] Preferences › Profile › Font Features › Style combo. Keeps the font's own glyphs. Max 20 chars.
+    let default = gettext("Default");
+    let names: Vec<&str> = std::iter::once(default.as_str())
         .chain(options.iter().map(|f| f.name.as_str()))
         .collect();
     let model = gtk4::StringList::new(&names);
