@@ -4,6 +4,7 @@
 //! The step order in [`sanitize`] is normative: it decides which lines
 //! survive the line limit and which line becomes the title.
 
+use tililix_i18n::gettext_f;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Body lines kept from the raw text, counted before empty lines are dropped.
@@ -137,7 +138,7 @@ fn cap_cluster(cluster: &str) -> &str {
 
 /// The origin a notification names: the tab's `custom_title` when the user
 /// renamed it, else `header_title`, the text the source pane's header shows,
-/// else `"Tab N"` (`tab_position`, 1-based). A candidate that cleans to
+/// else `"Tab N"` in the session language (`tab_position`, 1-based). A candidate that cleans to
 /// nothing falls through to the next. No pane number: the header already
 /// tells the panes apart.
 ///
@@ -153,7 +154,10 @@ pub fn origin_label(
         .flatten()
         .map(|name| bound(&clean_line(name), MAX_LABEL_GRAPHEMES, MAX_LABEL_BYTES))
         .find(|name| !name.is_empty())
-        .unwrap_or_else(|| format!("Tab {tab_position}"))
+        .unwrap_or_else(|| {
+            // Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
+            gettext_f("Tab {n}", &[("n", &tab_position)])
+        })
 }
 
 /// The desktop notification summary: the program's title alone, cleaned
@@ -189,14 +193,15 @@ pub fn desktop_body(body: &str, label: &str) -> String {
 }
 
 /// A toast's source label: the origin label, prefixed with
-/// `"Window N · "` when the toast shows in a window other than its pane's
+/// `"Window N · "` (translated) when the toast shows in a window other than its pane's
 /// (`window` = the pane's window number). The label is cleaned again, and
 /// the whole is bounded to [`MAX_TOAST_LABEL_GRAPHEMES`] and
 /// [`MAX_TOAST_LABEL_BYTES`].
 pub fn toast_label(label: &str, window: Option<usize>) -> String {
     let label = clean_label(label);
     let composed = match window {
-        Some(n) => format!("Window {n} · {label}"),
+        // Translators: [label] Notification toast › Source line. Names the pane that notified when it is in another window. {n}: that window's number, e.g. `2`. {label}: the tab or pane title, e.g. `vim`. Max 60 chars.
+        Some(n) => gettext_f("Window {n} · {label}", &[("n", &n), ("label", &label)]),
         None => label,
     };
     bound(

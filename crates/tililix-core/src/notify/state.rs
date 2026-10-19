@@ -10,6 +10,7 @@ use super::{
     NotificationSettings, ProgressState, RouteInputs, SoundChoice, Visibility, VisibilityInputs,
 };
 use crate::{PaneId, WindowId};
+use tililix_i18n::{gettext, ngettext_f};
 
 /// Determinate and error progress with no update for this long is cleared.
 pub const PROGRESS_TIMEOUT: Duration = Duration::from_secs(15);
@@ -124,13 +125,20 @@ pub struct TabStatus {
 }
 
 impl TabStatus {
-    /// The attention tooltip: `"<n> unread notification(s)"` or `"Bell"`.
+    /// The attention tooltip, in the session language: `{n} unread
+    /// notification(s)` or `Bell`.
     pub fn tooltip(&self) -> Option<String> {
         match (self.unread, self.attention) {
-            (0, Some(AttentionKind::Bell)) => Some("Bell".to_owned()),
+            // Translators: [tooltip] Tab bar › Tab indicator. The tab's program rang the bell. Max 40 chars.
+            (0, Some(AttentionKind::Bell)) => Some(gettext("Bell")),
             (0, _) => None,
-            (1, _) => Some("1 unread notification".to_owned()),
-            (n, _) => Some(format!("{n} unread notifications")),
+            (n, _) => Some(ngettext_f(
+                // Translators: [tooltip] Tab bar › Tab indicator. Why the tab is marked. {n}: number of unread notifications, e.g. `3`. Max 40 chars.
+                "{n} unread notification",
+                "{n} unread notifications",
+                n,
+                &[("n", &n)],
+            )),
         }
     }
 }
@@ -548,6 +556,20 @@ mod tests {
         BellSettings, NotificationSettings, RouteInputs, Routing, VisibilityInputs,
     };
     use uuid::Uuid;
+
+    #[test]
+    fn tooltip_counts_with_the_english_plural() {
+        let one = TabStatus {
+            unread: 1,
+            ..TabStatus::default()
+        };
+        assert_eq!(one.tooltip().as_deref(), Some("1 unread notification"));
+        let two = TabStatus {
+            unread: 2,
+            ..TabStatus::default()
+        };
+        assert_eq!(two.tooltip().as_deref(), Some("2 unread notifications"));
+    }
 
     fn pane(n: u128) -> PaneId {
         PaneId(Uuid::from_u128(n))

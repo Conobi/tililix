@@ -4,6 +4,7 @@
 
 use crate::notify::{AttentionKind, PaneStatus, ProgressState};
 use crate::{FontZoom, PaneId};
+use tililix_i18n::{gettext, gettext_f};
 
 /// The glyph of a progress indicator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,7 +21,7 @@ pub enum ProgressGlyph {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgressBadge {
     pub glyph: ProgressGlyph,
-    /// `"40%"` (no locale formatting), `"Failed"`, or nothing.
+    /// `"40%"`, `"Failed"` (both in the session language), or nothing.
     pub text: Option<String>,
 }
 
@@ -52,13 +53,15 @@ pub fn pane_indicators(
     rang: bool,
     zoom: FontZoom,
 ) -> Vec<PaneIndicator> {
-    let pct = |p: u8| format!("{}%", p.min(100));
+    // Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+    let pct = |p: u8| gettext_f("{percent}%", &[("percent", &p.min(100))]);
     let progress = status.progress.and_then(|state| {
         let (glyph, text) = match state {
             ProgressState::Remove => return None,
             ProgressState::Set(p) => (ProgressGlyph::Pie(p.min(100)), Some(pct(p))),
             ProgressState::Indeterminate => (ProgressGlyph::Pulsing, None),
-            ProgressState::Error(_) => (ProgressGlyph::Failed, Some("Failed".to_owned())),
+            // Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
+            ProgressState::Error(_) => (ProgressGlyph::Failed, Some(gettext("Failed"))),
             ProgressState::Paused(p) => (ProgressGlyph::Paused, p.map(pct)),
         };
         Some(PaneIndicator::Progress(ProgressBadge { glyph, text }))
