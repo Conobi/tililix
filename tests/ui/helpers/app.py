@@ -35,11 +35,22 @@ def default_config_home(path):
 LOG_DIR = os.environ.get("TILILIX_UI_LOG_DIR") or tempfile.mkdtemp(prefix="tililix-ui-")
 
 
+def _apply(env, extra):
+    """Update `env` with `extra`, where a `None` value removes the variable."""
+    for key, value in extra.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
+
+
 class TililixApp:
     """Manages a Tililix subprocess for testing.
 
     Every started instance is listed in ``started`` and writes its stderr to
     ``log_path``; the conftest report hook prints the tail on failure.
+    ``extra_env`` is applied over the inherited environment; a ``None``
+    value removes that variable.
     """
 
     started = []
@@ -63,7 +74,7 @@ class TililixApp:
         env = os.environ.copy()
         env["TILILIX_APP_ID"] = self.app_id
         env["GDK_BACKEND"] = "x11"
-        env.update(self.extra_env)
+        _apply(env, self.extra_env)
 
         self._log = open(self.log_path, "w")
         self.process = subprocess.Popen(
@@ -156,12 +167,13 @@ class TililixApp:
         """Run the tililix binary against this instance; returns the CompletedProcess.
 
         `TILILIX_PANE` is dropped so a suite started from inside a Tililix pane
-        does not leak that pane into the target.
+        does not leak that pane into the target. A `None` in `env_extra` removes
+        that variable.
         """
         env = os.environ.copy()
         env["TILILIX_APP_ID"] = self.app_id
         env.pop("TILILIX_PANE", None)
-        env.update(env_extra or {})
+        _apply(env, env_extra or {})
         return subprocess.run(
             [self.binary, *args], env=env, capture_output=True, text=True, timeout=10
         )
