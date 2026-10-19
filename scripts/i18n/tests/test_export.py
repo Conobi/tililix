@@ -82,3 +82,15 @@ def test_plural_forms_override_and_errors():
     assert plural_forms_for(po, override).nplurals == 1
     with pytest.raises(PluralError):
         plural_forms_for(catalog(header={"Language": "oc"}), FR)
+
+
+def test_export_keeps_existing_translations_for_consistency():
+    po = catalog(entry("New Tab", ctxt="header-bar", msgstr="Nouvel onglet"), entry("New Tab", ctxt="main-menu"),
+                 entry("Old", msgstr="Vieux", flags=["fuzzy"]),
+                 entry("{n} file", "Translators: [label] L. Counts. {n}: files.", plural="{n} files",
+                       forms=["{n} fichier", "{n} fichiers"], flags=["rust-format"]))
+    result = export(po, FR_PLURAL, None)
+    assert result.known == [{"key": entry_key("header-bar", "New Tab", None), "msgctxt": "header-bar",
+                             "msgid": "New Tab", "msgstr": ["Nouvel onglet"], "surface": "[button] Header bar."}]
+    request = build_request(FR, FR_PLURAL, "guide", (), result.entries)
+    assert request["already_used"] == [] and REQUEST.errors(request) == []

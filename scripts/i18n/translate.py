@@ -32,6 +32,7 @@ from pathlib import Path
 from i18nlib.backends import Backend, BackendError, BackendUnavailable, Task, make_backend
 from i18nlib.codes import CodeError, checked_code
 from i18nlib.config import ConfigError, config_path, parse_config
+from i18nlib.consistency import already_used
 from i18nlib.export import Export, Target, batches, build_request, export, plural_forms_for
 from i18nlib.glossary import CONTEXT, GlossaryEditError, glossary_entry, insert_targets, missing_terms
 from i18nlib.languages import GLOSSARY_TERMS, Language, Languages, LanguagesError, parse_languages
@@ -269,7 +270,7 @@ def dry_run(ctx: Context, args, langs: Languages, selected: list[Language]) -> i
             old.unlink()
         parts = batches(job.export.entries, args.batch_size, args.batch_chars)
         for number, entries in enumerate(parts, 1):
-            request = {**job.base, "entries": entries}
+            request = {**job.base, "already_used": already_used(job.export.known, entries), "entries": entries}
             (out / f"batch-{number:03d}.json").write_text(json.dumps(request, ensure_ascii=False, indent=1) + "\n",
                                                          encoding="utf-8")
         reports.append(LangReport(lang.code, lang.confidence, exported=len(job.export.entries)))

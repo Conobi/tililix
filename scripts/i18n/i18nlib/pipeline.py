@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .backends import Backend, BackendError, Task
+from .consistency import already_used, collisions, surface
 from .export import Export, batches
 from .languages import Language
 from .merge import MergeResult
@@ -133,9 +134,9 @@ def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str,
 
 
 def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report: LangReport,
-               failures: dict[str, Failure]) -> list[str]:
+               failures: dict[str, Failure], known: list[dict]) -> list[str]:
     """Process one request; returns the keys to retry. Warnings are kept only
-    for the attempt that gets merged."""
+    for the attempt that gets merged; merged singular translations join `known`."""
     keys = [e["key"] for e in request["entries"]]
     try:
         reply = backend.call(Task("translate", TRANSLATE_INSTRUCTIONS, request, RESPONSE.json_schema()))
@@ -164,8 +165,12 @@ def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report
             return retry + list(accepted)
         report.translated.extend(merged.applied)
         report.stale.extend(merged.stale)
+        entries = {e["key"]: e for e in request["entries"]}
         for key in merged.applied:
             failures.pop(key, None)
+            if entries[key]["msgid_plural"] is None:
+                known.append({"key": key, "msgctxt": entries[key]["msgctxt"], "msgid": msgids[key],
+                              "msgstr": accepted[key], "surface": surface(entries[key]["notes"])})
             if key in outcome.warnings:
                 report.warnings[key] = {"msgid": msgids[key], "messages": outcome.warnings[key]}
             else:
@@ -174,10 +179,13 @@ def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report
 
 
 def run_language(job: Job, backend: Backend, options: Options, commit: Commit) -> LangReport:
-    """Translate every exported entry, retrying failures with feedback in smaller batches."""
+    """Translate every exported entry, retrying failures with feedback in smaller batches;
+    each request carries earlier translations of related strings, and distinct
+    strings of one surface that end up with the same translation are warned about."""
     report = LangReport(job.language.code, job.language.confidence, exported=len(job.export.entries))
     by_key = {e["key"]: e for e in job.export.entries}
     failures: dict[str, Failure] = {}
+    known = list(job.export.known)
     pending, size = list(job.export.entries), options.batch_size
     for _ in range(options.retries + 1):
         if not pending:
@@ -186,8 +194,14 @@ def run_language(job: Job, backend: Backend, options: Options, commit: Commit) -
         for batch in batches(pending, size, options.batch_chars):
             entries = [{**e, "feedback": failures[e["key"]].feedback() if e["key"] in failures else []}
                        for e in batch]
-            retry.extend(_run_batch(job, backend, {**job.base, "entries": entries}, commit, report, failures))
+            request = {**job.base, "already_used": already_used(known, entries), "entries": entries}
+            retry.extend(_run_batch(job, backend, request, commit, report, failures, known))
         pending, size = [by_key[k] for k in retry], max(1, size // 2)
+    translated = set(report.translated)
+    for key, messages in collisions(known).items():
+        if key in translated:
+            item = report.warnings.setdefault(key, {"msgid": by_key[key]["msgid"], "messages": []})
+            item["messages"].extend(messages)
     for entry in pending:
         failure = failures.get(entry["key"], Failure([]))
         report.untranslated[entry["key"]] = failure.to_json(entry["msgid"])

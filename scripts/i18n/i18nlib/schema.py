@@ -212,6 +212,7 @@ REQUEST = Obj(
     style_guide=Str(),
     glossary=Arr(Obj(source=Str(), target=Str())),
     do_not_translate=Arr(Str()),
+    already_used=Arr(Obj(msgctxt=Nullable(Str()), msgid=Str(), msgstr=Arr(Str()))),
     entries=Arr(ENTRY),
 )
 RESPONSE = Obj(

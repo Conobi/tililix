@@ -1,7 +1,8 @@
 """Export: pick the entries that need a translation and build requests (pure)."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
+from .consistency import surface
 from .languages import Language
 from .model import entry_key, note_hash, parse_tag
 from .notes import entry_notes, lenient_notes, split_notes
@@ -26,10 +27,12 @@ class Target:
 
 @dataclass(frozen=True)
 class Export:
-    """Request entries in catalogue order and their merge targets by key."""
+    """Request entries in catalogue order, their merge targets by key, and the
+    catalogue's existing singular translations (see `consistency`)."""
 
     entries: list[dict]
     targets: dict[str, Target]
+    known: list[dict] = field(default_factory=list)
 
 
 def plural_of(entry) -> str | None:
@@ -83,6 +86,12 @@ def _previous(entry) -> dict | None:
     }
 
 
+def translated_singular(entry) -> bool:
+    """A live, non-fuzzy singular entry with a translation."""
+    return (not entry.obsolete and entry.msgid not in ("", CREDITS) and plural_of(entry) is None
+            and bool(entry.msgstr) and "fuzzy" not in entry.flags)
+
+
 def request_entry(entry, slots: list[list[int]], refs: ReferenceIndex | None, lenient: bool) -> dict:
     """One request `entries[]` object for a polib entry."""
     plural = plural_of(entry)
@@ -107,9 +116,13 @@ def request_entry(entry, slots: list[list[int]], refs: ReferenceIndex | None, le
 def export(po, plural: PluralForms, refs: ReferenceIndex | None, lenient: bool = False) -> Export:
     """Every entry `needs_translation` selects, in catalogue order."""
     slots = sample_slots(plural)
-    entries, targets = [], {}
+    entries, targets, known = [], {}, []
     for entry in po:
         if not needs_translation(entry):
+            if translated_singular(entry):
+                known.append({"key": entry_key(entry.msgctxt, entry.msgid, None), "msgctxt": entry.msgctxt,
+                              "msgid": entry.msgid, "msgstr": [entry.msgstr],
+                              "surface": surface([n.to_json() for n in lenient_notes(entry)])})
             continue
         item = request_entry(entry, slots, refs, lenient)
         entries.append(item)
@@ -117,7 +130,7 @@ def export(po, plural: PluralForms, refs: ReferenceIndex | None, lenient: bool =
             item["key"], entry.msgctxt, entry.msgid, plural_of(entry),
             note_hash(split_notes(entry.comment or "")),
         )
-    return Export(entries, targets)
+    return Export(entries, targets, known)
 
 
 def entry_chars(entry: dict) -> int:
@@ -155,5 +168,6 @@ def build_request(lang: Language, plural: PluralForms, style_guide: str,
         "style_guide": style_guide,
         "glossary": [{"source": s, "target": t} for s, t in lang.glossary if t],
         "do_not_translate": list(do_not_translate),
+        "already_used": [],
         "entries": entries,
     }

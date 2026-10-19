@@ -159,3 +159,20 @@ def test_merge_failure_retries_the_batch():
         return MergeResult(applied=list(accepted))
     report = run_language(job(A), Stub(ok(), ok()), Options(retries=1), flaky)
     assert len(calls) == 2 and report.translated == [A.entry()["key"]]
+
+
+def test_later_batches_see_earlier_translations_and_collisions_are_reported():
+    pink = Fixture("p", "fr", "Pink", "Translators: [menu-item] Colour menu. Picks pink.", [])
+    rose = Fixture("r", "fr", "Rose", "Translators: [menu-item] Colour menu. Picks rose.", [])
+    other = Fixture("o", "fr", "Pink Tab", TAB, [])
+
+    def rose_for_all(request):
+        return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": [
+            {"key": e["key"], "msgstr": ["Rose" if e["msgid"] != "Pink Tab" else "Onglet rose"]}
+            for e in request["entries"]]}
+    stub = Stub(rose_for_all, rose_for_all, rose_for_all)
+    report = run_language(job(pink, rose, other), stub, Options(batch_size=1), committer([]))
+    third = stub.requests[2][1]
+    assert {"msgctxt": None, "msgid": "Pink", "msgstr": ["Rose"]} in third["already_used"]
+    assert "same translation as 'Rose'" in report.warnings[pink.entry()["key"]]["messages"][-1]
+    assert other.entry()["key"] not in report.warnings
