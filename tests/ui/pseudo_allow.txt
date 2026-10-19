@@ -1,0 +1,14 @@
+# Accessible texts that may stay untransformed under LANGUAGE=en@pseudo.
+# Format: exact text, a TAB, the reason. Only user data and GTK/libadwaita's
+# own strings belong here; a Tililix string listed here is a bug.
+Tililix	product name, never translated
+default	the default profile's name (config data)
+aci	the profile's colour scheme name (config data)
+Monospace Regular	the profile's font (config data)
+Message new instant	a sound theme's sound name (system data)
+Close	GTK's own string (window controls)
+Close the window	GTK's own string (window controls)
+Maximize	GTK's own string (window controls)
+Maximize the window	GTK's own string (window controls)
+Minimize	GTK's own string (window controls)
+Minimize the window	GTK's own string (window controls)

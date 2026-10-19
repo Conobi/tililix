@@ -16,6 +16,7 @@ import pytest
 
 from helpers.app import TililixApp
 from helpers.atspi import AtSpiHelper
+from helpers.locale import generated_locale, locale_env
 
 import gi
 gi.require_version("Gio", "2.0")
@@ -23,17 +24,6 @@ from gi.repository import Gio, GLib
 
 ROOT = Path(__file__).resolve().parents[2]
 CLI_INTERFACE = "bi.cono.tililix.Tililix.Cli1"
-
-
-def _generated_locale():
-    """A generated UTF-8 locale other than C/POSIX, as `locale -a` spells it."""
-    names = subprocess.run(
-        ["locale", "-a"], capture_output=True, text=True, check=True
-    ).stdout.split()
-    for name in ["en_US.utf8", "fr_FR.utf8"] + names:
-        if name in names and name.endswith(".utf8") and not name.startswith(("C.", "POSIX")):
-            return name
-    pytest.fail("no generated non-C UTF-8 locale in `locale -a`; generate one with locale-gen")
 
 
 @pytest.fixture(scope="module")
@@ -49,7 +39,7 @@ def french(tmp_path_factory):
 @pytest.fixture(scope="module")
 def french_env():
     """The session locale of a French user, minus the wrapper's LC_ALL pin."""
-    return {"LC_ALL": None, "LANG": _generated_locale(), "LANGUAGE": "fr"}
+    return locale_env("fr", generated_locale())
 
 
 @pytest.fixture(scope="module")
