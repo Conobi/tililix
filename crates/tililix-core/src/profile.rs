@@ -6,6 +6,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use tililix_i18n::{gettext_in, Lang};
+
 use crate::config::{ConfigWarning, CursorStyle};
 
 /// An OpenType feature tag: exactly 4 ASCII [A-Za-z0-9]. The only way config text reaches Pango.
@@ -200,27 +202,51 @@ pub fn library_names(files: impl IntoIterator<Item = std::ffi::OsString>) -> (Ve
     (names, skipped)
 }
 
-/// Why a shader path is refused, at parse or at resolution time.
+/// Why a shader path is refused, at parse or at resolution time; `message` is
+/// shown after the file's label in shader notices and the Shaders list.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ShaderPathError {
-    #[error("empty shader path")]
     Empty,
-    #[error("shader path contains a NUL byte")]
     Nul,
-    #[error("shader path longer than 4096 bytes")]
     TooLong,
-    #[error("`~user/` paths are not supported")]
     OtherUser,
-    #[error("`~` needs $HOME")]
     NoHome,
-    #[error("a shader name cannot start with `.`")]
     HiddenName,
-    #[error("a shader name cannot hold `/`")]
     NameSlash,
-    #[error("a shader name cannot start with `~`")]
     TildeName,
-    #[error("shader name longer than 250 bytes")]
     NameTooLong,
+}
+
+impl ShaderPathError {
+    /// The reason, lowercase (it follows a label), in `lang`.
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured shader path is empty.
+            Self::Empty => gettext_in(lang, "empty shader path"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path holds a NUL byte, which no file name can.
+            Self::Nul => gettext_in(lang, "shader path contains a NUL byte"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path is too long for the system.
+            Self::TooLong => gettext_in(lang, "shader path longer than 4096 bytes"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~user/` as written: it is path syntax.
+            Self::OtherUser => gettext_in(lang, "`~user/` paths are not supported"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~` and $HOME as written: the home-directory shortcut and the environment variable it needs.
+            Self::NoHome => gettext_in(lang, "`~` needs $HOME"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it would be a hidden file. Keep `.` as written.
+            Self::HiddenName => gettext_in(lang, "a shader name cannot start with `.`"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it holds a slash. Keep `/` as written.
+            Self::NameSlash => gettext_in(lang, "a shader name cannot hold `/`"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it starts like a home-directory path. Keep `~` as written.
+            Self::TildeName => gettext_in(lang, "a shader name cannot start with `~`"),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is too long to be a file name.
+            Self::NameTooLong => gettext_in(lang, "shader name longer than 250 bytes"),
+        }
+    }
+}
+
+impl std::fmt::Display for ShaderPathError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// `custom_shader_animation`: `false` | `true` | `"always"` (Ghostty's values).
@@ -420,6 +446,18 @@ pub fn resolve_shader_path(
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn shader_path_errors_render_english_by_default() {
+        assert_eq!(
+            ShaderPathError::HiddenName.to_string(),
+            "a shader name cannot start with `.`"
+        );
+        assert_eq!(
+            ShaderPathError::NoHome.message(Lang::English),
+            "`~` needs $HOME"
+        );
+    }
 
     #[test]
     fn profile_default_references_tililix_scheme() {

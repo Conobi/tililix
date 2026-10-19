@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:19+0200\n"
+"POT-Creation-Date: 2026-10-19 20:20+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -393,6 +393,51 @@ msgstr[1] ""
 #. Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
 #: crates/tililix-core/src/pane_indicators.rs:64
 msgid "Failed"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured shader path is empty.
+#: crates/tililix-core/src/profile.rs:208
+msgid "empty shader path"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path holds a NUL byte, which no file name can.
+#: crates/tililix-core/src/profile.rs:210
+msgid "shader path contains a NUL byte"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path is too long for the system.
+#: crates/tililix-core/src/profile.rs:212
+msgid "shader path longer than 4096 bytes"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~user/` as written: it is path syntax.
+#: crates/tililix-core/src/profile.rs:214
+msgid "`~user/` paths are not supported"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~` and $HOME as written: the home-directory shortcut and the environment variable it needs.
+#: crates/tililix-core/src/profile.rs:216
+msgid "`~` needs $HOME"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it would be a hidden file. Keep `.` as written.
+#: crates/tililix-core/src/profile.rs:218
+msgid "a shader name cannot start with `.`"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it holds a slash. Keep `/` as written.
+#: crates/tililix-core/src/profile.rs:220
+msgid "a shader name cannot hold `/`"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it starts like a home-directory path. Keep `~` as written.
+#: crates/tililix-core/src/profile.rs:222
+msgid "a shader name cannot start with `~`"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is too long to be a file name.
+#: crates/tililix-core/src/profile.rs:224
+msgid "shader name longer than 250 bytes"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
