@@ -1,8 +1,8 @@
 //! Pure rules of the shader registry and its panes. They cover what a failure says, which
 //! slot a shader keeps when a pane's list changes, and when a pane animates and when it
 //! settles after cell births. They also cover the cell-age inputs (the paste window, viewport
-//! moves) and which notices a window already showed. No GTK, no GL: the registry and the
-//! panes make the calls.
+//! moves) and which notices a window already showed. No widgets, no GL (only the text
+//! direction is read, to isolate file names): the registry and the panes make the calls.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -21,6 +21,7 @@ use tililix_render::text::display_safe;
 use tililix_render::types::{CauseSet, CellCause, SlotId};
 use tililix_term::visibility::PaneVisibility;
 
+use crate::bidi::user_text_in;
 use crate::preferences::shaders::FileStatus;
 use crate::shader_loader::LoadError;
 use tililix_i18n::{gettext_in, gettext_in_f, gettext_noop, Lang};
@@ -77,14 +78,14 @@ pub(crate) struct Failure {
 }
 
 impl Failure {
-    /// The lines `tell` gives (at least one) in the session language and in English, made safe
-    /// to show: their text comes from files, paths and the GL driver, and ends up in toasts,
-    /// editor rows and the log.
+    /// The lines `tell` gives (at least one) in the session language and in English. Their
+    /// text comes from files, paths and the GL driver and ends up in toasts, editor rows and
+    /// the log: `tell` makes each value safe to show ([`display_safe`], [`file_arg`]) before
+    /// it fills a template, so only the isolation `file_arg` adds survives.
     pub(crate) fn told(tell: impl Fn(Lang) -> Vec<String>) -> Self {
-        let safe = |lang| tell(lang).iter().map(|line| display_safe(line)).collect();
         Self {
-            lines: safe(Lang::Ui),
-            english: safe(Lang::English),
+            lines: tell(Lang::Ui),
+            english: tell(Lang::English),
         }
     }
 
@@ -102,6 +103,12 @@ impl Failure {
     pub(crate) fn log_text(&self) -> String {
         self.english.join("\n")
     }
+}
+
+/// `label` as the `{file}` value of a notice in `lang`: without control or bidi characters,
+/// then isolated in a right-to-left UI (never in English, so the log stays byte-identical).
+fn file_arg(lang: Lang, label: &str) -> String {
+    user_text_in(lang, &display_safe(label))
 }
 
 /// The last component of `path`, without control or bidi characters.
@@ -129,22 +136,28 @@ pub(crate) fn shader_label(path: &Path, library: &Path) -> (String, bool) {
 /// A read that failed: the loader's words under the label; a missing library file is "not in
 /// the shader library".
 pub(crate) fn read_failure(label: &str, in_library: bool, error: &LoadError) -> Failure {
-    Failure::one(|lang| match error {
-        LoadError::NotFound if in_library => {
-            gettext_in_f(lang, NOT_IN_LIBRARY, &[("file", &label)])
+    Failure::one(|lang| {
+        let file = file_arg(lang, label);
+        match error {
+            LoadError::NotFound if in_library => {
+                gettext_in_f(lang, NOT_IN_LIBRARY, &[("file", &file)])
+            }
+            error => gettext_in_f(
+                lang,
+                // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
+                "{file}: {reason}",
+                &[
+                    ("file", &file),
+                    ("reason", &display_safe(&error.message(lang))),
+                ],
+            ),
         }
-        error => gettext_in_f(
-            lang,
-            // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
-            "{file}: {reason}",
-            &[("file", &label), ("reason", &error.message(lang))],
-        ),
     })
 }
 
 /// A read the loader had no room for.
 pub(crate) fn busy_failure(label: &str) -> Failure {
-    Failure::one(|lang| gettext_in_f(lang, LOADER_BUSY, &[("file", &label)]))
+    Failure::one(|lang| gettext_in_f(lang, LOADER_BUSY, &[("file", &file_arg(lang, label))]))
 }
 
 /// A configured path that names no shader file: the entry's file name and why it is refused,
@@ -155,8 +168,8 @@ pub(crate) fn path_failure(lang: Lang, raw: &str, error: &ShaderPathError) -> St
         // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
         "{file}: {reason}",
         &[
-            ("file", &file_label(Path::new(raw))),
-            ("reason", &error.message(lang)),
+            ("file", &file_arg(lang, &file_label(Path::new(raw)))),
+            ("reason", &display_safe(&error.message(lang))),
         ],
     )
 }
@@ -166,13 +179,16 @@ pub(crate) fn path_failure(lang: Lang, raw: &str, error: &ShaderPathError) -> St
 pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) -> Failure {
     Failure::told(|lang| match &failure.kind {
         FailureKind::Compile => {
-            let mut lines = map_info_log(&failure.log.join("\n"), label);
+            let mut lines: Vec<String> = map_info_log(&failure.log.join("\n"), label)
+                .iter()
+                .map(|line| display_safe(line))
+                .collect();
             if lines.is_empty() {
                 lines.push(gettext_in_f(
                     lang,
                     // Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
                     "{file}: compile or link failed",
-                    &[("file", &label)],
+                    &[("file", &file_arg(lang, label))],
                 ));
             }
             if es {
@@ -188,11 +204,15 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
             lines
         }
         FailureKind::NeedsFloatBuffers => {
-            vec![gettext_in_f(lang, NEEDS_FLOAT_BUFFERS, &[("file", &label)])]
+            vec![gettext_in_f(
+                lang,
+                NEEDS_FLOAT_BUFFERS,
+                &[("file", &file_arg(lang, label))],
+            )]
         }
         FailureKind::Composite => {
             let mut lines = vec![gettext_in(lang, COMPOSITE_FAILED)];
-            lines.extend(failure.log.iter().cloned());
+            lines.extend(failure.log.iter().map(|line| display_safe(line)));
             lines
         }
     })
@@ -201,16 +221,17 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
 /// The notice, in `lang`, of a shader the renderer stopped in one pane: out of memory, a
 /// buffer too large, or the GL errors in `message`.
 pub(crate) fn runtime_notice(lang: Lang, label: &str, message: &str) -> String {
+    let file = file_arg(lang, label);
     if message == stack::OUT_OF_MEMORY_MESSAGE {
-        return gettext_in_f(lang, OUT_OF_MEMORY, &[("file", &label)]);
+        return gettext_in_f(lang, OUT_OF_MEMORY, &[("file", &file)]);
     }
     if let Some(name) = stack::too_large_buffer(message) {
-        return gettext_in_f(lang, TOO_LARGE, &[("file", &label), ("name", &name)]);
+        return gettext_in_f(lang, TOO_LARGE, &[("file", &file), ("name", &name)]);
     }
     gettext_in_f(
         lang,
         STOPPED_IN_PANE,
-        &[("file", &label), ("detail", &display_safe(message))],
+        &[("file", &file), ("detail", &display_safe(message))],
     )
 }
 
@@ -751,9 +772,13 @@ mod tests {
     /// sequences reach notices, editor rows and the log without them.
     #[test]
     fn failure_text_is_shown_without_controls_or_bidi_overrides() {
-        let clean = |line: &str| !line.chars().any(|c| c.is_control() || c == '\u{202E}');
+        let clean = |line: &str| {
+            !line
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '\u{202E}' | '\u{2066}'..='\u{2069}'))
+        };
         let (label, _) = shader_label(
-            Path::new("/x/ev\u{202E}il\u{7}.glsl"),
+            Path::new("/x/ev\u{202E}il\u{7}\u{2069}.glsl"),
             Path::new("/cfg/shaders"),
         );
         assert_eq!(label, "evil.glsl");
@@ -795,6 +820,33 @@ mod tests {
         assert_eq!(
             read_failure("b.glsl", false, &LoadError::NotFound).english,
             ["b.glsl: file not found"]
+        );
+    }
+
+    /// A right-to-left UI isolates the file name in what it shows; the log never.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh right_to_left_notices_isolate_the_file_name"]
+    fn right_to_left_notices_isolate_the_file_name() {
+        crate::test_display::init_test_display();
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Rtl);
+        let busy = busy_failure("cr\u{2069}t");
+        let missing = read_failure("crt", true, &LoadError::NotFound);
+        let stopped = runtime_notice(Lang::Ui, "koi.glsl", stack::OUT_OF_MEMORY_MESSAGE);
+        let english = runtime_notice(Lang::English, "koi.glsl", stack::OUT_OF_MEMORY_MESSAGE);
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
+        assert_eq!(busy.lines, ["\u{2068}crt\u{2069}: loader busy"]);
+        assert_eq!(busy.english, ["crt: loader busy"]);
+        assert_eq!(
+            missing.lines,
+            ["\u{2068}crt\u{2069}: not in the shader library"]
+        );
+        assert_eq!(
+            stopped,
+            "\u{2068}koi.glsl\u{2069}: stopped in this pane: out of graphics memory"
+        );
+        assert_eq!(
+            english,
+            "koi.glsl: stopped in this pane: out of graphics memory"
         );
     }
 
