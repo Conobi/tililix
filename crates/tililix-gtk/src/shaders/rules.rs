@@ -23,7 +23,7 @@ use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::FileStatus;
 use crate::shader_loader::LoadError;
-use tililix_i18n::{gettext, gettext_f, gettext_noop, Lang};
+use tililix_i18n::{gettext_in, gettext_in_f, gettext_noop, Lang};
 
 /// Title of every failure notice; its body is the failure's first line. A msgid:
 /// `gettext` it where shown.
@@ -37,7 +37,7 @@ const COMPOSITE_FAILED: &str = gettext_noop(
 );
 /// A read the loader had no room for.
 // Translators: [error] Shader failure notification and Preferences › Shaders list. Too many shader files were being read at once. {file}: the shader's name, e.g. `crt`.
-pub(crate) const LOADER_BUSY: &str = gettext_noop("{file}: loader busy");
+const LOADER_BUSY: &str = gettext_noop("{file}: loader busy");
 /// A library name with no file behind it.
 // Translators: [error] Shader failure notification and Preferences › Shaders list. The profile names a shader the library does not have. {file}: the shader's name, e.g. `crt`.
 const NOT_IN_LIBRARY: &str = gettext_noop("{file}: not in the shader library");
@@ -70,26 +70,37 @@ pub(crate) const STACK_STOPPED: &str = gettext_noop(
 /// Why a shader does not run, told in lines; the first is the notice body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Failure {
+    /// In the session language: toasts and editor rows.
     pub(crate) lines: Vec<String>,
+    /// The same lines in English, for the log.
+    pub(crate) english: Vec<String>,
 }
 
 impl Failure {
-    /// `lines` (at least one) made safe to show: their text comes from files, paths and the GL
-    /// driver, and ends up in toasts, editor rows and the log.
-    pub(crate) fn new(lines: Vec<String>) -> Self {
+    /// The lines `tell` gives (at least one) in the session language and in English, made safe
+    /// to show: their text comes from files, paths and the GL driver, and ends up in toasts,
+    /// editor rows and the log.
+    pub(crate) fn told(tell: impl Fn(Lang) -> Vec<String>) -> Self {
+        let safe = |lang| tell(lang).iter().map(|line| display_safe(line)).collect();
         Self {
-            lines: lines.iter().map(|line| display_safe(line)).collect(),
+            lines: safe(Lang::Ui),
+            english: safe(Lang::English),
         }
     }
 
     /// A failure told in one line.
-    pub(crate) fn one(line: String) -> Self {
-        Self::new(vec![line])
+    pub(crate) fn one(tell: impl Fn(Lang) -> String) -> Self {
+        Self::told(|lang| vec![tell(lang)])
     }
 
     /// The notice body and the editor row's subtitle.
     pub(crate) fn headline(&self) -> &str {
         self.lines.first().map_or("", String::as_str)
+    }
+
+    /// The English lines, for the log.
+    pub(crate) fn log_text(&self) -> String {
+        self.english.join("\n")
     }
 }
 
@@ -118,26 +129,34 @@ pub(crate) fn shader_label(path: &Path, library: &Path) -> (String, bool) {
 /// A read that failed: the loader's words under the label; a missing library file is "not in
 /// the shader library".
 pub(crate) fn read_failure(label: &str, in_library: bool, error: &LoadError) -> Failure {
-    match error {
+    Failure::one(|lang| match error {
         LoadError::NotFound if in_library => {
-            Failure::one(gettext_f(NOT_IN_LIBRARY, &[("file", &label)]))
+            gettext_in_f(lang, NOT_IN_LIBRARY, &[("file", &label)])
         }
-        error => Failure::one(gettext_f(
+        error => gettext_in_f(
+            lang,
             // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
             "{file}: {reason}",
-            &[("file", &label), ("reason", &error.message(Lang::Ui))],
-        )),
-    }
+            &[("file", &label), ("reason", &error.message(lang))],
+        ),
+    })
 }
 
-/// A configured path that names no shader file: the entry's file name and why it is refused.
-pub(crate) fn path_failure(raw: &str, error: &ShaderPathError) -> String {
-    gettext_f(
+/// A read the loader had no room for.
+pub(crate) fn busy_failure(label: &str) -> Failure {
+    Failure::one(|lang| gettext_in_f(lang, LOADER_BUSY, &[("file", &label)]))
+}
+
+/// A configured path that names no shader file: the entry's file name and why it is refused,
+/// in `lang`.
+pub(crate) fn path_failure(lang: Lang, raw: &str, error: &ShaderPathError) -> String {
+    gettext_in_f(
+        lang,
         // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
         "{file}: {reason}",
         &[
             ("file", &file_label(Path::new(raw))),
-            ("reason", &error.message(Lang::Ui)),
+            ("reason", &error.message(lang)),
         ],
     )
 }
@@ -145,11 +164,12 @@ pub(crate) fn path_failure(raw: &str, error: &ShaderPathError) -> String {
 /// A shader the library could not make runnable: the driver's log mapped to `label` (on
 /// OpenGL ES the first line says so), the float-buffer refusal, or the composite failure.
 pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) -> Failure {
-    match &failure.kind {
+    Failure::told(|lang| match &failure.kind {
         FailureKind::Compile => {
             let mut lines = map_info_log(&failure.log.join("\n"), label);
             if lines.is_empty() {
-                lines.push(gettext_f(
+                lines.push(gettext_in_f(
+                    lang,
                     // Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
                     "{file}: compile or link failed",
                     &[("file", &label)],
@@ -157,45 +177,47 @@ pub(crate) fn compile_failure(label: &str, failure: &ShaderFailure, es: bool) ->
             }
             if es {
                 if let Some(first) = lines.first_mut() {
-                    *first = gettext_f(
+                    *first = gettext_in_f(
+                        lang,
                         // Translators: [error] Shader failure notification and Preferences › Shaders list. Added after the graphics driver's first error line; keep "OpenGL ES" as written. {line}: that line, in English, e.g. `crt:12: error: 'texture2D' undeclared`.
                         "{line} (this display offers only OpenGL ES)",
                         &[("line", &first.as_str())],
                     );
                 }
             }
-            Failure::new(lines)
+            lines
         }
         FailureKind::NeedsFloatBuffers => {
-            Failure::one(gettext_f(NEEDS_FLOAT_BUFFERS, &[("file", &label)]))
+            vec![gettext_in_f(lang, NEEDS_FLOAT_BUFFERS, &[("file", &label)])]
         }
         FailureKind::Composite => {
-            let mut lines = vec![gettext(COMPOSITE_FAILED)];
+            let mut lines = vec![gettext_in(lang, COMPOSITE_FAILED)];
             lines.extend(failure.log.iter().cloned());
-            Failure::new(lines)
+            lines
         }
-    }
+    })
 }
 
-/// The notice of a shader the renderer stopped in one pane: out of memory, a buffer too large,
-/// or the GL errors in `message`.
-pub(crate) fn runtime_notice(label: &str, message: &str) -> String {
+/// The notice, in `lang`, of a shader the renderer stopped in one pane: out of memory, a
+/// buffer too large, or the GL errors in `message`.
+pub(crate) fn runtime_notice(lang: Lang, label: &str, message: &str) -> String {
     if message == stack::OUT_OF_MEMORY_MESSAGE {
-        return gettext_f(OUT_OF_MEMORY, &[("file", &label)]);
+        return gettext_in_f(lang, OUT_OF_MEMORY, &[("file", &label)]);
     }
     if let Some(name) = stack::too_large_buffer(message) {
-        return gettext_f(TOO_LARGE, &[("file", &label), ("name", &name)]);
+        return gettext_in_f(lang, TOO_LARGE, &[("file", &label), ("name", &name)]);
     }
-    gettext_f(
+    gettext_in_f(
+        lang,
         STOPPED_IN_PANE,
         &[("file", &label), ("detail", &display_safe(message))],
     )
 }
 
-/// The notice of a pane whose whole stack the renderer stopped without knowing which shader
-/// failed.
-pub(crate) fn stack_notice(message: &str) -> String {
-    gettext_f(STACK_STOPPED, &[("detail", &display_safe(message))])
+/// The notice, in `lang`, of a pane whose whole stack the renderer stopped without knowing
+/// which shader failed.
+pub(crate) fn stack_notice(lang: Lang, message: &str) -> String {
+    gettext_in_f(lang, STACK_STOPPED, &[("detail", &display_safe(message))])
 }
 
 /// The editor row of a failed entry: the headline as subtitle, the rest in the tooltip.
@@ -708,19 +730,19 @@ mod tests {
     #[test]
     fn a_runtime_failure_says_why_the_pane_stopped_the_shader() {
         assert_eq!(
-            runtime_notice("koi.glsl", "GL error 0x0505"),
+            runtime_notice(Lang::English, "koi.glsl", "GL error 0x0505"),
             "koi.glsl: stopped in this pane after graphics errors (GL error 0x0505)"
         );
         assert_eq!(
-            runtime_notice("koi.glsl", stack::OUT_OF_MEMORY_MESSAGE),
+            runtime_notice(Lang::English, "koi.glsl", stack::OUT_OF_MEMORY_MESSAGE),
             "koi.glsl: stopped in this pane: out of graphics memory"
         );
         assert_eq!(
-            runtime_notice("koi.glsl", &stack::too_large_message('A')),
+            runtime_notice(Lang::English, "koi.glsl", &stack::too_large_message('A')),
             "koi.glsl: buffer A is too large for this graphics card"
         );
         assert_eq!(
-            stack_notice("GL error 0x0502"),
+            stack_notice(Lang::English, "GL error 0x0502"),
             "shaders stopped in this pane after graphics errors (GL error 0x0502)"
         );
     }
@@ -745,14 +767,40 @@ mod tests {
             read_failure(&label, false, &LoadError::Io("x\u{202E}y".into())),
         ] {
             assert!(shown.lines.iter().all(|l| clean(l)), "{:?}", shown.lines);
+            assert!(
+                shown.english.iter().all(|l| clean(l)),
+                "{:?}",
+                shown.english
+            );
         }
-        assert!(clean(&runtime_notice(&label, "GL \u{202E}error\u{0}")));
-        assert!(clean(&stack_notice("\u{1b}[2J")));
+        assert!(clean(&runtime_notice(
+            Lang::Ui,
+            &label,
+            "GL \u{202E}error\u{0}"
+        )));
+        assert!(clean(&stack_notice(Lang::Ui, "\u{1b}[2J")));
+    }
+
+    /// The log is English whatever the session language; widgets get the session's.
+    #[test]
+    fn a_failure_logs_its_english_lines() {
+        let failure = Failure::told(|lang| match lang {
+            Lang::Ui => vec!["crt : introuvable".into(), "plus".into()],
+            Lang::English => vec!["crt: not found".into(), "more".into()],
+        });
+        assert_eq!(failure.headline(), "crt : introuvable");
+        assert_eq!(failure.log_text(), "crt: not found\nmore");
+        let busy = busy_failure("crt");
+        assert_eq!(busy.english, ["crt: loader busy"]);
+        assert_eq!(
+            read_failure("b.glsl", false, &LoadError::NotFound).english,
+            ["b.glsl: file not found"]
+        );
     }
 
     #[test]
     fn a_failed_status_shows_the_headline_then_the_rest() {
-        let failed = Failure::new(vec!["c.glsl:3: x".into(), "c.glsl:4: y".into()]);
+        let failed = Failure::told(|_| vec!["c.glsl:3: x".into(), "c.glsl:4: y".into()]);
         assert_eq!(
             failed_status(&failed),
             FileStatus::Failed {
@@ -859,7 +907,7 @@ mod tests {
         assert!(settle_list(&entries, &tickets).is_none(), "b is being read");
         for over in [
             Read::Missing,
-            Read::Failed(Failure::one("b.glsl: file not found".into())),
+            Read::Failed(Failure::one(|_| "b.glsl: file not found".into())),
         ] {
             tickets.get_mut(&LoadTicket(2)).expect("b").read = over;
             let settled = settle_list(&entries, &tickets).expect("settled");
@@ -1101,11 +1149,11 @@ mod tests {
     #[test]
     fn notice_placeholders_are_filled_once() {
         assert_eq!(
-            runtime_notice("{detail}.glsl", "{file}"),
+            runtime_notice(Lang::English, "{detail}.glsl", "{file}"),
             "{detail}.glsl: stopped in this pane after graphics errors ({file})"
         );
         assert_eq!(
-            runtime_notice("{file}", stack::OUT_OF_MEMORY_MESSAGE),
+            runtime_notice(Lang::English, "{file}", stack::OUT_OF_MEMORY_MESSAGE),
             "{file}: stopped in this pane: out of graphics memory"
         );
     }

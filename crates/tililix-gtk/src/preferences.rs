@@ -2581,10 +2581,12 @@ pub(crate) fn open_with_xdg(dir: &std::path::Path) -> Result<(), String> {
 pub(crate) fn open_files_folder(
     dir: &std::path::Path,
     open: &dyn Fn(&std::path::Path) -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<(), crate::shader_library::OpenFolderError> {
+    use crate::shader_library::OpenFolderError;
     let dir = crate::shader_library::openable_folder(dir)?;
-    crate::shader_library::ensure_dir(dir).map_err(|error| error.to_string())?;
-    open(dir)
+    crate::shader_library::ensure_dir(dir)
+        .map_err(|error| OpenFolderError::Io(error.to_string()))?;
+    open(dir).map_err(OpenFolderError::Io)
 }
 
 /// Shows `text` as a plain-text toast in the Preferences dialog holding `widget`; only logged
@@ -2652,6 +2654,7 @@ fn build_files_group_with(open: FolderOpener) -> adw::PreferencesGroup {
             let dir = dir();
             if let Err(reason) = open_files_folder(&dir, &*open) {
                 log::warn!("could not open {}: {reason}", dir.display());
+                let reason = reason.message(Lang::Ui);
                 toast_in_dialog(row, &format!("Could not open the folder: {reason}"));
             }
         });

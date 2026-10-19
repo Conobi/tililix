@@ -1236,6 +1236,7 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
         if let (Err(reason), Some(session)) = (opened, weak.upgrade()) {
             log::warn!("could not open {}: {reason}", dir.display());
             if let Some(window) = session.window.upgrade() {
+                let reason = reason.message(tililix_i18n::Lang::Ui);
                 show_toast(&session.app, &window, "Could not open the folder", &reason);
             }
         }

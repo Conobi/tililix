@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:22+0200\n"
+"POT-Creation-Date: 2026-10-19 22:44+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1611,62 +1611,62 @@ msgid "Replace"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
-#: crates/tililix-gtk/src/preferences/shaders.rs:441
+#: crates/tililix-gtk/src/preferences/shaders.rs:442
 msgid ""
 "When shaders animate: in the focused pane only, in every visible pane, or "
 "never."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
-#: crates/tililix-gtk/src/preferences/shaders.rs:447
+#: crates/tililix-gtk/src/preferences/shaders.rs:448
 msgid "No shaders yet. Import a .glsl file or drop it into the shader folder."
 msgstr ""
 
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
-#: crates/tililix-gtk/src/preferences/shaders.rs:453
+#: crates/tililix-gtk/src/preferences/shaders.rs:454
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:527
+#: crates/tililix-gtk/src/preferences/shaders.rs:528
 msgid "Shaders"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:532
+#: crates/tililix-gtk/src/preferences/shaders.rs:533
 msgid "Open shader folder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:537
+#: crates/tililix-gtk/src/preferences/shaders.rs:538
 msgid "Reload shaders"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:547
+#: crates/tililix-gtk/src/preferences/shaders.rs:548
 msgid "Shaders list"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:553
+#: crates/tililix-gtk/src/preferences/shaders.rs:554
 msgid "Import…"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:563
+#: crates/tililix-gtk/src/preferences/shaders.rs:564
 msgid "Shaders animation"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the shader library folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:649
+#: crates/tililix-gtk/src/preferences/shaders.rs:650
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:932
+#: crates/tililix-gtk/src/preferences/shaders.rs:933
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -1674,24 +1674,24 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:958
+#: crates/tililix-gtk/src/preferences/shaders.rs:959
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1107
+#: crates/tililix-gtk/src/preferences/shaders.rs:1108
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr ""
 
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1112
+#: crates/tililix-gtk/src/preferences/shaders.rs:1113
 msgid "Reorder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1193
+#: crates/tililix-gtk/src/preferences/shaders.rs:1194
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -1726,7 +1726,7 @@ msgid "the import stopped unexpectedly"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Open folder note. Follows “Could not open the folder: ”. {folder}: the configured folder, e.g. `shaders`.
-#: crates/tililix-gtk/src/shader_library.rs:166
+#: crates/tililix-gtk/src/shader_library.rs:173
 #, rust-format
 msgid "the shader library folder {folder} is not an absolute path"
 msgstr ""
@@ -1838,20 +1838,20 @@ msgid "shaders stopped in this pane after graphics errors ({detail})"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
-#: crates/tililix-gtk/src/shaders/rules.rs:124
-#: crates/tililix-gtk/src/shaders/rules.rs:134
+#: crates/tililix-gtk/src/shaders/rules.rs:136
+#: crates/tililix-gtk/src/shaders/rules.rs:153
 #, rust-format
 msgid "{file}: {reason}"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:151
+#: crates/tililix-gtk/src/shaders/rules.rs:171
 #, rust-format
 msgid "{file}: compile or link failed"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. Added after the graphics driver's first error line; keep "OpenGL ES" as written. {line}: that line, in English, e.g. `crt:12: error: 'texture2D' undeclared`.
-#: crates/tililix-gtk/src/shaders/rules.rs:159
+#: crates/tililix-gtk/src/shaders/rules.rs:180
 #, rust-format
 msgid "{line} (this display offers only OpenGL ES)"
 msgstr ""

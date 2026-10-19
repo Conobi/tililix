@@ -31,11 +31,11 @@ use crate::preferences::shaders::{FileStatus, ShaderStatusSource, StatusWatch};
 use crate::shader_loader::{FileOutcome, LoadResult, ShaderLoader};
 use crate::terminal_widget::TerminalWidget;
 use rules::{
-    commit_stack, compile_failure, failed_status, path_failure, read_failure, reset_slots,
-    runtime_notice, settle_list, settle_spec, shader_label, stack_notice, Failure, Identity,
-    PaneSlot, Read, TicketState, LOADER_BUSY,
+    busy_failure, commit_stack, compile_failure, failed_status, path_failure, read_failure,
+    reset_slots, runtime_notice, settle_list, settle_spec, shader_label, stack_notice, Failure,
+    Identity, PaneSlot, Read, TicketState,
 };
-use tililix_i18n::{gettext, gettext_f};
+use tililix_i18n::{gettext, Lang};
 
 pub(crate) use rules::{
     animation_driver, paste_window, settle_allowed, settle_for_frame, settle_rearm, wake_action,
@@ -357,10 +357,7 @@ impl ShaderRegistry {
                 return;
             };
             state.read = match outcome {
-                None => Read::Failed(Failure::one(gettext_f(
-                    LOADER_BUSY,
-                    &[("file", &state.label)],
-                ))),
+                None => Read::Failed(busy_failure(&state.label)),
                 Some(FileOutcome::Loaded { path, source }) => {
                     log::debug!(
                         "profile {:?}: shader read from {}",
@@ -401,7 +398,7 @@ impl ShaderRegistry {
         if let Some(failure) = failure {
             log::warn!(
                 "a custom shader of profile {profile:?} is skipped until it changes or is reloaded:\n{}",
-                failure.lines.join("\n")
+                failure.log_text()
             );
             let key = (profile.clone(), Some(ticket));
             for pane in self.panes_of(&profile) {
@@ -601,7 +598,7 @@ impl ShaderRegistry {
     /// its window gets one notice. Acts from an idle, never inside the frame.
     pub(crate) fn slot_failed_in_frame(&self, slot: SlotId, message: String) {
         glib::idle_add_local_once(move || {
-            registry().skip(&[slot], |label| runtime_notice(label, &message));
+            registry().skip(&[slot], |lang, label| runtime_notice(lang, label, &message));
         });
     }
 
@@ -609,14 +606,13 @@ impl ShaderRegistry {
     /// `slots` is skipped in its pane; one notice.
     pub(crate) fn stack_failed_in_frame(&self, slots: Vec<SlotId>, message: String) {
         glib::idle_add_local_once(move || {
-            let body = stack_notice(&message);
-            registry().skip(&slots, |_| body.clone());
+            registry().skip(&slots, |lang, _| stack_notice(lang, &message));
         });
     }
 
     /// Skips every slot of `slots` that still runs; each pane hit redraws and its window gets
-    /// the notice `body(label)` of its first skipped slot.
-    fn skip(&self, slots: &[SlotId], body: impl Fn(&str) -> String) {
+    /// the notice `body(Lang::Ui, label)` of its first skipped slot; the log gets it in English.
+    fn skip(&self, slots: &[SlotId], body: impl Fn(Lang, &str) -> String) {
         let mut hits = Vec::new();
         for state in self.panes.borrow_mut().iter_mut() {
             for slot in state
@@ -624,20 +620,22 @@ impl ShaderRegistry {
                 .iter_mut()
                 .filter(|slot| slots.contains(&slot.slot) && slot.skipped.is_none())
             {
-                let text = body(&slot.label);
+                let text = body(Lang::Ui, &slot.label);
                 slot.skipped = Some(text.clone());
                 if let Some(pane) = state.pane.upgrade() {
                     let live = self.live(slot.ticket);
-                    hits.push((pane, (state.profile.clone(), Some(slot.ticket)), text, live));
+                    let english = body(Lang::English, &slot.label);
+                    let key = (state.profile.clone(), Some(slot.ticket));
+                    hits.push((pane, key, text, english, live));
                 }
             }
         }
         let mut told: Vec<TerminalWidget> = Vec::new();
-        for (pane, key, text, live) in hits {
+        for (pane, key, text, english, live) in hits {
             if told.contains(&pane) {
                 continue;
             }
-            log::warn!("{text}");
+            log::warn!("{english}");
             if live {
                 notify_window(&pane, &key, &text);
             }
@@ -855,7 +853,7 @@ impl ShaderRegistry {
         if let Some((_, _, first)) = hits.first().filter(|_| newly) {
             log::warn!(
                 "a custom shader is skipped until it changes or is reloaded:\n{}",
-                first.lines.join("\n")
+                first.log_text()
             );
         }
         for (pane, key, failure) in &hits {
@@ -882,7 +880,7 @@ impl ShaderRegistry {
                 match (&entry.path, entry.ticket) {
                     (Err(error), _) if !entry.entry.optional => out.push((
                         (profile.clone(), None),
-                        path_failure(&entry.entry.raw, error),
+                        path_failure(Lang::Ui, &entry.entry.raw, error),
                     )),
                     (Ok(_), Some(ticket)) => {
                         if let Some(Read::Failed(failure)) = tickets.get(&ticket).map(|t| &t.read) {
@@ -933,7 +931,9 @@ impl ShaderRegistry {
     fn entry_status(&self, entry: &ListEntry) -> FileStatus {
         match (&entry.path, entry.ticket) {
             (Err(_), _) if entry.entry.optional => FileStatus::Skipped,
-            (Err(error), _) => failed_status(&Failure::one(path_failure(&entry.entry.raw, error))),
+            (Err(error), _) => failed_status(&Failure::one(|lang| {
+                path_failure(lang, &entry.entry.raw, error)
+            })),
             (Ok(_), None) => FileStatus::Pending,
             (Ok(_), Some(ticket)) => {
                 let read = self

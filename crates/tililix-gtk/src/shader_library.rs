@@ -12,7 +12,7 @@ use std::sync::{Mutex, PoisonError};
 use tililix_core::profile::{
     check_shader_name, library_names, shader_library_dir, ShaderPathError, SHADER_SUFFIX,
 };
-use tililix_i18n::{gettext_f, gettext_in, gettext_in_f, Lang};
+use tililix_i18n::{gettext_in, gettext_in_f, Lang};
 
 use std::collections::HashMap;
 
@@ -135,21 +135,47 @@ pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
     Ok(name.to_owned())
 }
 
+/// Why a folder (the shader library, or the themes or shaders folder) was not opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OpenFolderError {
+    /// The configured folder is relative: `xdg-open` could read it as an option.
+    NotAbsolute(PathBuf),
+    /// System text, shown as is.
+    Io(String),
+}
+
+impl OpenFolderError {
+    /// Why, after "Could not open the folder: ", in `lang`.
+    pub(crate) fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::NotAbsolute(dir) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Shaders note, General › Themes and Shaders toast, and first-run setup. Follows “Could not open the folder: ”. {folder}: the folder, e.g. `shaders`.
+                "the folder {folder} is not an absolute path",
+                &[(
+                    "folder",
+                    &crate::bidi::user_text_in(lang, &dir.display().to_string()),
+                )],
+            ),
+            Self::Io(text) => text.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for OpenFolderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
+}
+
 /// `dir` when it may be handed to `xdg-open`: an absolute path, which can never start with
-/// `-` and be read as an option. Otherwise the reason in the session language, naming no
-/// particular folder: the Shader Library and the themes and shaders rows all show it.
-pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
+/// `-` and be read as an option. The refusal names no particular folder: the Shader Library
+/// and the themes and shaders rows all show it.
+pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, OpenFolderError> {
     if dir.is_absolute() {
         Ok(dir)
     } else {
-        Err(gettext_f(
-            // Translators: [error] Preferences › Shaders note, General › Themes and Shaders toast, and first-run setup. Follows “Could not open the folder: ”. {folder}: the folder, e.g. `shaders`.
-            "the folder {folder} is not an absolute path",
-            &[(
-                "folder",
-                &crate::bidi::user_text(&dir.display().to_string()),
-            )],
-        ))
+        Err(OpenFolderError::NotAbsolute(dir.to_path_buf()))
     }
 }
 
@@ -445,7 +471,7 @@ mod tests {
         for relative in ["-n/tililix/shaders", "--help", "shaders", ""] {
             let refused = openable_folder(Path::new(relative));
             assert!(refused.is_err(), "{relative:?}");
-            let reason = refused.unwrap_err();
+            let reason = refused.unwrap_err().to_string();
             assert!(reason.contains("not an absolute path"), "{relative:?}");
             assert!(
                 !reason.contains("shader library"),

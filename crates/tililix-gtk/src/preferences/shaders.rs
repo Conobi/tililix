@@ -28,7 +28,7 @@ use tililix_i18n::{gettext, gettext_f, gettext_noop, ngettext_f, Lang};
 use tililix_render::text::display_safe;
 
 use super::{profile_editor, DraftState, ProfileEdit};
-use crate::shader_library::{ImportError, Imported};
+use crate::shader_library::{ImportError, Imported, OpenFolderError};
 
 /// One file row's status for the applied profile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,7 +245,7 @@ pub(crate) trait ShaderLibrarySource {
     /// Asks whether to replace the library's shader `name`, over `anchor`'s window.
     fn confirm_replace(&self, anchor: &gtk4::Widget, name: &str, done: Box<dyn FnOnce(bool)>);
     /// Creates the folder when missing and opens it in the file manager.
-    fn open_folder(&self) -> Result<(), String>;
+    fn open_folder(&self) -> Result<(), OpenFolderError>;
     /// The description of each entry's file (off the main thread in the app), in order;
     /// `done` runs on the main thread.
     fn describe(&self, entries: Vec<ShaderPath>, done: Box<dyn FnOnce(Vec<Option<String>>)>);
@@ -352,7 +352,7 @@ impl ShaderLibrarySource for DiskLibrary {
     }
 
     /// `xdg-open` with the user's own `GDK_DEBUG`, for an absolute folder only.
-    fn open_folder(&self) -> Result<(), String> {
+    fn open_folder(&self) -> Result<(), OpenFolderError> {
         crate::preferences::open_files_folder(&self.folder(), &crate::preferences::open_with_xdg)
     }
 
@@ -638,9 +638,9 @@ fn build_group_with(
                 let note = rows.library.open_folder().err().map(|e| {
                     log::warn!("could not open the shader folder: {e}");
                     gettext_f(
-                        // Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the shader library folder shaders is not an absolute path`.
+                        // Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
                         "Could not open the folder: {reason}",
-                        &[("reason", &e)],
+                        &[("reason", &e.message(Lang::Ui))],
                     )
                 });
                 *rows.library_note.borrow_mut() = note;
@@ -1517,7 +1517,7 @@ mod tests {
         asked: RefCell<Vec<String>>,
         agree: std::cell::Cell<bool>,
         opened: std::cell::Cell<usize>,
-        open_error: RefCell<Option<String>>,
+        open_error: RefCell<Option<OpenFolderError>>,
         /// Descriptions by entry text; others have none.
         described: RefCell<HashMap<String, String>>,
         /// While set, answers wait in `pending` until the test delivers them.
@@ -1580,7 +1580,7 @@ mod tests {
             done(self.agree.get());
         }
         /// Counts; fails when told to.
-        fn open_folder(&self) -> Result<(), String> {
+        fn open_folder(&self) -> Result<(), OpenFolderError> {
             self.opened.set(self.opened.get() + 1);
             self.open_error.borrow().clone().map_or(Ok(()), Err)
         }
@@ -2070,7 +2070,7 @@ mod tests {
             .any(|t| t == "Import failed: not a regular file (device)"));
 
         // Open shader folder: an error shows in the note; success clears it.
-        *library.open_error.borrow_mut() = Some("no xdg-open".into());
+        *library.open_error.borrow_mut() = Some(OpenFolderError::Io("no xdg-open".into()));
         button_labelled(&group, "Open shader folder").emit_clicked();
         assert!(shown_texts(&group)
             .iter()
