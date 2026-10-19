@@ -110,6 +110,20 @@ notes = "Address the user as vous, as gtk40 does (Voulez-vous le remplacer ?). N
 [lang.fr.glossary]
 pane = "panneau"
 tab = "onglet"
+window = "fenêtre"
+clipboard = "presse-papiers"
+paste = "coller"
+preferences = "préférences"
+split = "diviser"
+profile = "profil"
+"colour scheme" = "thème de couleurs"
+shader = "shader"
+scrollback = "historique de défilement"
+session = "session"
+"context colour" = "couleur contextuelle"
+bell = "cloche"
+notification = "notification"
+shortcut = "raccourci"
 
 [lang.gl]
 name = "Galician"
