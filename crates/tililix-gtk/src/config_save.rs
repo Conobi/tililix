@@ -3,6 +3,8 @@
 //! Every failure leaves the file as it was; the message says what is wrong
 //! and where, without Rust debug output.
 
+use tililix_i18n::{gettext_f, gettext_noop};
+
 /// One failed save. The file on disk is untouched in every case.
 #[derive(Debug)]
 pub(crate) enum SaveFailure {
@@ -15,27 +17,43 @@ pub(crate) enum SaveFailure {
     Write(std::io::Error),
 }
 
-/// What every save failure message starts with.
-pub(crate) const HEADLINE: &str = "Settings couldn't be saved";
+/// Title of the save failure toast. A msgid: `gettext` it where shown.
+// Translators: [toast] Settings save failure notification › Title. A change made in Preferences could not be written to the config file. Max 50 chars.
+pub(crate) const HEADLINE: &str = gettext_noop("Settings couldn't be saved");
 
 impl SaveFailure {
     /// What went wrong and where, as one sentence. I/O errors are named by
-    /// their kind, which drops the OS error number the user cannot use.
+    /// their kind (English, from Rust), which drops the OS error number the
+    /// user cannot use.
     pub(crate) fn reason(&self) -> String {
         match self {
-            Self::Read(e) => format!("config.toml couldn't be read ({})", e.kind()),
+            Self::Read(e) => gettext_f(
+                // Translators: [error] Settings save failure. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                "config.toml couldn't be read ({detail})",
+                &[("detail", &e.kind())],
+            ),
             Self::Edit(e) => e.plain_reason(),
-            Self::CreateDir(e) => {
-                format!("the config folder couldn't be created ({})", e.kind())
-            }
-            Self::Write(e) => format!("config.toml couldn't be written ({})", e.kind()),
+            Self::CreateDir(e) => gettext_f(
+                // Translators: [error] Settings save failure. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                "the config folder couldn't be created ({detail})",
+                &[("detail", &e.kind())],
+            ),
+            Self::Write(e) => gettext_f(
+                // Translators: [error] Settings save failure. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                "config.toml couldn't be written ({detail})",
+                &[("detail", &e.kind())],
+            ),
         }
     }
 
-    /// The one-line message of the Preferences banner: [`HEADLINE`] and
-    /// [`Self::reason`].
+    /// The one-line message of the Preferences banner: the headline and
+    /// [`Self::reason`] as one sentence.
     pub(crate) fn message(&self) -> String {
-        format!("{HEADLINE}: {}", self.reason())
+        gettext_f(
+            // Translators: [banner] Preferences › Save failure banner. A change could not be written to the config file. {reason}: what went wrong, e.g. `config.toml couldn't be written (permission denied)`.
+            "Settings couldn't be saved: {reason}",
+            &[("reason", &self.reason())],
+        )
     }
 }
 
@@ -43,9 +61,12 @@ impl std::fmt::Display for SaveFailure {
     /// The log line: the full error, for a bug report.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // i18n-ignore: log line only
             Self::Read(e) => write!(f, "failed to read the config file: {e}"),
             Self::Edit(e) => write!(f, "{e}"),
+            // i18n-ignore: log line only
             Self::CreateDir(e) => write!(f, "failed to create the config directory: {e}"),
+            // i18n-ignore: log line only
             Self::Write(e) => write!(f, "failed to write the config file: {e}"),
         }
     }
@@ -72,6 +93,7 @@ pub(crate) fn write_atomically(path: &std::path::Path, contents: &str) -> std::i
         _ => std::path::Path::new("."),
     };
     let name = target.file_name().ok_or_else(|| {
+        // i18n-ignore: I/O error text, logged only (the GUI names the error's kind)
         std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name to write")
     })?;
     let existing = match std::fs::metadata(&target) {
@@ -130,6 +152,7 @@ fn resolve_symlinks(path: &std::path::Path) -> std::io::Result<std::path::PathBu
     }
     Err(std::io::Error::new(
         std::io::ErrorKind::InvalidInput,
+        // i18n-ignore: I/O error text, logged only (the GUI names the error's kind)
         "too many levels of symbolic links",
     ))
 }

@@ -635,6 +635,7 @@ fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Stri
 fn build_accent_css(css_class: &str, accent: Option<&tililix_core::accent::Accent>) -> String {
     let c = css_class;
     let suggested =
+        // i18n-ignore: CSS
         format!(".{c} button.suggested-action, .{c} dialog headerbar button.suggested-action");
     let Some(accent) = accent else {
         return format!("{suggested} {{ color: var(--accent-fg-color); }}");
@@ -675,6 +676,7 @@ mod imp {
     use gtk4::subclass::prelude::*;
     use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
+    use tililix_i18n::gettext;
 
     use tililix_core::{TabId, WindowId};
 
@@ -976,14 +978,23 @@ mod imp {
                 let Some(app) = app_weak.upgrade() else {
                     return;
                 };
-                let about = libadwaita::AboutDialog::builder()
+                // Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
+                let credits = gettext("translator-credits");
+                // Translators: [about] About dialog › Details. One-line description of the application.
+                let comments = gettext("A tiling terminal emulator for Linux");
+                let mut about = libadwaita::AboutDialog::builder()
+                    // i18n-ignore: product name
                     .application_name("Tililix")
                     .application_icon(tililix_core::APP_ID)
+                    // i18n-ignore: project name shown as the developer
                     .developer_name("Tililix Contributors")
                     .version("0.1.0")
-                    .comments("A tiling terminal emulator for Linux")
-                    .license_type(gtk4::License::MitX11)
-                    .build();
+                    .comments(glib::markup_escape_text(&comments).as_str())
+                    .license_type(gtk4::License::MitX11);
+                if credits != "translator-credits" {
+                    about = about.translator_credits(credits.as_str());
+                }
+                let about = about.build();
                 // The dialog CSS gives its headers the body's colour by this class.
                 about.add_css_class("about");
                 about.present(app.active_window().as_ref());
@@ -1612,7 +1623,7 @@ impl Application {
             origin: "",
             dot: None,
             colors: crate::notifications::window_toast_colors(self, &window),
-            title: crate::config_save::HEADLINE,
+            title: &tililix_i18n::gettext(crate::config_save::HEADLINE),
             body: reason,
             target: None,
         };

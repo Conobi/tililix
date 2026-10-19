@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:54+0200\n"
+"POT-Creation-Date: 2026-10-19 20:55+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -474,6 +474,45 @@ msgstr ""
 #: crates/tililix-core/src/size_hint.rs:26
 #, rust-format
 msgid "{cols} × {rows}"
+msgstr ""
+
+#. Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
+#: crates/tililix-gtk/src/application.rs:931
+msgid "translator-credits"
+msgstr ""
+
+#. Translators: [about] About dialog › Details. One-line description of the application.
+#: crates/tililix-gtk/src/application.rs:933
+msgid "A tiling terminal emulator for Linux"
+msgstr ""
+
+#. Translators: [toast] Settings save failure notification › Title. A change made in Preferences could not be written to the config file. Max 50 chars.
+#: crates/tililix-gtk/src/config_save.rs:22
+msgid "Settings couldn't be saved"
+msgstr ""
+
+#. Translators: [error] Settings save failure. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:32
+#, rust-format
+msgid "config.toml couldn't be read ({detail})"
+msgstr ""
+
+#. Translators: [error] Settings save failure. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:38
+#, rust-format
+msgid "the config folder couldn't be created ({detail})"
+msgstr ""
+
+#. Translators: [error] Settings save failure. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:43
+#, rust-format
+msgid "config.toml couldn't be written ({detail})"
+msgstr ""
+
+#. Translators: [banner] Preferences › Save failure banner. A change could not be written to the config file. {reason}: what went wrong, e.g. `config.toml couldn't be written (permission denied)`.
+#: crates/tililix-gtk/src/config_save.rs:54
+#, rust-format
+msgid "Settings couldn't be saved: {reason}"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen path does not start at the root folder.
