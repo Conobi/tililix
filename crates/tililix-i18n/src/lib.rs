@@ -8,6 +8,13 @@
 
 #![deny(unsafe_code)]
 
+#[allow(unsafe_code)]
+mod ffi;
 mod fill;
+mod lookup;
 
 pub use fill::{fill, isolate, Args};
+pub use lookup::{
+    gettext, gettext_f, gettext_in, gettext_in_f, gettext_noop, ngettext, ngettext_f,
+    ngettext_in_f, npgettext, npgettext_f, pgettext, pgettext_f, pgettext_noop, Lang, Msg, DOMAIN,
+};
