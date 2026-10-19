@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:20+0200\n"
+"POT-Creation-Date: 2026-10-19 20:25+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -547,6 +547,104 @@ msgstr ""
 #: crates/tililix-gtk/src/window.rs:1059
 msgctxt "main-menu"
 msgid "About Tililix"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
+#: crates/tililix-render/src/shader/source.rs:111
+msgid "larger than 4 MiB"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The shader file is not UTF-8 text. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:115
+#, rust-format
+msgid "line {line}: not UTF-8"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds a NUL character, which text cannot. Keep NUL as written. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:121
+#, rust-format
+msgid "line {line}: NUL byte"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds no code.
+#: crates/tililix-render/src/shader/source.rs:125
+msgid "empty or comments only"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #version as written: a GLSL directive. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:129
+#, rust-format
+msgid "line {line}: #version is set by Tililix"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #extension as written: a GLSL directive. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:135
+#, rust-format
+msgid "line {line}: #extension is not allowed"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. {line}: line number, e.g. `12`. {ident}: the GLSL identifier from the file, e.g. `_tl_time`. {prefix}: the GLSL name prefix kept for Tililix’s own code, e.g. `_tl_`.
+#: crates/tililix-render/src/shader/source.rs:141
+#, rust-format
+msgid "line {line}: `{ident}` uses the reserved prefix {prefix}"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:147
+#, rust-format
+msgid "line {line}: #pragma tililix must come before the first line of code"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:153
+#, rust-format
+msgid "line {line}: #pragma tililix appears twice"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`. {word}: the unknown word from the file, e.g. `bufer`.
+#: crates/tililix-render/src/shader/source.rs:159
+#, rust-format
+msgid "line {line}: unknown #pragma tililix `{word}`"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep everything after “expected” as written: it is the directive’s syntax. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:165
+#, rust-format
+msgid ""
+"line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision "
+"16|32]"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer with a fixed size is too big. Keep 512×512 as written: width × height in pixels. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:171
+#, rust-format
+msgid "line {line}: a fixed buffer is at most 512×512"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer (A to D) is declared on two lines. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:177
+#, rust-format
+msgid "line {line}: this buffer is declared twice"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The function name after “but” is GLSL code: keep it as written. {line}: line number, e.g. `12`. {name}: the buffer letter, A to D, e.g. `A`.
+#: crates/tililix-render/src/shader/source.rs:183
+#, rust-format
+msgid ""
+"line {line}: buffer {name} is declared but buffer{name}() is not defined"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep mainImage as written: a GLSL function name. {line}: line number, e.g. `12`.
+#: crates/tililix-render/src/shader/source.rs:189
+#, rust-format
+msgid "line {line}: a Tililix shader cannot define mainImage"
+msgstr ""
+
+#. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep the function names as written: GLSL code.
+#: crates/tililix-render/src/shader/source.rs:193
+msgid ""
+"a Tililix shader needs background(), moveLetter(), warp(), cursor() or "
+"front()"
 msgstr ""
 
 #: data/bi.cono.tililix.Tililix.desktop:4

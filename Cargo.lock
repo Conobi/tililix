@@ -2272,6 +2272,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tililix-core",
+ "tililix-i18n",
  "tililix-vt",
 ]
 

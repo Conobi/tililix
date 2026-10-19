@@ -6,6 +6,7 @@
 use std::borrow::Cow;
 
 use sha2::{Digest, Sha256};
+use tililix_i18n::{gettext_in, gettext_in_f, Lang};
 
 use super::tililix::{
     BufferPrecision, BufferSize, BufferSpec, CellAgeSpec, ImageFormat, ShaderImage,
@@ -90,83 +91,235 @@ impl std::fmt::Debug for ShaderSource {
 }
 
 /// Why a shader file was refused before compiling. Lines are physical lines, 1-based.
+/// `message` follows the file's label in shader notices and the Shaders list.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SourceError {
-    #[error("larger than 4 MiB")]
     TooLarge,
-    #[error("line {line}: not UTF-8")]
-    NotUtf8 { line: usize },
-    #[error("line {line}: NUL byte")]
-    Nul { line: usize },
-    #[error("empty or comments only")]
+    NotUtf8 {
+        line: usize,
+    },
+    Nul {
+        line: usize,
+    },
     Empty,
-    #[error("line {line}: #version is set by Tililix")]
-    VersionDirective { line: usize },
-    #[error("line {line}: #extension is not allowed")]
-    ExtensionDirective { line: usize },
-    #[error("line {line}: `{ident}` uses the reserved prefix _tl_")]
-    Reserved { line: usize, ident: String },
-    #[error("line {line}: #pragma tililix must come before the first line of code")]
-    MarkerAfterCode { line: usize },
-    #[error("line {line}: #pragma tililix appears twice")]
-    DuplicateMarker { line: usize },
-    #[error("line {line}: unknown #pragma tililix `{word}`")]
-    UnknownPragma { line: usize, word: String },
-    #[error("line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision 16|32]")]
-    BadBuffer { line: usize },
-    #[error("line {line}: a fixed buffer is at most 512×512")]
-    BufferTooLarge { line: usize },
-    #[error("line {line}: this buffer is declared twice")]
-    BufferTwice { line: usize },
-    #[error("line {line}: buffer {name} is declared but buffer{name}() is not defined")]
-    BufferWithoutFunction { line: usize, name: char },
-    #[error(
-        "line {line}: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) \
-         [written|typed|scrolled|swap|pasted]…"
-    )]
-    BadCellAge { line: usize },
-    #[error("line {line}: #pragma tililix cell-age appears twice")]
-    CellAgeTwice { line: usize },
-    #[error("line {line}: a Tililix shader cannot define mainImage")]
-    MainImageInTililix { line: usize },
-    #[error("a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()")]
+    VersionDirective {
+        line: usize,
+    },
+    ExtensionDirective {
+        line: usize,
+    },
+    Reserved {
+        line: usize,
+        ident: String,
+    },
+    MarkerAfterCode {
+        line: usize,
+    },
+    DuplicateMarker {
+        line: usize,
+    },
+    UnknownPragma {
+        line: usize,
+        word: String,
+    },
+    BadBuffer {
+        line: usize,
+    },
+    BufferTooLarge {
+        line: usize,
+    },
+    BufferTwice {
+        line: usize,
+    },
+    BufferWithoutFunction {
+        line: usize,
+        name: char,
+    },
+    BadCellAge {
+        line: usize,
+    },
+    CellAgeTwice {
+        line: usize,
+    },
+    MainImageInTililix {
+        line: usize,
+    },
     NoTililixFunction,
-    #[error(
-        "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …"
-    )]
-    BadImage { line: usize },
-    #[error("line {line}: `{name}` cannot name an image (a GLSL or Tililix name)")]
-    ImageName { line: usize, name: String },
-    #[error("line {line}: an image is at most 512×512")]
-    ImageTooLarge { line: usize },
-    #[error("line {line}: this image is declared twice")]
-    ImageTwice { line: usize },
-    #[error("line {line}: a shader holds at most 2 images")]
-    TooManyImages { line: usize },
-    #[error("line {line}: image data or palette before the image's size line")]
-    ImageUndeclared { line: usize },
-    #[error(
-        "line {line}: image data is one run of hex digits, an even count per line, or of base64 (A–Z a–z 0–9 + -) for an indexed image"
-    )]
-    BadImageData { line: usize },
-    #[error(
-        "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed image before its data"
-    )]
-    BadImagePalette { line: usize },
-    #[error("line {line}: a palette holds 2 to 256 colours, not {colours}")]
-    ImagePaletteLength { line: usize, colours: usize },
-    #[error("line {line}: palette index {index} is past the palette's {colours} colours")]
+    BadImage {
+        line: usize,
+    },
+    ImageName {
+        line: usize,
+        name: String,
+    },
+    ImageTooLarge {
+        line: usize,
+    },
+    ImageTwice {
+        line: usize,
+    },
+    TooManyImages {
+        line: usize,
+    },
+    ImageUndeclared {
+        line: usize,
+    },
+    BadImageData {
+        line: usize,
+    },
+    BadImagePalette {
+        line: usize,
+    },
+    ImagePaletteLength {
+        line: usize,
+        colours: usize,
+    },
     ImageIndex {
         line: usize,
         index: usize,
         colours: usize,
     },
-    #[error("line {line}: the image data holds {got} bytes, its size needs {expected}")]
     ImageDataLength {
         line: usize,
         got: usize,
         expected: usize,
     },
+}
+
+impl SourceError {
+    /// The reason, lowercase (it follows a label), in `lang`. GLSL words stay as written.
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
+            Self::TooLarge => gettext_in(lang, "larger than 4 MiB"),
+            Self::NotUtf8 { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The shader file is not UTF-8 text. {line}: line number, e.g. `12`.
+                "line {line}: not UTF-8",
+                &[("line", line)],
+            ),
+            Self::Nul { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds a NUL character, which text cannot. Keep NUL as written. {line}: line number, e.g. `12`.
+                "line {line}: NUL byte",
+                &[("line", line)],
+            ),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds no code.
+            Self::Empty => gettext_in(lang, "empty or comments only"),
+            Self::VersionDirective { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #version as written: a GLSL directive. {line}: line number, e.g. `12`.
+                "line {line}: #version is set by Tililix",
+                &[("line", line)],
+            ),
+            Self::ExtensionDirective { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #extension as written: a GLSL directive. {line}: line number, e.g. `12`.
+                "line {line}: #extension is not allowed",
+                &[("line", line)],
+            ),
+            Self::Reserved { line, ident } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. {line}: line number, e.g. `12`. {ident}: the GLSL identifier from the file, e.g. `_tl_time`. {prefix}: the GLSL name prefix kept for Tililix’s own code, e.g. `_tl_`.
+                "line {line}: `{ident}` uses the reserved prefix {prefix}",
+                &[("line", line), ("ident", ident), ("prefix", &RESERVED_PREFIX)],
+            ),
+            Self::MarkerAfterCode { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
+                "line {line}: #pragma tililix must come before the first line of code",
+                &[("line", line)],
+            ),
+            Self::DuplicateMarker { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
+                "line {line}: #pragma tililix appears twice",
+                &[("line", line)],
+            ),
+            Self::UnknownPragma { line, word } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`. {word}: the unknown word from the file, e.g. `bufer`.
+                "line {line}: unknown #pragma tililix `{word}`",
+                &[("line", line), ("word", word)],
+            ),
+            Self::BadBuffer { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep everything after “expected” as written: it is the directive’s syntax. {line}: line number, e.g. `12`.
+                "line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision 16|32]",
+                &[("line", line)],
+            ),
+            Self::BufferTooLarge { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer with a fixed size is too big. Keep 512×512 as written: width × height in pixels. {line}: line number, e.g. `12`.
+                "line {line}: a fixed buffer is at most 512×512",
+                &[("line", line)],
+            ),
+            Self::BufferTwice { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer (A to D) is declared on two lines. {line}: line number, e.g. `12`.
+                "line {line}: this buffer is declared twice",
+                &[("line", line)],
+            ),
+            Self::BufferWithoutFunction { line, name } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The function name after “but” is GLSL code: keep it as written. {line}: line number, e.g. `12`. {name}: the buffer letter, A to D, e.g. `A`.
+                "line {line}: buffer {name} is declared but buffer{name}() is not defined",
+                &[("line", line), ("name", name)],
+            ),
+            Self::BadCellAge { line } => format!(
+                "line {line}: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) \
+                 [written|typed|scrolled|swap|pasted]…"
+            ),
+            Self::CellAgeTwice { line } => {
+                format!("line {line}: #pragma tililix cell-age appears twice")
+            }
+            Self::MainImageInTililix { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep mainImage as written: a GLSL function name. {line}: line number, e.g. `12`.
+                "line {line}: a Tililix shader cannot define mainImage",
+                &[("line", line)],
+            ),
+            // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep the function names as written: GLSL code.
+            Self::NoTililixFunction => gettext_in(lang, "a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()"),
+            Self::BadImage { line } => format!(
+                "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …"
+            ),
+            Self::ImageName { line, name } => {
+                format!("line {line}: `{name}` cannot name an image (a GLSL or Tililix name)")
+            }
+            Self::ImageTooLarge { line } => format!("line {line}: an image is at most 512×512"),
+            Self::ImageTwice { line } => format!("line {line}: this image is declared twice"),
+            Self::TooManyImages { line } => format!("line {line}: a shader holds at most 2 images"),
+            Self::ImageUndeclared { line } => {
+                format!("line {line}: image data or palette before the image's size line")
+            }
+            Self::BadImageData { line } => format!(
+                "line {line}: image data is one run of hex digits, an even count per line, or of base64 (A–Z a–z 0–9 + -) for an indexed image"
+            ),
+            Self::BadImagePalette { line } => format!(
+                "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed image before its data"
+            ),
+            Self::ImagePaletteLength { line, colours } => {
+                format!("line {line}: a palette holds 2 to 256 colours, not {colours}")
+            }
+            Self::ImageIndex {
+                line,
+                index,
+                colours,
+            } => format!("line {line}: palette index {index} is past the palette's {colours} colours"),
+            Self::ImageDataLength {
+                line,
+                got,
+                expected,
+            } => format!("line {line}: the image data holds {got} bytes, its size needs {expected}"),
+        }
+    }
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// Linear, never panics; `bytes` longer than `MAX_SOURCE_BYTES` → `TooLarge`. Checks run in
@@ -1404,6 +1557,17 @@ mod tests {
     use sha2::{Digest, Sha256};
 
     use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
+
+    #[test]
+    fn source_errors_render_english_by_default() {
+        let e = SourceError::VersionDirective { line: 1 };
+        assert_eq!(e.to_string(), "line 1: #version is set by Tililix");
+        let b = SourceError::BufferWithoutFunction { line: 3, name: 'A' };
+        assert_eq!(
+            b.message(tililix_i18n::Lang::English),
+            "line 3: buffer A is declared but bufferA() is not defined"
+        );
+    }
     use crate::clock::thread_cpu_time;
     use crate::shader::tililix::{
         BufferPrecision, BufferSize, BufferSpec, CellAgeSpec, ImageFormat, TililixFunction,

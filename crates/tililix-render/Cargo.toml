@@ -8,6 +8,7 @@ description = "GL terminal renderer: Pango shaping, glyph atlas, sprites"
 
 [dependencies]
 tililix-vt = { path = "../tililix-vt" }
+tililix-i18n = { path = "../tililix-i18n" }
 pango = { workspace = true, features = ["v1_50"] }
 pango-sys = { workspace = true, features = ["v1_50"] }
 pangocairo = { workspace = true }
