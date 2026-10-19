@@ -109,12 +109,102 @@ def grapheme_len(text: str) -> int:
     return count
 
 
-def has_word(text: str, word: str, *, ignore_case: bool = False) -> bool:
-    """Whole-word match with Unicode word boundaries; case-sensitive unless
-    `ignore_case`, which casefolds both sides (so `ß` matches `SS`)."""
-    if ignore_case:
-        text, word = text.casefold(), word.casefold()
+def has_word(text: str, word: str) -> bool:
+    """Case-sensitive whole-word match with Unicode word boundaries."""
     return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None
+
+
+# Scripts written without spaces between words (CJK, Thai) or with articles
+# and clitics attached to the word (Arabic اللوحة/باللوحة, Hebrew בלשונית):
+# a glossary target is found anywhere inside a word there.
+_UNSPACED = ("CJK", "HIRAGANA", "KATAKANA", "HALFWIDTH", "HANGUL", "THAI", "ARABIC", "HEBREW")
+_SPACELESS = _UNSPACED[:6]
+_VOWELS = frozenset("aeiouyàâäéèêëîïôöùûüœæáíóúãõåø" "аеёиоуыэюяьй" "αεηιουωάέήίόύώ")
+_SUFFIX = r"\w{0,4}"  # inflected endings: onglet→onglets, panneau→panneaux, вкладка→вкладку
+_TATWEEL = "ـ"
+# British spellings in source terms and msgids, folded to American ones so a
+# "colour scheme" glossary key also covers a "Color Scheme" msgid.
+_BRITISH = {"colour": "color", "colours": "colors", "behaviour": "behavior", "centre": "center",
+            "grey": "gray", "favourite": "favorite", "licence": "license"}
+
+
+def _fold(text: str) -> str:
+    """Casefolded, without combining marks (Arabic/Hebrew vowel points) or tatweel;
+    the curly apostrophe counts as a straight one."""
+    text = unicodedata.normalize("NFD", text.casefold()).replace("’", "'").replace(_TATWEEL, "")
+    return unicodedata.normalize("NFC", "".join(c for c in text if unicodedata.category(c) != "Mn"))
+
+
+def _unspaced(text: str) -> bool:
+    """Whether `text` has a letter from a script `_UNSPACED` covers."""
+    return any(unicodedata.name(c, "").startswith(_UNSPACED) for c in text)
+
+
+def _stem(word: str) -> str:
+    """A target word as a regex allowing a short inflected ending: trailing
+    vowels drop for words long enough to keep a 3-letter stem."""
+    stem = word.rstrip("".join(_VOWELS)) if len(word) >= 4 else word
+    if len(stem) < 3:
+        stem = word
+    return re.escape(stem) + _SUFFIX
+
+
+def has_term(text: str, term: str) -> bool:
+    """Whether the glossary target `term` occurs in the translation `text`, inflected or not.
+
+    Case- and diacritic-insensitive. In unspaced scripts every word of the term
+    must occur inside the text (a final ة also matches ت and ات); elsewhere the
+    words must start words of the text, in order, each allowing a short ending.
+    """
+    text, words = _fold(text), _fold(term).split()
+    if not words:
+        return False
+    if _unspaced(term):
+        return all(re.search(re.escape(w[:-1]) + "(?:ة|ت|ات)" if w.endswith("ة") else re.escape(w), text)
+                   for w in words)
+    parts = [_stem(part) for word in words for part in re.split(r"\W+", word) if part]
+    return re.search(r"(?<!\w)" + r"\W+".join(parts) + r"(?!\w)", text) is not None
+
+
+def _american(text: str) -> str:
+    """Casefolded `text` with British spellings replaced by American ones."""
+    return re.sub(r"\w+", lambda m: _BRITISH.get(m.group(), m.group()), text.casefold())
+
+
+def source_has_term(source: str, term: str) -> bool:
+    """Whether the English glossary `term` occurs in `source` as whole words,
+    ignoring case and British/American spelling; its last word may take -s/-es."""
+    words = _american(term).split()
+    if not words:
+        return False
+    pattern = r"\s+".join(map(re.escape, words)) + "(?:e?s)?"
+    return re.search(rf"(?<!\w){pattern}(?!\w)", _american(source)) is not None
+
+
+_LATIN_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]{2,}")
+
+
+def foreign_words(code: str, form: str, allowed: set[str]) -> list[str]:
+    """Latin-script words (two letters or more) in a translation into a
+    non-Latin-script language that are not in `allowed` (casefolded) or that are
+    glued to a letter of a spaced script ("offersها": an English word given an
+    Arabic suffix; Japanese and Korean attach particles to names, so CJK and
+    Hangul neighbours do not count); empty for Latin-script languages. Single
+    letters are mnemonics or labels."""
+    if code not in SCRIPTS:
+        return []
+
+    def glued(match) -> bool:
+        """A letter of a spaced script (necessarily non-Latin) touches the word."""
+        near = [form[i] for i in (match.start() - 1, match.end()) if 0 <= i < len(form)]
+        return any(unicodedata.category(c).startswith("L") and not unicodedata.name(c, "").startswith(_SPACELESS)
+                   for c in near)
+    return [m.group() for m in _LATIN_WORD_RE.finditer(form) if glued(m) or m.group().casefold() not in allowed]
+
+
+def latin_words(text: str) -> set[str]:
+    """The casefolded Latin-script words of `text`."""
+    return {w.casefold() for w in _LATIN_WORD_RE.findall(text)}
 
 
 def remove_words(text: str, words: list[str] | tuple[str, ...]) -> str:

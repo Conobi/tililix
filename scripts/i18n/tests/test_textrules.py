@@ -1,8 +1,8 @@
 import pytest
 
 from i18nlib.textrules import (
-    control_problems, grapheme_len, has_word, markup_hints, mnemonic_count, remove_words,
-    script_share, unsafe_tokens,
+    control_problems, foreign_words, grapheme_len, has_term, has_word, markup_hints, mnemonic_count,
+    remove_words, script_share, source_has_term, unsafe_tokens,
 )
 
 
@@ -59,11 +59,52 @@ def test_has_word_is_case_sensitive_and_whole_word():
     assert remove_words("GTK et GTKx", ["GTK"]) == "  et GTKx"
 
 
-def test_has_word_ignoring_case_casefolds_and_stays_whole_word():
-    assert has_word("Onglet fermé", "onglet", ignore_case=True)
-    assert has_word("Close the Tab", "tab", ignore_case=True)
-    assert has_word("STRASSE", "Straße", ignore_case=True)
-    assert not has_word("Onglets fermés", "onglet", ignore_case=True)
+@pytest.mark.parametrize("text, term", [
+    ("Onglet fermé", "onglet"), ("Fermer l'ONGLET", "onglet"), ("STRASSE", "Straße"),
+    ("Fermer les onglets", "onglet"), ("Deux panneaux", "panneau"), ("Fenêtres ouvertes", "fenêtre"),
+    ("Les thèmes de couleurs", "thème de couleurs"), ("Copier dans le presse-papiers", "presse-papiers"),
+    ("La couleur d’accentuation", "couleur d'accentuation"), ("Bereichen schließen", "Bereich"),
+    ("Закрыть вкладку", "вкладка"),
+    ("新しいタブ", "タブ"), ("右に分割", "分割"), ("새 탭", "탭"),
+    ("إغلاق اللوحة", "لوحة"), ("باللوحة", "لوحة"), ("لوحات", "لوحة"), ("لوحتك", "لوحة"),
+    ("مُظلِّل جديد", "مظلل"), ("לשונית חדשה", "לשונית"), ("בלשונית", "לשונית"),
+])
+def test_has_term_matches_inflected_and_unspaced_forms(text, term):
+    assert has_term(text, term)
+
+
+@pytest.mark.parametrize("text, term", [
+    ("Fermer la page", "onglet"), ("Réongleter", "onglet"), ("Un panorama", "panneau"),
+    ("Les thèmes de police", "thème de couleurs"), ("新しいウィンドウ", "タブ"), ("لسان جديد", "لوحة"),
+    ("Ongletterieaux", "onglet"),
+])
+def test_has_term_rejects_other_words(text, term):
+    assert not has_term(text, term)
+
+
+@pytest.mark.parametrize("source, term, found", [
+    ("Close the Tab", "tab", True), ("Close Tabs", "tab", True), ("Open the table", "tab", False),
+    ("Colour Scheme", "colour scheme", True), ("Color scheme", "colour scheme", True),
+    ("Pick a colour", "color", True), ("Context Color", "context colour", True),
+    ("Grey", "gray", True), ("Splits", "split", True), ("Splitting", "split", False),
+    ("Your tab", "our", False),
+])
+def test_source_has_term_accepts_plurals_and_british_spelling(source, term, found):
+    assert source_has_term(source, term) is found
+
+
+@pytest.mark.parametrize("code, form, allowed, words", [
+    ("ar", "أنماط forms بديله offersها هذا الخط.", {"alternative", "glyph"}, ["forms", "offers"]),
+    ("ar", "محاكي طرفية mosaic لنظام Linux", {"linux", "a", "tiling"}, ["mosaic"]),
+    ("ar", "ملف config.toml ليس بصيغة TOML صالحة", {"config", "toml"}, []),
+    ("ja", "終了(_Q)", set(), []),
+    ("ja", "TOMLとして読めません", {"toml"}, []), ("ko", "TOML을 읽을 수 없습니다", {"toml"}, []),
+    ("ru", "Открытьtab", {"tab"}, ["tab"]),
+    ("ja", "Ogg Vorbis または WAV", {"ogg", "vorbis", "or", "wav"}, []),
+    ("fr", "Fermer forms", set(), []),
+])
+def test_foreign_words_lists_latin_words_not_allowed(code, form, allowed, words):
+    assert foreign_words(code, form, allowed) == words
 
 
 def test_script_share():

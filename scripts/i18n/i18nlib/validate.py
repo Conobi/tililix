@@ -5,6 +5,7 @@ reported. Everything here works on the request dict that was sent, so the
 checks see exactly what the model saw.
 """
 
+import re
 from collections import Counter
 from dataclasses import dataclass, field
 
@@ -12,9 +13,12 @@ from .markup import markup_tags
 from .placeholders import names_of, scan, strip_placeholders
 from .schema import RESPONSE
 from .textrules import (
-    control_problems, grapheme_len, has_word, markup_hints, mnemonic_count, remove_words,
-    script_share, unsafe_tokens,
+    control_problems, foreign_words, grapheme_len, has_term, has_word, latin_words, markup_hints,
+    mnemonic_count, remove_words, script_share, source_has_term, unsafe_tokens,
 )
+
+# Below this many source characters the length ratio says nothing: "Lime" → "Vert citron".
+RATIO_MIN_SOURCE = 15
 
 
 @dataclass(frozen=True)
@@ -46,6 +50,21 @@ def entry_flags(entry: dict) -> set[str]:
     return {flag for note in entry["notes"] for flag in note["flags"]}
 
 
+def script_problems(code: str, form: str, copied: set[str], do_not_translate: tuple[str, ...]) -> list[str]:
+    """A translation mostly outside the language's script, or one into a
+    non-Latin-script language with Latin words that are neither copied from the
+    source nor protected names (an English leak such as "mosaic")."""
+    problems = []
+    prose = strip_placeholders(form)
+    if leaked := foreign_words(code, prose, copied):
+        problems.append(f"Latin-script words not in the source: {leaked}")
+    native = re.sub(r"[A-Za-z]+", lambda m: " " if m.group().casefold() in copied else m.group(), prose)
+    share = script_share(code, remove_words(native, do_not_translate))
+    if share is not None and share < 0.5:
+        problems.append(f"mostly not in the {code} script (wrong language?)")
+    return problems
+
+
 def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str], list[str]]:
     """(errors, warnings) for one entry's proposed msgstr forms."""
     msgid, plural = entry["msgid"], entry["msgid_plural"]
@@ -57,6 +76,7 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
     sources = msgid + ("\n" + plural if plural else "")
     limits = [n["max_chars"] for n in entry["notes"] if n["max_chars"] is not None]
     slots = entry["plural_slots"] or []
+    copied = latin_words(strip_placeholders(sources)) | {w.casefold() for w in policy.do_not_translate}
     errors: list[str] = []
     warnings: list[str] = []
     for index, form in enumerate(forms):
@@ -95,13 +115,11 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             err(f"form {index}: adds markup {sorted(extra)}")
         if extra := unsafe_tokens(form) - unsafe_tokens(sources):
             err(f"form {index}: adds {', '.join(sorted(extra))}")
-        prose = remove_words(strip_placeholders(form), policy.do_not_translate)
-        share = script_share(policy.code, prose)
-        if share is not None and share < 0.5:
-            err(f"form {index}: mostly not in the {policy.code} script (wrong language?)")
+        if "semicolon-list" not in flags:
+            errors.extend(f"form {index}: {p}" for p in script_problems(policy.code, form, copied, policy.do_not_translate))
         errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
-        if limits and grapheme_len(form) > min(limits):
-            err(f"form {index}: {grapheme_len(form)} chars, note allows {min(limits)}")
+        if limits and (length := grapheme_len(form)) > (limit := min(limits)):
+            err(f"form {index}: {length} chars, note allows at most {limit}: shorten by at least {length - limit}")
         if len(form) > max(len(source) * 10, len(source) + 200):
             err(f"form {index}: far longer than the source")
         if "semicolon-list" in flags and (not form.endswith(";") or any(
@@ -112,10 +130,10 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             if has_word(sources, word) and not has_word(form, word):
                 err(f"form {index}: must keep {word!r} untranslated")
         for term, target in policy.glossary:
-            if target and has_word(source, term, ignore_case=True) and not has_word(form, target, ignore_case=True):
+            if target and source_has_term(source, term) and not has_term(form, target):
                 message = f"form {index}: glossary: {term!r} should be {target!r}"
                 (errors if policy.strict_glossary else warnings).append(message)
-        if len(form) > policy.max_length_ratio * max(1, len(source)):
+        if len(source) >= RATIO_MIN_SOURCE and len(form) > policy.max_length_ratio * len(source):
             warnings.append(f"form {index}: {len(form)}/{len(source)} chars over ratio {policy.max_length_ratio}")
         if "…" in source and "…" not in form:
             warnings.append(f"form {index}: ellipsis '…' dropped")

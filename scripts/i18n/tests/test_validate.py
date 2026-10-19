@@ -136,3 +136,72 @@ def test_accepted_forms_preserve_the_placeholder_set(code, source_tokens, is_plu
         assert (allowed - {"n"}) <= names if plural else names == allowed
         if plural and "n" not in names:
             assert len(slots[index]) == 1
+
+
+DNT = ("Tililix", "GTK", "OSC", "GLSL", "Pango")
+AR = Policy("ar", 6, DNT, (("pane", "لوحة"), ("tab", "لسان")))
+JA = Policy("ja", 1, DNT, (("split", "分割"), ("tab", "タブ"), ("profile", "プロファイル")))
+LABEL = "Translators: [label] Settings › Appearance. Names the option."
+KEYWORDS = "Translators: [desktop, semicolon-list] Desktop file › Keywords. Search words."
+
+
+def _check(policy, msgid, form, note=LABEL):
+    from rule_fixtures import Fixture
+    flags = ["rust-format"] if "{" in msgid else []
+    return check_forms(Fixture("t", policy.code, msgid, note, [], flags=flags).entry(), [form], policy)
+
+
+@pytest.mark.parametrize("policy, msgid, form", [
+    (JA, "Split Right", "右に分割"), (JA, "New Tab", "新しいタブ"), (JA, "A profile needs a name.", "プロファイルには名前が必要です。"),
+    (AR, "Close Pane", "أغلق اللوحة"), (AR, "Close Tab", "إغلاق اللسان"),
+    (POLICIES["fr"], "Close Tabs", "Fermer les onglets"),
+])
+def test_glossary_matches_unspaced_scripts_clitics_and_plurals(policy, msgid, form):
+    assert _check(policy, msgid, form) == ([], [])
+
+
+def test_glossary_source_side_accepts_american_spelling():
+    policy = Policy("fr", 2, DNT, (("colour scheme", "thème de couleurs"),))
+    _, warnings = _check(policy, "Color Scheme", "Palette")
+    assert warnings == ["form 0: glossary: 'colour scheme' should be 'thème de couleurs'"]
+
+
+@pytest.mark.parametrize("policy, msgid, form", [
+    (AR, "Ogg Vorbis or WAV", "Ogg Vorbis أو WAV"),
+    (JA, "Ogg Vorbis or WAV", "Ogg Vorbis または WAV"),
+    (JA, "FIFO", "FIFO"),
+    (JA, "{family} · {size}pt", "{family} · {size}pt"),
+    (JA, "config.toml is not valid TOML ({detail})", "config.toml は有効な TOML ではありません ({detail})"),
+    (AR, "line {line}: unknown #pragma tililix `{word}`", "السطر {line}: ‏#pragma tililix غير معروف `{word}`"),
+])
+def test_script_check_ignores_tokens_copied_from_the_source(policy, msgid, form):
+    errors, _ = _check(policy, msgid, form)
+    assert errors == []
+
+
+def test_script_check_skips_keyword_lists():
+    errors, _ = _check(AR, "terminal;shell;prompt;", "terminal;shell;prompt;طرفية;صدفة;", KEYWORDS)
+    assert errors == []
+
+
+@pytest.mark.parametrize("msgid, form, leaked", [
+    ("A tiling terminal emulator for Linux", "محاكي طرفية mosaic لنظام Linux", ["mosaic"]),
+    ("Alternative glyph styles this font offers.", "أنماط forms بديله offersها هذا الخط.", ["forms", "offers"]),
+])
+def test_non_latin_translation_rejects_english_leaks(msgid, form, leaked):
+    errors, _ = _check(AR, msgid, form)
+    assert errors == [f"form 0: Latin-script words not in the source: {leaked}"]
+
+
+def test_length_ratio_warns_only_from_fifteen_source_chars():
+    assert _check(POLICIES["fr"], "Lime", "Vert citron")[1] == []
+    _, warnings = _check(POLICIES["fr"], "Show the bell", "Afficher l’indicateur visuel du bip")
+    assert warnings == []
+    _, warnings = _check(POLICIES["fr"], "Reset the zoom.", "Rétablir le niveau d’agrandissement par défaut.")
+    assert warnings == ["form 0: 47/15 chars over ratio 2.0"]
+
+
+def test_length_error_says_how_much_to_shorten():
+    errors, _ = _check(POLICIES["fr"], "Custom color", "Couleur personnalisée",
+                       "Translators: [label] Colour menu. Names the item. Max 20 chars.")
+    assert errors == ["form 0: 21 chars, note allows at most 20: shorten by at least 1"]
