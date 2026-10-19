@@ -10,6 +10,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
+use tililix_i18n::pgettext;
+
 /// Globally unique tab counter for cross-window identification.
 pub(crate) static NEXT_TAB_NUMBER: AtomicU32 = AtomicU32::new(1);
 
@@ -49,6 +51,7 @@ mod imp {
     use libadwaita::prelude::*;
     use libadwaita::subclass::prelude::*;
     use tililix_core::WindowId;
+    use tililix_i18n::{gettext, pgettext};
 
     /// Weak handles of the panes this window's pacer knows.
     pub(super) type PacedPanes = std::collections::HashMap<
@@ -256,9 +259,23 @@ mod imp {
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-tab"));
 
-            plus_btn.update_property(&[gtk4::accessible::Property::Label("New Tab")]);
-            split_v_btn.update_property(&[gtk4::accessible::Property::Label("Split Vertically")]);
-            split_h_btn.update_property(&[gtk4::accessible::Property::Label("Split Horizontally")]);
+            plus_btn.update_property(&[gtk4::accessible::Property::Label(
+                // Translators: [a11y-name] Header bar › New tab button. Screen-reader name
+                // of the icon button that opens a new tab in this window.
+                &pgettext("header-bar", "New Tab"),
+            )]);
+            split_v_btn.update_property(&[gtk4::accessible::Property::Label(
+                // Translators: [a11y-name] Header bar › Split vertically button.
+                // Screen-reader name of the icon button that splits the focused pane in
+                // two, one above the other.
+                &pgettext("header-bar", "Split Vertically"),
+            )]);
+            split_h_btn.update_property(&[gtk4::accessible::Property::Label(
+                // Translators: [a11y-name] Header bar › Split horizontally button.
+                // Screen-reader name of the icon button that splits the focused pane in
+                // two, side by side.
+                &pgettext("header-bar", "Split Horizontally"),
+            )]);
 
             // Hold-to-pick: a short click keeps its normal action, a 0.5 s
             // hold opens the creation picker (profile list + context dots).
@@ -439,7 +456,10 @@ mod imp {
 
             let menu_button = gtk4::MenuButton::new();
             menu_button.set_icon_name("tililix-more-vert-symbolic");
-            menu_button.set_tooltip_text(Some("Main Menu"));
+            // Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
+            // button that opens the main menu; screen readers also read it as the
+            // button's name.
+            menu_button.set_tooltip_text(Some(&gettext("Main Menu")));
             menu_button.add_css_class("flat");
             *self.menu_button.borrow_mut() = Some(menu_button.clone());
 
@@ -1042,13 +1062,34 @@ fn main_menu() -> gtk4::PopoverMenu {
     use crate::menu_row::menu_row;
     let menu = gio::Menu::new();
     let windows = gio::Menu::new();
-    windows.append_item(&menu_row("New Tab", "win.new-tab"));
-    windows.append_item(&menu_row("New Window", "app.new-window"));
+    windows.append_item(&menu_row(
+        // Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
+        &pgettext("main-menu", "New Tab"),
+        "win.new-tab",
+    ));
+    windows.append_item(&menu_row(
+        // Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
+        &pgettext("main-menu", "New Window"),
+        "app.new-window",
+    ));
     menu.append_section(None, &windows);
     let app = gio::Menu::new();
-    app.append_item(&menu_row("Preferences", "app.preferences"));
-    app.append_item(&menu_row("Keyboard Shortcuts", "app.shortcuts"));
-    app.append_item(&menu_row("About Tililix", "app.about"));
+    app.append_item(&menu_row(
+        // Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
+        &pgettext("main-menu", "Preferences"),
+        "app.preferences",
+    ));
+    app.append_item(&menu_row(
+        // Translators: [menu-item] Header bar › Main menu. Opens the window listing
+        // every keyboard shortcut.
+        &pgettext("main-menu", "Keyboard Shortcuts"),
+        "app.shortcuts",
+    ));
+    app.append_item(&menu_row(
+        // Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
+        &pgettext("main-menu", "About Tililix"),
+        "app.about",
+    ));
     menu.append_section(None, &app);
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
     crate::menu_row::attach_rows(&popover, &menu);

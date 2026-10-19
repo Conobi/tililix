@@ -2218,6 +2218,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tililix-core",
+ "tililix-i18n",
  "tililix-pty",
  "tililix-render",
  "tililix-term",

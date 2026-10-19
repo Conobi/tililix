@@ -17,6 +17,7 @@ tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }
 tililix-term = { path = "../tililix-term" }
 tililix-render = { path = "../tililix-render", default-features = false }
+tililix-i18n = { path = "../tililix-i18n" }
 gtk4 = { workspace = true }
 libadwaita = { workspace = true }
 pangocairo = { workspace = true }
