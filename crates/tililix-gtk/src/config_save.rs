@@ -22,24 +22,25 @@ pub(crate) enum SaveFailure {
 pub(crate) const HEADLINE: &str = gettext_noop("Settings couldn't be saved");
 
 impl SaveFailure {
-    /// What went wrong and where, as one sentence. I/O errors are named by
+    /// What went wrong and where, as a lowercase fragment: the banner shows
+    /// it after the headline, the toast as its whole body. I/O errors are named by
     /// their kind (English, from Rust), which drops the OS error number the
     /// user cannot use.
     pub(crate) fn reason(&self) -> String {
         match self {
             Self::Read(e) => gettext_f(
-                // Translators: [error] Settings save failure. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                // Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
                 "config.toml couldn't be read ({detail})",
                 &[("detail", &e.kind())],
             ),
             Self::Edit(e) => e.plain_reason(),
             Self::CreateDir(e) => gettext_f(
-                // Translators: [error] Settings save failure. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                // Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
                 "the config folder couldn't be created ({detail})",
                 &[("detail", &e.kind())],
             ),
             Self::Write(e) => gettext_f(
-                // Translators: [error] Settings save failure. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+                // Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
                 "config.toml couldn't be written ({detail})",
                 &[("detail", &e.kind())],
             ),

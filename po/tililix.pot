@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 22:48+0200\n"
+"POT-Creation-Date: 2026-10-19 22:50+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -35,14 +35,14 @@ msgstr ""
 msgid "There is no profile called “{name}”."
 msgstr ""
 
-#. Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
-#: crates/tililix-core/src/config.rs:1581
+#. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
+#: crates/tililix-core/src/config.rs:1582
 #, rust-format
 msgid "config.toml is not valid TOML ({detail})"
 msgstr ""
 
-#. Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
-#: crates/tililix-core/src/config.rs:1587
+#. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
+#: crates/tililix-core/src/config.rs:1588
 #, rust-format
 msgid "config.toml has an unexpected value for {key} (a table was expected)"
 msgstr ""
@@ -112,7 +112,7 @@ msgstr ""
 msgid "Rose"
 msgstr ""
 
-#. Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+#. Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
 #: crates/tililix-core/src/font_zoom.rs:55
 #: crates/tililix-core/src/pane_indicators.rs:57
 #: crates/tililix-gtk/src/pane_status.rs:435
@@ -501,26 +501,26 @@ msgstr ""
 msgid "Settings couldn't be saved"
 msgstr ""
 
-#. Translators: [error] Settings save failure. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:32
+#. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:33
 #, rust-format
 msgid "config.toml couldn't be read ({detail})"
 msgstr ""
 
-#. Translators: [error] Settings save failure. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:38
+#. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:39
 #, rust-format
 msgid "the config folder couldn't be created ({detail})"
 msgstr ""
 
-#. Translators: [error] Settings save failure. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:43
+#. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
+#: crates/tililix-gtk/src/config_save.rs:44
 #, rust-format
 msgid "config.toml couldn't be written ({detail})"
 msgstr ""
 
 #. Translators: [banner] Preferences › Save failure banner. A change could not be written to the config file. {reason}: what went wrong, e.g. `config.toml couldn't be written (permission denied)`.
-#: crates/tililix-gtk/src/config_save.rs:54
+#: crates/tililix-gtk/src/config_save.rs:55
 #, rust-format
 msgid "Settings couldn't be saved: {reason}"
 msgstr ""

@@ -1552,21 +1552,22 @@ pub enum ConfigWriteError {
 }
 
 impl ConfigWriteError {
-    /// Why the save failed, as one sentence for the user in the session
-    /// language: no Rust debug output, and only the first line of a parser
+    /// Why the save failed, for the user in the session language, as a
+    /// lowercase fragment (after the banner's headline, or alone as the
+    /// toast's body): no Rust debug output, and only the first line of a parser
     /// message (the rest is a source snippet, left in English).
     pub fn plain_reason(&self) -> String {
         match self {
             Self::InvalidExisting(message) => {
                 let first = message.lines().next().unwrap_or_default().trim();
                 gettext_f(
-                    // Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
+                    // Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
                     "config.toml is not valid TOML ({detail})",
                     &[("detail", &first)],
                 )
             }
             Self::NotATable(path) => gettext_f(
-                // Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
+                // Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
                 "config.toml has an unexpected value for {key} (a table was expected)",
                 &[("key", path)],
             ),
