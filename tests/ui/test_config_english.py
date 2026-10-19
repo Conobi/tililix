@@ -91,21 +91,54 @@ def french_app(tmp_path):
         app.stop()
 
 
+def _editor_button(atspi, name, profile):
+    """The SHOWING button `name` on the editor page of `profile`, or None.
+
+    Adding or cloning a profile replaces the preferences dialog, and the
+    closing one's editor can stay SHOWING for a while: only a button under
+    the navigation page titled after `profile` belongs to the new editor.
+    """
+    for b in atspi.find_all_by_role("push_button"):
+        if (b.get_name() or "") != name or not atspi.is_showing(b):
+            continue
+        node = b.get_parent()
+        while node is not None:
+            if (node.get_name() or "") == profile:
+                return b
+            node = node.get_parent()
+    return None
+
+
+def _click_when_showing(atspi, find, msg):
+    """Waits until `find()` returns a node, then acts on that same node.
+
+    A second lookup after the wait could miss a node that was there a
+    moment before, as dialogs get replaced.
+    """
+    found = []
+
+    def present():
+        found[:] = [find()]
+        return found[0] is not None
+
+    atspi.wait_for(present, msg=msg)
+    atspi.do_action(found[0])
+
+
 def test_new_and_cloned_profile_names_stay_english(french_app):
     """config-values-stay-english: an added and a cloned profile keep their English names."""
     app, atspi, config_path = french_app
     app.activate_action("app.preferences")
-    atspi.wait_for(lambda: _showing_button(atspi, "Add Profile") is not None,
-                   msg="the preferences' profile list")
-    atspi.do_action(_showing_button(atspi, "Add Profile"))
-    atspi.wait_for(lambda: _showing_button(atspi, "Clone Profile") is not None,
-                   msg="the new profile's editor")
-    atspi.do_action(_showing_button(atspi, "Apply"))
+    _click_when_showing(atspi, lambda: _showing_button(atspi, "Add Profile"),
+                        "the preferences' profile list")
+    _click_when_showing(atspi, lambda: _editor_button(atspi, "Apply", "Profile"),
+                        "the new profile's editor")
     atspi.wait_for(lambda: "Profile" in _saved_profiles(config_path), timeout=3.0,
                    msg="the new profile saved under its English name")
-    atspi.do_action(_showing_button(atspi, "Clone Profile"))
-    atspi.wait_for(lambda: _showing_button(atspi, "Apply") is not None, msg="the clone's editor")
-    atspi.do_action(_showing_button(atspi, "Apply"))
+    _click_when_showing(atspi, lambda: _editor_button(atspi, "Clone Profile", "Profile"),
+                        "the saved profile's editor")
+    _click_when_showing(atspi, lambda: _editor_button(atspi, "Apply", "Profile (copy)"),
+                        "the clone's editor")
     atspi.wait_for(lambda: "Profile (copy)" in _saved_profiles(config_path), timeout=3.0,
                    msg="the clone saved under its English name")
     with open(config_path, "rb") as f:
