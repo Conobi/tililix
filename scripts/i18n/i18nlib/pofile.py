@@ -105,11 +105,18 @@ def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -
 
 
 def new_po(pot_path: Path, code: str, plural_forms: str) -> polib.POFile:
-    """`msginit --no-translator` from the pot, with the `plural_forms` override applied."""
+    """`msginit --no-translator` from the pot, untranslated, with the `plural_forms` override applied.
+
+    msginit fills every msgstr with its msgid for English locales; those
+    copies are cleared so that en_GB gets translated like any language.
+    """
     with tempfile.TemporaryDirectory(prefix="tililix-msginit-") as scratch:
         out = Path(scratch) / f"{checked_code(code)}.po"
         run_tool(["msginit", "--no-translator", "-l", code, "-i", str(pot_path), "-o", str(out)])
         po = load_po(out)
+    for entry in po:
+        entry.msgstr = ""
+        entry.msgstr_plural = {index: "" for index in entry.msgstr_plural}
     if plural_forms:
         po.metadata["Plural-Forms"] = plural_forms
     return po

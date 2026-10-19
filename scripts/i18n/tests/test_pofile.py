@@ -68,6 +68,14 @@ def test_new_po_applies_plural_override(po_dir):
     assert po.metadata["Language"] == "ja"
 
 
+def test_new_english_po_starts_untranslated(po_dir):
+    """msginit copies every msgid for English locales; en_GB still needs its own spelling pass."""
+    po = new_po(po_dir / "tililix.pot", "en_GB", "")
+    assert po.find("New Tab").msgstr == ""
+    assert po.find("{n} file").msgstr_plural == {0: "", 1: ""}
+    assert po.metadata["Language"] == "en_GB"
+
+
 @pytest.mark.parametrize("step", ["write", "msgcat", "fsync", "msgfmt", "replace"])
 def test_failure_at_any_step_keeps_the_old_file(po_dir, step):
     path = po_dir / "fr.po"
