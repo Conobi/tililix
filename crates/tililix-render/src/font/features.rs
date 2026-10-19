@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use pango::prelude::*;
+use tililix_i18n::{gettext, gettext_f};
 
 use crate::ffi::{self, OtTable};
 use crate::text::display_safe;
@@ -406,19 +407,25 @@ fn sanitized_name(raw: &str) -> Option<String> {
 }
 
 /// "Stylistic set N" (01–20), "Character variant N" (01–99), "Slashed zero" or "Old-style
-/// figures"; None for every tag the editor does not offer.
+/// figures", in the session language; None for every tag the editor does not offer.
 fn fallback_name(tag: [u8; 4]) -> Option<String> {
     if let Some(n) = numbered(tag, b"ss") {
-        return (1..=20).contains(&n).then(|| format!("Stylistic set {n}"));
+        return (1..=20).contains(&n).then(|| {
+            // Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the set's number, 1 to 20, e.g. `3`. Max 40 chars.
+            gettext_f("Stylistic set {n}", &[("n", &n)])
+        });
     }
     if let Some(n) = numbered(tag, b"cv") {
-        return (1..=99)
-            .contains(&n)
-            .then(|| format!("Character variant {n}"));
+        return (1..=99).contains(&n).then(|| {
+            // Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the variant's number, 1 to 99, e.g. `7`. Max 40 chars.
+            gettext_f("Character variant {n}", &[("n", &n)])
+        });
     }
     match &tag {
-        b"zero" => Some("Slashed zero".to_owned()),
-        b"onum" => Some("Old-style figures".to_owned()),
+        // Translators: [label] Preferences › Profile › Font Features. OpenType “zero” feature: a zero with a slash, told apart from the letter O. Max 40 chars.
+        b"zero" => Some(gettext("Slashed zero")),
+        // Translators: [label] Preferences › Profile › Font Features. OpenType “onum” feature: digits with ascenders and descenders, like lowercase letters. Max 40 chars.
+        b"onum" => Some(gettext("Old-style figures")),
         _ => None,
     }
 }

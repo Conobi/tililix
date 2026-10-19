@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:25+0200\n"
+"POT-Creation-Date: 2026-10-19 20:27+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -547,6 +547,28 @@ msgstr ""
 #: crates/tililix-gtk/src/window.rs:1059
 msgctxt "main-menu"
 msgid "About Tililix"
+msgstr ""
+
+#. Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the set's number, 1 to 20, e.g. `3`. Max 40 chars.
+#: crates/tililix-render/src/font/features.rs:415
+#, rust-format
+msgid "Stylistic set {n}"
+msgstr ""
+
+#. Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the variant's number, 1 to 99, e.g. `7`. Max 40 chars.
+#: crates/tililix-render/src/font/features.rs:421
+#, rust-format
+msgid "Character variant {n}"
+msgstr ""
+
+#. Translators: [label] Preferences › Profile › Font Features. OpenType “zero” feature: a zero with a slash, told apart from the letter O. Max 40 chars.
+#: crates/tililix-render/src/font/features.rs:426
+msgid "Slashed zero"
+msgstr ""
+
+#. Translators: [label] Preferences › Profile › Font Features. OpenType “onum” feature: digits with ascenders and descenders, like lowercase letters. Max 40 chars.
+#: crates/tililix-render/src/font/features.rs:428
+msgid "Old-style figures"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
