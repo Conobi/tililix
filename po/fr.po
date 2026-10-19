@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:06+0200\n"
+"POT-Creation-Date: 2026-10-19 21:10+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -367,12 +367,15 @@ msgctxt "shortcut"
 msgid "Switch to Tab 9"
 msgstr ""
 
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=5ca76ceb05ac1e75 note=67d983e0c8401e73
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
+#: crates/tililix-gtk/src/window.rs:1298 crates/tililix-gtk/src/window.rs:1344
+#: crates/tililix-gtk/src/window.rs:1985
 #, rust-format
 msgid "Tab {n}"
-msgstr ""
+msgstr "Onglet {n}"
 
 #. Translators: [label] Notification toast › Source line. Names the pane that notified when it is in another window. {n}: that window's number, e.g. `2`. {label}: the tab or pane title, e.g. `vim`. Max 60 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:204
@@ -2090,39 +2093,44 @@ msgstr ""
 msgid "Dismiss"
 msgstr ""
 
-# tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=7de6af6e2d20f786
-#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
-#. of the icon button that opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:246
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=f94bace7d81b1a29 note=a7bc7496d0dd942a
+#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name of the icon button that opens a new tab in this window. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:245
 msgctxt "header-bar"
 msgid "New Tab"
 msgstr "Nouvel onglet"
 
-# tililix-mt: state=machine model=command/claude date=2026-10-19 src=b5ffc93f528ae267 note=c16f691914bc5a76
-#. Translators: [a11y-name] Header bar › Split vertically button.
-#. Screen-reader name of the icon button that splits the focused pane in
-#. two, one above the other.
-#: crates/tililix-gtk/src/window.rs:252
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=b5ffc93f528ae267 note=dcc0a71bbf5cacbe
+#. Translators: [a11y-name] Header bar › Split vertically button. Screen-reader name of the icon button that splits the focused pane in two, one above the other. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:247
 msgctxt "header-bar"
 msgid "Split Vertically"
 msgstr "Diviser verticalement"
 
-# tililix-mt: state=machine model=command/claude date=2026-10-19 src=73cd9fe820d74e4b note=089711ec9ca44199
-#. Translators: [a11y-name] Header bar › Split horizontally button.
-#. Screen-reader name of the icon button that splits the focused pane in
-#. two, side by side.
-#: crates/tililix-gtk/src/window.rs:258
+# tililix-mt: state=machine model=command/claude date=2026-10-19 src=73cd9fe820d74e4b note=ab43b8a3442bb855
+#. Translators: [a11y-name] Header bar › Split horizontally button. Screen-reader name of the icon button that splits the focused pane in two, side by side. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:249
 msgctxt "header-bar"
 msgid "Split Horizontally"
 msgstr "Diviser horizontalement"
+
+#. Translators: [a11y-name] Window › Title. Read by screen readers for the coloured mark of the current tab's context colour. Max 30 chars.
+#: crates/tililix-gtk/src/window.rs:371
+msgid "Tab context mark"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=9710cdb096122b06 note=d5fcc85d34b6d844
 #. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
 #. button that opens the main menu; screen readers also read it as the
 #. button's name.
-#: crates/tililix-gtk/src/window.rs:443
+#: crates/tililix-gtk/src/window.rs:438
 msgid "Main Menu"
 msgstr "Menu principal"
+
+#. Translators: [tooltip] Header bar › Tab overview button. Shows every tab of the window as a grid of thumbnails. Max 30 chars.
+#: crates/tililix-gtk/src/window.rs:455
+msgid "Tab Overview"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-10-19 src=69e284369106c7df note=4b7715ed34f5a656
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.

@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use tililix_i18n::pgettext;
+use tililix_i18n::{gettext_f, pgettext};
 
 /// Globally unique tab counter for cross-window identification.
 pub(crate) static NEXT_TAB_NUMBER: AtomicU32 = AtomicU32::new(1);
@@ -259,23 +259,16 @@ mod imp {
             plus_btn.add_css_class("flat");
             plus_btn.set_action_name(Some("win.new-tab"));
 
-            plus_btn.update_property(&[gtk4::accessible::Property::Label(
-                // Translators: [a11y-name] Header bar › New tab button. Screen-reader name
-                // of the icon button that opens a new tab in this window.
-                &pgettext("header-bar", "New Tab"),
-            )]);
-            split_v_btn.update_property(&[gtk4::accessible::Property::Label(
-                // Translators: [a11y-name] Header bar › Split vertically button.
-                // Screen-reader name of the icon button that splits the focused pane in
-                // two, one above the other.
-                &pgettext("header-bar", "Split Vertically"),
-            )]);
-            split_h_btn.update_property(&[gtk4::accessible::Property::Label(
-                // Translators: [a11y-name] Header bar › Split horizontally button.
-                // Screen-reader name of the icon button that splits the focused pane in
-                // two, side by side.
-                &pgettext("header-bar", "Split Horizontally"),
-            )]);
+            // One lookup each: the name is also the button's tooltip.
+            // Translators: [a11y-name] Header bar › New tab button. Screen-reader name of the icon button that opens a new tab in this window. Also its tooltip.
+            let new_tab_label = pgettext("header-bar", "New Tab");
+            // Translators: [a11y-name] Header bar › Split vertically button. Screen-reader name of the icon button that splits the focused pane in two, one above the other. Also its tooltip.
+            let split_v_label = pgettext("header-bar", "Split Vertically");
+            // Translators: [a11y-name] Header bar › Split horizontally button. Screen-reader name of the icon button that splits the focused pane in two, side by side. Also its tooltip.
+            let split_h_label = pgettext("header-bar", "Split Horizontally");
+            plus_btn.update_property(&[gtk4::accessible::Property::Label(&new_tab_label)]);
+            split_v_btn.update_property(&[gtk4::accessible::Property::Label(&split_v_label)]);
+            split_h_btn.update_property(&[gtk4::accessible::Property::Label(&split_h_label)]);
 
             // Hold-to-pick: a short click keeps its normal action, a 0.5 s
             // hold opens the creation picker (profile list + context dots).
@@ -393,7 +386,9 @@ mod imp {
             title_mark.set_valign(gtk4::Align::Center);
             title_mark.set_visible(false);
             title_mark.set_accessible_role(gtk4::AccessibleRole::Img);
-            title_mark.update_property(&[gtk4::accessible::Property::Label("Tab context mark")]);
+            // Translators: [a11y-name] Window › Title. Read by screen readers for the coloured mark of the current tab's context colour. Max 30 chars.
+            let mark_label = gettext("Tab context mark");
+            title_mark.update_property(&[gtk4::accessible::Property::Label(&mark_label)]);
             let mark_colors = self.title_mark_colors.clone();
             title_mark.set_draw_func(move |_da, cr, width, height| {
                 let colors = mark_colors.borrow();
@@ -470,10 +465,15 @@ mod imp {
             // TabWidget, which the header is outside of. Their hints still
             // come from the pane actions they match.
             for (button, label, action) in [
-                (&plus_btn, "New Tab", "win.new-tab"),
-                (&split_v_btn, "Split Vertically", "pane.split-down"),
-                (&split_h_btn, "Split Horizontally", "pane.split-right"),
-                (&overview_btn, "Tab Overview", "win.toggle-overview"),
+                (&plus_btn, new_tab_label, "win.new-tab"),
+                (&split_v_btn, split_v_label, "pane.split-down"),
+                (&split_h_btn, split_h_label, "pane.split-right"),
+                (
+                    &overview_btn,
+                    // Translators: [tooltip] Header bar › Tab overview button. Shows every tab of the window as a grid of thumbnails. Max 30 chars.
+                    gettext("Tab Overview"),
+                    "win.toggle-overview",
+                ),
             ] {
                 crate::kbd::ShortcutTooltip::new(label, action).install(button);
             }
@@ -1325,7 +1325,8 @@ impl Window {
     /// deselection. It seeds from any title the tab already has (an adopted
     /// pane arrives with one; a freshly spawned shell has none yet).
     fn bind_page_title(&self, page: &adw::TabPage, tab: &crate::tab::TabWidget) {
-        let fallback = format!("Tab {}", tab.tab_number());
+        // Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
+        let fallback = gettext_f("Tab {n}", &[("n", &tab.tab_number())]);
         let page_weak = page.downgrade();
         let fallback_for_handler = fallback.clone();
         tab.connect_local("focused-title-changed", false, move |values| {
@@ -1370,7 +1371,8 @@ impl Window {
         };
         let tab = tab.clone();
 
-        let fallback = format!("Tab {}", tab.tab_number());
+        // Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
+        let fallback = gettext_f("Tab {n}", &[("n", &tab.tab_number())]);
 
         // Connect to focused-title-changed → update tab page title + the
         // single-tab header title.
@@ -2025,7 +2027,8 @@ impl Window {
         app.register_tab(tid, &tab);
 
         let page = imp.tab_view.append(&tab);
-        page.set_title(&format!("Tab {n}"));
+        // Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
+        page.set_title(&gettext_f("Tab {n}", &[("n", &n)]));
         self.bind_page_title(&page, &tab);
         page
     }
@@ -3209,8 +3212,9 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        let new_tab = crate::kbd::ShortcutTooltip::new("New Tab", "win.new-tab");
-        let overview = crate::kbd::ShortcutTooltip::new("Tab Overview", "win.toggle-overview");
+        let new_tab = crate::kbd::ShortcutTooltip::new("New Tab".to_owned(), "win.new-tab");
+        let overview =
+            crate::kbd::ShortcutTooltip::new("Tab Overview".to_owned(), "win.toggle-overview");
         let ctrl = crate::kbd::modifier_label(tililix_core::KeyModifiers::CTRL);
 
         assert_eq!(new_tab_row(), Some(combo("ctrl+shift+t")));

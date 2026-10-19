@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:06+0200\n"
+"POT-Creation-Date: 2026-10-19 21:10+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -359,6 +359,8 @@ msgstr ""
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
+#: crates/tililix-gtk/src/window.rs:1298 crates/tililix-gtk/src/window.rs:1344
+#: crates/tililix-gtk/src/window.rs:1985
 #, rust-format
 msgid "Tab {n}"
 msgstr ""
@@ -2055,34 +2057,39 @@ msgstr ""
 msgid "Dismiss"
 msgstr ""
 
-#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name
-#. of the icon button that opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:246
+#. Translators: [a11y-name] Header bar › New tab button. Screen-reader name of the icon button that opens a new tab in this window. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:245
 msgctxt "header-bar"
 msgid "New Tab"
 msgstr ""
 
-#. Translators: [a11y-name] Header bar › Split vertically button.
-#. Screen-reader name of the icon button that splits the focused pane in
-#. two, one above the other.
-#: crates/tililix-gtk/src/window.rs:252
+#. Translators: [a11y-name] Header bar › Split vertically button. Screen-reader name of the icon button that splits the focused pane in two, one above the other. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:247
 msgctxt "header-bar"
 msgid "Split Vertically"
 msgstr ""
 
-#. Translators: [a11y-name] Header bar › Split horizontally button.
-#. Screen-reader name of the icon button that splits the focused pane in
-#. two, side by side.
-#: crates/tililix-gtk/src/window.rs:258
+#. Translators: [a11y-name] Header bar › Split horizontally button. Screen-reader name of the icon button that splits the focused pane in two, side by side. Also its tooltip.
+#: crates/tililix-gtk/src/window.rs:249
 msgctxt "header-bar"
 msgid "Split Horizontally"
+msgstr ""
+
+#. Translators: [a11y-name] Window › Title. Read by screen readers for the coloured mark of the current tab's context colour. Max 30 chars.
+#: crates/tililix-gtk/src/window.rs:371
+msgid "Tab context mark"
 msgstr ""
 
 #. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
 #. button that opens the main menu; screen readers also read it as the
 #. button's name.
-#: crates/tililix-gtk/src/window.rs:443
+#: crates/tililix-gtk/src/window.rs:438
 msgid "Main Menu"
+msgstr ""
+
+#. Translators: [tooltip] Header bar › Tab overview button. Shows every tab of the window as a grid of thumbnails. Max 30 chars.
+#: crates/tililix-gtk/src/window.rs:455
+msgid "Tab Overview"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.

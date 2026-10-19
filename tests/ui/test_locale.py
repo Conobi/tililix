@@ -7,6 +7,8 @@ LANGUAGE=fr. It finds the French catalogue in the build's dev dir
 """
 
 import gettext
+import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -141,3 +143,34 @@ def test_a_french_cli_gets_english_errors_from_a_french_instance(french_app, fre
     result = french_app.cli("maximize", "--pane", "999999", env_extra=french_env)
     assert result.returncode == 1
     assert result.stderr == "error: no pane 999999\n"
+
+
+def test_list_reports_english_default_titles(french_app, french_atspi, french_env, french):
+    """dbus-replies-stay-english: `list --json` gives an untitled tab "Tab <n>", never the French title.
+
+    A command's tab starts titled after the command, so it clears its own
+    title (an empty OSC 2) to fall back to the default one.
+    """
+    onglet = french.gettext("Tab {n}")
+    assert onglet != "Tab {n}", "po/fr.po lacks Tab {n}"
+    script = r"printf '\033]2;\007'; exec sleep 30"
+    opened = french_app.cli(
+        "tab", "--pane", "focused", "-e", "sh", "-c", script, env_extra=french_env
+    )
+    assert opened.returncode == 0, opened.stderr
+
+    def titles():
+        listed = french_app.cli("list", "--json", env_extra=french_env)
+        assert listed.returncode == 0, listed.stderr
+        return [t["title"] for w in json.loads(listed.stdout)["windows"] for t in w["tabs"]]
+
+    french_prefix = onglet.split("{n}")[0]
+    default = re.compile(r"(Tab |" + re.escape(french_prefix) + r")\d+")
+    french_atspi.wait_for(
+        lambda: any(default.fullmatch(t) for t in titles()),
+        timeout=5.0,
+        msg="an untitled tab listed with a default title",
+    )
+    listed = titles()
+    assert any(re.fullmatch(r"Tab \d+", t) for t in listed), listed
+    assert not any(t.startswith(french_prefix) for t in listed), listed

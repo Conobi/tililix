@@ -174,7 +174,9 @@ impl Kbd {
                     // Named, so a screen reader in the shortcuts dialog
                     // still hears the modifier the arrow stands for.
                     let shift = gtk4::Image::from_icon_name(SHIFT_ICON);
-                    shift.update_property(&[gtk4::accessible::Property::Label("Shift")]);
+                    // GTK's own localised modifier name, not a msgid.
+                    let name = modifier_label(KeyModifiers::SHIFT);
+                    shift.update_property(&[gtk4::accessible::Property::Label(&name)]);
                     shift.upcast()
                 }
             };
@@ -188,14 +190,15 @@ impl Kbd {
 /// The tooltip of a button that names an action: `label` plus the keycaps of
 /// the action's current shortcut, or just `label` while it is unbound.
 pub(crate) struct ShortcutTooltip {
-    label: &'static str,
+    label: String,
     action: &'static str,
     cache: std::cell::RefCell<Option<(KeyCombo, gtk4::Widget)>>,
 }
 
 impl ShortcutTooltip {
-    /// A tooltip for `label` that shows `action`'s shortcut.
-    pub(crate) fn new(label: &'static str, action: &'static str) -> Self {
+    /// A tooltip for `label` (already translated) that shows `action`'s
+    /// shortcut.
+    pub(crate) fn new(label: String, action: &'static str) -> Self {
         Self {
             label,
             action,
@@ -211,7 +214,7 @@ impl ShortcutTooltip {
         let mut cache = self.cache.borrow_mut();
         if cache.as_ref().is_none_or(|(cached, _)| *cached != combo) {
             let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-            row.append(&gtk4::Label::new(Some(self.label)));
+            row.append(&gtk4::Label::new(Some(&self.label)));
             row.append(&Kbd::new(&combo));
             *cache = Some((combo, row.upcast()));
         }
@@ -224,7 +227,7 @@ impl ShortcutTooltip {
         widget.connect_query_tooltip(move |_, _, _, _, tooltip| {
             match self.content() {
                 Some(content) => tooltip.set_custom(Some(&content)),
-                None => tooltip.set_text(Some(self.label)),
+                None => tooltip.set_text(Some(&self.label)),
             }
             true
         });
