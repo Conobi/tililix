@@ -11,11 +11,14 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use tililix_core::context::{toggle_context, ContextColorSpec, SchemeColorProfile, CONTEXT_SEEDS};
 use tililix_core::HexColor;
+use tililix_i18n::{gettext, gettext_noop, pgettext};
 
 use crate::menu_row::{attach_rows, menu_row};
 
-/// Tooltip and accessible name of the active custom colour's swatch.
-pub const CUSTOM_SWATCH_LABEL: &str = "Custom color";
+/// Tooltip and accessible name of the active custom colour's swatch (a msgid:
+/// translate at use).
+// Translators: [tooltip] Context colour menu › Custom colour dot. Shown when the pane or tab uses a colour picked by hand rather than a named one. Also the accessible name. Max 20 chars.
+pub const CUSTOM_SWATCH_LABEL: &str = gettext_noop("Custom color");
 
 /// Reads the context colour currently assigned to whatever the dot menu edits.
 ///
@@ -118,8 +121,9 @@ pub fn build_dot_menu(
         btn.add_css_class("flat");
         btn.add_css_class("circular");
         btn.add_css_class("context-dot");
-        btn.set_tooltip_text(Some(seed.name));
-        btn.update_property(&[gtk4::accessible::Property::Label(seed.name)]);
+        let name = gettext(seed.name);
+        btn.set_tooltip_text(Some(&name));
+        btn.update_property(&[gtk4::accessible::Property::Label(&name)]);
 
         let pick = pick.clone();
         btn.connect_clicked(move |_| pick(spec.clone()));
@@ -165,8 +169,10 @@ pub fn build_dot_menu(
     picker_btn.add_css_class("flat");
     picker_btn.add_css_class("circular");
     picker_btn.add_css_class("context-picker");
-    picker_btn.set_tooltip_text(Some("Pick custom color"));
-    picker_btn.update_property(&[gtk4::accessible::Property::Label("Pick custom color")]);
+    // Translators: [tooltip] Context colour menu › Palette button. Opens a colour chooser to mark the pane or tab with any colour. Also the accessible name. Max 30 chars.
+    let picker_label = gettext("Pick custom color");
+    picker_btn.set_tooltip_text(Some(&picker_label));
+    picker_btn.update_property(&[gtk4::accessible::Property::Label(&picker_label)]);
     picker_btn.connect_clicked(move |btn| {
         show_color_chooser(btn, &set_fixed);
     });
@@ -198,8 +204,9 @@ fn custom_swatch(profile: &SchemeColorProfile, active: ActiveSpec) -> gtk4::Butt
     btn.add_css_class("circular");
     btn.add_css_class("context-dot");
     btn.add_css_class("context-custom");
-    btn.set_tooltip_text(Some(CUSTOM_SWATCH_LABEL));
-    btn.update_property(&[gtk4::accessible::Property::Label(CUSTOM_SWATCH_LABEL)]);
+    let label = gettext(CUSTOM_SWATCH_LABEL);
+    btn.set_tooltip_text(Some(&label));
+    btn.update_property(&[gtk4::accessible::Property::Label(&label)]);
     btn.set_visible(false);
     btn
 }
@@ -287,28 +294,55 @@ pub fn build_terminal_popover(
 
     if link {
         let links = gio::Menu::new();
-        links.append_item(&menu_row("Open Link", "terminal.open-link"));
-        links.append_item(&menu_row("Copy Link Address", "terminal.copy-link"));
+        links.append_item(&menu_row(
+            // Translators: [menu-item] Terminal context menu. Opens the link under the pointer in its default application. Max 30 chars.
+            &gettext("Open Link"),
+            "terminal.open-link",
+        ));
+        links.append_item(&menu_row(
+            // Translators: [menu-item] Terminal context menu. Copies the address of the link under the pointer to the clipboard. Max 30 chars.
+            &gettext("Copy Link Address"),
+            "terminal.copy-link",
+        ));
         menu.append_section(None, &links);
     }
 
     let clipboard = gio::Menu::new();
-    clipboard.append_item(&menu_row("Copy", "terminal.copy"));
-    clipboard.append_item(&menu_row("Paste", "terminal.paste"));
+    // Translators: [menu-item] Terminal context menu. Copies the selected text to the clipboard. Max 30 chars.
+    clipboard.append_item(&menu_row(&gettext("Copy"), "terminal.copy"));
+    // Translators: [menu-item] Terminal context menu. Pastes the clipboard into this terminal. Max 30 chars.
+    let paste = pgettext("pane-menu", "Paste");
+    clipboard.append_item(&menu_row(&paste, "terminal.paste"));
     clipboard.append_item(&menu_row("Find…", "terminal.find"));
     menu.append_section(None, &clipboard);
 
     let splits = gio::Menu::new();
-    splits.append_item(&menu_row("Split Right", "pane.split-right"));
-    splits.append_item(&menu_row("Split Down", "pane.split-down"));
+    splits.append_item(&menu_row(
+        // Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 30 chars.
+        &gettext("Split Right"),
+        "pane.split-right",
+    ));
+    splits.append_item(&menu_row(
+        // Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one below it. Max 30 chars.
+        &gettext("Split Down"),
+        "pane.split-down",
+    ));
     menu.append_section(None, &splits);
 
     if !profiles.is_empty() {
-        menu.append_submenu(Some("Profile"), &profile_submenu(profiles));
+        menu.append_submenu(
+            // Translators: [menu-item] Pane context menu. Submenu listing the profiles to switch this pane to. Max 30 chars.
+            Some(&gettext("Profile")),
+            &profile_submenu(profiles),
+        );
     }
 
     let close = gio::Menu::new();
-    close.append_item(&menu_row("Close Pane", "terminal.close"));
+    close.append_item(&menu_row(
+        // Translators: [menu-item] Pane context menu. Closes this pane and ends its program. Max 30 chars.
+        &gettext("Close Pane"),
+        "terminal.close",
+    ));
     menu.append_section(None, &close);
 
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
@@ -343,16 +377,32 @@ pub fn build_chrome_popover(
     menu.append_item(&custom_item);
 
     let splits = gio::Menu::new();
-    splits.append_item(&menu_row("Split Right", "pane.split-right"));
-    splits.append_item(&menu_row("Split Down", "pane.split-down"));
+    splits.append_item(&menu_row(
+        // Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 30 chars.
+        &gettext("Split Right"),
+        "pane.split-right",
+    ));
+    splits.append_item(&menu_row(
+        // Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one below it. Max 30 chars.
+        &gettext("Split Down"),
+        "pane.split-down",
+    ));
     menu.append_section(None, &splits);
 
     if !profiles.is_empty() {
-        menu.append_submenu(Some("Profile"), &profile_submenu(profiles));
+        menu.append_submenu(
+            // Translators: [menu-item] Pane context menu. Submenu listing the profiles to switch this pane to. Max 30 chars.
+            Some(&gettext("Profile")),
+            &profile_submenu(profiles),
+        );
     }
 
     let close = gio::Menu::new();
-    close.append_item(&menu_row("Close Pane", "terminal.close"));
+    close.append_item(&menu_row(
+        // Translators: [menu-item] Pane context menu. Closes this pane and ends its program. Max 30 chars.
+        &gettext("Close Pane"),
+        "terminal.close",
+    ));
     menu.append_section(None, &close);
 
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));

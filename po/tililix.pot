@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 21:10+0200\n"
+"POT-Creation-Date: 2026-10-19 21:19+0200\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -523,6 +523,61 @@ msgstr ""
 #: crates/tililix-gtk/src/config_save.rs:54
 #, rust-format
 msgid "Settings couldn't be saved: {reason}"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Custom colour dot. Shown when the pane or tab uses a colour picked by hand rather than a named one. Also the accessible name. Max 20 chars.
+#: crates/tililix-gtk/src/context_menu.rs:21
+msgid "Custom color"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Palette button. Opens a colour chooser to mark the pane or tab with any colour. Also the accessible name. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:173
+msgid "Pick custom color"
+msgstr ""
+
+#. Translators: [menu-item] Terminal context menu. Opens the link under the pointer in its default application. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:296
+msgid "Open Link"
+msgstr ""
+
+#. Translators: [menu-item] Terminal context menu. Copies the address of the link under the pointer to the clipboard. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:301
+msgid "Copy Link Address"
+msgstr ""
+
+#. Translators: [menu-item] Terminal context menu. Copies the selected text to the clipboard. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:309
+msgid "Copy"
+msgstr ""
+
+#. Translators: [menu-item] Terminal context menu. Pastes the clipboard into this terminal. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:311
+msgctxt "pane-menu"
+msgid "Paste"
+msgstr ""
+
+#. Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:318
+#: crates/tililix-gtk/src/context_menu.rs:381
+msgid "Split Right"
+msgstr ""
+
+#. Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one below it. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:323
+#: crates/tililix-gtk/src/context_menu.rs:386
+msgid "Split Down"
+msgstr ""
+
+#. Translators: [menu-item] Pane context menu. Submenu listing the profiles to switch this pane to. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:337
+#: crates/tililix-gtk/src/context_menu.rs:400
+msgid "Profile"
+msgstr ""
+
+#. Translators: [menu-item] Pane context menu. Closes this pane and ends its program. Max 30 chars.
+#: crates/tililix-gtk/src/context_menu.rs:345
+#: crates/tililix-gtk/src/context_menu.rs:408
+msgid "Close Pane"
 msgstr ""
 
 #. Translators: [notification] Desktop notification › Default action. Brings the pane that notified to the front. Max 20 chars.
