@@ -231,7 +231,10 @@ mod tests {
         let mp3 = dir.write("notif-msn.mp3", &id3_mp3());
         assert_eq!(check_file(&mp3), Err(FileProblem::Unsupported("MP3")));
         assert_eq!(
-            check_file(&mp3).err().map(|p| p.to_string()).as_deref(),
+            check_file(&mp3)
+                .err()
+                .map(|p| p.message(Lang::Ui))
+                .as_deref(),
             Some("MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV")
         );
         let renamed = dir.write("renamed.ogg", &id3_mp3());

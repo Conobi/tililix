@@ -48,6 +48,43 @@ def test_err_arm_of_an_indexed_call_is_typed(repo):
     assert run(repo, src) == [("x.rs", 4), ("x.rs", 6), ("x.rs", 7)]
 
 
+def test_err_mapped_after_an_untyped_let_is_typed(repo):
+    src = (
+        "fn f(cfg: &mut Config) {\n"
+        '    let r = cfg.rename_profile("a");\n'
+        "    let a = r.as_ref().err().map(ToString::to_string);\n"
+        "    let b = r.as_ref().err().map(|e| e.to_string());\n"
+        "    let c = r.err().map(|e| e.message(Lang::Ui));\n"
+        "}\n"
+    )
+    assert run(repo, src) == [("x.rs", 3), ("x.rs", 4)]
+
+
+def test_err_mapped_on_an_indexed_call_is_typed(repo):
+    src = (
+        "fn f(cfg: &mut Config) {\n"
+        '    let a = cfg.rename_profile("a").err().map(|e| e.to_string());\n'
+        '    let b = cfg.rename_profile("b").map_err(ToString::to_string);\n'
+        "}\n"
+    )
+    assert run(repo, src) == [("x.rs", 2), ("x.rs", 3)]
+
+
+def test_map_of_the_ok_value_is_not_an_error(repo):
+    core = CORE.replace(
+        "pub fn rename_profile(&mut self, a: &str) -> Result<(), ProfileError> { Ok(()) }",
+        "pub fn rename_profile(&mut self, a: &str) -> Result<String, ProfileError> { Ok(String::new()) }",
+    )
+    src = (
+        "fn f(cfg: &mut Config) {\n"
+        '    let a = cfg.rename_profile("a").map(|name| name.to_string());\n'
+        '    let r = cfg.rename_profile("b");\n'
+        "    let b = r.as_ref().ok().map(ToString::to_string);\n"
+        "}\n"
+    )
+    assert run(repo, src, core=core) == []
+
+
 def test_annotation_types_an_unresolvable_binding(repo):
     src = (
         "fn f(result: Result<(), Box<dyn Error>>) {\n"

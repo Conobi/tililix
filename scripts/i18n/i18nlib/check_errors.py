@@ -5,14 +5,18 @@ A binding is typed as a GUI-reaching error (listed in `gui-errors.toml`) when:
 * it is the `Err(name)` pattern of a `match`/`if let`/`let … else` whose
   scrutinee calls a function returning the type (indexed across the crates);
 * it is the closure parameter `|name|` of `map_err`/`unwrap_or_else`/
-  `or_else`/`inspect_err`/`map_or_else` on such a call;
+  `or_else`/`inspect_err`/`map_or_else` (or `map` after `.err()`) on such a
+  call, or on a local bound by an untyped `let r = call(…);` that keeps the
+  `Result`;
 * it is bound by `Self::Variant(name)`/`Self::Variant { name, .. }` inside a
   `fn message` where that field's type is GUI-reaching (the nesting rule);
 * a `// i18n-error: Type` comment sits on the line above the binding.
 
 Within the binding's function, rendering it with its Display is rejected:
 `name.to_string()`, `{name}`/`{name:?}` in a format macro or a `_f` template,
-or `name` as a format/`_f` argument. Log macros are allowed (logs stay English).
+or `name` as a format/`_f` argument; `ToString::to_string` passed to one of
+those closure methods renders the error the same way. Log macros are allowed
+(logs stay English).
 """
 
 from __future__ import annotations
@@ -37,7 +41,25 @@ from .sources import (
 
 ALL_CRATES = ("tililix-core", "tililix-render", "tililix-pty", "tililix-gtk")
 CLOSURE_METHODS = frozenset(
-    {"map_err", "unwrap_or_else", "or_else", "inspect_err", "map_or_else"}
+    {"map_err", "unwrap_or_else", "or_else", "inspect_err", "map_or_else", "map"}
+)
+# Methods whose closure gets the Ok value, unless `.err()` came first.
+OK_CLOSURE_METHODS = frozenset({"map"})
+# A `let` initialiser holding one of these no longer holds the call's `Result`.
+_RESULT_CONSUMERS = frozenset(
+    {
+        "?",
+        "unwrap",
+        "expect",
+        "unwrap_or",
+        "unwrap_or_else",
+        "unwrap_or_default",
+        "ok",
+        "err",
+        "map_err",
+        "is_ok",
+        "is_err",
+    }
 )
 _INLINE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::[^{}]*)?\}")
 
@@ -199,8 +221,86 @@ def _calls_indexed(toks, rng: range, index: dict[str, str]) -> str | None:
     return None
 
 
+def result_bindings(located: list[Located], index: dict[str, str]) -> list[Binding]:
+    """Locals bound by an untyped `let r = call(…);` that keep an indexed call's `Result`."""
+    toks = [l.token for l in located]
+    out: list[Binding] = []
+    n = len(toks)
+    for i, t in enumerate(toks):
+        if t.text != "let" or t.kind != "ident":
+            continue
+        k = i + 2 if i + 1 < n and toks[i + 1].text == "mut" else i + 1
+        if k + 1 >= n or toks[k].kind != "ident" or toks[k + 1].text != "=":
+            continue
+        depth = len(located[i].frames)
+        j = k + 2
+        while j < n and not (len(located[j].frames) == depth and toks[j].text == ";"):
+            j += 1
+        init = range(k + 2, j)
+        if any(toks[m].text in _RESULT_CONSUMERS for m in init):
+            continue
+        ty = _calls_indexed(toks, init, index)
+        if ty:
+            out.append(Binding(toks[k].text, ty, j, _fn_end(located, i)))
+    return out
+
+
+def _source_type(
+    toks, rng: range, index: dict[str, str], results: list[Binding]
+) -> str | None:
+    """The GUI error type of the `Result` a method chain in `rng` works on, if known."""
+    ty = _calls_indexed(toks, rng, index)
+    if ty:
+        return ty
+    for k in rng:
+        if toks[k].kind == "ident" and (k == 0 or toks[k - 1].text not in (".", "::")):
+            for r in results:
+                if r.name == toks[k].text and r.start <= k <= r.end:
+                    return r.type
+    return None
+
+
+def _takes_error(toks, rng: range, method: int) -> bool:
+    """Whether the closure of the method at token `method` is given the error."""
+    if toks[method].text not in OK_CLOSURE_METHODS:
+        return True
+    return any(
+        toks[k].text == "err" and k + 1 < len(toks) and toks[k + 1].text == "("
+        for k in rng
+        if k < method
+    )
+
+
+def path_renders(
+    located: list[Located], index: dict[str, str], results: list[Binding]
+) -> list[tuple[int, str]]:
+    """`ToString::to_string` given to a closure method of a GUI error: (token, type)."""
+    toks = [l.token for l in located]
+    out: list[tuple[int, str]] = []
+    for i, t in enumerate(toks):
+        if (
+            t.text in CLOSURE_METHODS
+            and i + 5 < len(toks)
+            and toks[i + 1].text == "("
+            and toks[i + 2].text == "ToString"
+            and toks[i + 3].text == "::"
+            and toks[i + 4].text == "to_string"
+            and toks[i + 5].text == ")"
+        ):
+            rng = _statement_tokens(located, i)
+            ty = _source_type(toks, rng, index, results)
+            if ty and _takes_error(toks, rng, i):
+                out.append((i + 2, ty))
+    return out
+
+
 def bindings(
-    located: list[Located], comments, index: dict[str, str], gui: set[str], fields
+    located: list[Located],
+    comments,
+    index: dict[str, str],
+    gui: set[str],
+    fields,
+    results: list[Binding] = (),
 ) -> list[Binding]:
     """Every GUI-error binding in one file (see the module doc)."""
     toks = [l.token for l in located]
@@ -235,7 +335,7 @@ def bindings(
             if ty:
                 out.append(Binding(toks[i + 2].text, ty, i, _fn_end(located, i)))
                 continue
-        # .map_err(|name| …) on an indexed call
+        # .map_err(|name| …) on an indexed call or a local holding its Result
         if (
             t.text in CLOSURE_METHODS
             and i + 4 < n
@@ -243,8 +343,9 @@ def bindings(
             and toks[i + 2].text == "|"
             and toks[i + 3].kind == "ident"
         ):
-            ty = _calls_indexed(toks, _statement_tokens(located, i), index)
-            if ty:
+            rng = _statement_tokens(located, i)
+            ty = _source_type(toks, rng, index, results)
+            if ty and _takes_error(toks, rng, i):
                 out.append(Binding(toks[i + 3].text, ty, i, _fn_end(located, i)))
                 continue
         # Self::Variant(a, b) / Enum::Variant { a, .. } inside fn message
@@ -383,30 +484,35 @@ def check_file(
     comments = comment_lines(tokens)
     located = walk(tokens)
     out: list[Finding] = []
-    for b in bindings(located, comments, index, gui, fields):
-        for i in violations(located, b):
-            loc = located[i]
-            fn = next(
-                (
-                    f.item
-                    for f in reversed(loc.frames)
-                    if f.open == "{" and f.item_kind == "fn"
-                ),
-                None,
+    results = result_bindings(located, index)
+    hits = [
+        (i, b.name, b.type, f"{b.name}.")
+        for b in bindings(located, comments, index, gui, fields, results)
+        for i in violations(located, b)
+    ]
+    hits += [
+        (i, "ToString::to_string", ty, "a closure calling e.")
+        for i, ty in path_renders(located, index, results)
+    ]
+    for i, name, ty, use in hits:
+        loc = located[i]
+        fn = next(
+            (f.item for f in reversed(loc.frames) if f.open == "{" and f.item_kind == "fn"),
+            None,
+        )
+        if messages_only and fn != "message":
+            continue
+        if annotation(comments, loc.token.line, "i18n-ignore"):
+            continue
+        how = "message(lang)" if fn == "message" else "message(Lang::Ui)"
+        out.append(
+            Finding(
+                rel,
+                loc.token.line,
+                "errors",
+                f"`{name}` ({ty}) rendered with its English Display; use {use}{how}",
             )
-            if messages_only and fn != "message":
-                continue
-            if annotation(comments, loc.token.line, "i18n-ignore"):
-                continue
-            how = "message(lang)" if fn == "message" else "message(Lang::Ui)"
-            out.append(
-                Finding(
-                    rel,
-                    loc.token.line,
-                    "errors",
-                    f"`{b.name}` ({b.type}) rendered with its English Display; use {b.name}.{how}",
-                )
-            )
+        )
     return out
 
 
