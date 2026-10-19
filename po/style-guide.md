@@ -12,7 +12,9 @@ or machine; each entry's translator note gives its context.
 - Use the form of address set for the language (formal, informal,
   impersonal or neutral), and keep it the same everywhere.
 - Buttons and menu items are actions: use the form GNOME uses in your
-  language for commands (often the infinitive or the imperative).
+  language for commands (often the infinitive or the imperative). The
+  language notes name that form; use the same one for every button and
+  menu item.
 - Error messages say what happened and, when the English does, what to do.
   Do not add advice the English does not give.
 
@@ -68,7 +70,9 @@ or machine; each entry's translator note gives its context.
 ## Keyword lists
 
 - Strings flagged `semicolon-list` are search keywords separated by `;`.
-  Keep the format: no empty item, and a final `;`. Translate each keyword.
+  Keep the format: no empty item, and a final `;`.
+- Keep the English keywords and add your translations after them, as
+  many GNOME translations do: people search in either language.
 
 ## Punctuation and typography
 
@@ -76,8 +80,11 @@ or machine; each entry's translator note gives its context.
   action asks for more input). Do not replace it with three dots, and do
   not add one where the English has none.
 - Use your language's own quotation marks and spacing rules, as given in
-  the language notes; for example in French a narrow no-break space before
-  `:` `;` `?` `!` and inside « ».
+  the language notes; for example in French a no-break space before
+  `:` `;` `?` `!` and inside « », as GNOME's French catalogues do.
+- Code tokens stay exactly as in the English: add no space inside or
+  before the colon of `mailto:` or `{scheme}:`, and change nothing between
+  backticks.
 - Percentages and units follow your language's convention ("130 %" in
   French); the note says when a template holds a number.
 - Do not end buttons, menu items, titles or single-phrase tooltips with a
