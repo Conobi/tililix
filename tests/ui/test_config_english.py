@@ -17,8 +17,10 @@ from helpers.atspi import AtSpiHelper
 from helpers.prefs import (
     click_when_showing,
     editor_button,
+    editor_entry,
     saved_profiles,
     showing_button,
+    showing_row,
 )
 
 TRAPS = {
@@ -124,3 +126,26 @@ def test_new_and_cloned_profile_names_stay_english(french_app):
     assert set(saved["profiles"]) == {"default", "Profile", "Profile (copy)"}
     assert "PIEGE" not in config_path.read_text()
 
+
+def test_a_renamed_profile_keeps_the_typed_name(french_app):
+    """config-values-stay-english: a rename stores the typed name as typed.
+
+    The typed name is itself a trap msgid, so a rename path that looked it
+    up in the catalogue would save the French word.
+    """
+    app, atspi, config_path = french_app
+    app.activate_action("app.preferences")
+    click_when_showing(atspi, lambda: showing_row(atspi, "default"),
+                       "the preferences' profile list", click=atspi.click_node)
+    click_when_showing(atspi, lambda: editor_entry(atspi, "default"),
+                       "the default profile's Name entry", click=atspi.click_node)
+    app.send_keys("ctrl+a")
+    app.type_text("Profile 2")
+    app.send_keys("Return")
+    atspi.wait_for(lambda: saved_profiles(config_path) == {"Profile 2"}, timeout=3.0,
+                   msg="the renamed profile saved under the typed name")
+    with open(config_path, "rb") as f:
+        saved = tomllib.load(f)
+    assert saved["default_profile"] == "Profile 2"
+    assert saved["profiles"]["Profile 2"]["color_scheme"] == "aci"
+    assert "PIEGE" not in config_path.read_text()
