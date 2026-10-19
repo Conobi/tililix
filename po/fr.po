@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:12+0200\n"
+"POT-Creation-Date: 2026-10-19 20:13+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -16,6 +16,71 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:29
+msgid "Red"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the sea animal. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:35
+msgid "Coral"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:41
+msgid "Orange"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:47
+msgid "Yellow"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:53
+msgid "Lime"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:59
+msgid "Green"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the duck. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:65
+msgid "Teal"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:71
+msgid "Cyan"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:77
+msgid "Blue"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the plant. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:83
+msgid "Indigo"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:89
+msgid "Purple"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:95
+msgid "Pink"
+msgstr ""
+
+#. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the flower. Also the accessible name. Max 20 chars.
+#: crates/tililix-core/src/context.rs:101
+msgid "Rose"
+msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:845

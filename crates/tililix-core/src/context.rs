@@ -7,6 +7,7 @@ use crate::tab::Tab;
 use crate::types::PaneId;
 use hct_cam16::Hct;
 use serde::{Deserialize, Serialize};
+use tililix_i18n::gettext_noop;
 
 /// A context seed with a hue angle and accessibility name.
 pub struct ContextSeed {
@@ -14,7 +15,8 @@ pub struct ContextSeed {
     pub hue: f32,
     /// Reference chroma (used as seed before scheme adaptation).
     pub chroma: f32,
-    /// Human-readable name for accessibility (tooltips, screen readers).
+    /// Human-readable name for accessibility (tooltips, screen readers): a
+    /// msgid, translated with `gettext` where it is shown.
     pub name: &'static str,
 }
 
@@ -23,67 +25,80 @@ pub const CONTEXT_SEEDS: &[ContextSeed] = &[
     ContextSeed {
         hue: 25.0,
         chroma: 48.0,
-        name: "Red",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Red"),
     },
     ContextSeed {
         hue: 40.0,
         chroma: 48.0,
-        name: "Coral",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the sea animal. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Coral"),
     },
     ContextSeed {
         hue: 55.0,
         chroma: 48.0,
-        name: "Orange",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Orange"),
     },
     ContextSeed {
         hue: 85.0,
         chroma: 48.0,
-        name: "Yellow",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Yellow"),
     },
     ContextSeed {
         hue: 115.0,
         chroma: 48.0,
-        name: "Lime",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Lime"),
     },
     ContextSeed {
         hue: 145.0,
         chroma: 48.0,
-        name: "Green",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Green"),
     },
     ContextSeed {
         hue: 175.0,
         chroma: 48.0,
-        name: "Teal",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the duck. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Teal"),
     },
     ContextSeed {
         hue: 205.0,
         chroma: 48.0,
-        name: "Cyan",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Cyan"),
     },
     ContextSeed {
         hue: 235.0,
         chroma: 48.0,
-        name: "Blue",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Blue"),
     },
     ContextSeed {
         hue: 265.0,
         chroma: 48.0,
-        name: "Indigo",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the plant. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Indigo"),
     },
     ContextSeed {
         hue: 295.0,
         chroma: 48.0,
-        name: "Purple",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Purple"),
     },
     ContextSeed {
         hue: 325.0,
         chroma: 48.0,
-        name: "Pink",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Pink"),
     },
     ContextSeed {
         hue: 355.0,
         chroma: 48.0,
-        name: "Rose",
+        // Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the flower. Also the accessible name. Max 20 chars.
+        name: gettext_noop("Rose"),
     },
 ];
 
