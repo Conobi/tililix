@@ -2,6 +2,8 @@
 //!
 //! Per pane and never persisted; a new pane starts at [`FontZoom::DEFAULT`].
 
+use tililix_i18n::gettext_f;
+
 /// A font zoom in whole percent, always within `[MIN, MAX]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FontZoom(u16);
@@ -47,9 +49,10 @@ impl FontZoom {
         self == Self::DEFAULT
     }
 
-    /// `"130%"`: no space, no locale formatting, like progress text.
+    /// `"130%"` in English; the session language's percent typography otherwise.
     pub fn label(self) -> String {
-        format!("{}%", self.0)
+        // Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+        gettext_f("{percent}%", &[("percent", &self.0)])
     }
 }
 

@@ -5,17 +5,25 @@
 
 use std::time::{Duration, Instant};
 
+use tililix_i18n::gettext_f;
+
 use crate::FontZoom;
 
 /// How long after a pane is mapped its grid changes stay silent: mapping
 /// allocates the pane a few times before it settles.
 pub const SETTLE: Duration = Duration::from_millis(300);
 
-/// `"96 × 30"` (columns × rows), or `"130% · 96 × 30"` when `zoom` is given.
+/// `"96 × 30"` (columns × rows), or `"130% · 96 × 30"` when `zoom` is given;
+/// in the session language.
 pub fn size_hint_text(cols: usize, rows: usize, zoom: Option<FontZoom>) -> String {
     match zoom {
-        Some(zoom) => format!("{} · {cols} × {rows}", zoom.label()),
-        None => format!("{cols} × {rows}"),
+        Some(zoom) => gettext_f(
+            // Translators: [label] Pane › Size pill. Shown while a pane is resized or zoomed. {zoom}: the zoom level, e.g. `130%`. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 30 chars.
+            "{zoom} · {cols} × {rows}",
+            &[("zoom", &zoom.label()), ("cols", &cols), ("rows", &rows)],
+        ),
+        // Translators: [label] Pane › Size pill. Shown while a pane is resized. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 20 chars.
+        None => gettext_f("{cols} × {rows}", &[("cols", &cols), ("rows", &rows)]),
     }
 }
 

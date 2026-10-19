@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:15+0200\n"
+"POT-Creation-Date: 2026-10-19 20:16+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -80,6 +80,13 @@ msgstr ""
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the flower. Also the accessible name. Max 20 chars.
 #: crates/tililix-core/src/context.rs:101
 msgid "Rose"
+msgstr ""
+
+#. Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+#: crates/tililix-core/src/font_zoom.rs:55
+#: crates/tililix-core/src/pane_indicators.rs:57
+#, rust-format
+msgid "{percent}%"
 msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
@@ -354,15 +361,56 @@ msgid_plural "{n} unread notifications"
 msgstr[0] ""
 msgstr[1] ""
 
-#. Translators: [status] Pane header › Progress badge and zoom button. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
-#: crates/tililix-core/src/pane_indicators.rs:57
-#, rust-format
-msgid "{percent}%"
-msgstr ""
-
 #. Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
 #: crates/tililix-core/src/pane_indicators.rs:64
 msgid "Failed"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
+#: crates/tililix-core/src/shader_chain.rs:135
+#, rust-format
+msgid "{n} active"
+msgid_plural "{n} active"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shader files the library holds. {n}: number of shader files not ticked, e.g. `3`. Max 20 chars.
+#: crates/tililix-core/src/shader_chain.rs:139
+#, rust-format
+msgid "{n} available"
+msgid_plural "{n} available"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Shaders list. The shader library is empty. Max 40 chars.
+#: crates/tililix-core/src/shader_chain.rs:143
+msgid "No shaders yet"
+msgstr ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Shaders list. No shader runs; the library holds some. {n}: number of shader files, e.g. `3`. Max 40 chars.
+#: crates/tililix-core/src/shader_chain.rs:146
+#, rust-format
+msgid "None active · {n} available"
+msgid_plural "None active · {n} available"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Translators: [row-subtitle] Preferences › Profile › Shaders list. Joins the two counts. {active}: the active count, e.g. `2 active`. {available}: the available count, e.g. `3 available`. Max 40 chars.
+#: crates/tililix-core/src/shader_chain.rs:154
+#, rust-format
+msgid "{active} · {available}"
+msgstr ""
+
+#. Translators: [label] Pane › Size pill. Shown while a pane is resized or zoomed. {zoom}: the zoom level, e.g. `130%`. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 30 chars.
+#: crates/tililix-core/src/size_hint.rs:22
+#, rust-format
+msgid "{zoom} · {cols} × {rows}"
+msgstr ""
+
+#. Translators: [label] Pane › Size pill. Shown while a pane is resized. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 20 chars.
+#: crates/tililix-core/src/size_hint.rs:26
+#, rust-format
+msgid "{cols} × {rows}"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.

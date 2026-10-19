@@ -4,6 +4,8 @@
 
 use std::cmp::Ordering;
 
+use tililix_i18n::{gettext, gettext_f, ngettext_f};
+
 use crate::profile::{check_shader_name, library_entry_text, ShaderPath, MAX_SHADERS};
 
 /// One row of the shader list.
@@ -105,14 +107,38 @@ pub fn readable_title(name: &str) -> String {
     }
 }
 
-/// The collapsed shader list's subtitle: how many shaders are ticked and how many more the
-/// library offers ("2 active · 13 available"; "No shaders yet" when there is neither).
+/// The collapsed shader list's subtitle, in the session language: how many shaders are ticked
+/// and how many more the library offers ("2 active · 13 available"; "No shaders yet" when
+/// there is neither).
 pub fn list_summary(active: usize, available: usize) -> String {
+    let count = |n: usize| -> u32 { n.try_into().unwrap_or(u32::MAX) };
+    let active_text = |n: u32| {
+        // Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
+        ngettext_f("{n} active", "{n} active", n, &[("n", &n)])
+    };
+    let available_text = |n: u32| {
+        // Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shader files the library holds. {n}: number of shader files not ticked, e.g. `3`. Max 20 chars.
+        ngettext_f("{n} available", "{n} available", n, &[("n", &n)])
+    };
     match (active, available) {
-        (0, 0) => "No shaders yet".to_owned(),
-        (0, n) => format!("None active · {n} available"),
-        (k, 0) => format!("{k} active"),
-        (k, n) => format!("{k} active · {n} available"),
+        // Translators: [row-subtitle] Preferences › Profile › Shaders list. The shader library is empty. Max 40 chars.
+        (0, 0) => gettext("No shaders yet"),
+        (0, n) => ngettext_f(
+            // Translators: [row-subtitle] Preferences › Profile › Shaders list. No shader runs; the library holds some. {n}: number of shader files, e.g. `3`. Max 40 chars.
+            "None active · {n} available",
+            "None active · {n} available",
+            count(n),
+            &[("n", &count(n))],
+        ),
+        (k, 0) => active_text(count(k)),
+        (k, n) => gettext_f(
+            // Translators: [row-subtitle] Preferences › Profile › Shaders list. Joins the two counts. {active}: the active count, e.g. `2 active`. {available}: the available count, e.g. `3 available`. Max 40 chars.
+            "{active} · {available}",
+            &[
+                ("active", &active_text(count(k))),
+                ("available", &available_text(count(n))),
+            ],
+        ),
     }
 }
 
