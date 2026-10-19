@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 import translate
+from i18nlib.languages import GLOSSARY_TERMS
 from i18nlib.model import entry_key, note_hash, parse_tag
 from i18nlib.notes import split_notes
 from i18nlib.pofile import commit_po, load_po, new_po
@@ -115,9 +116,16 @@ class Repo:
             f"{k} = {json.dumps(v)}" for k, v in command.items())
         (self.root / "translate.toml").write_text(body + "\n", encoding="utf-8")
 
-    def run(self, *args, env=None):
+    def run(self, *args, env=None, config=...):
+        """translate.main on this tree; `config` defaults to its translate.toml, None passes no --config
+        (HOME then points at the tree, so no user config is found)."""
         environment = {k: v for k, v in os.environ.items() if k != "TILILIX_I18N_CONFIG"} | (env or {})
-        return translate.main([*args, "--config", str(self.root / "translate.toml")], root=self.root,
+        if config is ...:
+            config = self.root / "translate.toml"
+        if config is None:
+            environment["HOME"] = str(self.root)
+        flags = ["--config", str(config)] if config is not None else []
+        return translate.main([*args, *flags], root=self.root,
                               env=environment, now=NOW, locale_root=self.locale_root, sleep=lambda s: None)
 
     def calls(self) -> int:
@@ -267,8 +275,7 @@ def test_import_merges_a_response_file(repo):
          else ["« " + e["msgid"], "« " + e["msgid_plural"]]} for e in request["entries"]]}
     file = repo.root / "response.json"
     file.write_text(json.dumps(response))
-    (repo.root / "translate.toml").unlink()
-    assert repo.run("--import", str(file)) == 1  # the security entry needs a backend for its review
+    assert repo.run("--import", str(file), config=None) == 1  # the security entry needs a backend for its review
     po = entries_by_msgid(repo.po / "fr.po")
     assert po["New Tab"].msgstr == "« New Tab"
     assert parse_tag(po["New Tab"].tcomment)["model"] == "import/none"
@@ -333,3 +340,53 @@ def test_hostile_plural_forms_override_exits_2(repo, capsys):
     assert repo.run("--lang", "fr") == 2
     assert "Plural-Forms" in capsys.readouterr().err
     assert repo.calls() == 0
+
+
+def test_import_with_a_missing_explicit_config_exits_2(repo):
+    file = repo.root / "response.json"
+    file.write_text(json.dumps({"schema": "tililix-i18n-response/1", "language": "fr", "translations": []}))
+    assert repo.run("--import", str(file), config=repo.root / "absent.toml") == 2
+    assert repo.run("--import", str(file), config=None,
+                    env={"TILILIX_I18N_CONFIG": str(repo.root / "absent.toml")}) == 2
+
+
+@pytest.mark.parametrize("raw", ['{"a": ' + "1" * 5000 + "}", "[" * 100_000 + "]" * 100_000, "\udcff"],
+                         ids=["huge-int", "deep-nesting", "not-utf8"])
+def test_a_hostile_import_file_exits_2(repo, raw):
+    file = repo.root / "response.json"
+    file.write_bytes(raw.encode("utf-8", "surrogateescape"))
+    assert repo.run("--import", str(file)) == 2
+
+
+def test_glossary_with_a_missing_explicit_config_exits_2(repo):
+    _install_gtk_reference(repo, {term: f"fr {term}" for term in GLOSSARY_TERMS})  # no backend needed
+    assert repo.run("glossary", "--lang", "fr", config=repo.root / "absent.toml") == 2
+
+
+def test_glossary_write_removes_stale_temps(repo):
+    stale = repo.po / ".languages.toml.tmp.999999"
+    stale.write_text("half-written")
+    assert repo.run("glossary", "--lang", "fr") == 0
+    assert not stale.exists()
+
+
+def test_a_failed_glossary_write_leaves_languages_toml_and_no_temp(repo, monkeypatch):
+    before = (repo.po / "languages.toml").read_bytes()
+
+    def fail(*args):
+        """os.replace that fails like a full disk."""
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(os, "replace", fail)
+    assert repo.run("glossary", "--lang", "fr") == 2
+    assert (repo.po / "languages.toml").read_bytes() == before
+    assert list(repo.po.glob(".languages.toml.tmp.*")) == []
+
+
+def _install_gtk_reference(repo, pairs):
+    """Compile `pairs` (msgid -> msgstr) into the tree's fr gtk40.mo reference."""
+    po = repo.root / "gtk40.po"
+    po.write_text('msgid ""\nmsgstr "Content-Type: text/plain; charset=UTF-8\\n"\n\n' + "".join(
+        f'msgid "{k}"\nmsgstr "{v}"\n\n' for k, v in pairs.items()), encoding="utf-8")
+    out = repo.locale_root / "fr" / "LC_MESSAGES"
+    out.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["msgfmt", "-o", str(out / "gtk40.mo"), str(po)], check=True)

@@ -50,9 +50,14 @@ def temp_path(po_path: Path) -> Path:
 
 def remove_stale_temps(po_dir: Path, code: str) -> list[Path]:
     """Delete every `.<code>.po.tmp.*` left by a crash; call under the language lock."""
-    stale = sorted(po_dir.glob(f".{checked_code(code)}.po.tmp.*"))
-    for path in stale:
-        path.unlink(missing_ok=True)
+    return remove_stale_temps_of(po_dir / f"{checked_code(code)}.po")
+
+
+def remove_stale_temps_of(path: Path) -> list[Path]:
+    """Delete every `temp_path(path)` a crashed process left; call under the lock guarding `path`."""
+    stale = sorted(path.parent.glob(f".{path.name}.tmp.*"))
+    for temp in stale:
+        temp.unlink(missing_ok=True)
     return stale
 
 
@@ -63,6 +68,19 @@ def _fsync_path(path: Path, flags: int = os.O_RDONLY) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def write_atomically(path: Path, text: str) -> None:
+    """Replace `path` with `text` through an fsynced temp; on any failure the old file stays."""
+    tmp = temp_path(path)
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        _fsync_path(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    _fsync_path(path.parent, os.O_RDONLY | os.O_DIRECTORY)
 
 
 def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -> None:

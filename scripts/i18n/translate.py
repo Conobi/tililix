@@ -36,7 +36,9 @@ from i18nlib.merge import MergeResult, apply_translations
 from i18nlib.notes import NoteError, check_entries
 from i18nlib.pipeline import Job, LangReport, Options, run_language
 from i18nlib.plural import PluralError, PluralForms
-from i18nlib.pofile import ToolError, commit_po, load_po, new_po, remove_stale_temps
+from i18nlib.pofile import (
+    ToolError, commit_po, load_po, new_po, remove_stale_temps, remove_stale_temps_of, write_atomically,
+)
 from i18nlib.references import ReferenceIndex, load_references
 from i18nlib.schema import RESPONSE, RESPONSE_ID
 from i18nlib.validate import Policy
@@ -117,9 +119,18 @@ def load_languages(ctx: Context) -> Languages:
         raise Usage(f"po/languages.toml: {err}") from None
 
 
-def load_backend(ctx: Context, cli_config: str | None, required: bool = True) -> tuple[Backend | None, str]:
-    """The configured backend and its tag label; `(None, "none")` when optional and absent."""
+def config_file(ctx: Context, cli_config: str | None) -> Path:
+    """The backend config path; Usage when `--config` or `$TILILIX_I18N_CONFIG` names a missing file."""
     path = config_path(cli_config, ctx.env, Path(ctx.env.get("HOME", str(Path.home()))))
+    if (cli_config or ctx.env.get("TILILIX_I18N_CONFIG")) and not path.is_file():
+        raise Usage(f"{path}: no such config file")
+    return path
+
+
+def load_backend(ctx: Context, cli_config: str | None, required: bool = True) -> tuple[Backend | None, str]:
+    """The configured backend and its tag label; `(None, "none")` when optional and the
+    default config file is absent (an explicitly named one must exist)."""
+    path = config_file(ctx, cli_config)
     if not required and not path.exists():
         return None, "none"
     try:
@@ -266,8 +277,8 @@ def import_response(ctx: Context, args, langs: Languages) -> int:
         if len(raw) > IMPORT_CAP:
             raise Usage(f"{path}: larger than {IMPORT_CAP} bytes")
         response = json.loads(raw)
-    except (OSError, json.JSONDecodeError) as err:
-        raise Usage(f"{path}: {err}") from None
+    except (OSError, ValueError, RecursionError) as err:  # ValueError covers bad JSON, digits, UTF-8
+        raise Usage(f"{path}: not readable JSON ({type(err).__name__})") from None
     if errors := RESPONSE.errors(response):
         raise Usage(f"{path}: not a {RESPONSE_ID} document: {errors[:3]}")
     code = response["language"]
@@ -312,6 +323,7 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
 def fill_glossary(ctx: Context, argv: list[str]) -> int:
     """`translate.py glossary`: fill missing targets from references, then the backend."""
     args = glossary_parser().parse_args(argv)
+    config_file(ctx, args.config)
     langs = load_languages(ctx)
     if args.lang not in langs.langs:
         raise Usage(f"not in po/languages.toml: {args.lang}")
@@ -347,13 +359,11 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
     if found:
         with file_lock(lock_dir(ctx.root) / "languages.lock"):
             toml_path = ctx.po_dir / "languages.toml"
+            remove_stale_temps_of(toml_path)
             try:
-                text = insert_targets(toml_path.read_text(encoding="utf-8"), lang.code, found)
-            except GlossaryEditError as err:
-                raise Usage(str(err)) from None
-            tmp = toml_path.with_name(f".languages.toml.tmp.{os.getpid()}")
-            tmp.write_text(text, encoding="utf-8")
-            os.replace(tmp, toml_path)
+                write_atomically(toml_path, insert_targets(toml_path.read_text(encoding="utf-8"), lang.code, found))
+            except (OSError, GlossaryEditError) as err:
+                raise Usage(f"po/languages.toml: {err}") from None
     print(f"{lang.code}: {len(found)} glossary target(s) filled, {len(report.untranslated)} left")
     return UNTRANSLATED if report.untranslated else OK
 
