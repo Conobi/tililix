@@ -19,12 +19,16 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from i18nlib import check_env, check_errors, check_markup, check_notes, check_unmarked
+from i18nlib.catalog_checks import check_merged, check_msgfmt, check_pot
 
 ROOT = Path(__file__).resolve().parents[2]
 # name → fn(root, only) returning printable findings (one per line); `all`
-# runs them in this order. Plan 4 registers pot, merged and msgfmt here.
+# runs them in this order, catalogue checks before source checks.
 CHECKS = {
+    "pot": check_pot,
+    "merged": check_merged,
     "notes": check_notes.run,
+    "msgfmt": check_msgfmt,
     "unmarked": check_unmarked.run,
     "markup": check_markup.run,
     "env": check_env.run,
