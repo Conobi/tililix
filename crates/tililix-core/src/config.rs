@@ -5,6 +5,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use tililix_i18n::{gettext_f, gettext_in, gettext_in_f, Lang};
 
 use crate::profile::{
     FeatureTag, ShaderAnimation, ShaderPath, MAX_FONT_FEATURES, MAX_FONT_SIZE, MAX_FONT_WEIGHT,
@@ -1498,19 +1499,43 @@ fn notifications_by_profile(
 // TOML serialization
 // ---------------------------------------------------------------------------
 
-/// Why a profile rename was refused. The messages are user-facing: the
-/// preferences dialog shows them above the name field as they are.
+/// Why a profile rename was refused; `message` is shown above the name field.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RenameProfileError {
     /// The name is empty (the dialog trims it first, so also blank).
-    #[error("A profile needs a name.")]
     Empty,
     /// Another profile already uses the requested name.
-    #[error("Another profile is already called “{0}”.")]
     Taken(String),
     /// The profile being renamed does not exist (any more).
-    #[error("There is no profile called “{0}”.")]
     NotFound(String),
+}
+
+impl RenameProfileError {
+    /// The sentence the Preferences dialog shows above the name field, in `lang`.
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            // Translators: [error] Preferences › Profile › Name. Shown above the name field while it is empty.
+            Self::Empty => gettext_in(lang, "A profile needs a name."),
+            Self::Taken(name) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Profile › Name. The typed name is already another profile's. {name}: the typed name, e.g. `work`.
+                "Another profile is already called “{name}”.",
+                &[("name", name)],
+            ),
+            Self::NotFound(name) => gettext_in_f(
+                lang,
+                // Translators: [error] Preferences › Profile › Name. The profile was deleted while being renamed. {name}: its old name, e.g. `work`.
+                "There is no profile called “{name}”.",
+                &[("name", name)],
+            ),
+        }
+    }
+}
+
+impl fmt::Display for RenameProfileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message(Lang::English))
+    }
 }
 
 /// Why a config writer refused to edit `config.toml`. The caller must then
@@ -1527,18 +1552,24 @@ pub enum ConfigWriteError {
 }
 
 impl ConfigWriteError {
-    /// Why the save failed, as one sentence for the user: no Rust debug
-    /// output, and only the first line of a parser message (the rest is a
-    /// source snippet).
+    /// Why the save failed, as one sentence for the user in the session
+    /// language: no Rust debug output, and only the first line of a parser
+    /// message (the rest is a source snippet, left in English).
     pub fn plain_reason(&self) -> String {
         match self {
             Self::InvalidExisting(message) => {
                 let first = message.lines().next().unwrap_or_default().trim();
-                format!("config.toml is not valid TOML ({first})")
+                gettext_f(
+                    // Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
+                    "config.toml is not valid TOML ({detail})",
+                    &[("detail", &first)],
+                )
             }
-            Self::NotATable(path) => {
-                format!("config.toml has an unexpected value for {path} (a table was expected)")
-            }
+            Self::NotATable(path) => gettext_f(
+                // Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
+                "config.toml has an unexpected value for {key} (a table was expected)",
+                &[("key", path)],
+            ),
         }
     }
 }
@@ -2656,6 +2687,20 @@ mod first_run_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rename_errors_render_english_by_default() {
+        assert_eq!(
+            RenameProfileError::Empty.to_string(),
+            "A profile needs a name."
+        );
+        let taken = RenameProfileError::Taken("home".into());
+        assert_eq!(
+            taken.message(Lang::English),
+            "Another profile is already called “home”."
+        );
+        assert_eq!(taken.message(Lang::Ui), taken.to_string());
+    }
 
     // -----------------------------------------------------------------------
     // HexColor tests

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-10-19 20:16+0200\n"
+"POT-Creation-Date: 2026-10-19 20:19+0200\n"
 "PO-Revision-Date: 2026-10-19 16:07+0200\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -16,6 +16,35 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
+
+#. Translators: [error] Preferences › Profile › Name. Shown above the name field while it is empty.
+#: crates/tililix-core/src/config.rs:1535
+msgid "A profile needs a name."
+msgstr ""
+
+#. Translators: [error] Preferences › Profile › Name. The typed name is already another profile's. {name}: the typed name, e.g. `work`.
+#: crates/tililix-core/src/config.rs:1539
+#, rust-format
+msgid "Another profile is already called “{name}”."
+msgstr ""
+
+#. Translators: [error] Preferences › Profile › Name. The profile was deleted while being renamed. {name}: its old name, e.g. `work`.
+#: crates/tililix-core/src/config.rs:1545
+#, rust-format
+msgid "There is no profile called “{name}”."
+msgstr ""
+
+#. Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
+#: crates/tililix-core/src/config.rs:1581
+#, rust-format
+msgid "config.toml is not valid TOML ({detail})"
+msgstr ""
+
+#. Translators: [error] Preferences › Save failure banner. Follows “Settings couldn't be saved: ”. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
+#: crates/tililix-core/src/config.rs:1587
+#, rust-format
+msgid "config.toml has an unexpected value for {key} (a table was expected)"
+msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
 #: crates/tililix-core/src/context.rs:29

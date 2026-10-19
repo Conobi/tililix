@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
+use tililix_i18n::Lang;
 
 /// Removes the built-in scroll controller from a Scale so scroll events
 /// propagate to the parent ScrolledWindow instead of adjusting the slider.
@@ -718,7 +719,10 @@ fn build_general_group(
                 .config
                 .borrow_mut()
                 .rename_profile_config(&old_name, &new_name);
-            let reason = renamed.as_ref().err().map(ToString::to_string);
+            let reason = renamed
+                .as_ref()
+                .err()
+                .map(|e| glib::markup_escape_text(&e.message(Lang::Ui)));
             if let Some(group) = group_weak.upgrade() {
                 group.set_description(reason.as_deref());
             }
