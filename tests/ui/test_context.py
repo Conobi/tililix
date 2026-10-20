@@ -2,8 +2,8 @@
 
 Two harness facts shape these scenarios: the dot popover stays open after a
 pick (a second right-click would only dismiss it, so Escape closes it
-first), and a pane's badge lives in the hover-revealed pane header, so it
-enters the accessibility tree only while that header is hovered.
+first), and a pane's badge lives in its pane header, so it shows only while
+that header is up: always for the focused pane, on hover for the others.
 """
 
 import time
@@ -53,13 +53,17 @@ def _unnamed_showing_images(atspi):
 
 
 def _badges_under_hover(atspi):
-    """Badges showing while each pane header is hovered in turn."""
-    seen = 0
+    """Most pane badges showing at once while each pane header is hovered in turn.
+
+    The focused pane's header stays up without the pointer, so its badge shows
+    under every hover: a sum would count it once per pane.
+    """
+    most = 0
     for pane in atspi.showing_terminal_panes():
         atspi.hover_node(pane)
-        seen += len(_showing_images(atspi, "Context badge"))
+        most = max(most, len(_showing_images(atspi, "Context badge")))
     atspi.park_pointer()
-    return seen
+    return most
 
 
 def _selected_tab(atspi):
@@ -149,11 +153,14 @@ def test_pane_context_badges_its_pane_and_marks_the_tab(app, atspi):
     target_name = target.get_name()
     atspi.click_node(target, button=3)
     _pick_dot(app, atspi)
+    # Only the focused pane's header stays up unhovered, so with the pointer
+    # parked the one showing badge is the target's.
+    atspi.park_pointer()
     atspi.wait_for(
-        lambda: _badges_under_hover(atspi) == 1,
-        timeout=4.0,
-        msg="exactly one pane badge showing",
+        lambda: len(_showing_images(atspi, "Context badge")) == 1,
+        msg="the focused target's badge showing in its header",
     )
+    assert _badges_under_hover(atspi) == 1, "hovering the other pane shows no second badge"
     atspi.wait_for(
         lambda: len(_showing_images(atspi, "Tab context mark")) == 1,
         msg="the tab mark showing the pane's colour",
