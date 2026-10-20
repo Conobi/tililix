@@ -20,8 +20,9 @@ use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
 use tililix_render::types::{
-    CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey, FrameParams,
-    FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame, StackStep, TargetId,
+    CauseSet, CellMetrics, FeatureSetId, FeatureSetting, FenceHandle, FontSpec, FrameKey,
+    FrameParams, FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame,
+    StackStep, TargetId,
 };
 use tililix_vt::snapshot::Snapshot;
 
@@ -212,6 +213,10 @@ pub(crate) trait Presenter {
     /// chain's passes while the chain is linked; a renderer giving up on the chain fails its
     /// keys, and a failed shaded frame short of that asks for one more frame through the waker.
     fn frame(&mut self, snapshot: &Snapshot, params: &FrameParams);
+    /// The causes of the cell births in the frames rendered since the last call, those GDK
+    /// could not wrap included. Empty when nothing was born or no shader of the pane reads
+    /// ages.
+    fn take_births(&mut self) -> CauseSet;
     /// The newest finished texture, if any.
     fn latest(&self) -> Option<gdk4::Texture>;
     /// `waker` runs, from any thread, once a texture returns after a skipped frame, so the
@@ -301,6 +306,8 @@ pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
     /// Shaded frames that failed in a row short of failing their chain, each followed by one
     /// more frame asked for; capped below `SHADER_FAILURE_LIMIT`, so a still pane cannot loop.
     shader_retries: u32,
+    /// The causes stamped by the frames rendered since the last `take_births`.
+    births: CauseSet,
     _not_send: PhantomData<*const ()>,
 }
 
@@ -332,6 +339,7 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             failure_log: RateLimit::default(),
             overflow_retry: false,
             shader_retries: 0,
+            births: CauseSet::default(),
             _not_send: PhantomData,
         }
     }
@@ -346,8 +354,10 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             fence,
             stats,
             mode,
-            births: _,
+            births,
         } = frame;
+        // Its cells are stamped whether or not GDK can show it: the births are owed either way.
+        self.births = self.births.union(births);
         let sync = fence.raw();
         let generation = self.generation;
         let returns = Arc::clone(&self.releases);
@@ -634,6 +644,10 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         self.counters.memory = self.renderer.memory();
     }
 
+    fn take_births(&mut self) -> CauseSet {
+        std::mem::take(&mut self.births)
+    }
+
     fn latest(&self) -> Option<gdk4::Texture> {
         self.latest.clone()
     }
@@ -690,8 +704,8 @@ pub(crate) mod test_support {
     use tililix_render::gl::targets::{PresentTexture, SceneTarget};
     use tililix_render::gl::Gl;
     use tililix_render::types::{
-        CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats, PaneMemory,
-        PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+        CauseSet, CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats,
+        PaneMemory, PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
 
@@ -753,6 +767,10 @@ pub(crate) mod test_support {
         pub(crate) context_lost_calls: u32,
         /// Textures lent to GDK when the context was lost; their release makes no GL call.
         pub(crate) lost: Vec<TargetId>,
+        /// Reported as every frame's births (the `take_births` tests).
+        pub(crate) births: CauseSet,
+        /// The next frame reports this size instead of its own: one GDK cannot describe.
+        pub(crate) misreport_size: Option<(u32, u32)>,
     }
 
     impl ClearRenderer {
@@ -853,11 +871,11 @@ pub(crate) mod test_support {
             stats.texture_bytes_resident = self.bytes();
             Ok(RenderedFrame {
                 texture,
-                size_px: size,
+                size_px: self.misreport_size.take().unwrap_or(size),
                 fence,
                 stats,
                 mode,
-                births: tililix_render::types::CauseSet::default(),
+                births: self.births,
             })
         }
 
@@ -1170,6 +1188,49 @@ mod tests {
         assert!(
             (126..=129).contains(&pixel[0]) && (126..=129).contains(&pixel[3]),
             "premultiplied half-transparent red, got {pixel:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_births"]
+    fn presenter_births_are_the_union_since_the_last_take() {
+        use tililix_render::types::{CauseSet, CellCause};
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let opaque = params(size, 1.0, 0, RED, font);
+        let one = |cause| {
+            let mut set = CauseSet::default();
+            set.insert(cause);
+            set
+        };
+        assert_eq!(
+            presenter.take_births(),
+            CauseSet::default(),
+            "nothing presented yet"
+        );
+        presenter.renderer_mut().births = one(CellCause::Written);
+        presenter.frame(&keyed(1), &opaque);
+        presenter.renderer_mut().births = one(CellCause::Typed);
+        presenter.frame(&keyed(2), &opaque);
+        let mut both = one(CellCause::Written);
+        both.insert(CellCause::Typed);
+        assert_eq!(presenter.take_births(), both);
+        assert_eq!(presenter.take_births(), CauseSet::default(), "taken once");
+        presenter.renderer_mut().births = one(CellCause::Pasted);
+        presenter.frame(&keyed(2), &opaque);
+        assert_eq!(
+            presenter.take_births(),
+            CauseSet::default(),
+            "a reused frame presents nothing"
+        );
+        presenter.renderer_mut().births = one(CellCause::Swap);
+        presenter.renderer_mut().misreport_size = Some((u32::MAX, 1));
+        presenter.frame(&keyed(3), &opaque);
+        assert_eq!(
+            presenter.take_births(),
+            one(CellCause::Swap),
+            "a frame GDK cannot wrap still reports its births"
         );
     }
 

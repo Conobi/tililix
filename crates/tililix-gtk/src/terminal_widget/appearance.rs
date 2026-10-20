@@ -245,9 +245,11 @@ impl super::TerminalWidget {
     }
 
     /// The pane's stack or a shader of it changed (linked, failed, skipped, restarted):
-    /// re-decides its animation and redraws; a running shader has its tab measure the layout.
+    /// forgets its settle spec, re-decides its animation and redraws; a running shader has its
+    /// tab measure the layout.
     pub(crate) fn on_shader_chain_changed(&self) {
         let imp = self.imp();
+        imp.frame.settle_spec.take();
         imp.update_animation();
         imp.queue_draw();
         // Layout measures skip tabs without a running shader: one that starts needs one.

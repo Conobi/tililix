@@ -32,13 +32,14 @@ use crate::shader_loader::{FileOutcome, LoadResult, ShaderLoader};
 use crate::terminal_widget::TerminalWidget;
 use rules::{
     commit_stack, compile_failure, failed_status, file_label, read_failure, reset_slots,
-    runtime_notice, settle_list, shader_label, stack_notice, Failure, Identity, PaneSlot, Read,
-    TicketState, LOADER_BUSY,
+    runtime_notice, settle_list, settle_spec, shader_label, stack_notice, Failure, Identity,
+    PaneSlot, Read, TicketState, LOADER_BUSY,
 };
 
 pub(crate) use rules::{
-    animation_driver, wake_action, AnimationDriver, NoticeBook, NoticeKey, WakeAction, BURST,
-    NOTICE_TITLE,
+    animation_driver, paste_window, settle_allowed, settle_for_frame, settle_rearm, wake_action,
+    AnimationDriver, NoticeBook, NoticeKey, PasteState, SettleSpec, ViewportMoves, WakeAction,
+    BURST, NOTICE_TITLE,
 };
 
 /// How often compiling shaders are polled; the timer exists only while one compiles.
@@ -527,10 +528,11 @@ impl ShaderRegistry {
         }
     }
 
-    /// The stack to draw `pane` with this frame: its slots that run (not skipped) with a ready
-    /// program, in list order. Reads cached state only, so it is safe inside a frame.
-    pub(crate) fn stack_for_frame(&self, pane: &TerminalWidget) -> Vec<StackEntry> {
-        let candidates: Vec<(SlotId, ShaderId)> = self
+    /// The running slots of `pane` as the next frame draws them: not skipped, with a program
+    /// ready on the app context, in list order, each with its source. Reads cached state only,
+    /// so it is safe inside a frame.
+    fn running(&self, pane: &TerminalWidget) -> Vec<(StackEntry, Arc<ShaderSource>)> {
+        let candidates: Vec<(SlotId, ShaderId, Arc<ShaderSource>)> = self
             .panes
             .borrow()
             .iter()
@@ -540,7 +542,10 @@ impl ShaderRegistry {
                     .stack
                     .iter()
                     .filter(|slot| slot.skipped.is_none())
-                    .filter_map(|slot| slot.shader.map(|shader| (slot.slot, shader)))
+                    .filter_map(|slot| {
+                        slot.shader
+                            .map(|shader| (slot.slot, shader, Arc::clone(&slot.source)))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -553,9 +558,25 @@ impl ShaderRegistry {
         let library = app.shaders();
         candidates
             .into_iter()
-            .filter(|(_, shader)| library.program(*shader).is_some())
-            .map(|(slot, shader)| StackEntry { slot, shader })
+            .filter(|(_, shader, _)| library.program(*shader).is_some())
+            .map(|(slot, shader, source)| (StackEntry { slot, shader }, source))
             .collect()
+    }
+
+    /// The stack to draw `pane` with this frame: its slots that run (not skipped) with a ready
+    /// program, in list order. Reads cached state only, so it is safe inside a frame.
+    pub(crate) fn stack_for_frame(&self, pane: &TerminalWidget) -> Vec<StackEntry> {
+        self.running(pane)
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect()
+    }
+
+    /// How long `pane` keeps drawing after cell births of each cause: the
+    /// `#pragma tililix cell-age` durations of its running Tililix steps. Safe inside a frame.
+    pub(crate) fn settle_spec(&self, pane: &TerminalWidget) -> SettleSpec {
+        let running = self.running(pane);
+        settle_spec(running.iter().filter_map(|(_, source)| source.tililix()))
     }
 
     /// At least one shader runs in `pane` (its animation, the shader icon).

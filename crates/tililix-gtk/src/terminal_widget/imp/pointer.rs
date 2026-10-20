@@ -15,8 +15,8 @@ const SCROLL_LINES: f64 = 3.0;
 enum ScrollOutcome {
     /// No font or encoder yet: let GTK propagate the event.
     Proceed,
-    /// The viewport moved.
-    Scrolled,
+    /// The viewport scrolled, by this many rows (0: already at that edge).
+    Scrolled(i64),
     /// The program tracks the mouse: write these bytes to the PTY.
     Write(Vec<u8>),
     /// Alternate scroll turned the wheel into these cursor keys: write them
@@ -138,8 +138,9 @@ impl super::TerminalWidget {
                 return ScrollOutcome::CursorKeys(keys);
             }
             if !t.is_mouse_tracking() {
-                t.scroll_viewport_delta(lines);
-                return ScrollOutcome::Scrolled;
+                return ScrollOutcome::Scrolled(super::age_inputs::measured_scroll(t, |t| {
+                    t.scroll_viewport_delta(lines)
+                }));
             }
             let Some(geometry) = geometry else {
                 return ScrollOutcome::Proceed;
@@ -162,8 +163,9 @@ impl super::TerminalWidget {
             ) {
                 crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
                 crate::input::ScrollAction::ScrollViewport(delta) => {
-                    t.scroll_viewport_delta(delta);
-                    ScrollOutcome::Scrolled
+                    ScrollOutcome::Scrolled(super::age_inputs::measured_scroll(t, |t| {
+                        t.scroll_viewport_delta(delta)
+                    }))
                 }
             }
         });
@@ -178,7 +180,8 @@ impl super::TerminalWidget {
             }
             // The user moved the viewport: show them live content. Wheel
             // events sent to the program leave its hold alone.
-            Some(ScrollOutcome::Scrolled) => {
+            Some(ScrollOutcome::Scrolled(moved)) => {
+                self.note_viewport_move(moved);
                 self.end_hold_for_interaction();
                 self.obj().note_shader_event(ShaderEvent::Scroll);
             }

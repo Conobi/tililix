@@ -10,7 +10,11 @@ impl super::TerminalWidget {
     /// Snaps the viewport to the bottom and drops the selection, as any
     /// key that reaches the shell does.
     pub(crate) fn on_typing(&self) {
-        self.with_terminal(LockSite::Key, |t| t.scroll_viewport_bottom());
+        if let Some(moved) = self.with_terminal(LockSite::Key, |t| {
+            super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_bottom())
+        }) {
+            self.note_viewport_move(moved);
+        }
         self.sync_adjustment_from_terminal();
         self.clear_selection();
     }
@@ -118,14 +122,16 @@ impl super::TerminalWidget {
 
             let new_value = adj.value().round() as isize;
             // Scrollback offsets fit in isize for any realistic terminal.
-            let moved = imp.with_terminal(LockSite::Other, |t| {
-                let delta = new_value - t.scrollbar_state().1 as isize;
-                if delta != 0 {
-                    t.scroll_viewport_delta(delta);
-                }
-                delta != 0
-            });
-            if moved == Some(true) {
+            let moved = imp
+                .with_terminal(LockSite::Other, |t| {
+                    let delta = new_value - t.scrollbar_state().1 as isize;
+                    (delta != 0).then(|| {
+                        super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_delta(delta))
+                    })
+                })
+                .flatten();
+            if let Some(moved) = moved {
+                imp.note_viewport_move(moved);
                 // A user scroll, like the wheel: show live content.
                 imp.end_hold_for_interaction();
                 imp.sync_adjustment_from_terminal();

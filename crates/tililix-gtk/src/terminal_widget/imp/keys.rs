@@ -51,7 +51,7 @@ impl super::TerminalWidget {
                     return glib::ControlFlow::Break;
                 };
                 let imp = widget.imp();
-                imp.send_pty_bytes(bytes_for_tick.clone());
+                imp.send_typed_bytes(bytes_for_tick.clone());
                 glib::ControlFlow::Continue
             });
             *imp.repeat_source.borrow_mut() = Some(source_id);
@@ -177,7 +177,12 @@ impl super::TerminalWidget {
                 if let [b'a'..=b'z'] = bytes.as_slice() {
                     imp.bench.borrow_mut().expect_echo();
                 }
-                imp.send_pty_bytes(bytes.clone());
+                // A modifier alone (Kitty reports it) changes no cell the user typed.
+                if is_modifier {
+                    imp.send_pty_bytes(bytes.clone());
+                } else {
+                    imp.send_typed_bytes(bytes.clone());
+                }
 
                 // Only the key's own bytes repeat, never a commit's text.
                 let own_text = super::ime::key_owns_text(&commit, keyval);

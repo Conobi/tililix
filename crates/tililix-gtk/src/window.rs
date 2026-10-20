@@ -3525,7 +3525,7 @@ mod tests {
     /// it execs.
     fn run_sleep(terminal: &crate::terminal_widget::TerminalWidget) {
         use crate::presenter::test_support::pump_until;
-        terminal.type_bytes(b"sleep 30\r");
+        terminal.send_bytes(b"sleep 30\r");
         assert!(
             pump_until(Duration::from_secs(10), || terminal
                 .foreground_job()
@@ -3897,7 +3897,7 @@ mod tests {
         name: &str,
     ) {
         use crate::presenter::test_support::pump_until;
-        terminal.type_bytes(format!("cd {dir} && {command}\r").as_bytes());
+        terminal.send_bytes(format!("cd {dir} && {command}\r").as_bytes());
         assert!(
             pump_until(Duration::from_secs(10), || terminal
                 .foreground_job()

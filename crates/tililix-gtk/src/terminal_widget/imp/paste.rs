@@ -11,7 +11,8 @@ impl super::TerminalWidget {
     /// bracketed paste mode (DECSET 2004). A paste that
     /// [`tililix_core::paste_risk`] finds runs a downloaded script, or sudo
     /// outside bracketed paste, asks first (unless the tab silenced that warning); otherwise one that
-    /// is unsafe to send as is gets the generic confirmation.
+    /// is unsafe to send as is gets the generic confirmation. Every write goes through
+    /// `send_paste_bytes`, which opens the paste window for cell ages.
     pub(crate) fn paste_from_clipboard(&self, widget: &crate::terminal_widget::TerminalWidget) {
         let clipboard = widget.clipboard();
         let weak: glib::SendWeakRef<crate::terminal_widget::TerminalWidget> =
@@ -68,7 +69,7 @@ impl super::TerminalWidget {
             }
 
             let encoded = tililix_vt::paste::encode(&text, bracketed);
-            imp.send_pty_bytes(encoded);
+            imp.send_paste_bytes(encoded);
         });
     }
 
@@ -104,7 +105,7 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
             let encoded = tililix_vt::paste::encode(&text, bracketed);
-            imp.send_pty_bytes(encoded);
+            imp.send_paste_bytes(encoded);
         });
 
         dialog.present(Some(widget));
@@ -154,7 +155,7 @@ impl super::TerminalWidget {
 
             let imp = widget.imp();
             let encoded = tililix_vt::paste::encode(&text, bracketed);
-            imp.send_pty_bytes(encoded);
+            imp.send_paste_bytes(encoded);
         });
 
         dialog.present(Some(widget));

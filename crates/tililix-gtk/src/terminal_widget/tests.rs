@@ -215,10 +215,14 @@ fn keystrokes_are_written_on_the_main_thread() {
     let widget = quiet_widget();
     let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
     widget.pty_writer().set_observer(Some(recorder.clone()));
-    widget.type_bytes(b"x");
+    widget.type_keys(b"x");
     assert_eq!(
         *recorder.0.lock().expect("recorder"),
         [(std::thread::current().id(), b"x".to_vec())]
+    );
+    assert!(
+        widget.imp().typed_key_for_test().is_some(),
+        "a key press records its instant"
     );
 }
 
@@ -310,7 +314,7 @@ fn a_paste_larger_than_the_pty_buffer_arrives_whole() {
     let paste: Vec<u8> = (0..400_000)
         .flat_map(|i| format!("{i:09}\n").into_bytes())
         .collect();
-    widget.type_bytes(&paste);
+    widget.send_bytes(&paste);
     let writer = widget.pty_writer();
     assert!(
         writer.has_pending(),
@@ -363,7 +367,7 @@ fn a_query_flood_cannot_grow_the_reply_queue() {
     let stats = writer.stats();
     assert!(stats.reply_high_water <= REPLY_QUEUE_CAP, "{stats:?}");
     assert!(stats.queued_reply_bytes <= REPLY_QUEUE_CAP, "{stats:?}");
-    widget.type_bytes(b"\x03");
+    widget.send_bytes(b"\x03");
     assert!(
         writer.stats().queued_input_bytes >= 1,
         "input was dropped: {:?}",
@@ -2397,7 +2401,7 @@ mod pacer_tests {
                 let k = count.get();
                 count.set(k + 1);
                 if k % 6 == 0 && !now_pending {
-                    f.type_bytes(b"a");
+                    f.send_bytes(b"a");
                 }
                 pending.set(f.imp().frame.echo_fed.get().is_some());
             })
@@ -2444,7 +2448,7 @@ mod pacer_tests {
         let started = crate::window::pacer_now();
         let ticks = on_ticks(&unfocused, 120, move |k| {
             // What the pointer controller writes on motion, then the program's redraw.
-            u.type_bytes(b"\x1b[<35;10;5M");
+            u.send_bytes(b"\x1b[<35;10;5M");
             u.process_output(format!("redraw {k}\r\n").as_bytes());
             w.set(w.get() || u.imp().frame.echo_fed.get().is_some());
         });
@@ -2508,6 +2512,16 @@ mod shader_tests {
     /// Default profile `name` runs the corpus `shaders` with `animation`; "plain" runs none.
     /// Both run `cat` on the same scheme.
     fn shader_config(name: &str, shaders: &[&str], animation: ShaderAnimation) -> Config {
+        let paths: Vec<std::path::PathBuf> = shaders.iter().copied().map(corpus_path).collect();
+        shader_config_with_paths(name, &paths, animation)
+    }
+
+    /// `shader_config` with the shader files given by path.
+    pub(super) fn shader_config_with_paths(
+        name: &str,
+        paths: &[std::path::PathBuf],
+        animation: ShaderAnimation,
+    ) -> Config {
         let quiet = tililix_core::Profile {
             shell: "cat".into(),
             ..tililix_core::Profile::default()
@@ -2519,10 +2533,10 @@ mod shader_tests {
         config.profiles.insert(
             name.to_owned(),
             tililix_core::Profile {
-                custom_shaders: shaders
+                custom_shaders: paths
                     .iter()
-                    .map(|file| ShaderPath {
-                        raw: corpus_path(file).display().to_string(),
+                    .map(|path| ShaderPath {
+                        raw: path.display().to_string(),
                         optional: false,
                     })
                     .collect(),
@@ -2535,7 +2549,7 @@ mod shader_tests {
     }
 
     /// An app on `config`, seeded as startup seeds it, with one window; returns its first tab.
-    fn shader_app(config: Config) -> (Application, TabId) {
+    pub(super) fn shader_app(config: Config) -> (Application, TabId) {
         crate::test_display::init_test_display();
         libadwaita::init().expect("adw init");
         crate::toast::set_lifetime_for_test(Duration::from_secs(120));
@@ -2549,7 +2563,7 @@ mod shader_tests {
     }
 
     /// The tab's focused pane.
-    fn focused(app: &Application, tid: TabId) -> PaneId {
+    pub(super) fn focused(app: &Application, tid: TabId) -> PaneId {
         app.workspace()
             .borrow()
             .tab(tid)
@@ -2559,7 +2573,7 @@ mod shader_tests {
     }
 
     /// The widget of `pane` in `tid`.
-    fn pane(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
+    pub(super) fn pane(app: &Application, tid: TabId, pane: PaneId) -> TerminalWidget {
         app.tab_widget(tid)
             .expect("tab widget")
             .terminal_for(pane)
@@ -2567,7 +2581,7 @@ mod shader_tests {
     }
 
     /// The pane's surface, which owns its presenter.
-    fn surface(term: &TerminalWidget) -> crate::pane_surface::PaneSurface {
+    pub(super) fn surface(term: &TerminalWidget) -> crate::pane_surface::PaneSurface {
         term.imp().surface.borrow().clone().expect("a pane surface")
     }
 
@@ -2578,7 +2592,7 @@ mod shader_tests {
 
     /// Waits until the pane's frames are shaded (20 s cap). Draws nothing itself: a linked
     /// chain must redraw its panes, and a forced draw here would hide a lost redraw.
-    fn until_shaded(term: &TerminalWidget) -> bool {
+    pub(super) fn until_shaded(term: &TerminalWidget) -> bool {
         pump_until(Duration::from_secs(20), || shaded(term))
     }
 
@@ -2915,7 +2929,19 @@ mod shader_tests {
         TerminalWidget,
         TerminalWidget,
     ) {
-        let (app, tid) = shader_app(shader_config("fx", &["uniform_probe.glsl"], animation));
+        two_shader_panes_on(shader_config("fx", &["uniform_probe.glsl"], animation))
+    }
+
+    /// `two_shader_panes` on `config`, whose default profile is "fx".
+    pub(super) fn two_shader_panes_on(
+        config: Config,
+    ) -> (
+        Application,
+        crate::window::Window,
+        TerminalWidget,
+        TerminalWidget,
+    ) {
+        let (app, tid) = shader_app(config);
         let first = focused(&app, tid);
         let summary = app
             .workspace()
@@ -3796,6 +3822,8 @@ mod shader_tests {
         );
     }
 }
+
+mod cell_age;
 
 /// Input-method tests: real X keys (XTEST) on the wrapper's Xvfb, with GTK's
 /// own simple context (`GTK_IM_MODULE=simple`, set in each test's process

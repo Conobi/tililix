@@ -1,6 +1,7 @@
 //! GObject state of the terminal widget. Each child module owns one concern
 //! and keeps its state in a struct of its own, grouped here as one field.
 
+mod age_inputs;
 mod clipboard;
 mod controllers;
 mod draw;
@@ -86,6 +87,8 @@ pub struct TerminalWidget {
     pub(super) ime: ime::ImState,
     /// Programs' clipboard requests: the terminal's switches and the dialogs.
     pub(super) clip: clipboard::ClipboardState,
+    /// Cell-age inputs: the last typed key, the paste window, viewport moves.
+    pub(super) age: age_inputs::AgeInputState,
     /// Input encoder for translating GDK key/mouse events to VT sequences.
     input: RefCell<Option<GhosttyInput>>,
     /// Set by a primary press that only moved the focus here, so its
@@ -169,6 +172,7 @@ impl Default for TerminalWidget {
             vis: VisibilityState::default(),
             ime: ime::ImState::default(),
             clip: clipboard::ClipboardState::default(),
+            age: age_inputs::AgeInputState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
             swallowed_presses: Cell::new(0),

@@ -61,6 +61,7 @@ bench = ["tililix-term/bench", "dep:glib-unix"]
 
 [dev-dependencies]
 criterion = { workspace = true }
+proptest = "1"
 # Test-only PTY hooks for the widget tests.
 tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 

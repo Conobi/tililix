@@ -161,15 +161,15 @@ impl super::TerminalWidget {
         self.ime.preedit.borrow().clone()
     }
 
-    /// Sends `text` as typed input: snap to the bottom, clear the selection,
-    /// keep the cursor lit, write to the PTY. Not bracketed, no paste dialog.
+    /// Sends `text` as typed input: snap to the bottom, clear the selection, keep the cursor
+    /// lit, write to the PTY as typed bytes. Not bracketed, no paste dialog.
     pub(crate) fn commit_text(&self, text: &str) {
         if text.is_empty() {
             return;
         }
         self.on_typing();
         self.keep_cursor_visible_while_typing();
-        self.send_pty_bytes(text.as_bytes().to_vec());
+        self.send_typed_bytes(text.as_bytes().to_vec());
     }
 
     /// The cursor cell in widget logical px. While the cursor is outside the

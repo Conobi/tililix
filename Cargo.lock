@@ -2210,6 +2210,7 @@ dependencies = [
  "notify",
  "pango",
  "pangocairo",
+ "proptest",
  "regex",
  "rustix",
  "serde_json",

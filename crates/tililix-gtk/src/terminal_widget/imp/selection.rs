@@ -544,14 +544,12 @@ impl super::TerminalWidget {
 
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
-            if imp
-                .with_terminal(LockSite::Selection, |t| {
-                    t.scroll_viewport_delta(scroll_amount)
-                })
-                .is_none()
-            {
+            let Some(moved) = imp.with_terminal(LockSite::Selection, |t| {
+                super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_delta(scroll_amount))
+            }) else {
                 return glib::ControlFlow::Break;
-            }
+            };
+            imp.note_viewport_move(moved);
             imp.sync_adjustment_from_terminal();
             // Extend against the rows the next frame will show.
             imp.refresh_snapshot_blocking();

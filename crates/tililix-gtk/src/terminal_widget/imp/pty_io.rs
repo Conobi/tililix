@@ -458,10 +458,18 @@ impl crate::terminal_widget::TerminalWidget {
             .expect("the writer exists once the widget is constructed")
     }
 
-    /// Sends `bytes` the way a key press does. Test-only.
+    /// Writes `bytes` to the PTY as plain bytes (`send_pty_bytes`): no key instant is
+    /// recorded, so cell ages read their echo as written, never typed. Test-only.
     #[cfg(test)]
-    pub(crate) fn type_bytes(&self, bytes: &[u8]) {
+    pub(crate) fn send_bytes(&self, bytes: &[u8]) {
         self.imp().send_pty_bytes(bytes.to_vec());
+    }
+
+    /// Writes `bytes` the way a key press does (`send_typed_bytes`): the key instant is
+    /// recorded, so their echo can be typed. Test-only.
+    #[cfg(test)]
+    pub(crate) fn type_keys(&self, bytes: &[u8]) {
+        self.imp().send_typed_bytes(bytes.to_vec());
     }
 }
 

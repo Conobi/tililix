@@ -1,6 +1,8 @@
-//! Pure rules of the shader registry: what a failure says, which slot a shader keeps when a
-//! pane's list changes, when a pane animates, and which notices a window already showed. No
-//! GTK, no GL: the registry in the parent module makes the calls.
+//! Pure rules of the shader registry and its panes. They cover what a failure says, which
+//! slot a shader keeps when a pane's list changes, and when a pane animates and when it
+//! settles after cell births. They also cover the cell-age inputs (the paste window, viewport
+//! moves) and which notices a window already showed. No GTK, no GL: the registry and the
+//! panes make the calls.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -14,8 +16,9 @@ use tililix_render::shader::dialect::map_info_log;
 use tililix_render::shader::library::{FailureKind, ShaderFailure, ShaderId};
 use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::stack;
+use tililix_render::shader::tililix::TililixLayout;
 use tililix_render::text::display_safe;
-use tililix_render::types::SlotId;
+use tililix_render::types::{CauseSet, CellCause, SlotId};
 use tililix_term::visibility::PaneVisibility;
 
 use crate::preferences::shaders::FileStatus;
@@ -375,6 +378,204 @@ pub(crate) fn wake_action(running: bool, vis: PaneVisibility, mode: ShaderAnimat
     match animation_driver(running, vis, mode, false) {
         AnimationDriver::Still => WakeAction::Burst,
         AnimationDriver::FrameClock | AnimationDriver::SlowTick => WakeAction::Nothing,
+    }
+}
+
+/// How long the paste window stays open after the last paste byte left the writer's queue:
+/// the program's echo arrives in that time.
+pub(crate) const PASTE_GRACE_MS: i64 = 250;
+
+/// One pane's paste between frames: when its bytes were last written or still queued
+/// (monotonic µs), and whether it may still be in flight.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PasteState {
+    last_us: i64,
+    active: bool,
+}
+
+impl PasteState {
+    /// Tililix wrote paste bytes at `now_us`.
+    pub(crate) fn written(now_us: i64) -> Self {
+        Self {
+            last_us: now_us,
+            active: true,
+        }
+    }
+
+    /// A paste may still be in flight: only then is the writer's queue worth reading.
+    pub(crate) fn active(self) -> bool {
+        self.active
+    }
+}
+
+/// Whether the paste window is open at the frame drawn at `frame_us`, and the state after
+/// it. While the paste is active and the writer still queues input bytes (keys typed behind
+/// the paste included), its last instant moves to the frame. The window is open while the
+/// frame is at most `PASTE_GRACE_MS` past that instant. A closed window ends the paste, and
+/// queued bytes alone never reopen it.
+pub(crate) fn paste_window(
+    state: PasteState,
+    frame_us: i64,
+    queued_input_bytes: usize,
+) -> (bool, PasteState) {
+    if !state.active {
+        return (false, state);
+    }
+    let last_us = if queued_input_bytes > 0 {
+        state.last_us.max(frame_us)
+    } else {
+        state.last_us
+    };
+    let open = frame_us.saturating_sub(last_us) <= PASTE_GRACE_MS * 1_000;
+    (
+        open,
+        PasteState {
+            last_us,
+            active: open,
+        },
+    )
+}
+
+/// Per cause (`CellCause::ALL` order, indexed by `CellCause::index`): how long a pane keeps
+/// drawing after a cell of that cause is born. `None` means no running shader declares the
+/// cause.
+pub(crate) type SettleSpec = [Option<Duration>; 5];
+
+/// The settle spec of a pane whose running Tililix steps have `layouts`: per cause, the
+/// longest `#pragma tililix cell-age` duration that names it. A step without the pragma adds
+/// nothing, so a stack without one never settles.
+pub(crate) fn settle_spec<'a>(layouts: impl IntoIterator<Item = &'a TililixLayout>) -> SettleSpec {
+    let mut spec: SettleSpec = [None; 5];
+    for declared in layouts.into_iter().filter_map(|layout| layout.cell_age) {
+        let duration = Duration::from_millis(u64::from(declared.settle_ms));
+        for (slot, cause) in spec.iter_mut().zip(CellCause::ALL) {
+            if declared.causes.contains(cause) {
+                *slot = Some(slot.map_or(duration, |longest| longest.max(duration)));
+            }
+        }
+    }
+    spec
+}
+
+/// The settle deadline (frame-clock µs) after a frame drawn at `frame_us` that stamped
+/// `births`. It is `frame_us` plus the longest duration `spec` declares for a stamped cause,
+/// when that is later than `current`. It never moves earlier than `current`, and stays
+/// unchanged when no stamped cause has a duration.
+pub(crate) fn settle_deadline(
+    births: CauseSet,
+    spec: &SettleSpec,
+    frame_us: i64,
+    current: Option<i64>,
+) -> Option<i64> {
+    let longest = spec
+        .iter()
+        .zip(CellCause::ALL)
+        .filter(|(_, cause)| births.contains(*cause))
+        .filter_map(|(duration, _)| *duration)
+        .max();
+    let Some(longest) = longest else {
+        return current;
+    };
+    let until = frame_us.saturating_add(i64::try_from(longest.as_micros()).unwrap_or(i64::MAX));
+    Some(current.map_or(until, |current| current.max(until)))
+}
+
+/// Whether a pane may keep drawing so that ages settle: it is visible and its animation is
+/// not Off. Off panes and hidden panes never get settle frames.
+pub(crate) fn settle_allowed(vis: PaneVisibility, mode: ShaderAnimation) -> bool {
+    vis.visible() && mode != ShaderAnimation::Off
+}
+
+/// The deadline after a presented frame: `settle_deadline` for a pane that `settle_allowed`,
+/// `None` (no settle) otherwise.
+pub(crate) fn settle_for_frame(
+    vis: PaneVisibility,
+    mode: ShaderAnimation,
+    births: CauseSet,
+    spec: &SettleSpec,
+    frame_us: i64,
+    current: Option<i64>,
+) -> Option<i64> {
+    if !settle_allowed(vis, mode) {
+        return None;
+    }
+    settle_deadline(births, spec, frame_us, current)
+}
+
+/// A settle deadline this little later than the armed timer's keeps that timer: re-arming a
+/// glib source on every frame of a flood costs more than the one early fire it saves, which
+/// the final frame's short-deadline check settles anyway.
+pub(crate) const SETTLE_REARM_SLACK_US: i64 = 1_000;
+
+/// Whether the settle timer, armed for `armed` (None: no timer), must be re-armed for
+/// `deadline`: no timer, an earlier deadline, or one at least `SETTLE_REARM_SLACK_US` later.
+pub(crate) fn settle_rearm(armed: Option<i64>, deadline: i64) -> bool {
+    armed.is_none_or(|armed| deadline < armed || deadline - armed >= SETTLE_REARM_SLACK_US)
+}
+
+/// A pane's viewport moves for the cell-age bookkeeping: how many Tililix scrolls actually
+/// moved the view, and how far they moved it, reported with the first frame whose snapshot
+/// shows them. A move shows in any snapshot copied after it, i.e. of a later generation, so
+/// the draw that copied it does not matter (selection autoscroll copies from its own timer).
+/// A delta is the new viewport offset − the old one (negative = toward history), so new row r
+/// shows what old row r + delta showed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct ViewportMoves {
+    /// Moves noted, ≥ `shown`.
+    moves: u64,
+    /// Moves a copied snapshot shows, ≥ `reported`.
+    shown: u64,
+    reported: u64,
+    /// Summed delta of the shown moves not yet reported.
+    shown_delta: i64,
+    /// Summed delta of the moves no snapshot shows yet.
+    pending_delta: i64,
+    /// The snapshot generation when the last move was noted.
+    noted_at: u64,
+}
+
+impl ViewportMoves {
+    /// A viewport scroll moved the view by `delta` rows while the pane's snapshot was of
+    /// `generation`. A delta of 0 (the scroll could not move) is no move.
+    pub(crate) fn note(&mut self, delta: i64, generation: u64) {
+        if delta == 0 {
+            return;
+        }
+        self.catch_up(generation);
+        self.moves = self.moves.wrapping_add(1);
+        self.pending_delta = self.pending_delta.saturating_add(delta);
+        self.noted_at = generation;
+    }
+
+    /// The (move counter, delta) a frame drawing a snapshot of `generation` hands the
+    /// renderer: the moves that snapshot shows and no earlier frame reported. Otherwise the
+    /// last counter, with no delta. The delta is `None` when the summed moves do not fit an
+    /// `i32`.
+    pub(crate) fn for_frame(&mut self, generation: u64) -> (u64, Option<i32>) {
+        self.catch_up(generation);
+        if self.shown == self.reported {
+            return (self.reported, None);
+        }
+        let delta = i32::try_from(self.shown_delta).ok();
+        self.reported = self.shown;
+        self.shown_delta = 0;
+        (self.reported, delta)
+    }
+
+    /// A snapshot of `generation` was copied after the pending moves when it is newer than
+    /// the generation they were noted at: it shows them.
+    fn catch_up(&mut self, generation: u64) {
+        if self.shown != self.moves && generation > self.noted_at {
+            self.shown = self.moves;
+            self.shown_delta = self.shown_delta.saturating_add(self.pending_delta);
+            self.pending_delta = 0;
+        }
+    }
+
+    /// Moves noted so far.
+    #[cfg(test)]
+    pub(crate) fn count(&self) -> u64 {
+        self.moves
     }
 }
 
@@ -884,5 +1085,325 @@ mod tests {
             "{detail}.glsl: stopped in this pane after graphics errors ({file})"
         );
         assert_eq!(fill("{a}{b}{", &[("a", "{b}"), ("b", "x")]), "{b}x{");
+    }
+
+    use proptest::prelude::*;
+
+    #[test]
+    fn the_paste_window_is_open_for_exactly_250_ms_after_the_last_byte() {
+        assert!(PasteState::written(0).active());
+        assert!(!PasteState::default().active());
+        let (open, state) = paste_window(PasteState::written(1_000_000), 1_250_000, 0);
+        assert!(open, "250 ms after the write");
+        let (open, state) = paste_window(state, 1_250_001, 0);
+        assert!(!open, "past the grace");
+        let (open, _) = paste_window(state, 1_250_002, 4096);
+        assert!(!open, "queued bytes never reopen an ended paste");
+        let (open, state) = paste_window(PasteState::written(0), 100_000, 10);
+        assert!(open);
+        let (open, _) = paste_window(state, 350_000, 0);
+        assert!(
+            open,
+            "250 ms after the last frame that still had bytes queued"
+        );
+        assert_eq!(
+            paste_window(PasteState::default(), 0, 4096),
+            (false, PasteState::default()),
+            "no paste, no window"
+        );
+    }
+
+    /// One step of a paste trace, `gap_ms` after the previous one: Tililix writes paste
+    /// bytes, or a frame is drawn while the writer queues `queued` input bytes.
+    #[derive(Debug, Clone)]
+    enum PasteStep {
+        Write { gap_ms: u16 },
+        Frame { gap_ms: u16, queued: usize },
+    }
+
+    fn paste_step() -> impl Strategy<Value = PasteStep> {
+        prop_oneof![
+            (0u16..600).prop_map(|gap_ms| PasteStep::Write { gap_ms }),
+            (0u16..600, prop_oneof![Just(0usize), 1usize..100_000])
+                .prop_map(|(gap_ms, queued)| PasteStep::Frame { gap_ms, queued }),
+        ]
+    }
+
+    proptest! {
+        /// Never open without a write; open exactly while the frame is within 250 ms of the
+        /// write or of the last frame that still had bytes queued; once closed, closed until
+        /// the next write.
+        #[test]
+        fn the_paste_window_follows_the_queue_and_a_250_ms_grace(
+            steps in prop::collection::vec(paste_step(), 1..40),
+        ) {
+            let mut state = PasteState::default();
+            let mut now = 1_000_000_000_i64;
+            let mut anchor: Option<i64> = None;
+            let mut ended = true;
+            for step in steps {
+                match step {
+                    PasteStep::Write { gap_ms } => {
+                        now += i64::from(gap_ms) * 1_000;
+                        state = PasteState::written(now);
+                        anchor = Some(now);
+                        ended = false;
+                    }
+                    PasteStep::Frame { gap_ms, queued } => {
+                        now += i64::from(gap_ms) * 1_000;
+                        let (open, next) = paste_window(state, now, queued);
+                        state = next;
+                        if ended {
+                            prop_assert!(!open, "no paste in flight at {}", now);
+                            continue;
+                        }
+                        let from = if queued > 0 { now } else { anchor.expect("a paste") };
+                        prop_assert_eq!(open, now - from <= 250_000, "now {} from {}", now, from);
+                        anchor = Some(from);
+                        ended = !open;
+                    }
+                }
+            }
+        }
+    }
+
+    /// The layout of a Tililix shader declaring `pragma` (empty: none) after the marker.
+    fn age_layout(pragma: &str) -> TililixLayout {
+        let text =
+            format!("#pragma tililix\n{pragma}\nvec4 front(vec2 p, vec4 c) {{ return c; }}\n");
+        *source(&text).tililix().expect("a Tililix shader")
+    }
+
+    /// The set of `list`.
+    fn causes(list: &[CellCause]) -> CauseSet {
+        let mut set = CauseSet::default();
+        for cause in list {
+            set.insert(*cause);
+        }
+        set
+    }
+
+    fn ms(n: u64) -> Option<Duration> {
+        Some(Duration::from_millis(n))
+    }
+
+    #[test]
+    fn settle_spec_takes_the_longest_duration_per_cause() {
+        let layouts = [
+            age_layout("#pragma tililix cell-age 1.5"),
+            age_layout("#pragma tililix cell-age 0.8 typed pasted"),
+            age_layout("#pragma tililix cell-age 2 typed"),
+            age_layout(""),
+        ];
+        assert_eq!(
+            settle_spec(&layouts),
+            [ms(1500), ms(2000), ms(1500), ms(1500), ms(1500)]
+        );
+        assert_eq!(
+            settle_spec(&layouts[1..2]),
+            [None, ms(800), None, None, ms(800)]
+        );
+        assert_eq!(
+            settle_spec(&layouts[3..]),
+            [None; 5],
+            "no pragma, no settle"
+        );
+    }
+
+    /// Any subset of the five causes.
+    fn cause_set() -> impl Strategy<Value = CauseSet> {
+        proptest::bits::u8::masked(0b1_1111).prop_map(|mask| {
+            let mut set = CauseSet::default();
+            for (i, cause) in CellCause::ALL.into_iter().enumerate() {
+                if mask & (1 << i) != 0 {
+                    set.insert(cause);
+                }
+            }
+            set
+        })
+    }
+
+    /// Any spec the pragma bounds allow.
+    fn settle_spec_strategy() -> impl Strategy<Value = SettleSpec> {
+        proptest::array::uniform5(
+            proptest::option::of(1u64..=10_000).prop_map(|ms| ms.map(Duration::from_millis)),
+        )
+    }
+
+    #[test]
+    fn births_of_undeclared_causes_do_not_settle() {
+        let spec = settle_spec(&[age_layout("#pragma tililix cell-age 0.8 typed")]);
+        let output = causes(&[CellCause::Written, CellCause::Scrolled]);
+        assert_eq!(settle_deadline(output, &spec, 5_000_000, None), None);
+        assert_eq!(
+            settle_deadline(output, &spec, 5_000_000, Some(4_000_000)),
+            Some(4_000_000),
+            "an undeclared birth leaves the deadline as it is"
+        );
+        assert_eq!(
+            settle_deadline(
+                causes(&[CellCause::Written, CellCause::Typed]),
+                &spec,
+                5_000_000,
+                None
+            ),
+            Some(5_800_000)
+        );
+    }
+
+    #[test]
+    fn no_pragma_never_settles() {
+        let every = causes(&CellCause::ALL);
+        for spec in [
+            settle_spec(&[age_layout("")]),
+            settle_spec(std::iter::empty()),
+        ] {
+            assert_eq!(settle_deadline(every, &spec, 5_000_000, None), None);
+        }
+    }
+
+    proptest! {
+        /// The deadline is the frame plus the longest duration of a stamped declared cause,
+        /// or the current one if that is later; never earlier than the current one.
+        #[test]
+        fn the_settle_deadline_extends_and_never_shortens(
+            births in cause_set(),
+            spec in settle_spec_strategy(),
+            frame_us in 0i64..1_000_000_000_000,
+            current in proptest::option::of(0i64..1_000_000_000_000),
+        ) {
+            let next = settle_deadline(births, &spec, frame_us, current);
+            if let Some(current) = current {
+                prop_assert!(next.is_some_and(|next| next >= current), "{:?} before {}", next, current);
+            }
+            let longest = CellCause::ALL
+                .iter()
+                .zip(spec)
+                .filter(|(cause, _)| births.contains(**cause))
+                .filter_map(|(_, duration)| duration)
+                .max();
+            match longest {
+                None => prop_assert_eq!(next, current, "nothing declared was born"),
+                Some(longest) => {
+                    let until = frame_us + i64::try_from(longest.as_micros()).expect("10 s fits");
+                    prop_assert_eq!(next, Some(current.map_or(until, |current| current.max(until))));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn settling_drives_an_unfocused_pane_on_the_slow_tick() {
+        let spec = settle_spec(&[age_layout("#pragma tililix cell-age 1.5")]);
+        let output = causes(&[CellCause::Written]);
+        let unfocused = vis(false, true, true);
+        let settling = settle_for_frame(unfocused, Focused, output, &spec, 5_000_000, None);
+        assert_eq!(settling, Some(6_500_000));
+        assert_eq!(
+            animation_driver(true, unfocused, Focused, settling.is_some()),
+            AnimationDriver::SlowTick
+        );
+        assert_eq!(
+            animation_driver(true, vis(true, true, true), Focused, settling.is_some()),
+            AnimationDriver::FrameClock,
+            "a focused pane keeps its frame clock"
+        );
+        assert_eq!(
+            animation_driver(true, unfocused, Focused, false),
+            AnimationDriver::Still,
+            "settled: still again"
+        );
+    }
+
+    proptest! {
+        /// Off never settles; a hidden pane never settles nor steps, whatever the mode; a
+        /// visible pane not under Off settles as `settle_deadline` says.
+        #[test]
+        fn animation_off_and_hidden_never_settle(
+            births in cause_set(),
+            spec in settle_spec_strategy(),
+            mapped: bool,
+            suspended: bool,
+            minimized: bool,
+            has_focus: bool,
+            active: bool,
+            current in proptest::option::of(0i64..1_000_000_000),
+        ) {
+            let sample = PaneVisibility {
+                mapped,
+                toplevel_suspended: suspended,
+                toplevel_minimized: minimized,
+                has_focus,
+                window_active: active,
+            };
+            prop_assert_eq!(settle_for_frame(sample, Off, births, &spec, 5_000_000, current), None);
+            prop_assert!(!settle_allowed(sample, Off));
+            for mode in [Focused, Always] {
+                let deadline = settle_for_frame(sample, mode, births, &spec, 5_000_000, current);
+                if sample.visible() {
+                    prop_assert_eq!(deadline, settle_deadline(births, &spec, 5_000_000, current));
+                } else {
+                    prop_assert_eq!(deadline, None, "hidden");
+                    prop_assert_eq!(
+                        animation_driver(true, sample, mode, true),
+                        AnimationDriver::Still,
+                        "a hidden pane never steps"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_settle_timer_is_re_armed_only_for_a_deadline_it_misses_by_a_millisecond() {
+        assert!(settle_rearm(None, 5_000), "no timer yet");
+        assert!(!settle_rearm(Some(5_000), 5_000), "the same deadline");
+        assert!(
+            !settle_rearm(Some(5_000), 5_000 + SETTLE_REARM_SLACK_US - 1),
+            "under a millisecond later"
+        );
+        assert!(settle_rearm(Some(5_000), 5_000 + SETTLE_REARM_SLACK_US));
+        assert!(settle_rearm(Some(5_000), 4_999), "earlier");
+    }
+
+    #[test]
+    fn a_viewport_move_reaches_the_next_copied_frame_once() {
+        let mut moves = ViewportMoves::default();
+        assert_eq!(moves.for_frame(1), (0, None), "never moved");
+        moves.note(0, 1);
+        assert_eq!(
+            moves.for_frame(2),
+            (0, None),
+            "a scroll that did not move is no move"
+        );
+        moves.note(-3, 2);
+        moves.note(-3, 2);
+        assert_eq!(moves.count(), 2);
+        assert_eq!(
+            moves.for_frame(2),
+            (0, None),
+            "a frame that did not copy shows the old view"
+        );
+        assert_eq!(moves.for_frame(3), (2, Some(-6)), "both moves, summed");
+        assert_eq!(moves.for_frame(4), (2, None), "reported once");
+        moves.note(i64::from(i32::MAX) + 1, 4);
+        assert_eq!(moves.for_frame(5), (3, None), "a delta past i32 is unknown");
+    }
+
+    #[test]
+    fn a_viewport_move_shows_with_the_snapshot_copied_after_it() {
+        let mut moves = ViewportMoves::default();
+        // Selection autoscroll: the move at generation 5, its own copy makes 6, then the
+        // draw's try-lock skips and draws that copy.
+        moves.note(-2, 5);
+        assert_eq!(moves.for_frame(6), (1, Some(-2)), "the kept copy shows it");
+        // A move after a copy no draw used yet waits for the next copy.
+        moves.note(-1, 6);
+        moves.note(-1, 6);
+        assert_eq!(moves.for_frame(6), (1, None), "not copied yet");
+        // Copied (7), then one more move before the next frame: only the copied ones show.
+        moves.note(-4, 7);
+        assert_eq!(moves.for_frame(7), (3, Some(-2)), "the copied moves only");
+        assert_eq!(moves.for_frame(8), (4, Some(-4)), "then the last one");
     }
 }

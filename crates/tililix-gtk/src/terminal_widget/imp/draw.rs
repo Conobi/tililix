@@ -12,8 +12,8 @@ use tililix_core::bench::LockSite;
 use tililix_core::preedit::{PreeditInput, PreeditStyle};
 use tililix_core::{PaneBackground, ShaderAnimation};
 use tililix_render::types::{
-    FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, ShaderFrame, SrgbAlpha,
-    UnfocusedEffects,
+    CauseSet, FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, ShaderFrame,
+    SrgbAlpha, StackEntry, UnfocusedEffects,
 };
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
@@ -25,7 +25,7 @@ use tililix_vt::Terminal;
 use super::controllers::GridSize;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
 use crate::presenter::{InlinePresenter, Presenter};
-use crate::shaders::{AnimationDriver, WakeAction};
+use crate::shaders::{AnimationDriver, SettleSpec, WakeAction};
 
 /// Per-pane drawing state: the snapshot the surface draws, the terminal's
 /// render handle, and the font and grid the surface was last sized with.
@@ -73,6 +73,20 @@ pub(in crate::terminal_widget) struct FrameState {
     pub(in crate::terminal_widget) paced_by: RefCell<Option<glib::WeakRef<crate::window::Window>>>,
     /// The running burst's end timer: a wake event animates a still pane for `BURST`.
     pub(in crate::terminal_widget) burst: RefCell<Option<glib::SourceId>>,
+    /// Frame-clock µs until which the pane keeps drawing so that cell-age effects finish;
+    /// `None` while no declared birth is settling. It only moves later while set.
+    pub(in crate::terminal_widget) settle: Cell<Option<i64>>,
+    /// The one settle timer, with the deadline it fires at.
+    pub(in crate::terminal_widget) settle_timer: RefCell<Option<(glib::SourceId, i64)>>,
+    /// The settle spec of the stack it was read for: read again only when the frame's stack
+    /// differs, not on every frame with births.
+    pub(in crate::terminal_widget) settle_spec: RefCell<Option<(Vec<StackEntry>, SettleSpec)>>,
+    /// The deadline the final settle frame must reach: set when settling ends at its timer,
+    /// taken by the next drawn frame.
+    pub(in crate::terminal_widget) settle_final: Cell<Option<i64>>,
+    /// Every cause the presenter reported so far (tests).
+    #[cfg(test)]
+    pub(in crate::terminal_widget) births_seen: Cell<CauseSet>,
     /// What the shader icon was last decided from: (a shader runs and the pane is its tab's
     /// focused pane, the pane has the keyboard focus).
     pub(in crate::terminal_widget) shader_icon: Cell<(bool, bool)>,
@@ -385,7 +399,8 @@ impl super::TerminalWidget {
         if !self.is_visible() {
             return;
         }
-        if let Refresh::Copied(fed) = self.refresh_snapshot() {
+        let refresh = self.refresh_snapshot();
+        if let Refresh::Copied(fed) = refresh {
             self.frame.painted_fed.set(fed);
             self.note_echo_painted(fed);
             self.queue_sync_from_snapshot();
@@ -400,7 +415,7 @@ impl super::TerminalWidget {
         };
         let snap = self.snapshot();
         let mut params = frame_params(&snap, &inputs);
-        params.shader = self.shader_frame(surface);
+        params.shader = self.shader_frame(surface, snap.generation());
         // What the surface paints where the texture does not reach (stale
         // size during a resize) and for a hidden pane with no frame yet. The
         // setter queues a draw, so it runs only when the colour moved.
@@ -423,6 +438,14 @@ impl super::TerminalWidget {
                 );
             }
         }
+        let births = presenter.take_births();
+        self.note_births(
+            births,
+            params
+                .shader
+                .as_ref()
+                .map(|shader| (shader.now_us, &shader.stack[..])),
+        );
         #[cfg(test)]
         {
             self.frame
@@ -510,20 +533,19 @@ impl super::TerminalWidget {
         self.queue_draw();
     }
 
-    /// Starts or stops the pane's shader animation from its running stack, its visibility
-    /// sample, its profile's mode and a running burst: the surface's tick while focused, the
-    /// window's slow tick while unfocused with `always` or bursting, nothing otherwise.
+    /// Starts or stops the pane's shader animation. It decides from the running stack, the
+    /// visibility sample, the profile's mode and a running burst or settle: the surface's
+    /// tick while focused, the window's slow tick while unfocused with `always`, bursting or
+    /// settling, nothing otherwise. A hidden pane, or one under Off, ends any settle.
     pub(in crate::terminal_widget) fn update_animation(&self) {
         let running = crate::shaders::registry().pane_running(&self.obj());
-        let mode = self
-            .frame
-            .shader
-            .borrow()
-            .as_ref()
-            .map_or(ShaderAnimation::Off, |s| s.animation);
-        let bursting = self.frame.burst.borrow().is_some();
-        let driver =
-            crate::shaders::animation_driver(running, self.visibility_sample(), mode, bursting);
+        let mode = self.animation_mode();
+        let vis = self.visibility_sample();
+        if !crate::shaders::settle_allowed(vis, mode) {
+            self.end_settle();
+        }
+        let bursting = self.frame.burst.borrow().is_some() || self.frame.settle.get().is_some();
+        let driver = crate::shaders::animation_driver(running, vis, mode, bursting);
         self.set_frame_tick(driver == AnimationDriver::FrameClock);
         self.set_slow_tick(driver == AnimationDriver::SlowTick);
         // The icon shows on the tab's focused pane while a shader runs there (the tab's own
@@ -534,12 +556,128 @@ impl super::TerminalWidget {
             .and_downcast::<crate::tab::TabWidget>()
             .is_some_and(|tab| tab.terminal_for(tab.focused_pane()).as_ref() == Some(&*widget));
         // Focus only matters while a shader runs: an unshaded pane never resyncs the badges.
-        let icon = (
-            running && tab_focused,
-            running && self.visibility_sample().has_focus,
-        );
+        let icon = (running && tab_focused, running && vis.has_focus);
         if self.frame.shader_icon.replace(icon) != icon {
             crate::notifications::resync_default();
+        }
+    }
+
+    /// The animation mode of the pane's profile; Off without one.
+    fn animation_mode(&self) -> ShaderAnimation {
+        self.frame
+            .shader
+            .borrow()
+            .as_ref()
+            .map_or(ShaderAnimation::Off, |s| s.animation)
+    }
+
+    /// After a frame drawn at `frame_us` with `stack` (None: unshaded) that stamped `births`.
+    /// A born declared cause moves the settle deadline later and (re)arms its timer. A final
+    /// settle frame drawn before its deadline (the timer fired early, the frame clock lags)
+    /// settles again until that deadline, so no effect stays drawn short of its end. When
+    /// settling starts, the animation is re-decided from an idle, since this runs inside the
+    /// frame.
+    fn note_births(&self, births: CauseSet, frame: Option<(i64, &[StackEntry])>) {
+        #[cfg(test)]
+        self.frame
+            .births_seen
+            .set(self.frame.births_seen.get().union(births));
+        let final_due = self.frame.settle_final.take();
+        let Some((frame_us, stack)) = frame else {
+            return;
+        };
+        let short = final_due.filter(|deadline| frame_us < *deadline);
+        if births == CauseSet::default() && short.is_none() {
+            return;
+        }
+        let spec = self.settle_spec(stack);
+        let current = self.frame.settle.get();
+        let next = crate::shaders::settle_for_frame(
+            self.visibility_sample(),
+            self.animation_mode(),
+            births,
+            &spec,
+            frame_us,
+            current.max(short),
+        );
+        if next == current {
+            return;
+        }
+        let Some(deadline) = next else {
+            self.end_settle();
+            return;
+        };
+        self.frame.settle.set(Some(deadline));
+        self.arm_settle_timer(deadline);
+        if current.is_none() {
+            let weak = self.obj().downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(widget) = weak.upgrade() {
+                    widget.imp().update_animation();
+                }
+            });
+        }
+    }
+
+    /// The settle spec of the running `stack`, read from the registry only when the stack
+    /// differs from the one last read for.
+    fn settle_spec(&self, stack: &[StackEntry]) -> SettleSpec {
+        let mut cached = self.frame.settle_spec.borrow_mut();
+        match cached.as_ref() {
+            Some((read_for, spec)) if read_for.as_slice() == stack => *spec,
+            _ => {
+                let spec = crate::shaders::registry().settle_spec(&self.obj());
+                *cached = Some((stack.to_vec(), spec));
+                spec
+            }
+        }
+    }
+
+    /// (Re)arms the one settle timer to fire at `deadline` (frame-clock µs, the same clock as
+    /// `glib::monotonic_time`). A timer armed for a deadline under a millisecond earlier
+    /// stays (`settle_rearm`).
+    fn arm_settle_timer(&self, deadline: i64) {
+        let armed = self.frame.settle_timer.borrow().as_ref().map(|(_, at)| *at);
+        if !crate::shaders::settle_rearm(armed, deadline) {
+            return;
+        }
+        if let Some((id, _)) = self.frame.settle_timer.take() {
+            id.remove();
+        }
+        // Whole milliseconds, rounded up: glib truncates a timeout to them, which would fire
+        // it before the deadline.
+        let wait = u64::try_from(deadline.saturating_sub(glib::monotonic_time())).unwrap_or(0);
+        let wait = Duration::from_millis(wait.div_ceil(1_000));
+        let weak = self.obj().downgrade();
+        let id = glib::timeout_add_local_once(wait, move || {
+            if let Some(widget) = weak.upgrade() {
+                let imp = widget.imp();
+                // Fired: forget the id, a finished source is never removed.
+                imp.frame.settle_timer.take();
+                imp.settle_reached();
+            }
+        });
+        *self.frame.settle_timer.borrow_mut() = Some((id, deadline));
+    }
+
+    /// The settle deadline passed. Settling ends and one final frame is asked for, so each
+    /// effect is drawn at its end. That frame is ordinary: births of a declared cause start a
+    /// new deadline, and one drawn before the deadline settles again. Otherwise the animation
+    /// re-decided here stops the slow tick.
+    pub(in crate::terminal_widget) fn settle_reached(&self) {
+        let deadline = self.frame.settle.get();
+        self.end_settle();
+        self.frame.settle_final.set(deadline);
+        self.obj().wake_shader_frame();
+        self.update_animation();
+    }
+
+    /// Ends settling: no deadline, no timer, no final frame awaited.
+    fn end_settle(&self) {
+        self.frame.settle.set(None);
+        self.frame.settle_final.set(None);
+        if let Some((id, _)) = self.frame.settle_timer.take() {
+            id.remove();
         }
     }
 
@@ -616,8 +754,9 @@ impl super::TerminalWidget {
 
     /// The shader half of this frame: `Some` only while a shader of the pane runs. Pane time
     /// runs from the pane's first drawn frame on any path, on the frame clock; the inputs are
-    /// read at the same instant.
-    fn shader_frame(&self, surface: &PaneSurface) -> Option<ShaderFrame> {
+    /// read at the same instant. `generation`: the snapshot this frame draws, which tells
+    /// the viewport moves it shows.
+    fn shader_frame(&self, surface: &PaneSurface, generation: u64) -> Option<ShaderFrame> {
         let now = surface
             .frame_clock()
             .map_or_else(glib::monotonic_time, |clock| clock.frame_time());
@@ -639,18 +778,19 @@ impl super::TerminalWidget {
             frame_time: Duration::from_micros(u64::try_from(now - origin).unwrap_or(0)),
             now_us: now,
             inputs: widget.pane_inputs(now),
-            age: tililix_render::types::AgeInputs::default(),
+            age: self.frame_age_inputs(now, generation),
         })
     }
 
-    /// Dispose: stops the animation and the burst and leaves the registry, so the pane's
-    /// slots give up their programs.
+    /// Dispose: stops the animation, the burst and the settle timer, and leaves the registry,
+    /// so the pane's slots give up their programs.
     pub(super) fn forget_shader(&self) {
         self.set_frame_tick(false);
         self.set_slow_tick(false);
         if let Some(id) = self.frame.burst.take() {
             id.remove();
         }
+        self.end_settle();
         if self.frame.shader.take().is_some() {
             crate::shaders::registry().detach(&self.obj());
         }
@@ -1130,6 +1270,19 @@ impl super::TerminalWidget {
             self.frame.anim_tick.borrow().is_some(),
             self.frame.paced_by.borrow().is_some(),
         )
+    }
+
+    /// (settle deadline, its timer armed).
+    pub(in crate::terminal_widget) fn settle_state(&self) -> (Option<i64>, bool) {
+        (
+            self.frame.settle.get(),
+            self.frame.settle_timer.borrow().is_some(),
+        )
+    }
+
+    /// Every cause presented since the last call.
+    pub(in crate::terminal_widget) fn take_births_seen(&self) -> CauseSet {
+        self.frame.births_seen.take()
     }
 
     /// Snapshot refreshes so far.
