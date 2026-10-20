@@ -4,16 +4,24 @@
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
 mod font_common;
+mod gl_runner;
 mod golden_common;
+mod scene_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
 use std::path::PathBuf;
 
+use fixture::refresh;
+use gl_runner::GlRunner;
+use scene_common::SceneRenderer;
 use shaded::{dialect_caps, load, settle_shader};
+use tililix_render::gl::GlApi;
 use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::CellCause;
+use tililix_vt::snapshot::Snapshot;
+use tililix_vt::Terminal;
 
 /// The example shader `name` of `data/shaders`.
 fn example(name: &str) -> PathBuf {
@@ -79,6 +87,62 @@ fn glitch_in_declares_its_causes_and_builds_under_every_dialect() {
 #[test]
 fn typed_sparks_declares_its_causes_and_builds_under_every_dialect() {
     check("typed-sparks.glsl", 800, &[CellCause::Typed]);
+}
+
+/// GPU time per frame of each example shader with the fixed timer, on the machine's own
+/// driver (GL 3.3 core), at 200×50. Each frame prints a line or types a character, so
+/// births and the typed list stay busy. Printed, never gated. Run it alone: the driver is
+/// chosen by the process's first harness.
+#[test]
+#[ignore = "measurement: --release --ignored --nocapture --test-threads=1 example_shaders_gpu_time"]
+fn example_shaders_gpu_time() {
+    let mut runner = GlRunner::new(GlApi::Gl33Core).expect("a GL 3.3 core context");
+    if !runner.timer_query() {
+        println!("no timer query: nothing measured");
+        return;
+    }
+    // llvmpipe answers timer queries only once the frame has run.
+    runner.read_back = true;
+    println!(
+        "driver {} (software: {})",
+        runner.driver(),
+        runner.is_software()
+    );
+    runner.begin_scene(1, 50, 200);
+    for name in ["typewriter.glsl", "glitch-in.glsl", "typed-sparks.glsl"] {
+        let path = example(name);
+        let text = std::fs::read_to_string(&path).expect("example shader");
+        runner.set_shader(Some(&text));
+        runner.gpu_ns.clear();
+        let mut term = Terminal::new(50, 200, 1000).expect("terminal");
+        let mut snap = Snapshot::new();
+        for n in 0..300u64 {
+            let typed = n % 2 == 1;
+            let bytes = if typed {
+                b"x".to_vec()
+            } else {
+                format!("line {n} lorem ipsum dolor sit amet\r\n").into_bytes()
+            };
+            refresh(&mut term, &mut snap, &bytes);
+            if typed {
+                // The frame's clock advances 16.667 ms before it renders: a fresh key.
+                runner.key_us = Some(runner.clock_us + 16_667);
+            }
+            runner.frame(0, &snap);
+        }
+        let mut gpu = runner.gpu_ns.split_off(60.min(runner.gpu_ns.len()));
+        gpu.sort_unstable();
+        let pct = |p: f64| {
+            let at = ((gpu.len().saturating_sub(1)) as f64 * p).round() as usize;
+            gpu.get(at).copied().unwrap_or(0)
+        };
+        println!(
+            "gpu example={name} frames={} p50_ns={} p95_ns={}",
+            gpu.len(),
+            pct(0.5),
+            pct(0.95)
+        );
+    }
 }
 
 #[test]
