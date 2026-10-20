@@ -39,6 +39,15 @@ def review(request: dict, verdict: str) -> dict:
                         for e in request["entries"]]}
 
 
+def catalogue_review(request: dict, corrections: list[dict]) -> dict:
+    """Corrections given as {msgid, forms, reason}, keyed by the request entry with that msgid
+    (an unknown msgid becomes an unknown key)."""
+    keys = {e["msgid"]: e["key"] for e in request["entries"]}
+    return {"schema": "tililix-i18n-catalogue-review-response/1", "language": request["language"]["code"],
+            "corrections": [{"key": keys.get(c["msgid"], "ffffffffffffffff"), "forms": c["forms"],
+                             "reason": c["reason"]} for c in corrections]}
+
+
 def wrap(reply: dict, mode: str) -> dict:
     """Shape a reply like `claude -p --output-format json` (fenced text under /result)."""
     if mode != "claude-wrap":
@@ -54,12 +63,16 @@ def main() -> int:
     parser.add_argument("--record")
     parser.add_argument("--sleep", type=float, default=0.0)
     parser.add_argument("--verdict", default="same")
+    parser.add_argument("--corrections", default="[]")
     args = parser.parse_args()
     raw = sys.stdin.read()
     if args.record:
         with open(args.record, "a", encoding="utf-8") as f:
             f.write(json.dumps({"stdin": raw, "cwd": os.getcwd(), "listing": os.listdir(".")}) + "\n")
     request = read_request(raw)
+    if request["schema"] == "tililix-i18n-catalogue-review-request/1" and args.mode not in ("fail", "garbage"):
+        print(json.dumps(catalogue_review(request, json.loads(args.corrections)), ensure_ascii=False))
+        return 0
     if request["schema"] == "tililix-i18n-review-request/1":
         print(json.dumps(wrap(review(request, args.verdict), args.mode)))
         return 0

@@ -1,4 +1,4 @@
-"""Request, response and review shapes, declared once.
+"""Request, response, security-review and catalogue-review shapes, declared once.
 
 Each node both validates a decoded JSON value (strictly: every field required,
 no unknown field) and renders itself as JSON Schema, so the validator and the
@@ -17,6 +17,10 @@ RESPONSE_ID = "tililix-i18n-response/1"
 REVIEW_REQUEST_ID = "tililix-i18n-review-request/1"
 REVIEW_RESPONSE_ID = "tililix-i18n-review-response/1"
 VERDICTS = ("same", "different", "unsure")
+CATALOGUE_REVIEW_REQUEST_ID = "tililix-i18n-catalogue-review-request/1"
+CATALOGUE_REVIEW_RESPONSE_ID = "tililix-i18n-catalogue-review-response/1"
+CORRECTION_REASONS = ("terminology-inconsistency", "collision", "meaning-mismatch", "wrong-word",
+                      "notes-violation", "grammar")
 _MAX_ERRORS = 20
 
 
@@ -174,15 +178,19 @@ class Obj(Node):
 
 CODE = Str(pattern=CODE_PATTERN)
 KEY = Str(pattern="[0-9a-f]{16}")
-NOTE = Obj(
+_PARSED_NOTE_FIELDS = dict(
     kind=Enum(KINDS),
     flags=Arr(Enum(FLAGS)),
     location=Str(),
     purpose=Str(),
     placeholders=Arr(Obj(name=Str(), meaning=Str(), example=Nullable(Str()))),
     max_chars=Nullable(Int(minimum=1)),
-    raw=Str(),
 )
+NOTE = Obj(**_PARSED_NOTE_FIELDS, raw=Str())
+# A note without its source text, which repeats the parsed fields (catalogue reviews send every note).
+PARSED_NOTE = Obj(**_PARSED_NOTE_FIELDS)
+PLURAL_SLOTS = Nullable(Arr(Obj(index=Int(minimum=0), sample_n=Arr(Int(minimum=0), min_items=1))))
+GLOSSARY = Arr(Obj(source=Str(), target=Str()))
 ENTRY = Obj(
     key=KEY,
     msgctxt=Nullable(Str()),
@@ -191,7 +199,7 @@ ENTRY = Obj(
     notes=Arr(NOTE),
     locations=Arr(Str()),
     placeholders=Arr(Str()),
-    plural_slots=Nullable(Arr(Obj(index=Int(minimum=0), sample_n=Arr(Int(minimum=0), min_items=1)))),
+    plural_slots=PLURAL_SLOTS,
     previous=Nullable(Obj(msgid=Str(), msgid_plural=Nullable(Str()), msgstr=Arr(Str()))),
     references=Arr(Obj(domain=Str(), msgid=Str(), msgstr=Str())),
     feedback=Arr(Str()),
@@ -210,7 +218,7 @@ REQUEST = Obj(
     schema=Const(REQUEST_ID),
     language=LANGUAGE,
     style_guide=Str(),
-    glossary=Arr(Obj(source=Str(), target=Str())),
+    glossary=GLOSSARY,
     do_not_translate=Arr(Str()),
     already_used=Arr(Obj(msgctxt=Nullable(Str()), msgid=Str(), msgstr=Arr(Str()))),
     entries=Arr(ENTRY),
@@ -229,4 +237,20 @@ REVIEW_RESPONSE = Obj(
     schema=Const(REVIEW_RESPONSE_ID),
     language=CODE,
     reviews=Arr(Obj(key=KEY, back_translation=Arr(Str()), verdict=Enum(VERDICTS), difference=Str())),
+)
+# The whole translated catalogue of one language (or one part of it), checked at once.
+CATALOGUE_REVIEW_REQUEST = Obj(
+    schema=Const(CATALOGUE_REVIEW_REQUEST_ID),
+    language=LANGUAGE,
+    style_guide=Str(),
+    glossary=GLOSSARY,
+    do_not_translate=Arr(Str()),
+    entries=Arr(Obj(key=KEY, msgctxt=Nullable(Str()), msgid=Str(), msgid_plural=Nullable(Str()),
+                    notes=Arr(PARSED_NOTE), plural_slots=PLURAL_SLOTS, msgstr=Arr(Str()))),
+)
+# Only the entries the model would change: every form of the corrected translation, and why.
+CATALOGUE_REVIEW_RESPONSE = Obj(
+    schema=Const(CATALOGUE_REVIEW_RESPONSE_ID),
+    language=CODE,
+    corrections=Arr(Obj(key=KEY, forms=Arr(Str(), min_items=1), reason=Enum(CORRECTION_REASONS))),
 )

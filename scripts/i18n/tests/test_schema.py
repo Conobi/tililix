@@ -5,10 +5,11 @@ from hypothesis import given
 from hypothesis import strategies as st
 
 from i18nlib.schema import (
-    REQUEST, RESPONSE, REVIEW_REQUEST, REVIEW_RESPONSE, Arr, Enum, Int, Node, Nullable, Obj, Str,
+    CATALOGUE_REVIEW_REQUEST, CATALOGUE_REVIEW_RESPONSE, REQUEST, RESPONSE, REVIEW_REQUEST, REVIEW_RESPONSE, Arr,
+    Enum, Int, Node, Nullable, Obj, Str,
 )
 
-SHAPES = [REQUEST, RESPONSE, REVIEW_REQUEST, REVIEW_RESPONSE]
+SHAPES = [REQUEST, RESPONSE, REVIEW_REQUEST, REVIEW_RESPONSE, CATALOGUE_REVIEW_REQUEST, CATALOGUE_REVIEW_RESPONSE]
 VALID_RESPONSE = {
     "schema": "tililix-i18n-response/1", "language": "fr",
     "translations": [{"key": "abababababababab", "msgstr": ["{n} notification non lue", "{n} notifications non lues"]}],
@@ -109,3 +110,14 @@ def test_a_trailing_newline_does_not_satisfy_a_pattern():
     response["translations"] = [{"key": "abababababababab\n", "msgstr": ["x"]}]
     errors = RESPONSE.errors(response)
     assert any("$.language" in e for e in errors) and any("$.translations[0].key" in e for e in errors)
+
+
+def test_catalogue_review_shapes_are_distinct_from_the_security_review():
+    request_id = CATALOGUE_REVIEW_REQUEST.fields["schema"].values[0]
+    response_id = CATALOGUE_REVIEW_RESPONSE.fields["schema"].values[0]
+    assert request_id == "tililix-i18n-catalogue-review-request/1"
+    assert response_id == "tililix-i18n-catalogue-review-response/1"
+    item = CATALOGUE_REVIEW_RESPONSE.fields["corrections"].item
+    assert list(item.fields) == ["key", "forms", "reason"]
+    assert item.fields["reason"].values == ("terminology-inconsistency", "collision", "meaning-mismatch",
+                                            "wrong-word", "notes-violation", "grammar")

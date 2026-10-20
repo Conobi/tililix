@@ -7,15 +7,26 @@
 
     translate.py [--lang CODE]… [--all] [--config P] [--batch-size 40] [--batch-chars 12000]
                  [--retries 2] [--dry-run] [--export-dir D] [--import FILE] [--report P]
-                 [--allow-bad-notes]
+                 [--allow-bad-notes] [--no-review] [--review-chars 200000]
+    translate.py review --lang CODE… [--config P] [--report P] [--review-chars 200000]
+                 [--dry-run] [--export-dir D] [--allow-bad-notes]
     translate.py glossary --lang CODE [--config P]
+
+After a language is translated, its whole catalogue is reviewed in one
+request (split by note location past `--review-chars`); the model proposes
+corrections, and those passing the same checks as a translation are merged.
+`--no-review` skips that; `review` runs it alone on the existing po files,
+and `review --dry-run` only writes the review requests.
 
 Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
 3 backend unavailable, or every request of the run failed on the backend (the
-cause is printed on stderr). The backend config (`--config`, else
-$TILILIX_I18N_CONFIG, else ~/.config/tililix-i18n/translate.toml) is
-documented in i18nlib/config.py; e.g. `reasoning_effort = "none"` under
-`[openai]` stops a reasoning model from thinking before it answers.
+cause is printed on stderr). `review` exits 0 once every language is reviewed
+(rejected corrections are only reported), 2 or 3 as above. The backend
+config (`--config`, else $TILILIX_I18N_CONFIG, else
+~/.config/tililix-i18n/translate.toml) is documented in i18nlib/config.py;
+e.g. `reasoning_effort = "none"` under `[openai]` stops a reasoning model
+from thinking before it answers, and `review_reasoning_effort = "low"` lets
+it think during catalogue reviews only.
 """
 
 import argparse
@@ -30,6 +41,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from i18nlib.backends import Backend, BackendError, BackendUnavailable, Task, make_backend
+from i18nlib.catalogue_review import (
+    DEFAULT_MAX_CHARS, ReviewReport, review_catalogue, review_entries, review_parts, review_request,
+)
 from i18nlib.codes import CodeError, checked_code
 from i18nlib.config import ConfigError, config_path, parse_config
 from i18nlib.consistency import already_used
@@ -104,6 +118,24 @@ def translate_parser() -> argparse.ArgumentParser:
     parser.add_argument("--import", dest="import_file", help="merge a response file instead of calling the backend")
     parser.add_argument("--report", help="report path (default target/i18n/translate-report.json)")
     parser.add_argument("--allow-bad-notes", action="store_true", help="export even if the notes check fails")
+    parser.add_argument("--no-review", action="store_true", help="skip the catalogue review after translating")
+    parser.add_argument("--review-chars", type=_positive, default=DEFAULT_MAX_CHARS,
+                        help="split a catalogue review past this many characters of entries")
+    return parser
+
+
+def review_parser() -> argparse.ArgumentParser:
+    """Options of `translate.py review`."""
+    parser = argparse.ArgumentParser(prog="translate.py review",
+                                     description="Review existing translations; merge the corrections that pass.")
+    parser.add_argument("--lang", type=_code, action="append", default=[], help="language code (repeatable)")
+    parser.add_argument("--all", action="store_true", help="every language in po/languages.toml")
+    parser.add_argument("--config")
+    parser.add_argument("--report", help="report path (default target/i18n/review-report.json)")
+    parser.add_argument("--review-chars", type=_positive, default=DEFAULT_MAX_CHARS)
+    parser.add_argument("--dry-run", action="store_true", help="write the review requests, call no backend")
+    parser.add_argument("--export-dir", help="dry-run output (default target/i18n/export)")
+    parser.add_argument("--allow-bad-notes", action="store_true", help="review even if the notes check fails")
     return parser
 
 
@@ -175,6 +207,35 @@ def open_catalog(ctx: Context, lang: Language, write: bool):
         raise Usage(f"{lang.code}: {err}") from None
 
 
+def language_policy(langs: Languages, lang: Language, plural: PluralForms) -> Policy:
+    """The validation settings of `lang`."""
+    return Policy(lang.code, plural.nplurals, langs.do_not_translate, lang.glossary,
+                  lang.strict_glossary, lang.max_length_ratio)
+
+
+def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool) -> Job:
+    """The catalogue review of one language: its translated entries and the trusted guidance."""
+    try:
+        exported = review_entries(po, plural, lenient)
+    except NoteError as err:
+        raise Usage(f"{lang.code}: {err}") from None
+    base = build_request(lang, plural, style_guide(ctx), langs.do_not_translate, [])
+    return Job(lang, language_policy(langs, lang, plural), base, exported)
+
+
+def run_review(ctx: Context, langs: Languages, lang: Language, backend: Backend, model: str,
+               max_chars: int, lenient: bool) -> ReviewReport:
+    """Review `lang`'s po as it is now and merge the accepted corrections; call under the language lock."""
+    po_path, po, plural = open_catalog(ctx, lang, write=True)
+    job = review_job(ctx, langs, lang, po, plural, lenient)
+    report = review_catalogue(job, backend, committer(ctx, po_path, job, model), max_chars)
+    print(f"{lang.code}: review: {report.proposed} correction(s) proposed, {len(report.applied)} applied, "
+          f"{len(report.rejected)} rejected" + (f", {len(report.errors)} request(s) failed" if report.errors else ""))
+    for error in report.errors:
+        print(f"{lang.code}: review {error}", file=sys.stderr)
+    return report
+
+
 def make_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool) -> Job:
     """Export one language and bundle what its run needs (references, policy, request base)."""
     terms = [*GLOSSARY_TERMS, *(t for t, _ in lang.glossary)]
@@ -183,10 +244,8 @@ def make_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralF
         exported = export(po, plural, index, lenient)
     except NoteError as err:
         raise Usage(f"{lang.code}: {err}") from None
-    policy = Policy(lang.code, plural.nplurals, langs.do_not_translate, lang.glossary,
-                    lang.strict_glossary, lang.max_length_ratio)
     base = build_request(lang, plural, style_guide(ctx), langs.do_not_translate, [])
-    return Job(lang, policy, base, exported)
+    return Job(lang, language_policy(langs, lang, plural), base, exported)
 
 
 def style_guide(ctx: Context) -> str:
@@ -223,11 +282,13 @@ class Replay:
         return self.backend.call(task)
 
 
-def write_report(ctx: Context, target: str | None, model: str, reports: list[LangReport]) -> Path:
-    """Write the JSON report (no secrets: keys, msgids and reasons only)."""
-    path = Path(target) if target else ctx.root / "target" / "i18n" / "translate-report.json"
+def write_report(ctx: Context, target: str | None, model: str, reports: list[LangReport] | list[dict],
+                 name: str = "translate-report.json") -> Path:
+    """Write the JSON report (no secrets: keys, msgids, translations and reasons only)."""
+    path = Path(target) if target else ctx.root / "target" / "i18n" / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    document = {"date": ctx.now.isoformat(), "model": model, "languages": [r.to_json() for r in reports]}
+    languages = [r if isinstance(r, dict) else r.to_json() for r in reports]
+    document = {"date": ctx.now.isoformat(), "model": model, "languages": languages}
     path.write_text(json.dumps(document, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return path
 
@@ -322,7 +383,10 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
                 po_path, po, plural = open_catalog(ctx, lang, write=True)
                 job = make_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
                 reports.append(run_language(job, backend, options, committer(ctx, po_path, job, model)))
-            print(summary(reports[-1]))
+                print(summary(reports[-1]))
+                if not args.no_review and not reports[-1].backend_failed:
+                    reports[-1].review = run_review(ctx, langs, lang, backend, model, args.review_chars,
+                                                    args.allow_bad_notes).to_json()
     except BackendUnavailable as err:
         print(f"backend unavailable: {err}", file=sys.stderr)
         write_report(ctx, args.report, model, reports)
@@ -335,6 +399,43 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
     if attempted and all(r.backend_failed for r in attempted):
         return UNAVAILABLE
     return UNTRANSLATED if any(r.untranslated for r in reports) else OK
+
+
+def review_command(ctx: Context, argv: list[str]) -> int:
+    """`translate.py review`: review the existing po of each selected language."""
+    args = review_parser().parse_args(argv)
+    langs = load_languages(ctx)
+    check_notes(ctx, args.allow_bad_notes)
+    selected = selected_languages(args, langs)
+    if args.dry_run:
+        out_root = Path(args.export_dir) if args.export_dir else ctx.root / "target" / "i18n" / "export"
+        for lang in selected:
+            with language_lock(ctx.root, lang.code):
+                _, po, plural = open_catalog(ctx, lang, write=False)
+                job = review_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
+            out = out_root / lang.code
+            out.mkdir(parents=True, exist_ok=True)
+            for old in out.glob("review-*.json"):
+                old.unlink()
+            parts = review_parts(job.export.entries, args.review_chars)
+            for number, part in enumerate(parts, 1):
+                text = json.dumps(review_request(job.base, part), ensure_ascii=False, indent=1) + "\n"
+                (out / f"review-{number:03d}.json").write_text(text, encoding="utf-8")
+            print(f"{lang.code}: {len(job.export.entries)} entries in {len(parts)} review request(s) under {out}")
+        return OK
+    backend, model = load_backend(ctx, args.config)
+    reviews: list[dict] = []
+    try:
+        for lang in selected:
+            with language_lock(ctx.root, lang.code):
+                report = run_review(ctx, langs, lang, backend, model, args.review_chars, args.allow_bad_notes)
+            reviews.append({"code": lang.code, "review": report.to_json(), "failed": report.failed})
+    except BackendUnavailable as err:
+        print(f"backend unavailable: {err}", file=sys.stderr)
+        write_report(ctx, args.report, model, reviews, "review-report.json")
+        return UNAVAILABLE
+    print(f"report: {write_report(ctx, args.report, model, reviews, 'review-report.json')}")
+    return UNAVAILABLE if reviews and all(r["failed"] for r in reviews) else OK
 
 
 def fill_glossary(ctx: Context, argv: list[str]) -> int:
@@ -401,6 +502,8 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, env: Mapping[str, 
     try:
         if argv[:1] == ["glossary"]:
             return fill_glossary(ctx, argv[1:])
+        if argv[:1] == ["review"]:
+            return review_command(ctx, argv[1:])
         args = translate_parser().parse_args(argv)
         langs = load_languages(ctx)
         check_notes(ctx, args.allow_bad_notes)

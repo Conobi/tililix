@@ -43,7 +43,8 @@ class Job:
 
 @dataclass
 class LangReport:
-    """Per-language results; keys are request keys, never secrets."""
+    """Per-language results; keys are request keys, never secrets. `review` is
+    the catalogue review's report section, None when no review ran."""
 
     code: str
     confidence: str
@@ -53,6 +54,7 @@ class LangReport:
     warnings: dict[str, dict] = field(default_factory=dict)
     ignored: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
+    review: dict | None = None
 
     def to_json(self) -> dict:
         """The report as a JSON-ready dict."""

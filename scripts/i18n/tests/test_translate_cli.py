@@ -15,7 +15,7 @@ from i18nlib.languages import GLOSSARY_TERMS
 from i18nlib.model import entry_key, note_hash, parse_tag
 from i18nlib.notes import split_notes
 from i18nlib.pofile import commit_po, load_po, new_po
-from i18nlib.schema import REQUEST
+from i18nlib.schema import CATALOGUE_REVIEW_REQUEST, REQUEST
 from rule_fixtures import RULE_FIXTURES
 
 FAKE = str(Path(__file__).with_name("fake_backend.py"))
@@ -418,3 +418,68 @@ def test_glossary_reports_each_unfilled_term_and_exits_3_when_the_backend_always
     for term in unfilled:
         assert any(line.startswith(f"fr: glossary term {term!r} not filled: backend: ") for line in lines), term
     assert any("every request failed" in line for line in lines)
+
+
+def recorded_schemas(repo) -> list[str]:
+    """The schema of every request the fake backend received, in order."""
+    out = []
+    for line in repo.record.read_text().splitlines():
+        body = json.loads(line)["stdin"].split("<request>\n", 1)[1].rsplit("\n</request>", 1)[0]
+        out.append(json.loads(body)["schema"])
+    return out
+
+
+def test_a_translation_run_ends_with_a_catalogue_review_unless_disabled(repo):
+    assert repo.run("--lang", "fr", "--no-review") == 0
+    assert "tililix-i18n-catalogue-review-request/1" not in recorded_schemas(repo)
+    repo.record.unlink()
+    assert repo.run("--lang", "fr") == 0
+    assert recorded_schemas(repo) == ["tililix-i18n-catalogue-review-request/1"]
+    report = json.loads((repo.root / "target/i18n/translate-report.json").read_text())
+    assert report["languages"][0]["review"] == {"requests": 1, "errors": [], "proposed": 0, "applied": [],
+                                                "rejected": []}
+
+
+def test_review_dry_run_exports_the_request_and_calls_no_backend(repo):
+    assert repo.run("--lang", "fr", "--no-review") == 0
+    calls, before = repo.calls(), (repo.po / "fr.po").read_bytes()
+    out = repo.root / "review-export"
+    assert repo.run("review", "--lang", "fr", "--dry-run", "--export-dir", str(out)) == 0
+    files = sorted((out / "fr").glob("review-*.json"))
+    assert [f.name for f in files] == ["review-001.json"]
+    request = json.loads(files[0].read_text())
+    assert CATALOGUE_REVIEW_REQUEST.errors(request) == []
+    assert {e["msgid"] for e in request["entries"]} == {
+        "New Tab", "_Quit", "{n} unread notification", "Paste a Command for {app}?", "About Tililix"}
+    assert repo.calls() == calls and (repo.po / "fr.po").read_bytes() == before
+
+
+def test_review_merges_valid_corrections_and_reports_the_rest(repo):
+    assert repo.run("--lang", "fr", "--no-review") == 0
+    repo.configure("--mode", "ok", "--corrections", json.dumps([
+        {"msgid": "New Tab", "forms": ["Nouvel onglet"], "reason": "meaning-mismatch"},
+        {"msgid": "About Tililix", "forms": ["À propos"], "reason": "grammar"},
+        {"msgid": "Gone", "forms": ["x"], "reason": "grammar"},
+    ], ensure_ascii=False))
+    assert repo.run("review", "--lang", "fr") == 0
+    po = entries_by_msgid(repo.po / "fr.po")
+    tab = po["New Tab"]
+    assert tab.msgstr == "Nouvel onglet" and "fuzzy" not in tab.flags
+    tag = parse_tag(tab.tcomment)
+    assert tag["state"] == "machine" and tag["model"] == f"command/{Path(sys.executable).name}"
+    assert po["About Tililix"].msgstr == "≈ About Tililix"
+    review = json.loads((repo.root / "target/i18n/review-report.json").read_text())["languages"][0]["review"]
+    assert [a["new"] for a in review["applied"]] == [["Nouvel onglet"]]
+    assert [r["cause"] for r in review["rejected"]] == ["form 0: must keep 'Tililix' untranslated", "unknown key"]
+    assert review["applied"][0]["old"] == ["≈ New Tab"] and review["proposed"] == 3
+
+
+def test_review_exits_3_when_the_backend_fails(repo):
+    assert repo.run("--lang", "fr", "--no-review") == 0
+    repo.configure("--mode", "fail")
+    assert repo.run("review", "--lang", "fr") == 3
+
+
+@pytest.mark.parametrize("args", [["review"], ["review", "--lang", "xx"]])
+def test_review_usage_errors_exit_2(repo, args):
+    assert repo.run(*args) == 2

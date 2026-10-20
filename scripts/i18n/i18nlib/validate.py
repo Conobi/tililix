@@ -138,7 +138,8 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
         if "semicolon-list" in flags:
             errors.extend(f"form {index}: {p}" for p in keyword_problems(form))
         else:
-            errors.extend(f"form {index}: {p}" for p in script_problems(policy.code, form, sources, policy.do_not_translate))
+            problems = script_problems(policy.code, form, sources, policy.do_not_translate)
+            errors.extend(f"form {index}: {p}" for p in problems)
         errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):
             err(f"form {index}: {length} chars, note allows at most {limit}: shorten by at least {length - limit}")
