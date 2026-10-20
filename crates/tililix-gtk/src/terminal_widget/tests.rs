@@ -4011,6 +4011,39 @@ mod link_tests {
         );
     }
 
+    /// A hover looked up while the program holds its output (synchronized
+    /// output, as TUIs redraw) is not dropped: once the hold ends, the still
+    /// pointer gets the link back without moving, and then its pill.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hover_during_a_held_redraw_survives"]
+    fn a_hover_during_a_held_redraw_survives() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let status = app
+            .tab_widget(tid)
+            .and_then(|tab| tab.pane_status_widgets(pane))
+            .expect("status widgets");
+        term.process_output(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h");
+        term.process_output(&osc8("https://held.example/", "held link"));
+        pump(300);
+        term.process_output(b"\x1b[?2026h\r");
+        term.process_output(&osc8("https://held.example/", "held link"));
+        hover(&term, 0, 2);
+        term.process_output(b"\x1b[?2026l");
+        let target = || term.imp().hovered_link_for_test().map(|h| h.0);
+        assert!(
+            pump_until(Duration::from_secs(5), || target().as_deref()
+                == Some("https://held.example/")),
+            "the still pointer lost its link: {:?}",
+            target()
+        );
+        assert!(
+            pump_until(Duration::from_secs(3), || status.link_shown().is_some()),
+            "the pill never showed"
+        );
+    }
+
     /// Adversary: a link filling the screen is cut at the walk cap, around the
     /// pointer.
     #[test]

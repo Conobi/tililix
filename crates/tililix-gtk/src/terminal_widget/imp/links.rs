@@ -195,6 +195,26 @@ pub(in crate::terminal_widget) fn osc8_link_at(
     })
 }
 
+/// Whether the live `terminal` (lock held) is not yet what the drawn frame
+/// `snap` shows at viewport `(row, col)`: the drawn cell is linkable but a
+/// synchronized-output hold is active or the live cell has no link. The next
+/// frame catches up; reading this as "no link" would drop the hover until the
+/// pointer moves again.
+pub(in crate::terminal_widget) fn live_lags(
+    snap: &Snapshot,
+    terminal: &Terminal,
+    row: usize,
+    col: usize,
+    bufs: &mut LinkBuffers,
+) -> bool {
+    if row >= snap.rows() || col >= snap.cols() {
+        return false;
+    }
+    let col = lead_col(snap.screen(), row, col);
+    linkable(snap.screen().cell(row, col))
+        && (terminal.hold_state().held() || !terminal.hyperlink_at(row, col, &mut bufs.target))
+}
+
 /// A link a press acts on, looked up again at the press.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::terminal_widget) struct PressedLink {
@@ -225,7 +245,8 @@ enum Lookup {
     Found(Option<HoveredUrl>),
     /// The lock was not had within the budget.
     TimedOut,
-    /// The live viewport is not the one the frame shows.
+    /// The live terminal is not the one the frame shows: another viewport, a
+    /// synchronized-output hold, or a linked cell not linked live yet.
     Stale,
 }
 
@@ -347,7 +368,8 @@ impl super::TerminalWidget {
 
     /// The link at viewport `(row, col)` of the drawn frame: the OSC 8 link
     /// when the drawn cell has one and the live terminal (same viewport)
-    /// agrees, else a regex URL of the row. A refused lock reads as no OSC 8
+    /// agrees, else a regex URL of the row; `Stale` while the live terminal
+    /// lags the frame (see [`live_lags`]). A refused lock reads as no OSC 8
     /// link.
     fn link_at(&self, row: usize, col: usize, mode: LockMode) -> Lookup {
         let snap = self.snapshot();
@@ -364,7 +386,9 @@ impl super::TerminalWidget {
             let viewport = snap.viewport();
             let mut bufs = self.sel.link_bufs.borrow_mut();
             let read = |t: &mut Terminal| {
-                if t.scrollbar_state() != (viewport.total, viewport.offset, viewport.len) {
+                if t.scrollbar_state() != (viewport.total, viewport.offset, viewport.len)
+                    || live_lags(&snap, t, row, col, &mut bufs)
+                {
                     return Read::Stale;
                 }
                 Read::Link(osc8_link_at(&snap, t, row, col, &mut bufs))
@@ -678,6 +702,31 @@ mod tests {
         assert_eq!(
             link(&snap, &t, 0, 3).map(|l| l.1).as_deref(),
             Some("https://a.example/")
+        );
+    }
+
+    /// A linked drawn cell lags a held or rewritten live terminal; a concealed,
+    /// plain or agreeing one does not.
+    #[test]
+    fn a_frame_lags_a_held_or_rewritten_terminal() {
+        let lags = |t: &Terminal, snap: &Snapshot, col: usize| {
+            live_lags(snap, t, 0, col, &mut LinkBuffers::default())
+        };
+        let (mut t, snap) = frame(2, 20, &osc8("https://a.example/", "link"));
+        assert!(!lags(&t, &snap, 1), "live and drawn agree");
+        assert!(!lags(&t, &snap, 10), "a plain cell");
+        t.feed(b"\x1b[?2026h");
+        assert!(lags(&t, &snap, 1), "held");
+        let (mut t, snap) = frame(2, 20, &osc8("https://a.example/", "link"));
+        t.feed(b"\rplain");
+        assert!(lags(&t, &snap, 1), "rewritten live, not drawn yet");
+        let mut bytes = b"\x1b[8m".to_vec();
+        bytes.extend(osc8("https://a.example/", "hid"));
+        let (mut t, snap) = frame(2, 20, &bytes);
+        t.feed(b"\x1b[?2026h");
+        assert!(
+            !lags(&t, &snap, 1),
+            "a concealed cell is no link to wait for"
         );
     }
 
