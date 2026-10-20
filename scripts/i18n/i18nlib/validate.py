@@ -15,9 +15,11 @@ from .schema import RESPONSE
 from .typography import normalise
 from .textrules import (
     control_problems, foreign_words, grapheme_len, has_term, has_word, latin_words, markup_hints,
-    mnemonic_count, remove_words, script_share, source_has_term, unsafe_tokens,
+    mnemonic_count, other_script_runs, remove_words, script_share, source_has_term, unsafe_tokens,
 )
 
+# Semicolons and list commas of other scripts a model uses instead of ";".
+KEYWORD_LOOKALIKES = "؛；、،"
 # Below this many source characters the length ratio says nothing: "Lime" → "Vert citron".
 RATIO_MIN_SOURCE = 15
 
@@ -53,19 +55,33 @@ def entry_flags(entry: dict) -> set[str]:
     return {flag for note in entry["notes"] for flag in note["flags"]}
 
 
-def script_problems(code: str, form: str, copied: set[str], do_not_translate: tuple[str, ...]) -> list[str]:
+def script_problems(code: str, form: str, source: str, do_not_translate: tuple[str, ...]) -> list[str]:
     """A translation mostly outside the language's script, or one into a
-    non-Latin-script language with Latin words that are neither copied from the
-    source nor protected names (an English leak such as "mosaic")."""
+    non-Latin-script language with Latin words that are neither names nor code
+    copied from the source, nor protected names (an English leak such as "mosaic")."""
     problems = []
+    if leaked := foreign_words(code, form, source, do_not_translate):
+        problems.append(f"Latin-script words that are not names or code from the source: {leaked}")
+    copied = latin_words(strip_placeholders(source)) | {w.casefold() for w in do_not_translate}
     prose = strip_placeholders(form)
-    if leaked := foreign_words(code, prose, copied):
-        problems.append(f"Latin-script words not in the source: {leaked}")
     native = re.sub(r"[A-Za-z]+", lambda m: " " if m.group().casefold() in copied else m.group(), prose)
     share = script_share(code, remove_words(native, do_not_translate))
     if share is not None and share < 0.5:
         problems.append(f"mostly not in the {code} script (wrong language?)")
     return problems
+
+
+def keyword_problems(form: str) -> list[str]:
+    """A `semicolon-list` form: ASCII `;` only (desktop files split on nothing
+    else), every item non-empty and distinct, a final `;`."""
+    if separators := list(dict.fromkeys(c for c in form if c in KEYWORD_LOOKALIKES)):
+        return [f"keywords must be separated by ASCII ';' only, not {separators}"]
+    items = form[:-1].split(";")
+    if not form.endswith(";") or any(not item.strip() for item in items):
+        return ["must be ';'-separated items ending with ';'"]
+    seen: set[str] = set()
+    duplicates = [i for i in (item.strip().casefold() for item in items) if i in seen or seen.add(i)]
+    return [f"duplicate keywords {list(dict.fromkeys(duplicates))}"] if duplicates else []
 
 
 def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str], list[str]]:
@@ -79,7 +95,6 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
     sources = msgid + ("\n" + plural if plural else "")
     limits = [n["max_chars"] for n in entry["notes"] if n["max_chars"] is not None]
     slots = entry["plural_slots"] or []
-    copied = latin_words(strip_placeholders(sources)) | {w.casefold() for w in policy.do_not_translate}
     errors: list[str] = []
     warnings: list[str] = []
     for index, form in enumerate(forms):
@@ -118,17 +133,17 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             err(f"form {index}: adds markup {sorted(extra)}")
         if extra := unsafe_tokens(form) - unsafe_tokens(sources):
             err(f"form {index}: adds {', '.join(sorted(extra))}")
-        if "semicolon-list" not in flags:
-            errors.extend(f"form {index}: {p}" for p in script_problems(policy.code, form, copied, policy.do_not_translate))
+        if runs := other_script_runs(policy.code, strip_placeholders(form)):
+            err(f"form {index}: letters from another script: {runs}")
+        if "semicolon-list" in flags:
+            errors.extend(f"form {index}: {p}" for p in keyword_problems(form))
+        else:
+            errors.extend(f"form {index}: {p}" for p in script_problems(policy.code, form, sources, policy.do_not_translate))
         errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):
             err(f"form {index}: {length} chars, note allows at most {limit}: shorten by at least {length - limit}")
         if len(form) > max(len(source) * 10, len(source) + 200):
             err(f"form {index}: far longer than the source")
-        if "semicolon-list" in flags and (not form.endswith(";") or any(
-            not item.strip() for item in form[:-1].split(";")
-        )):
-            err(f"form {index}: must be ';'-separated items ending with ';'")
         for word in policy.do_not_translate:
             if has_word(sources, word) and not has_word(form, word):
                 err(f"form {index}: must keep {word!r} untranslated")

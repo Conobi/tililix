@@ -2,7 +2,7 @@ import pytest
 
 from i18nlib.textrules import (
     control_problems, foreign_words, grapheme_len, has_term, has_word, markup_hints, mnemonic_count,
-    remove_words, script_share, source_has_term, unsafe_tokens,
+    other_script_runs, remove_words, script_share, source_has_term, unsafe_tokens,
 )
 
 
@@ -59,6 +59,25 @@ def test_has_word_is_case_sensitive_and_whole_word():
     assert remove_words("GTK et GTKx", ["GTK"]) == "  et GTKx"
 
 
+@pytest.mark.parametrize("text", [
+    "Tililix優先", "Tililixについて", "Tililix에서", "يحتاج Tililix إلى", "يحتاجTililix", "«Tililix»",
+    "Tililixウィンドウ", "О Tililix", "ОTililix",
+])
+def test_has_word_accepts_neighbours_of_another_script(text):
+    assert has_word(text, "Tililix")
+
+
+@pytest.mark.parametrize("text", ["Tililixs", "xTililix", "Tililix_", "Tililix2", "éTililix", "Tililixé"])
+def test_has_word_rejects_a_latin_neighbour(text):
+    assert not has_word(text, "Tililix")
+
+
+def test_has_word_boundaries_follow_the_terms_own_script():
+    assert has_word("Вкладкаx", "Вкладка")  # a Latin letter does not continue a Cyrillic term
+    assert not has_word("Вкладкай", "Вкладка")
+    assert remove_words("Tililixについて", ["Tililix"]) == " について"
+
+
 @pytest.mark.parametrize("text, term", [
     ("Onglet fermé", "onglet"), ("Fermer l'ONGLET", "onglet"), ("STRASSE", "Straße"),
     ("Fermer les onglets", "onglet"), ("Deux panneaux", "panneau"), ("Fenêtres ouvertes", "fenêtre"),
@@ -93,18 +112,65 @@ def test_source_has_term_accepts_plurals_and_british_spelling(source, term, foun
     assert source_has_term(source, term) is found
 
 
-@pytest.mark.parametrize("code, form, allowed, words", [
-    ("ar", "أنماط forms بديله offersها هذا الخط.", {"alternative", "glyph"}, ["forms", "offers"]),
-    ("ar", "محاكي طرفية mosaic لنظام Linux", {"linux", "a", "tiling"}, ["mosaic"]),
-    ("ar", "ملف config.toml ليس بصيغة TOML صالحة", {"config", "toml"}, []),
-    ("ja", "終了(_Q)", set(), []),
-    ("ja", "TOMLとして読めません", {"toml"}, []), ("ko", "TOML을 읽을 수 없습니다", {"toml"}, []),
-    ("ru", "Открытьtab", {"tab"}, ["tab"]),
-    ("ja", "Ogg Vorbis または WAV", {"ogg", "vorbis", "or", "wav"}, []),
-    ("fr", "Fermer forms", set(), []),
+@pytest.mark.parametrize("code, form, source, words", [
+    ("ar", "أنماط forms بديله offersها هذا الخط.", "Alternative glyph styles this font offers.",
+     ["forms", "offers"]),
+    ("ar", "محاكي طرفية mosaic لنظام Linux", "A tiling terminal emulator for Linux", ["mosaic"]),
+    ("ar", "ملف config.toml ليس بصيغة TOML صالحة", "config.toml is not valid TOML", []),
+    ("ja", "終了(_Q)", "_Quit", []),
+    ("ja", "TOMLとして読めません", "Not readable as TOML", []), ("ko", "TOML을 읽을 수 없습니다", "Not TOML", []),
+    ("ru", "Открытьtab", "Open tab", ["tab"]),
+    ("ja", "Ogg Vorbis または WAV", "Ogg Vorbis or WAV", []),
+    ("fr", "Fermer forms", "Close", []),
+    # Plain lowercase English copied from the source is a leak, whatever the source says.
+    ("ar", "يحتاج إلى مخازن عائمة، which لا يوفره OpenGL ES", "needs float buffers, which this display's "
+     "OpenGL ES does not offer", ["which"]),
+    ("ar", "فشل composite المدمج", "built-in shader composite failed", ["composite"]),
+    # Code-like tokens copied from the source stay.
+    ("ja", "#versionはTililixが設定します", "#version is set by Tililix", []),
+    ("ja", "シェーダーはmainImageを定義できません", "a shader cannot define mainImage", []),
+    ("ja", "background()、warp()、cursor()が必要です", "needs background(), warp(), cursor()", []),
+    ("ja", "FIFO と GLSL", "FIFO and GLSL", []),
+    ("ja", "~/x/y.glsl を開けません", "cannot open ~/x/y.glsl", []),
+    ("ja", "buffer_a が必要", "needs buffer_a", []),
+    ("ja", "x2 倍", "x2 zoom", []),
+    # Code-like tokens must still come from the source.
+    ("ja", "mainImage を定義", "cannot define the entry point", ["mainImage"]),
+    # A word capitalised mid-sentence in the source is a name; title-case labels say nothing.
+    ("ar", "محاكي لنظام Linux", "An emulator for Linux", []),
+    ("ja", "While サイズを表示", "Show Size While Resizing", ["While"]),
+    ("ja", "linux 用", "An emulator for Linux", ["linux"]),
+    # Backtick spans are code.
+    ("ar", "استخدم `bold` هنا", "Use `bold` here", []),
+    # Command-line options, and syntax copied verbatim from a directive or option on.
+    ("ja", "(--no-shaders で起動)", "started with --no-shaders", []),
+    ("ja", "{line}行目: #pragma tililix buffer A–D [size pane|WxH] [precision 16|32]が必要です",
+     "line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision 16|32]", []),
+    ("ja", "#pragma tililix buffer の size", "expected #pragma tililix buffer A–D [size pane|WxH]", ["size"]),
+    ("ar", "which OpenGL ES", "which this display's OpenGL ES does not offer", ["which"]),
+    ("ar", "مبني built-in", "built-in shader", ["built", "in"]),
 ])
-def test_foreign_words_lists_latin_words_not_allowed(code, form, allowed, words):
-    assert foreign_words(code, form, allowed) == words
+def test_foreign_words_allows_only_names_and_code_copied_from_the_source(code, form, source, words):
+    assert foreign_words(code, form, source) == words
+
+
+def test_foreign_words_accepts_do_not_translate_names():
+    assert foreign_words("ja", "Tililixについて", "About it", ("Tililix",)) == []
+
+
+@pytest.mark.parametrize("code, text, runs", [
+    ("ar", "تلوين ترويسة اللوحة并 وضع علامة", ["并"]),
+    ("ar", "حفظ هذا المسار: он طويل جدًا", ["он"]),
+    ("ar", "Tililix و OpenGL", []),
+    ("ja", "Tililix優先のタブ、ー々", []),
+    ("ko", "새 탭 漢字", []), ("ko", "새 탭 です", ["です"]),
+    ("zh_CN", "打开标签页", []), ("zh_CN", "打开タブ", ["タブ"]),
+    ("ru", "Открыть вкладку α", ["α"]), ("uk", "пам’ять ім'я", []), ("uk", "ʼякір", []),
+    ("he", "לשונית חדשה", []), ("el", "Νέα καρτέλα", []), ("hi", "नया टैब", []),
+    ("fr", "Fermer并", []),
+])
+def test_other_script_runs(code, text, runs):
+    assert other_script_runs(code, text) == runs
 
 
 def test_script_share():

@@ -26,17 +26,17 @@ SCRIPTS = {
     "el": ("GREEK",),
     "he": ("HEBREW",),
     "hi": ("DEVANAGARI",),
-    "ja": ("HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA", "CJK"),
+    "ja": ("HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA", "CJK", "IDEOGRAPHIC"),
     "ka": ("GEORGIAN",),
-    "ko": ("HANGUL", "HALFWIDTH HANGUL", "CJK"),
+    "ko": ("HANGUL", "HALFWIDTH HANGUL", "CJK", "IDEOGRAPHIC"),
     "mr": ("DEVANAGARI",),
     "ne": ("DEVANAGARI",),
     "ru": ("CYRILLIC",),
     "sr": ("CYRILLIC",),
     "ta": ("TAMIL",),
     "uk": ("CYRILLIC",),
-    "zh_CN": ("CJK",),
-    "zh_TW": ("CJK",),
+    "zh_CN": ("CJK", "IDEOGRAPHIC"),
+    "zh_TW": ("CJK", "IDEOGRAPHIC"),
 }
 _ZWJ, _ZWNJ = "‍", "‌"
 _PLACEHOLDER_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
@@ -109,9 +109,43 @@ def grapheme_len(text: str) -> int:
     return count
 
 
+def _script_of(char: str) -> str | None:
+    """The script class a word boundary compares: "LATIN" for Latin letters,
+    ASCII digits and `_`, the first word of the Unicode name for other letters
+    ("CJK", "HIRAGANA", "ARABIC"…), None for anything else."""
+    if char == "_" or char in "0123456789":
+        return "LATIN"
+    if not unicodedata.category(char).startswith("L"):
+        return None
+    name = unicodedata.name(char, "")
+    if name.startswith(("LATIN", "FULLWIDTH LATIN")):
+        return "LATIN"
+    return name.split(" ", 1)[0] or None
+
+
+def _word_spans(text: str, word: str) -> list[tuple[int, int]]:
+    """Non-overlapping whole-word occurrences of `word`: a neighbour ends the
+    word unless it is a letter of the same script class as the word's edge, so
+    "Tililixについて" and "Tililix에서" hold "Tililix" but "Tililixs" does not."""
+    if not word:
+        return []
+    first, last = _script_of(word[0]), _script_of(word[-1])
+    spans, start = [], 0
+    while (found := text.find(word, start)) != -1:
+        end = found + len(word)
+        before = _script_of(text[found - 1]) if found else None
+        after = _script_of(text[end]) if end < len(text) else None
+        if (first is None or before != first) and (last is None or after != last):
+            spans.append((found, end))
+            start = end
+        else:
+            start = found + 1
+    return spans
+
+
 def has_word(text: str, word: str) -> bool:
-    """Case-sensitive whole-word match with Unicode word boundaries."""
-    return re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) is not None
+    """Case-sensitive whole-word match; see `_word_spans` for the boundaries."""
+    return bool(_word_spans(text, word))
 
 
 # Scripts written without spaces between words (CJK, Thai) or with articles
@@ -182,24 +216,132 @@ def source_has_term(source: str, term: str) -> bool:
 
 
 _LATIN_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]{2,}")
+# A run of Latin letters, digits and the characters code is written with:
+# `config.toml`, `background()`, `#version`, `~/x/y.glsl`, `buffer_a`.
+_TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ0-9_#./()-]+")
+_CODE_MARKS = frozenset("0123456789_#./()")
+_BACKTICK_RE = re.compile(r"`[^`]*`")
+_SENTENCE_END = ".!?:"
+# Letters that belong to no script (ʼ in Ukrainian, µ, ª): never a leak.
+_NEUTRAL = ("MODIFIER LETTER", "MICRO SIGN", "FEMININE ORDINAL", "MASCULINE ORDINAL")
 
 
-def foreign_words(code: str, form: str, allowed: set[str]) -> list[str]:
-    """Latin-script words (two letters or more) in a translation into a
-    non-Latin-script language that are not in `allowed` (casefolded) or that are
-    glued to a letter of a spaced script ("offersها": an English word given an
-    Arabic suffix; Japanese and Korean attach particles to names, so CJK and
-    Hangul neighbours do not count); empty for Latin-script languages. Single
-    letters are mnemonics or labels."""
+def _trim(token: str, start: int) -> tuple[str, int]:
+    """`token` without the sentence punctuation or unbalanced parentheses around it, and its new start."""
+    while token.startswith(("(", ".")):
+        token, start = token[1:], start + 1
+    while token.endswith(".") or (token.endswith(")") and token.count(")") > token.count("(")):
+        token = token[:-1]
+    return token, start
+
+
+def _code_like(token: str) -> bool:
+    """Digits, `_ # . / ( )`, a leading `-` (--no-shaders), mixedCase (OpenGL,
+    mainImage) or ALL CAPS (FIFO, WAV)."""
+    if _CODE_MARKS & set(token) or token.startswith("-"):
+        return True
+    return (token.isupper() and len(token) >= 2) or any(c.isupper() for c in token[1:])
+
+
+def _source_names(source: str) -> set[str]:
+    """Capitalised source words that read as names: not at a sentence start
+    (unless a capitalised word follows, as in "Ogg Vorbis"); none in a
+    title-case label ("Show Size While Resizing"), where capitals mean nothing."""
+    words = list(_LATIN_WORD_RE.finditer(source))
+    long_words = [m.group() for m in words if len(m.group()) >= 4 and not m.group().isupper()]
+    if len(long_words) >= 2 and all(w[0].isupper() for w in long_words):
+        return set()
+    names = set()
+    for index, match in enumerate(words):
+        word = match.group()
+        if not word[0].isupper() or word.isupper():
+            continue
+        before = source[:match.start()].rstrip(" \t\n\"'“‘«(")
+        initial = not before or before[-1] in _SENTENCE_END
+        following = words[index + 1].group() if index + 1 < len(words) else ""
+        if not initial or following[:1].isupper():
+            names.add(word)
+    return names
+
+
+def _syntax_spans(form: str, source: str) -> list[tuple[int, int]]:
+    """Stretches of `form` that start at a `#directive` or `-option` and are
+    copied verbatim from `source` up to the next non-Latin letter: a syntax
+    line such as "#pragma tililix buffer A–D [size pane|WxH]" is code."""
+    spans = []
+    for start in (i for i, c in enumerate(form) if c in "#-" and (i == 0 or _script_of(form[i - 1]) != "LATIN")):
+        end = start
+        while end < len(form) and _script_of(form[end]) in ("LATIN", None):
+            end += 1
+        candidate = form[start:end].rstrip(" \t:,.;)")
+        while candidate and candidate not in source:
+            candidate = candidate.rsplit(" ", 1)[0] if " " in candidate else ""
+        if candidate:
+            spans.append((start, start + len(candidate)))
+    return spans
+
+
+def foreign_words(code: str, form: str, source: str, do_not_translate: tuple[str, ...] | list[str] = ()) -> list[str]:
+    """Latin-script words (two letters or more) a translation into a
+    non-Latin-script language may not hold; empty for Latin-script languages.
+
+    A Latin word passes when it is in `do_not_translate`, inside backticks or
+    a placeholder, part of a code-like token copied from `source` (digits,
+    `_ # . / ( )`, a leading `-`, mixedCase, ALL CAPS) or of a syntax line
+    copied from it (`_syntax_spans`), or a name `source` capitalises
+    mid-sentence. Plain English copied from the source ("which") is a leak,
+    and so is any word glued to a letter of a spaced script ("offersها": an
+    English word given an Arabic suffix; Japanese and Korean attach particles
+    to names, so CJK and Hangul neighbours do not count). Single letters are
+    mnemonics or labels.
+    """
     if code not in SCRIPTS:
         return []
+    form = _BACKTICK_RE.sub(" ", _PLACEHOLDER_RE.sub("_", form))
+    source = _BACKTICK_RE.sub(" ", _PLACEHOLDER_RE.sub("_", source))
+    copied = latin_words(source)
+    syntax = _syntax_spans(form, source)
+    protected = {w.casefold() for w in do_not_translate}
+    names = _source_names(source)
 
-    def glued(match) -> bool:
-        """A letter of a spaced script (necessarily non-Latin) touches the word."""
-        near = [form[i] for i in (match.start() - 1, match.end()) if 0 <= i < len(form)]
+    def glued(start: int, end: int) -> bool:
+        """A letter of a spaced script (necessarily non-Latin) touches form[start:end]."""
+        near = [form[i] for i in (start - 1, end) if 0 <= i < len(form)]
         return any(unicodedata.category(c).startswith("L") and not unicodedata.name(c, "").startswith(_SPACELESS)
                    for c in near)
-    return [m.group() for m in _LATIN_WORD_RE.finditer(form) if glued(m) or m.group().casefold() not in allowed]
+    leaked = []
+    for match in _TOKEN_RE.finditer(form):
+        token, start = _trim(match.group(), match.start())
+        code_like = _code_like(token)
+        for word in _LATIN_WORD_RE.finditer(token):
+            text, at = word.group(), start + word.start()
+            if glued(at, at + len(text)):
+                leaked.append(text)
+            elif text.casefold() in protected or any(a <= at < b for a, b in syntax):
+                continue
+            elif not (text in names or (code_like and text.casefold() in copied)):
+                leaked.append(text)
+    return leaked
+
+
+def other_script_runs(code: str, text: str) -> list[str]:
+    """Runs of letters in `text` from a script that is neither Latin nor one of
+    `code`'s (Han "并" or Cyrillic "он" in Arabic); empty for Latin-script languages."""
+    prefixes = SCRIPTS.get(code)
+    if prefixes is None:
+        return []
+    allowed = (*prefixes, "LATIN", "FULLWIDTH LATIN", *_NEUTRAL)
+    runs, current = [], ""
+    for char in text:
+        category = unicodedata.category(char)
+        if category.startswith("L") and not unicodedata.name(char, "").startswith(allowed):
+            current += char
+        elif current and category.startswith("M"):
+            current += char
+        elif current:
+            runs.append(current)
+            current = ""
+    return runs + ([current] if current else [])
 
 
 def latin_words(text: str) -> set[str]:
@@ -210,7 +352,8 @@ def latin_words(text: str) -> set[str]:
 def remove_words(text: str, words: list[str] | tuple[str, ...]) -> str:
     """`text` with every whole-word occurrence of `words` blanked out."""
     for word in words:
-        text = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " ", text)
+        for start, end in reversed(_word_spans(text, word)):
+            text = text[:start] + " " + text[end:]
     return text
 
 

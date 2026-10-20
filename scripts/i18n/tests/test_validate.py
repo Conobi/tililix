@@ -188,10 +188,51 @@ def test_script_check_skips_keyword_lists():
 @pytest.mark.parametrize("msgid, form, leaked", [
     ("A tiling terminal emulator for Linux", "محاكي طرفية mosaic لنظام Linux", ["mosaic"]),
     ("Alternative glyph styles this font offers.", "أنماط forms بديله offersها هذا الخط.", ["forms", "offers"]),
+    ("{file}: needs float buffers, which this display's OpenGL ES does not offer",
+     "{file}: يحتاج إلى مخازن عائمة، which لا يوفره OpenGL ES لهذا العرض", ["which"]),
 ])
 def test_non_latin_translation_rejects_english_leaks(msgid, form, leaked):
     errors, _ = _check(AR, msgid, form)
-    assert errors == [f"form 0: Latin-script words not in the source: {leaked}"]
+    assert errors == [f"form 0: Latin-script words that are not names or code from the source: {leaked}"]
+
+
+@pytest.mark.parametrize("msgid, form, runs", [
+    ("Tint the pane header and mark its tab.", "تلوين ترويسة اللوحة并 وضع علامة على لسانها.", ["并"]),
+    ("The settings can't store this path: it is too long or has control characters",
+     "لا يمكن للإعدادات حفظ هذا المسار: он طويل جدًا أو يحتوي على أحرف تحكم", ["он"]),
+])
+def test_non_latin_translation_rejects_letters_of_a_third_script(msgid, form, runs):
+    errors, _ = _check(AR, msgid, form)
+    assert errors == [f"form 0: letters from another script: {runs}"]
+
+
+@pytest.mark.parametrize("msgid, form", [
+    ("Tililix First", "Tililix優先"), ("About Tililix", "Tililixについて"), ("GLSL shaders", "GLSLシェーダー"),
+    ("Where notifications appear inside a Tililix window", "Tililixウィンドウ内で通知が表示される場所"),
+    ("line {line}: a Tililix shader cannot define mainImage", "{line}行目: TililixシェーダーはmainImageを定義できません"),
+    ("a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()",
+     "Tililixシェーダーにはbackground()、moveLetter()、warp()、cursor()、front()のいずれかが必要です"),
+])
+def test_japanese_keeps_protected_names_glued_to_kana_and_kanji(msgid, form):
+    assert _check(JA, msgid, form)[0] == []
+
+
+def test_keyword_lists_still_reject_a_third_script():
+    errors, _ = _check(AR, "terminal;shell;", "terminal;shell;طرفية;终端;", KEYWORDS)
+    assert errors == ["form 0: letters from another script: ['终端']"]
+
+
+@pytest.mark.parametrize("policy, form, error", [
+    (AR, "طرفية؛صدفة؛موجه؛أمر؛سطر الأوامر؛بلاطات؛terminal;shell;prompt;command;commandline;tiling;",
+     "form 0: keywords must be separated by ASCII ';' only, not ['؛']"),
+    (JA, "端末；シェル；terminal;", "form 0: keywords must be separated by ASCII ';' only, not ['；']"),
+    (JA, "端末、シェル;terminal;", "form 0: keywords must be separated by ASCII ';' only, not ['、']"),
+    (AR, "طرفية،صدفة;terminal;", "form 0: keywords must be separated by ASCII ';' only, not ['،']"),
+    (POLICIES["fr"], "terminal;Terminal;console;", "form 0: duplicate keywords ['terminal']"),
+])
+def test_keyword_lists_need_ascii_semicolons_and_distinct_items(policy, form, error):
+    errors, _ = _check(policy, "terminal;shell;prompt;command;commandline;tiling;", form, KEYWORDS)
+    assert errors == [error]
 
 
 def test_length_ratio_warns_only_from_fifteen_source_chars():
