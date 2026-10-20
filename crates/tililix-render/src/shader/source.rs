@@ -8,9 +8,10 @@ use std::borrow::Cow;
 use sha2::{Digest, Sha256};
 
 use super::tililix::{
-    BufferPrecision, BufferSize, BufferSpec, ImageFormat, ShaderImage, TililixFunction,
-    TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES, MAX_IMAGE_SIDE,
+    BufferPrecision, BufferSize, BufferSpec, CellAgeSpec, ImageFormat, ShaderImage,
+    TililixFunction, TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES, MAX_IMAGE_SIDE,
 };
+use crate::types::{CauseSet, CellCause};
 
 /// Largest accepted shader file (Ghostty reads at most this much).
 pub const MAX_SOURCE_BYTES: usize = 4 * 1024 * 1024;
@@ -119,6 +120,13 @@ pub enum SourceError {
     BufferTwice { line: usize },
     #[error("line {line}: buffer {name} is declared but buffer{name}() is not defined")]
     BufferWithoutFunction { line: usize, name: char },
+    #[error(
+        "line {line}: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) \
+         [written|typed|scrolled|swap|pasted]…"
+    )]
+    BadCellAge { line: usize },
+    #[error("line {line}: #pragma tililix cell-age appears twice")]
+    CellAgeTwice { line: usize },
     #[error("line {line}: a Tililix shader cannot define mainImage")]
     MainImageInTililix { line: usize },
     #[error("a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()")]
@@ -493,10 +501,22 @@ enum Definition {
 /// Either name outside comments (directives included) means the shader reads the cell grid.
 const GRID_NAMES: [&[u8]; 2] = [b"tililixCell", b"tililixGrid"];
 
+/// Names that turn on cell ages, and so the grid; matched like `GRID_NAMES`. `tililixNowMs`
+/// is not one: the clock alone needs no bookkeeping.
+const AGE_NAMES: [&[u8]; 6] = [
+    b"tililixCellAge",
+    b"tililixCellCause",
+    b"tililixTypedCount",
+    b"tililixTypedCells",
+    b"tililixTypedCell",
+    b"tililixTypedAge",
+];
+
 /// Identifiers that may precede `normalize(` in a statement (so it is a call).
 const NOT_TYPES: [&[u8]; 4] = [b"return", b"else", b"case", b"do"];
 
-/// Most tokens of a directive kept for the `#pragma tililix` rules (a full buffer pragma has 9).
+/// Most tokens of a directive kept for the `#pragma tililix` rules: a full buffer pragma has
+/// 9, a full cell-age pragma 12 (`# pragma tililix cell - age 1.5` and five cause words).
 const PRAGMA_TOKENS: usize = 12;
 
 /// The per-token checks of `validate`, fed in order, with `end_line` between logical lines.
@@ -513,6 +533,7 @@ struct Checker<'a> {
     braces: usize,
     functions: TililixFunctions,
     uses_grid: bool,
+    uses_age: bool,
     defines_normalize: bool,
     /// The current directive's first `PRAGMA_TOKENS` tokens; `overflow` when it had more.
     directive: Vec<Token<'a>>,
@@ -529,6 +550,8 @@ struct Checker<'a> {
     after_hash: Option<usize>,
     /// Each buffer pragma's spec and line, A to D.
     buffers: [Option<(BufferSpec, usize)>; 4],
+    /// The cell-age pragma, once seen.
+    cell_age: Option<CellAgeSpec>,
     pragma_lines: Vec<(usize, usize)>,
     /// Each image pragma's declaration and the data so far, in declaration order.
     images: Vec<PendingImage>,
@@ -788,6 +811,9 @@ impl<'a> Checker<'a> {
             if GRID_NAMES.contains(&&*token.text) {
                 self.uses_grid = true;
             }
+            if AGE_NAMES.contains(&&*token.text) {
+                self.uses_age = true;
+            }
         }
         if !self.in_directive {
             self.step_definition(&token)?;
@@ -832,7 +858,8 @@ impl<'a> Checker<'a> {
     }
 
     /// One `#pragma tililix…` line: the marker (once, before any code), else a buffer or
-    /// image pragma at file scope after it; an unknown word fails wherever it is.
+    /// cell-age or image pragma at file scope after it; an unknown word fails wherever it
+    /// is. The cell-age pragma also needs to come before any code.
     fn pragma(
         &mut self,
         line: usize,
@@ -850,11 +877,21 @@ impl<'a> Checker<'a> {
                 Ok(())
             };
         };
-        let known = matches!(&*word.text, b"buffer" | b"image");
+        let known = matches!(&*word.text, b"buffer" | b"cell" | b"image");
         if known && !self.marker {
             return Err(SourceError::MarkerAfterCode { line });
         }
         match &*word.text {
+            b"cell" => {
+                if self.code_seen || self.braces > 0 {
+                    return Err(SourceError::BadCellAge { line });
+                }
+                if self.cell_age.is_some() {
+                    return Err(SourceError::CellAgeTwice { line });
+                }
+                self.cell_age = Some(cell_age_pragma(line, words, overflow)?);
+                Ok(())
+            }
             b"buffer" if self.braces > 0 => Err(SourceError::BadBuffer { line }),
             b"buffer" => {
                 let (index, spec) = buffer_pragma(line, rest, overflow)?;
@@ -979,7 +1016,9 @@ impl<'a> Checker<'a> {
         Ok(TililixLayout {
             functions: self.functions,
             buffers,
-            uses_grid: self.uses_grid,
+            uses_grid: self.uses_grid || self.uses_age || self.cell_age.is_some(),
+            uses_age: self.uses_age || self.cell_age.is_some(),
+            cell_age: self.cell_age,
         })
     }
 
@@ -1253,6 +1292,78 @@ fn refused_image_name(name: &[u8]) -> bool {
         || NOT_IMAGE_NAMES.iter().any(|word| word.as_bytes() == name)
 }
 
+/// `cell - age SECONDS [cause]…` (the words after `#pragma tililix`): each cause word at most
+/// once, none meaning all five. Anything else is `BadCellAge`.
+fn cell_age_pragma(
+    line: usize,
+    words: &[Token<'_>],
+    overflow: bool,
+) -> Result<CellAgeSpec, SourceError> {
+    let bad = || SourceError::BadCellAge { line };
+    let [cell, dash, age, seconds, names @ ..] = words else {
+        return Err(bad());
+    };
+    if overflow || &*cell.text != b"cell" || dash.kind != Kind::Punct(b'-') || &*age.text != b"age"
+    {
+        return Err(bad());
+    }
+    let settle_ms = seconds_ms(seconds).ok_or_else(bad)?;
+    let mut causes = CauseSet::default();
+    for name in names {
+        let cause = match &*name.text {
+            b"written" => CellCause::Written,
+            b"typed" => CellCause::Typed,
+            b"scrolled" => CellCause::Scrolled,
+            b"swap" => CellCause::Swap,
+            b"pasted" => CellCause::Pasted,
+            _ => return Err(bad()),
+        };
+        if causes.contains(cause) {
+            return Err(bad());
+        }
+        causes.insert(cause);
+    }
+    Ok(CellAgeSpec {
+        settle_ms,
+        causes: if causes.is_empty() {
+            CauseSet::ALL
+        } else {
+            causes
+        },
+    })
+}
+
+/// SECONDS as ms: digits, then optionally `.` and 1–3 digits; no sign or exponent; within
+/// 0 < SECONDS ≤ 10. None otherwise, overflow included.
+fn seconds_ms(token: &Token<'_>) -> Option<u32> {
+    if token.kind != Kind::Number {
+        return None;
+    }
+    let text = &*token.text;
+    let (whole, fraction) = match text.iter().position(|&b| b == b'.') {
+        Some(dot) => (&text[..dot], &text[dot + 1..]),
+        None => (text, &b""[..]),
+    };
+    let digits = |d: &[u8]| d.iter().all(u8::is_ascii_digit);
+    let dotted = whole.len() < text.len();
+    if whole.is_empty() || !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    if dotted && !(1..=3).contains(&fraction.len()) {
+        return None;
+    }
+    let number = |d: &[u8]| {
+        d.iter().try_fold(0u32, |v, &b| {
+            v.checked_mul(10)?.checked_add(u32::from(b - b'0'))
+        })
+    };
+    let scale = [1_000, 100, 10, 1][fraction.len()];
+    let ms = number(whole)?
+        .checked_mul(1_000)?
+        .checked_add(number(fraction)?.checked_mul(scale)?)?;
+    (1..=10_000).contains(&ms).then_some(ms)
+}
+
 /// At most 64 bytes of `text`, cut on a character boundary, `…` when cut; control and
 /// format characters dropped.
 fn cut(text: &[u8]) -> String {
@@ -1295,8 +1406,10 @@ mod tests {
     use super::{validate, ShaderSource, SourceError, MAX_SOURCE_BYTES};
     use crate::clock::thread_cpu_time;
     use crate::shader::tililix::{
-        BufferPrecision, BufferSize, BufferSpec, ImageFormat, TililixFunction, TililixLayout,
+        BufferPrecision, BufferSize, BufferSpec, CellAgeSpec, ImageFormat, TililixFunction,
+        TililixLayout,
     };
+    use crate::types::{CauseSet, CellCause};
 
     fn check(text: &str) -> Result<ShaderSource, SourceError> {
         validate(text.as_bytes().to_vec())
@@ -1322,6 +1435,8 @@ mod tests {
             | SourceError::BadBuffer { line }
             | SourceError::BufferTooLarge { line }
             | SourceError::BufferTwice { line }
+            | SourceError::BadCellAge { line }
+            | SourceError::CellAgeTwice { line }
             | SourceError::BufferWithoutFunction { line, .. }
             | SourceError::MainImageInTililix { line }
             | SourceError::BadImage { line }
@@ -2737,5 +2852,174 @@ mod tests {
                 None => prop_assert!(got.is_ok(), "{got:?}"),
             }
         }
+    }
+
+    #[test]
+    fn age_names_turn_on_ages_and_the_grid() {
+        for read in [
+            "tililixCellAge(ivec2(0))",
+            "float(tililixCellCause(ivec2(0)))",
+            "float(tililixTypedCount)",
+            "float(tililixTypedCells[0].x)",
+            "float(tililixTypedCell(0).x)",
+            "tililixTypedAge(0)",
+        ] {
+            let l = layout(&format!(
+                "#pragma tililix\nfloat f() {{ return {read}; }}\n{DRAW}"
+            ));
+            assert!(l.uses_age && l.uses_grid, "{read}");
+            assert_eq!(l.cell_age, None, "{read}: no pragma");
+        }
+        let l = layout(&format!(
+            "#pragma tililix\n#define AGE tililixCellAge\n{DRAW}"
+        ));
+        assert!(l.uses_age && l.uses_grid, "a directive counts");
+    }
+
+    #[test]
+    fn age_names_match_whole_identifiers_only() {
+        for text in [
+            "float mytililixCellAge(ivec2 c) { return 0.0; }",
+            "float tililixCellAges;",
+            "int tililixTypedCountX;",
+            "// tililixCellAge(c)",
+            "/* tililixTypedAge(0) */",
+        ] {
+            let l = layout(&format!("#pragma tililix\n{text}\n{DRAW}"));
+            assert!(!l.uses_age && !l.uses_grid, "{text}");
+        }
+    }
+
+    #[test]
+    fn now_ms_alone_does_not_turn_on_ages() {
+        let l = layout(&format!(
+            "#pragma tililix\nfloat f() {{ return float(tililixNowMs); }}\n{DRAW}"
+        ));
+        assert!(!l.uses_age && !l.uses_grid);
+    }
+
+    /// The set of `causes`.
+    fn causes(causes: &[CellCause]) -> CauseSet {
+        let mut set = CauseSet::default();
+        for cause in causes {
+            set.insert(*cause);
+        }
+        set
+    }
+
+    #[test]
+    fn the_cell_age_pragma_parses_seconds_and_causes() {
+        use CellCause::{Pasted, Scrolled, Swap, Typed, Written};
+        let spec = |pragma: &str| layout(&format!("#pragma tililix\n{pragma}\n{DRAW}")).cell_age;
+        let age = |settle_ms: u32, causes: CauseSet| Some(CellAgeSpec { settle_ms, causes });
+        assert_eq!(
+            spec("#pragma tililix cell-age 1.5"),
+            age(1_500, CauseSet::ALL)
+        );
+        assert_eq!(
+            spec("#pragma tililix cell-age 0.8 typed pasted"),
+            age(800, causes(&[Typed, Pasted]))
+        );
+        assert_eq!(
+            spec("#pragma tililix cell-age 10 swap written scrolled"),
+            age(10_000, causes(&[Swap, Written, Scrolled]))
+        );
+        assert_eq!(
+            spec("#pragma tililix cell-age 0.001"),
+            age(1, CauseSet::ALL)
+        );
+        assert_eq!(
+            spec("#pragma tililix cell-age 1.25"),
+            age(1_250, CauseSet::ALL)
+        );
+        assert_eq!(
+            spec("#pragma tililix cell - age 2 pasted"),
+            age(2_000, causes(&[Pasted]))
+        );
+        assert_eq!(
+            spec("#pragma tililix cell-age 3 written typed scrolled swap pasted"),
+            age(3_000, CauseSet::ALL)
+        );
+        let l = layout(&format!(
+            "#pragma tililix\n#pragma tililix cell-age 1\n{DRAW}"
+        ));
+        assert!(l.uses_age && l.uses_grid, "the pragma alone turns ages on");
+        assert_eq!(layout(&format!("#pragma tililix\n{DRAW}")).cell_age, None);
+        assert!(
+            check(&format!(
+                "#pragma tililix\n#pragma tililix buffer A\n#pragma tililix cell-age 1\n\
+                 vec4 bufferA(vec2 p) {{ return vec4(0.0); }}\n{DRAW}"
+            ))
+            .is_ok(),
+            "after a buffer pragma"
+        );
+    }
+
+    #[test]
+    fn the_cell_age_pragma_rejects_bad_values_and_repeats() {
+        let bad = |line| Err(SourceError::BadCellAge { line });
+        for pragma in [
+            "#pragma tililix cell-age",
+            "#pragma tililix cell-age 0",
+            "#pragma tililix cell-age 0.000",
+            "#pragma tililix cell-age 11",
+            "#pragma tililix cell-age 10.001",
+            "#pragma tililix cell-age 1.2345",
+            "#pragma tililix cell-age -1",
+            "#pragma tililix cell-age .5",
+            "#pragma tililix cell-age 1.",
+            "#pragma tililix cell-age 1e3",
+            "#pragma tililix cell-age 1.5.2",
+            "#pragma tililix cell-age 99999999999999999999",
+            "#pragma tililix cell-age one",
+            "#pragma tililix cell-age 1 typo",
+            "#pragma tililix cell-age 1 typed typed",
+            "#pragma tililix cell-age 1 written typed scrolled swap pasted written",
+            "#pragma tililix cell age 1",
+            "#pragma tililix cell-ages 1",
+            "#pragma tililix cell+age 1",
+        ] {
+            assert_eq!(
+                check(&format!("#pragma tililix\n{pragma}\n{DRAW}")),
+                bad(2),
+                "{pragma}"
+            );
+        }
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix\n{DRAW}float f() {{\n#pragma tililix cell-age 1\nreturn 0.0; }}\n"
+            )),
+            bad(4),
+            "inside braces"
+        );
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix\n{DRAW}#pragma tililix cell-age 1\n"
+            )),
+            bad(3),
+            "after code"
+        );
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix\n#pragma tililix cell-age 1\n#pragma tililix cell-age 2\n{DRAW}"
+            )),
+            Err(SourceError::CellAgeTwice { line: 3 })
+        );
+        assert_eq!(
+            check(&format!(
+                "#pragma tililix cell-age 1\n#pragma tililix\n{DRAW}"
+            )),
+            Err(SourceError::MarkerAfterCode { line: 1 }),
+            "before the marker, as a buffer pragma"
+        );
+        assert_eq!(
+            SourceError::BadCellAge { line: 2 }.to_string(),
+            "line 2: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) \
+             [written|typed|scrolled|swap|pasted]…"
+        );
+        assert_eq!(
+            SourceError::CellAgeTwice { line: 3 }.to_string(),
+            "line 3: #pragma tililix cell-age appears twice"
+        );
     }
 }

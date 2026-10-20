@@ -27,7 +27,7 @@ use tililix_render::shader::library::{FailureKind, ShaderId, ShaderLibrary, Shad
 use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::tililix::{BufferPrecision, BufferSize, BufferSpec, TililixFunction};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
-use tililix_render::types::{FrameParams, ShaderFrame, SlotId, StackEntry, StackStep};
+use tililix_render::types::{AgeInputs, FrameParams, ShaderFrame, SlotId, StackEntry, StackStep};
 use tililix_vt::snapshot::Snapshot;
 
 /// `text_hash("/home/user")`: a fixed working directory.
@@ -213,6 +213,7 @@ fn run_in(
             frame_time: Duration::from_micros((n * FRAME_US).unsigned_abs()),
             now_us: START_US + n * FRAME_US,
             inputs: inputs(n, press),
+            age: AgeInputs::default(),
         });
         let (_, img) = fx.draw_shaded(&snap, &p, &steps);
         if keep.contains(&n) {
@@ -578,6 +579,7 @@ impl PondPane {
                 pane_context: self.context,
                 ..inputs(n, None)
             },
+            age: AgeInputs::default(),
         });
         self.fx.draw_shaded(&self.snap, &self.params, &self.steps).1
     }

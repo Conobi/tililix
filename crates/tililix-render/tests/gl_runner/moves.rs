@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use tililix_render::shader::inputs::PaneInputs;
 use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::validate;
-use tililix_render::types::{CellMetrics, ShaderFrame, SlotId, StackEntry, StackStep};
+use tililix_render::types::{AgeInputs, CellMetrics, ShaderFrame, SlotId, StackEntry, StackStep};
 
 use crate::fixture::Fixture;
 use crate::golden_common::{self, Image};
@@ -66,6 +66,7 @@ impl Stack {
             frame_time: Duration::from_millis(ms),
             now_us: i64::try_from(ms).expect("test times are small") * 1000,
             inputs: PaneInputs::default(),
+            age: AgeInputs::default(),
         })
     }
 }

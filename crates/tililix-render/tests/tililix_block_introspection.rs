@@ -70,3 +70,53 @@ fn the_tililix_blocks_match_their_tables_under_every_dialect() {
         }
     }
 }
+
+/// Reads the age members, so GL reports them where a shader reads them.
+const AGE_PROBE: &str = "#pragma tililix
+vec4 background(vec2 fragCoord, vec4 picture) {
+    return picture + vec4(float(tililixNowMs) + float(tililixTypedCount)
+        + float(tililixTypedCells[3].z)) * 0.0;
+}
+";
+
+#[test]
+fn the_pane_block_has_the_age_members_at_their_offsets() {
+    let wanted = [
+        ("tililixNowMs", 272),
+        ("tililixTypedCount", 276),
+        ("tililixTypedCells", 288),
+    ];
+    for member in wanted {
+        assert!(TILILIX_PANE_MEMBERS.contains(&member), "{member:?}");
+    }
+    assert_eq!(TILILIX_PANE_SIZE, 544);
+    for api in apis_under_test() {
+        let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+        for caps in dialect_caps(api, h.gl().caps()) {
+            let mut lib = ShaderLibrary::new(&caps);
+            let id = lib.request(h.gl(), &inline(AGE_PROBE));
+            assert_eq!(
+                settle_shader(&mut lib, h.gl(), id),
+                ShaderStatus::Ready,
+                "{api:?} {:?}",
+                caps.version
+            );
+            let names: Vec<&str> = wanted.iter().map(|m| m.0).collect();
+            let (size, layout) = lib
+                .block_layout(h.gl(), id, "TililixPane", &names)
+                .unwrap_or_else(|| panic!("{api:?}: TililixPane inactive"));
+            assert_eq!(size, 544, "{api:?} {:?}: block size", caps.version);
+            for ((name, offset), got) in wanted.iter().zip(&layout) {
+                let (gl_offset, _) =
+                    got.unwrap_or_else(|| panic!("{api:?} {:?}: no {name}", caps.version));
+                assert_eq!(
+                    usize::try_from(gl_offset).ok(),
+                    Some(*offset),
+                    "{api:?} {:?}: {name}",
+                    caps.version
+                );
+            }
+            lib.release(h.gl(), id);
+        }
+    }
+}

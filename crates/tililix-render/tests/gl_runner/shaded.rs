@@ -14,7 +14,7 @@ use tililix_render::shader::dialect::ShaderExtensions;
 use tililix_render::shader::inputs::PaneInputs;
 use tililix_render::shader::library::{ShaderId, ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::{validate, ShaderSource};
-use tililix_render::types::{ShaderFrame, SlotId, StackEntry, StackStep};
+use tililix_render::types::{AgeInputs, ShaderFrame, SlotId, StackEntry, StackStep};
 use tililix_vt::snapshot::Snapshot;
 use tililix_vt::Terminal;
 
@@ -269,6 +269,7 @@ pub fn at(chain: &Chain, seq: u64, ms: u64) -> Option<ShaderFrame> {
         frame_time: Duration::from_millis(ms),
         now_us: i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000),
         inputs: PaneInputs::default(),
+        age: AgeInputs::default(),
     })
 }
 

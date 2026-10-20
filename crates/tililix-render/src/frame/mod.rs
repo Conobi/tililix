@@ -29,7 +29,7 @@ use crate::gl::instances::{BgInstance, GlyphInstance, ImageInstance};
 use crate::gl::paint::{premultiplied_linear, FrameUniforms, PaintStats, Painter};
 use crate::gl::targets::{PresentTexture, SceneTarget};
 use crate::gl::Gl;
-use crate::shader::inputs::{pane_block, FrameFacts};
+use crate::shader::inputs::{pane_block, FrameFacts, TypedCells};
 use crate::shader::library::StackProgram;
 use crate::shader::stack::{self, Drawn, PaneStack, Shape, StackError, TililixInputs};
 use crate::shader::tililix::TililixFunction;
@@ -37,8 +37,9 @@ use crate::shader::uniforms::{
     CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_SIZE,
 };
 use crate::types::{
-    AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError, GridId,
-    PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
+    AtlasFormat, CauseSet, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, GlError,
+    GridId, PaneMemory, PresentMode, ShaderFrame, SlotId, SrgbAlpha, StackStep, TargetId,
+    UnfocusedEffects,
 };
 use colors::FramePalette;
 use grid::GridView;
@@ -739,6 +740,7 @@ impl Renderer {
             fence,
             stats,
             mode: self.mode,
+            births: CauseSet::default(),
         })
     }
 
@@ -962,6 +964,7 @@ impl Renderer {
             scrollback_rows,
             time_delta: uniforms.time_delta,
             cell_area: cell_area(pane_px, params.top_inset_px),
+            typed: TypedCells::default(),
         }
     }
 
@@ -1132,6 +1135,7 @@ impl Renderer {
             fence,
             stats,
             mode: self.mode,
+            births: CauseSet::default(),
         })
     }
 

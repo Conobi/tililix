@@ -346,6 +346,7 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             fence,
             stats,
             mode,
+            births: _,
         } = frame;
         let sync = fence.raw();
         let generation = self.generation;
@@ -856,6 +857,7 @@ pub(crate) mod test_support {
                 fence,
                 stats,
                 mode,
+                births: tililix_render::types::CauseSet::default(),
             })
         }
 
@@ -1521,6 +1523,7 @@ mod tests {
             frame_time: Duration::from_millis(ms),
             now_us: i64::try_from(ms).unwrap_or(i64::MAX).saturating_mul(1_000),
             inputs: PaneInputs::default(),
+            age: tililix_render::types::AgeInputs::default(),
         }
     }
 

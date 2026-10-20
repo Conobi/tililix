@@ -639,6 +639,7 @@ impl super::TerminalWidget {
             frame_time: Duration::from_micros(u64::try_from(now - origin).unwrap_or(0)),
             now_us: now,
             inputs: widget.pane_inputs(now),
+            age: tililix_render::types::AgeInputs::default(),
         })
     }
 

@@ -8,12 +8,12 @@ pub const TILILIX_CLOCK_PERIOD_US: i64 = 8_192_000_000;
 pub const TIME_STEP_CAP_S: f32 = 0.1;
 
 /// Bytes of `TililixPane` under std140.
-pub const TILILIX_PANE_SIZE: usize = 272;
+pub const TILILIX_PANE_SIZE: usize = 544;
 /// Bytes allocated for `TililixShader` (GL may report 20, its last member's end).
 pub const TILILIX_SHADER_SIZE: usize = 32;
 
 /// `TililixPane`'s members and std140 offsets, in declaration order.
-pub const TILILIX_PANE_MEMBERS: [(&str, usize); 40] = [
+pub const TILILIX_PANE_MEMBERS: [(&str, usize); 43] = [
     ("tililixPaneRect", 0),
     ("tililixPaneContextColor", 16),
     ("tililixTabContextColor", 32),
@@ -54,11 +54,25 @@ pub const TILILIX_PANE_MEMBERS: [(&str, usize); 40] = [
     ("tililixDirectoryDepth", 228),
     ("tililixDirectoryTail", 232),
     ("tililixDirectoryNames", 240),
+    ("tililixNowMs", 272),
+    ("tililixTypedCount", 276),
+    ("tililixTypedCells", 288),
 ];
 
 /// `TililixShader`'s members and std140 offsets.
 pub const TILILIX_SHADER_MEMBERS: [(&str, usize); 2] =
     [("tililixBufferFrame", 0), ("tililixLoadTime", 16)];
+
+/// Entries of `tililixTypedCells`.
+pub const TYPED_CELLS: usize = 16;
+
+/// The typed-cell list `TililixPane` carries: the first `count` (at most `TYPED_CELLS`)
+/// `(col, row, birth ms)` entries, newest first; the rest are written as zeros.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TypedCells {
+    pub count: usize,
+    pub cells: [[u32; 3]; TYPED_CELLS],
+}
 
 /// Largest `f32` below the period: rounding never reaches 8192.
 const LAST_BEFORE_PERIOD: f32 = 8192.0 - 1.0 / 2048.0;
@@ -199,6 +213,8 @@ pub struct FrameFacts {
     pub scrollback_rows: u32,
     /// Ghostty's `iTimeDelta` of this frame; packed capped at `TIME_STEP_CAP_S`.
     pub time_delta: f32,
+    /// The youngest typed cells of the cell-age bookkeeping; empty with ages off.
+    pub typed: TypedCells,
 }
 
 /// Seconds of `since_us` modulo the clock period: always in `0..8192`, within 0.5 ms of the
@@ -216,9 +232,13 @@ pub fn age_seconds(at_us: Option<i64>, now_us: i64) -> f32 {
     }
 }
 
+/// The cell clock of `tililixNowMs`, the one grid births are stamped with.
+pub use crate::frame::age::cell_clock_ms;
+
 /// `TililixPane` for one frame at `now_us`: clocks wrapped, instants as ages,
 /// `tililixTimeDelta` capped at `TIME_STEP_CAP_S`, counts saturated at `i32::MAX`; the cursor
-/// cell is (−1, −1) without a cursor and the click position (0, 0) before any click.
+/// cell is (−1, −1) without a cursor and the click position (0, 0) before any click;
+/// `tililixNowMs` is `cell_clock_ms(now_us)` and the typed list `facts.typed`.
 pub fn pane_block(inputs: &PaneInputs, facts: &FrameFacts, now_us: i64) -> [u8; TILILIX_PANE_SIZE] {
     let age = |at: Option<i64>| age_seconds(at, now_us);
     let (layout, mouse) = (&inputs.layout, &inputs.mouse);
@@ -273,6 +293,20 @@ pub fn pane_block(inputs: &PaneInputs, facts: &FrameFacts, now_us: i64) -> [u8; 
     for name in route.names {
         out.uint(name);
     }
+    let count = facts.typed.count.min(TYPED_CELLS);
+    out.uint(cell_clock_ms(now_us))
+        .ints(&[i32::try_from(count).unwrap_or(i32::MAX)])
+        .align(16);
+    for (k, [col, row, birth]) in facts.typed.cells.into_iter().enumerate() {
+        let entry = if k < count {
+            [col, row, birth, 0]
+        } else {
+            [0; 4]
+        };
+        for word in entry {
+            out.uint(word);
+        }
+    }
     out.bytes
 }
 
@@ -295,7 +329,7 @@ fn int(value: u32) -> i32 {
 }
 
 /// Sequential std140 writer: both Tililix blocks are 4-byte words in declaration order, so the
-/// order gives the offsets; `align` skips the one gap std140 leaves (before the `uvec4` array).
+/// order gives the offsets; `align` skips the gaps std140 leaves before each `uvec4` array.
 struct Pack<const N: usize> {
     bytes: [u8; N],
     at: usize,
@@ -426,6 +460,7 @@ mod tests {
             scroll_offset: 12,
             scrollback_rows: 1000,
             time_delta: 0.25,
+            typed: TypedCells::default(),
         };
         (inputs, facts, now)
     }
@@ -500,8 +535,8 @@ mod tests {
         assert_eq!(names, [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(
             TILILIX_PANE_MEMBERS.last(),
-            Some(&("tililixDirectoryNames", TILILIX_PANE_SIZE - 2 * 16)),
-            "the block ends with uvec4[2]"
+            Some(&("tililixTypedCells", TILILIX_PANE_SIZE - TYPED_CELLS * 16)),
+            "the block ends with uvec4[16]"
         );
     }
 
@@ -528,11 +563,46 @@ mod tests {
         assert_eq!(ints.map(|name| i(&b, offset(name))), [15, 1, 1, 1]);
         assert_eq!(f(&b, offset("tililixTabTime")), 1.0);
         assert!(
-            b[offset("tililixDirectoryWorld")..]
+            b[offset("tililixDirectoryWorld")..offset("tililixNowMs")]
                 .iter()
                 .all(|&byte| byte == 0),
             "an unknown directory: world, depth, tail and names 0"
         );
+        assert_eq!(u(&b, offset("tililixNowMs")), 1_000);
+        assert!(
+            b[offset("tililixTypedCount")..]
+                .iter()
+                .all(|&byte| byte == 0),
+            "no typed cell"
+        );
+    }
+
+    #[test]
+    fn pane_block_writes_the_clock_and_the_typed_list() {
+        let (inputs, mut facts, now) = sample();
+        let mut cells = [[0u32; 3]; TYPED_CELLS];
+        cells[0] = [3, 1, 900];
+        cells[1] = [2, 1, 800];
+        cells[2] = [9, 9, 9];
+        facts.typed = TypedCells { count: 2, cells };
+        let b = pane_block(&inputs, &facts, now);
+        assert_eq!(u(&b, offset("tililixNowMs")), cell_clock_ms(now));
+        assert_eq!(i(&b, offset("tililixTypedCount")), 2);
+        assert_eq!(
+            &b[280..288],
+            &[0; 8],
+            "std140 padding before the uvec4 array"
+        );
+        let at = offset("tililixTypedCells");
+        let entry = |k: usize| -> [u32; 4] { std::array::from_fn(|w| u(&b, at + 16 * k + 4 * w)) };
+        assert_eq!(entry(0), [3, 1, 900, 0], "newest first");
+        assert_eq!(entry(1), [2, 1, 800, 0]);
+        for k in 2..TYPED_CELLS {
+            assert_eq!(entry(k), [0; 4], "entry {k} past the count is zero");
+        }
+        facts.typed.count = 40;
+        let b = pane_block(&inputs, &facts, now);
+        assert_eq!(i(&b, offset("tililixTypedCount")), 16, "at most 16");
     }
 
     #[test]
@@ -623,6 +693,18 @@ mod tests {
             [0; 4],
         ]);
         words.extend(route.names.map(u32::to_ne_bytes));
+        let count = facts.typed.count.min(TYPED_CELLS);
+        words.push(cell_clock_ms(now).to_ne_bytes());
+        words.push(iw(count as i64));
+        words.extend([[0; 4], [0; 4]]);
+        for (k, [col, row, birth]) in facts.typed.cells.into_iter().enumerate() {
+            let entry = if k < count {
+                [col, row, birth, 0]
+            } else {
+                [0; 4]
+            };
+            words.extend(entry.map(u32::to_ne_bytes));
+        }
         words
     }
 
@@ -647,6 +729,15 @@ mod tests {
                 names,
                 tail,
             }
+        }
+    }
+
+    prop_compose! {
+        fn typed_cells()(
+            count in 0..=TYPED_CELLS + 2,
+            cells in prop::array::uniform16(prop::array::uniform3(any::<u32>())),
+        ) -> TypedCells {
+            TypedCells { count, cells }
         }
     }
 
@@ -708,6 +799,7 @@ mod tests {
             cell_area in floats4(),
             scroll in prop::array::uniform2(any::<u32>()),
             time_delta in any::<f32>(),
+            typed in typed_cells(),
         ) -> FrameFacts {
             FrameFacts {
                 grid_size: (sizes[0], sizes[1]),
@@ -721,6 +813,7 @@ mod tests {
                 scroll_offset: scroll[0],
                 scrollback_rows: scroll[1],
                 time_delta,
+                typed,
             }
         }
     }
@@ -800,6 +893,30 @@ mod tests {
                 let step = f64::from(wrapped_seconds(later)) - f64::from(value);
                 prop_assert!((0.0005..0.0015).contains(&step), "step {}", step);
             }
+        }
+    }
+
+    /// What `tililixNowMs` reads at the two instants that would give 0 (`frame::age`'s own
+    /// test covers the rest of the mapping).
+    #[test]
+    fn the_cell_clock_never_reads_zero() {
+        assert_eq!(cell_clock_ms(0), 1, "0 means unknown: read as 1");
+        assert_eq!(
+            cell_clock_ms((1i64 << 32) * 1_000),
+            1,
+            "wraps at 2^32 ms, onto 0"
+        );
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        /// `tililixNowMs` and the grid's births read one clock: ms modulo 2^32, 0 read as 1.
+        #[test]
+        fn the_cell_clock_is_ms_modulo_two_to_the_32(at in any::<i64>()) {
+            let exact = at.div_euclid(1_000).rem_euclid(1i64 << 32);
+            let want = u32::try_from(exact).expect("below 2^32").max(1);
+            prop_assert_eq!(cell_clock_ms(at), want);
         }
     }
 }

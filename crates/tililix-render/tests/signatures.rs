@@ -19,11 +19,11 @@ fn types_signatures() {
 
     use tililix_render::clock::thread_cpu_time;
     use tililix_render::types::{
-        AtlasFormat, AtlasRect, AtlasView, CellMetrics, CursorStyle, FaceStyle, FeatureInfo,
-        FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId, FontRenderOptions, FontSpec,
-        FontStats, FontStyle, FrameKey, FrameParams, FrameStats, GlError, GlyphBitmap, GlyphEntry,
-        GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory, PresentMode, RenderError,
-        RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+        AtlasFormat, AtlasRect, AtlasView, CauseSet, CellMetrics, CursorStyle, FaceStyle,
+        FeatureInfo, FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId,
+        FontRenderOptions, FontSpec, FontStats, FontStyle, FrameKey, FrameParams, FrameStats,
+        GlError, GlyphBitmap, GlyphEntry, GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory,
+        PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
     use tililix_vt::CellFlags;
@@ -164,6 +164,7 @@ fn types_signatures() {
         fence: FenceHandle::from_raw(0),
         stats: FrameStats::default(),
         mode: PresentMode::FinalPass,
+        births: CauseSet::default(),
     };
     let _ = [PresentMode::FinalPass, PresentMode::Direct];
     let _: PresentMode = PresentMode::default();
@@ -633,8 +634,8 @@ fn shader_gl_signatures() {
     use tililix_render::shader::source::ShaderSource;
     use tililix_render::shader::tililix::TililixLayout;
     use tililix_render::types::{
-        FrameParams, FrameStats, GlError, RenderError, RenderedFrame, ShaderFrame, SlotId,
-        StackEntry, StackStep,
+        AgeInputs, FrameParams, FrameStats, GlError, RenderError, RenderedFrame, ShaderFrame,
+        SlotId, StackEntry, StackStep,
     };
     use tililix_vt::snapshot::Snapshot;
 
@@ -684,6 +685,7 @@ fn shader_gl_signatures() {
                 frame_time: Duration::ZERO,
                 now_us: 0,
                 inputs: PaneInputs::default(),
+                age: AgeInputs::default(),
             },
             StackStep { slot, program },
         )
@@ -717,15 +719,15 @@ fn tililix_shader_signatures() {
     use tililix_render::shader::dialect::ShaderDialect;
     use tililix_render::shader::inputs::{
         self, Click, DirectoryRoute, DirectoryWorld, FrameFacts, MouseInputs, OutputRate,
-        PaneInputs, PaneLayout, TextTrack, DIRECTORY_NAMES, TILILIX_CLOCK_PERIOD_US,
+        PaneInputs, PaneLayout, TextTrack, TypedCells, DIRECTORY_NAMES, TILILIX_CLOCK_PERIOD_US,
         TILILIX_PANE_MEMBERS, TILILIX_PANE_SIZE, TILILIX_SHADER_MEMBERS, TILILIX_SHADER_SIZE,
-        TIME_STEP_CAP_S,
+        TIME_STEP_CAP_S, TYPED_CELLS,
     };
     use tililix_render::shader::source::{ShaderSource, SourceError};
     use tililix_render::shader::tililix::{
-        self, BufferPrecision, BufferSize, BufferSpec, ImageFormat, ShaderImage, TililixFunction,
-        TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES, MAX_IMAGE_SIDE,
-        TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+        self, BufferPrecision, BufferSize, BufferSpec, CellAgeSpec, ImageFormat, ShaderImage,
+        TililixFunction, TililixFunctions, TililixLayout, MAX_BUFFER_SIDE, MAX_IMAGES,
+        MAX_IMAGE_SIDE, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
     };
 
     fn send_static<T: Send + 'static>() {}
@@ -772,6 +774,11 @@ fn tililix_shader_signatures() {
             None,
         ],
         uses_grid: false,
+        uses_age: false,
+        cell_age: Some(CellAgeSpec {
+            settle_ms: 1_500,
+            causes: tililix_render::types::CauseSet::ALL,
+        }),
     };
     let _: (u32, u32, u32) = (
         MAX_BUFFER_SIDE,
@@ -784,7 +791,7 @@ fn tililix_shader_signatures() {
         TILILIX_PANE_SIZE,
         TILILIX_SHADER_SIZE,
     );
-    let _: [(&str, usize); 40] = TILILIX_PANE_MEMBERS;
+    let _: [(&str, usize); 43] = TILILIX_PANE_MEMBERS;
     let _: [(&str, usize); 2] = TILILIX_SHADER_MEMBERS;
     let _: [DirectoryWorld; 3] = [
         DirectoryWorld::Unknown,
@@ -794,6 +801,7 @@ fn tililix_shader_signatures() {
     let _: [u32; DIRECTORY_NAMES] = DirectoryRoute::default().names;
     let _: fn(i64) -> f32 = inputs::wrapped_seconds;
     let _: fn(Option<i64>, i64) -> f32 = inputs::age_seconds;
+    let _: fn(i64) -> u32 = inputs::cell_clock_ms;
     let _: fn(&PaneInputs, &FrameFacts, i64) -> [u8; TILILIX_PANE_SIZE] = inputs::pane_block;
     let _: fn(i64, [i32; 4], i64) -> [u8; TILILIX_SHADER_SIZE] = inputs::shader_block;
     let _ = PaneInputs {
@@ -848,6 +856,10 @@ fn tililix_shader_signatures() {
         scroll_offset: 0,
         scrollback_rows: 0,
         time_delta: 0.0,
+        typed: TypedCells {
+            count: 0,
+            cells: [[0; 3]; TYPED_CELLS],
+        },
     };
     let _ = [OutputRate::Quiet, OutputRate::Flooding];
     let _ = [
@@ -860,6 +872,8 @@ fn tililix_shader_signatures() {
         SourceError::BadBuffer { line: 1 },
         SourceError::BufferTooLarge { line: 1 },
         SourceError::BufferTwice { line: 1 },
+        SourceError::BadCellAge { line: 1 },
+        SourceError::CellAgeTwice { line: 1 },
         SourceError::BufferWithoutFunction { line: 1, name: 'A' },
         SourceError::MainImageInTililix { line: 1 },
         SourceError::NoTililixFunction,

@@ -7,6 +7,7 @@ use super::dialect::{
     GLOBALS, TEXTURE2D,
 };
 use super::source::ShaderSource;
+use crate::types::CauseSet;
 
 /// One function a Tililix shader may define, by its GLSL name (`bufferA` … `front`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,14 +130,29 @@ impl BufferSpec {
     };
 }
 
+/// `#pragma tililix cell-age`: the shader's effects on cells born of `causes` end within
+/// `settle_ms`, so an unfocused pane keeps drawing that long after such a birth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CellAgeSpec {
+    /// 1..=10_000.
+    pub settle_ms: u32,
+    /// Never empty: no cause word means all five.
+    pub causes: CauseSet,
+}
+
 /// What `validate` found in a file with the marker. Invariants: `buffers[i]` is `Some`
 /// exactly when `functions` has buffer i (A = 0), and `functions` holds at least one of
-/// `moveLetter`, `warp`, `background`, `cursor`, `front`.
+/// `moveLetter`, `warp`, `background`, `cursor`, `front`. `uses_age` implies `uses_grid`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TililixLayout {
     pub functions: TililixFunctions,
     pub buffers: [Option<BufferSpec>; 4],
     pub uses_grid: bool,
+    /// Reads cell ages: an age name outside comments or the cell-age pragma. Implies
+    /// `uses_grid`.
+    pub uses_age: bool,
+    /// The cell-age pragma, when the file has one.
+    pub cell_age: Option<CellAgeSpec>,
 }
 
 /// Texel format of an embedded image.
@@ -289,6 +305,9 @@ const TILILIX_BLOCKS: &str = "layout(std140) uniform TililixPane {
     int   tililixDirectoryDepth;
     uint  tililixDirectoryTail;
     uvec4 tililixDirectoryNames[2];
+    uint  tililixNowMs;
+    int   tililixTypedCount;
+    uvec4 tililixTypedCells[16];
 };
 layout(std140) uniform TililixShader {
     ivec4 tililixBufferFrame;
@@ -296,8 +315,8 @@ layout(std140) uniform TililixShader {
 };
 ";
 
-/// The prelude's constants: clock period, grid style and flag bits, edges, output rates,
-/// mouse buttons, directory worlds.
+/// The prelude's constants: clock period, grid style and flag bits, cell causes, edges,
+/// output rates, mouse buttons, directory worlds.
 const CONSTANTS: &str = "#define TILILIX_CLOCK_PERIOD 8192.0
 #define TILILIX_STYLE_BOLD 1u
 #define TILILIX_STYLE_ITALIC 2u
@@ -309,6 +328,12 @@ const CONSTANTS: &str = "#define TILILIX_CLOCK_PERIOD 8192.0
 #define TILILIX_CELL_WIDE_SECOND_HALF 4u
 #define TILILIX_CELL_MORE 8u
 #define TILILIX_CELL_SCHEME_BACKGROUND 16u
+#define TILILIX_CAUSE_UNKNOWN 0u
+#define TILILIX_CAUSE_WRITTEN 1u
+#define TILILIX_CAUSE_TYPED 2u
+#define TILILIX_CAUSE_SCROLLED 3u
+#define TILILIX_CAUSE_SWAP 4u
+#define TILILIX_CAUSE_PASTED 5u
 #define TILILIX_EDGE_LEFT 1
 #define TILILIX_EDGE_RIGHT 2
 #define TILILIX_EDGE_TOP 4
@@ -354,7 +379,9 @@ const PASS_SIZE: &str = "uniform vec2 tililixPassSize;\n";
 
 /// The cell helpers. The grid texture holds row 0 (the top row) at texel y 0; fragment
 /// positions are pane px, y up from the pane's bottom-left, and the grid's top-left corner is
-/// the top-left of `tililixCellArea` (below the header strip of a split tab).
+/// the top-left of `tililixCellArea` (below the header strip of a split tab). A cell's age and
+/// cause are unknown together: off the grid, birth 0, a birth 2³¹ ms or more before
+/// `tililixNowMs` (the sweep keeps every birth younger), or a stored cause past pasted.
 const HELPERS: &str =
     "struct TililixCell { uint codepoint; vec3 fg; vec3 bg; uint style; uint flags; };
 vec3 _tl_rgb(uint word) {
@@ -365,7 +392,7 @@ TililixCell tililixCell(ivec2 cell) {
         return TililixCell(0u, vec3(0.0), vec3(0.0), 0u, 0u);
     }
     uvec4 texel = texelFetch(tililixGrid, cell, 0);
-    return TililixCell(texel.r, _tl_rgb(texel.g), _tl_rgb(texel.b), texel.g >> 24u, texel.b >> 24u);
+    return TililixCell(texel.r, _tl_rgb(texel.g), _tl_rgb(texel.b), texel.g >> 24u, (texel.b >> 24u) & 31u);
 }
 ivec2 tililixCellAt(vec2 fragCoord) {
     vec2 top = vec2(tililixCellArea.x, tililixCellArea.y + tililixCellArea.w);
@@ -378,6 +405,36 @@ vec4 tililixCellRect(ivec2 cell) {
 }
 bool tililixCellIs(TililixCell c, uint flag) { return (c.flags & flag) != 0u; }
 bool tililixCellStyled(TililixCell c, uint style) { return (c.style & style) != 0u; }
+uint _tl_birth(ivec2 cell) {
+    if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, tililixGridSize))) {
+        return 0u;
+    }
+    uvec4 texel = texelFetch(tililixGrid, cell, 0);
+    bool known = texel.a != 0u && tililixNowMs - texel.a < 0x80000000u && (texel.b >> 29u) < 5u;
+    return known ? texel.a : 0u;
+}
+float tililixCellAge(ivec2 cell) {
+    uint birth = _tl_birth(cell);
+    return birth == 0u ? -1.0 : float(tililixNowMs - birth) / 1000.0;
+}
+uint tililixCellCause(ivec2 cell) {
+    if (_tl_birth(cell) == 0u) {
+        return TILILIX_CAUSE_UNKNOWN;
+    }
+    return (texelFetch(tililixGrid, cell, 0).b >> 29u) + 1u;
+}
+ivec2 tililixTypedCell(int i) {
+    if (i < 0 || i >= min(tililixTypedCount, 16)) {
+        return ivec2(-1);
+    }
+    return ivec2(tililixTypedCells[i].xy);
+}
+float tililixTypedAge(int i) {
+    if (i < 0 || i >= min(tililixTypedCount, 16)) {
+        return -1.0;
+    }
+    return float(tililixNowMs - tililixTypedCells[i].z) / 1000.0;
+}
 ";
 
 /// Every wrapper's colour output.
@@ -661,7 +718,7 @@ void main() {
     #[test]
     fn tililix_fixtures_validate_as_their_expect_line() {
         let fixtures = fixtures();
-        assert_eq!(fixtures.len(), 29);
+        assert_eq!(fixtures.len(), 31);
         for (name, text, expect) in &fixtures {
             let got = validate(text.as_bytes().to_vec());
             match expect.as_str() {
@@ -693,10 +750,11 @@ void main() {
                 "flood_grid.glsl",
                 "flood_nogrid.glsl",
                 "grid_reader.glsl",
-                "background_only.glsl"
+                "background_only.glsl",
+                "cell_age_reader.glsl",
             ]
             .map(grid),
-            [Some(true), Some(false), Some(true), Some(false)]
+            [Some(true), Some(false), Some(true), Some(false), Some(true)]
         );
     }
 
@@ -1003,15 +1061,51 @@ void main() {
             TililixFunction::ALL
         );
     }
+
+    #[test]
+    fn tililix_cell_flags_hide_the_cause_bits() {
+        assert!(
+            HELPERS.contains("texel.g >> 24u, (texel.b >> 24u) & 31u);"),
+            "flags keep the five flag bits only"
+        );
+        assert!(!HELPERS.contains("texel.b >> 24u);"));
+    }
+
+    #[test]
+    fn tililix_prelude_cause_constants_match_cell_cause() {
+        use crate::types::CellCause;
+        assert!(CONSTANTS.contains("#define TILILIX_CAUSE_UNKNOWN 0u\n"));
+        for (name, cause) in [
+            ("WRITTEN", CellCause::Written),
+            ("TYPED", CellCause::Typed),
+            ("SCROLLED", CellCause::Scrolled),
+            ("SWAP", CellCause::Swap),
+            ("PASTED", CellCause::Pasted),
+        ] {
+            let line = format!("#define TILILIX_CAUSE_{name} {}u\n", cause as u32);
+            assert!(CONSTANTS.contains(&line), "{line}");
+        }
+    }
 }
 
 #[cfg(all(test, feature = "test-egl"))]
 mod gl_tests {
-    use super::assemble_tililix;
     use super::tests::fixtures;
+    use super::{
+        assemble_tililix, CONSTANTS, HELPERS, PASS_SIZE, PRIVATE_SAMPLERS, SAMPLERS,
+        TILILIX_BLOCKS, TILILIX_PANE_BINDING, TILILIX_SHADER_BINDING,
+    };
     use crate::gl::GlApi;
+    use crate::shader::dialect::{
+        extension_line, precision, version_line, CURSOR_STYLES, GLOBALS, TEXTURE2D,
+    };
     use crate::shader::dialect::{pass_vertex, select_dialect, ShaderDialect};
+    use crate::shader::inputs::{
+        pane_block, FrameFacts, PaneInputs, TypedCells, TILILIX_SHADER_SIZE, TYPED_CELLS,
+    };
+    use crate::shader::library::GLOBALS_BINDING;
     use crate::shader::source::validate;
+    use crate::shader::uniforms::STD140_SIZE;
     use crate::testing::{apis_under_test, Driver, EglHarness};
 
     /// The context's own dialect and the lowest of its API.
@@ -1084,5 +1178,253 @@ mod gl_tests {
             }
         }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Per fragment (x, y): cell (x − 1, y − 1)'s age bits and cause, typed entry x − 1's age
+    /// bits, and its cell + 1 packed as `col | row << 16`.
+    const PROBE_MAIN: &str = "layout(location = 0) out uvec4 _probe;
+void main() {
+    ivec2 at = ivec2(gl_FragCoord.xy) - 1;
+    ivec2 typed = tililixTypedCell(at.x) + 1;
+    _probe = uvec4(floatBitsToUint(tililixCellAge(at)), tililixCellCause(at),
+                   floatBitsToUint(tililixTypedAge(at.x)), uint(typed.x) | uint(typed.y) << 16u);
+}
+";
+
+    /// `PROBE_MAIN` drawn over a `cols × rows` grid of `texels` (row 0 first) with `typed` at
+    /// `now_us`: one `[u32; 4]` per fragment of the `(cols + 2) × (rows + 2)` target, bottom
+    /// row first. Panics on a build or GL error.
+    fn probe(
+        h: &EglHarness,
+        dialect: ShaderDialect,
+        (cols, rows): (u32, u32),
+        texels: &[[u32; 4]],
+        typed: TypedCells,
+        now_us: i64,
+    ) -> Vec<[u32; 4]> {
+        let gl = h.gl();
+        let raw = gl.raw();
+        let fragment = [
+            version_line(dialect),
+            extension_line(dialect),
+            precision(dialect),
+            GLOBALS,
+            TILILIX_BLOCKS,
+            CURSOR_STYLES,
+            TEXTURE2D,
+            CONSTANTS,
+            SAMPLERS,
+            PRIVATE_SAMPLERS,
+            PASS_SIZE,
+            HELPERS,
+            PROBE_MAIN,
+        ]
+        .concat();
+        let vs = raw
+            .shader_start(glow::VERTEX_SHADER, &pass_vertex(dialect))
+            .expect("vertex shader");
+        let fs = raw
+            .shader_start(glow::FRAGMENT_SHADER, &fragment)
+            .expect("fragment shader");
+        let program = raw.program_start(vs, fs).expect("program");
+        assert!(
+            raw.program_linked(program),
+            "{dialect:?}: {}{}",
+            raw.shader_log(fs),
+            raw.program_log(program)
+        );
+        for shader in [vs, fs] {
+            raw.program_detach(program, shader);
+            raw.shader_delete(shader);
+        }
+        let bytes: Vec<u8> = texels
+            .iter()
+            .flatten()
+            .flat_map(|word| word.to_ne_bytes())
+            .collect();
+        let grid = raw
+            .texture_new_rgba32ui((cols, rows))
+            .expect("grid texture");
+        raw.texture_upload_rows_rgba32ui(grid, cols, 0, rows, &bytes)
+            .expect("grid rows");
+        let facts = FrameFacts {
+            grid_size: (cols, rows),
+            typed,
+            ..FrameFacts::default()
+        };
+        let pane = pane_block(&PaneInputs::default(), &facts, now_us);
+        let blocks: [(u32, &str, Vec<u8>); 3] = [
+            (GLOBALS_BINDING, "Globals", vec![0; STD140_SIZE]),
+            (TILILIX_PANE_BINDING, "TililixPane", pane.to_vec()),
+            (
+                TILILIX_SHADER_BINDING,
+                "TililixShader",
+                vec![0; TILILIX_SHADER_SIZE],
+            ),
+        ];
+        let mut buffers = Vec::new();
+        for (binding, name, data) in &blocks {
+            raw.uniform_block_bind(program, name, *binding);
+            let buffer = raw.uniform_buffer_new(data.len()).expect("uniform buffer");
+            raw.uniform_buffer_write(buffer, data);
+            raw.bind_uniform_buffer(*binding, Some(buffer));
+            buffers.push((*binding, buffer));
+        }
+        let size = (cols + 2, rows + 2);
+        let target = raw.texture_new_rgba32ui(size).expect("target texture");
+        let framebuffer = raw.framebuffer_for(target).expect("framebuffer");
+        raw.bind_framebuffer(Some(framebuffer));
+        raw.viewport(size);
+        raw.disable(glow::BLEND);
+        raw.use_program(Some(program));
+        raw.uniform_i32(raw.uniform_location(program, "tililixGrid").as_ref(), 4);
+        raw.bind_texture_unit(4, grid);
+        raw.bind_vertex_array(Some(gl.vao()));
+        raw.draw_fullscreen_triangle();
+        let out = raw.read_rgba32ui(size).expect("read back");
+        raw.bind_vertex_array(None);
+        raw.use_program(None);
+        raw.bind_framebuffer(None);
+        raw.framebuffer_delete(framebuffer);
+        for texture in [grid, target] {
+            raw.texture_delete(texture);
+        }
+        for (binding, buffer) in buffers {
+            raw.bind_uniform_buffer(binding, None);
+            raw.buffer_delete(buffer);
+        }
+        raw.program_delete(program);
+        gl.check_error().expect("no GL error");
+        out.as_chunks::<16>()
+            .0
+            .iter()
+            .map(|t| {
+                let w = |i: usize| u32::from_ne_bytes([t[i], t[i + 1], t[i + 2], t[i + 3]]);
+                [w(0), w(4), w(8), w(12)]
+            })
+            .collect()
+    }
+
+    /// Texel word 2: a colour, the scheme-background flag and `stored` in bits 29–31.
+    fn background(stored: u32) -> u32 {
+        0x000A_0B0C | (16 | stored << 5) << 24
+    }
+
+    /// `a` within a millionth of `b`, relative above 1.
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() <= 1e-6 + b.abs() * 1e-6
+    }
+
+    /// One probed cell: its texel's (birth, stored cause) and the (age, cause) it must read.
+    type ProbeCell = ((u32, u32), (f32, u32));
+
+    /// Probes `cells` (birth, stored cause) laid out `cols` wide and checks every fragment
+    /// against `want` (age, cause); off-grid fragments read (−1, unknown).
+    fn check_cells(cols: u32, cells: &[ProbeCell]) {
+        let rows = u32::try_from(cells.len()).expect("few cells") / cols;
+        let texels: Vec<[u32; 4]> = cells
+            .iter()
+            .map(|&((birth, stored), _)| [u32::from('x'), 0, background(stored), birth])
+            .collect();
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            for dialect in dialects(&h, api) {
+                let out = probe(
+                    &h,
+                    dialect,
+                    (cols, rows),
+                    &texels,
+                    TypedCells::default(),
+                    10_000_000,
+                );
+                let width = cols as i32 + 2;
+                for y in 0..rows as i32 + 2 {
+                    for x in 0..width {
+                        let (col, row) = (x - 1, y - 1);
+                        let inside =
+                            (0..cols as i32).contains(&col) && (0..rows as i32).contains(&row);
+                        let want = if inside {
+                            cells[(row * cols as i32 + col) as usize].1
+                        } else {
+                            (-1.0, 0)
+                        };
+                        let got = out[(y * width + x) as usize];
+                        let age = f32::from_bits(got[0]);
+                        assert!(
+                            close(age, want.0),
+                            "{api:?} {dialect:?} cell ({col}, {row}): age {age}, want {}",
+                            want.0
+                        );
+                        assert_eq!(
+                            got[1], want.1,
+                            "{api:?} {dialect:?} cell ({col}, {row}): cause"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cell_age_helpers_read_births_and_causes_from_the_grid() {
+        // Now: 10 000 ms. Stored cause = cause − 1; birth 0 = unknown.
+        check_cells(
+            3,
+            &[
+                ((9_500, 0), (0.5, 1)),
+                ((0, 0), (-1.0, 0)),
+                ((9_000, 4), (1.0, 5)),
+                ((9_000, 1), (1.0, 2)),
+                ((9_000, 2), (1.0, 3)),
+                ((9_000, 3), (1.0, 4)),
+            ],
+        );
+    }
+
+    #[test]
+    fn stored_causes_past_pasted_read_as_unknown() {
+        let now_ms = 10_000u32;
+        check_cells(
+            5,
+            &[
+                ((9_000, 5), (-1.0, 0)),
+                ((9_000, 6), (-1.0, 0)),
+                ((9_000, 7), (-1.0, 0)),
+                ((now_ms.wrapping_sub(1 << 31), 0), (-1.0, 0)),
+                ((now_ms.wrapping_sub(0x7FFF_FFFF), 0), (2_147_483.6, 1)),
+            ],
+        );
+    }
+
+    #[test]
+    fn typed_accessors_return_minus_one_out_of_range() {
+        let mut cells = [[0u32; 3]; TYPED_CELLS];
+        cells[0] = [2, 1, 9_900];
+        cells[1] = [0, 0, 9_800];
+        cells[2] = [5, 5, 5];
+        let typed = TypedCells { count: 2, cells };
+        // 18 columns: fragments x = 0..20 probe entries −1..=18.
+        let texels = vec![[0u32; 4]; 18];
+        for api in apis_under_test() {
+            let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+            for dialect in dialects(&h, api) {
+                let out = probe(&h, dialect, (18, 1), &texels, typed, 10_000_000);
+                for x in 0..20i32 {
+                    let index = x - 1;
+                    let got = out[(20 + x) as usize];
+                    let (age, cell) = (f32::from_bits(got[2]), got[3]);
+                    let want = match index {
+                        0 => (0.1, 3 | 2 << 16),
+                        1 => (0.2, 1 | 1 << 16),
+                        _ => (-1.0, 0),
+                    };
+                    assert!(
+                        close(age, want.0),
+                        "{api:?} {dialect:?} entry {index}: age {age}"
+                    );
+                    assert_eq!(cell, want.1, "{api:?} {dialect:?} entry {index}: cell");
+                }
+            }
+        }
     }
 }

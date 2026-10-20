@@ -341,6 +341,23 @@ pub struct StackEntry {
     pub shader: ShaderId,
 }
 
+/// What gtk knows of where the cells of a frame came from, for the cell-age bookkeeping.
+/// The renderer adds the frame's `now_us` to make the bookkeeping's `AgeClock`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct AgeInputs {
+    /// Last key-path write to the PTY (key, key repeat, IME commit); never a paste or a
+    /// shortcut. Monotonic µs.
+    pub typed_key_us: Option<i64>,
+    /// Tililix's paste window is open at this frame.
+    pub paste_open: bool,
+    /// Bumped each time a Tililix viewport scroll actually moved the viewport; a change since
+    /// the last frame means the user scrolled.
+    pub viewport_moves: u64,
+    /// The last move's shift when known: new viewport offset − old offset (negative = toward
+    /// history), so new row r shows what old row r + delta showed.
+    pub scroll_delta: Option<i32>,
+}
+
 /// The shader half of a frame's params.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShaderFrame {
@@ -355,6 +372,8 @@ pub struct ShaderFrame {
     /// `frame_time`.
     pub now_us: i64,
     pub inputs: PaneInputs,
+    /// Inputs of the cell-age bookkeeping; read only while a running step uses cell ages.
+    pub age: AgeInputs,
 }
 
 /// One step handed to `render_shaded`: a stack entry's slot with its linked programs.
@@ -419,10 +438,10 @@ pub struct FrameParams {
 }
 
 impl FrameParams {
-    /// Hash of every field (floats by bit pattern) except `shader.frame_time`, `shader.now_us`
-    /// and `shader.inputs`, deterministic within one build; a frame-key component. Animation
-    /// and wake events move the key through `anim_seq`, so a still shader pane whose input is
-    /// unchanged renders nothing however much time passed.
+    /// Hash of every field (floats by bit pattern) except `shader.frame_time`, `shader.now_us`,
+    /// `shader.inputs` and `shader.age`, deterministic within one build; a frame-key component.
+    /// Animation and wake events move the key through `anim_seq`, so a still shader pane whose
+    /// input is unchanged renders nothing however much time passed.
     /// Destructures `self`, so a new field cannot be left out.
     pub fn key_hash(&self) -> u64 {
         self.hash_with(self.shader.as_ref())
@@ -574,6 +593,8 @@ pub struct RenderedFrame {
     pub fence: FenceHandle,
     pub stats: FrameStats,
     pub mode: PresentMode,
+    /// Causes of the cells this frame stamped; empty on the unshaded path and with ages off.
+    pub births: CauseSet,
 }
 
 /// Per-frame counters for the measurement tests and the bench sink. Summed with `add`.
@@ -848,6 +869,7 @@ const _: () = {
     send_static::<CursorStyle>();
     send_static::<UnfocusedEffects>();
     send_static::<ShaderFrame>();
+    send_static::<AgeInputs>();
     send_static::<SlotId>();
     send_static::<StackEntry>();
     send_static::<StackStep>();
@@ -913,7 +935,26 @@ mod tests {
             frame_time: Duration::from_millis(ms),
             now_us: us,
             inputs: PaneInputs::default(),
+            age: AgeInputs::default(),
         })
+    }
+
+    #[test]
+    fn key_hash_ignores_the_age_inputs() {
+        let mut moved = frame(&[(1, 7)], 3, 10, 100);
+        if let Some(shader) = moved.as_mut() {
+            shader.age = AgeInputs {
+                typed_key_us: Some(5),
+                paste_open: true,
+                viewport_moves: 9,
+                scroll_delta: Some(-2),
+            };
+        }
+        assert_eq!(
+            params(frame(&[(1, 7)], 3, 10, 100)).key_hash(),
+            params(moved).key_hash(),
+            "gtk's age inputs change no pixel by themselves"
+        );
     }
 
     #[test]
