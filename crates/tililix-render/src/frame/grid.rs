@@ -1278,4 +1278,365 @@ mod tests {
             "a resize"
         );
     }
+
+    /// Ground truth through the real terminal: byte streams over a shadow model that knows
+    /// each cell's source write. Domain (where property (a) is total): fresh characters only;
+    /// at most one move per frame (output scroll, DECSTBM region scroll or viewport move); a
+    /// region scroll alone in its frame, only when its moved band holds a voting chunk and
+    /// never over the whole screen; writes over a row that held text stay under 8 cells per
+    /// frame; after a move, writes only into blank rows; no output while scrolled up; `ESC c`
+    /// on the primary screen only, and no viewport move after one.
+    mod truth {
+        use std::collections::{HashMap, HashSet};
+
+        use proptest::prelude::*;
+
+        use super::*;
+        use crate::shader::inputs::cell_clock_ms;
+
+        #[derive(Debug, Clone)]
+        enum Op {
+            /// Fresh characters from (row, col), `len` cells, clipped to the row.
+            Print {
+                row: usize,
+                col: usize,
+                len: usize,
+            },
+            /// `n` line feeds on the bottom row: the screen scrolls into history.
+            Scroll {
+                n: usize,
+            },
+            /// A DECSTBM region scrolled `n` rows up (`up`) or down, margins reset after.
+            Region {
+                top: usize,
+                span: usize,
+                n: usize,
+                up: bool,
+            },
+            AltEnter,
+            AltExit,
+            /// `ESC c`: output, not a swap.
+            Reset,
+            /// The viewport moves `n` rows into history.
+            ViewUp {
+                n: usize,
+            },
+            /// The viewport returns to the bottom.
+            ViewBottom,
+        }
+
+        fn op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                5 => (0..64usize, 0..64usize, 1..32usize)
+                    .prop_map(|(row, col, len)| Op::Print { row, col, len }),
+                2 => (1..3usize).prop_map(|n| Op::Scroll { n }),
+                2 => (0..64usize, 0..64usize, 1..3usize, any::<bool>())
+                    .prop_map(|(top, span, n, up)| Op::Region { top, span, n, up }),
+                1 => Just(Op::AltEnter),
+                1 => Just(Op::AltExit),
+                1 => Just(Op::Reset),
+                1 => (1..4usize).prop_map(|n| Op::ViewUp { n }),
+                1 => Just(Op::ViewBottom),
+            ]
+        }
+
+        /// One-cell letters, never combining: each is written once per case.
+        fn pool() -> Vec<char> {
+            ('\u{C0}'..='\u{24F}')
+                .chain('\u{391}'..='\u{3C9}')
+                .chain('\u{410}'..='\u{44F}')
+                .filter(|c| c.is_alphabetic())
+                .collect()
+        }
+
+        /// Source id of every cell (0: blank) on both screens and in history, and the view.
+        struct Shadow {
+            rows: usize,
+            cols: usize,
+            primary: Vec<Vec<u32>>,
+            alt: Vec<Vec<u32>>,
+            history: Vec<Vec<u32>>,
+            in_alt: bool,
+            /// Rows the view sits above the bottom.
+            offset: usize,
+            reset_seen: bool,
+            /// Characters of the pool used so far; the last id written.
+            next: usize,
+        }
+
+        impl Shadow {
+            fn new(rows: usize, cols: usize) -> Self {
+                Self {
+                    rows,
+                    cols,
+                    primary: vec![vec![0; cols]; rows],
+                    alt: vec![vec![0; cols]; rows],
+                    history: Vec::new(),
+                    in_alt: false,
+                    offset: 0,
+                    reset_seen: false,
+                    next: 0,
+                }
+            }
+
+            fn screen(&mut self) -> &mut Vec<Vec<u32>> {
+                if self.in_alt {
+                    &mut self.alt
+                } else {
+                    &mut self.primary
+                }
+            }
+
+            /// The viewport's rows, top first.
+            fn visible(&self) -> Vec<Vec<u32>> {
+                if self.in_alt {
+                    return self.alt.clone();
+                }
+                let h = self.history.len();
+                self.history[h - self.offset..]
+                    .iter()
+                    .chain(&self.primary[..self.rows - self.offset])
+                    .cloned()
+                    .collect()
+            }
+        }
+
+        /// What a frame's ops did so far.
+        #[derive(Default)]
+        struct FrameState {
+            ops: usize,
+            /// Text moved (scroll, region scroll, `ESC c`): later writes go to blank rows.
+            moved: bool,
+            /// A region scroll or a viewport move: the frame takes no more ops.
+            closed: bool,
+            view_moved: bool,
+            /// Cells written per (screen, row) this frame.
+            written: HashMap<(bool, usize), usize>,
+        }
+
+        /// Whether `row` holds a voting chunk: 8 aligned cells inside the last full chunk, at
+        /// least 3 of them non-blank.
+        fn voting_chunk(row: &[u32]) -> bool {
+            row.as_chunks::<8>()
+                .0
+                .iter()
+                .any(|chunk| chunk.iter().filter(|&&id| id != 0).count() >= 3)
+        }
+
+        /// Applies `op` to `term` and `sh` when it is inside the domain at this point of the
+        /// frame; skipped (nothing fed) otherwise. `start` is the view when the frame began.
+        fn apply(
+            op: &Op,
+            sh: &mut Shadow,
+            term: &mut Terminal,
+            pool: &[char],
+            (start, start_alt): (&[Vec<u32>], bool),
+            st: &mut FrameState,
+        ) {
+            let (rows, cols) = (sh.rows, sh.cols);
+            if st.closed {
+                return;
+            }
+            let first = st.ops == 0;
+            match *op {
+                Op::Print { row, col, len } => {
+                    if sh.offset > 0 {
+                        return;
+                    }
+                    let (row, col) = (row % rows, col % cols);
+                    let len = len.min(cols - col);
+                    let blank = sh.screen()[row].iter().all(|&id| id == 0);
+                    if st.moved && !blank {
+                        return;
+                    }
+                    let had_text =
+                        !st.moved && sh.in_alt == start_alt && start[row].iter().any(|&id| id != 0);
+                    let used = st.written.entry((sh.in_alt, row)).or_insert(0);
+                    if (had_text && *used + len > 7) || sh.next + len > pool.len() {
+                        return;
+                    }
+                    *used += len;
+                    let mut bytes = format!("\x1b[{};{}H", row + 1, col + 1);
+                    for k in 0..len {
+                        bytes.push(pool[sh.next]);
+                        sh.next += 1;
+                        let id = u32::try_from(sh.next).expect("few ids");
+                        sh.screen()[row][col + k] = id;
+                    }
+                    term.feed(bytes.as_bytes());
+                }
+                Op::Scroll { n } => {
+                    if sh.offset > 0 || sh.in_alt || st.moved {
+                        return;
+                    }
+                    let mut bytes = format!("\x1b[{rows};1H");
+                    for _ in 0..n {
+                        bytes.push('\n');
+                        let top = sh.primary.remove(0);
+                        sh.history.push(top);
+                        sh.primary.push(vec![0; cols]);
+                    }
+                    term.feed(bytes.as_bytes());
+                    st.moved = true;
+                }
+                Op::Region { top, span, n, up } => {
+                    if !first || sh.offset > 0 || rows < 3 {
+                        return;
+                    }
+                    let size = 2 + span % (rows - 2);
+                    let top = top % (rows - size + 1);
+                    let bottom = top + size - 1;
+                    let n = n.min(size - 1);
+                    let band = if up {
+                        top + n..=bottom
+                    } else {
+                        top..=bottom - n
+                    };
+                    if !band.into_iter().any(|r| voting_chunk(&sh.screen()[r])) {
+                        return;
+                    }
+                    let region = &mut sh.screen()[top..=bottom];
+                    for _ in 0..n {
+                        if up {
+                            region.rotate_left(1);
+                            region[size - 1] = vec![0; cols];
+                        } else {
+                            region.rotate_right(1);
+                            region[0] = vec![0; cols];
+                        }
+                    }
+                    let verb = if up { 'S' } else { 'T' };
+                    let bytes = format!("\x1b[{};{}r\x1b[{n}{verb}\x1b[r", top + 1, bottom + 1);
+                    term.feed(bytes.as_bytes());
+                    st.moved = true;
+                    st.closed = true;
+                }
+                Op::AltEnter => {
+                    if sh.in_alt || sh.offset > 0 {
+                        return;
+                    }
+                    sh.in_alt = true;
+                    sh.alt = vec![vec![0; cols]; rows];
+                    term.feed(b"\x1b[?1049h");
+                }
+                Op::AltExit => {
+                    if !sh.in_alt {
+                        return;
+                    }
+                    sh.in_alt = false;
+                    term.feed(b"\x1b[?1049l");
+                }
+                Op::Reset => {
+                    if sh.in_alt || sh.offset > 0 {
+                        return;
+                    }
+                    sh.primary = vec![vec![0; cols]; rows];
+                    sh.reset_seen = true;
+                    st.moved = true;
+                    term.feed(b"\x1bc");
+                }
+                Op::ViewUp { n } => {
+                    if !first || sh.in_alt || sh.reset_seen {
+                        return;
+                    }
+                    let to = (sh.offset + n).min(sh.history.len());
+                    if to == sh.offset {
+                        return;
+                    }
+                    let delta = isize::try_from(to - sh.offset).expect("a few rows");
+                    term.scroll_viewport_delta(-delta);
+                    sh.offset = to;
+                    st.view_moved = true;
+                    st.closed = true;
+                }
+                Op::ViewBottom => {
+                    if !first || sh.offset == 0 {
+                        return;
+                    }
+                    term.scroll_viewport_bottom();
+                    sh.offset = 0;
+                    st.view_moved = true;
+                    st.closed = true;
+                }
+            }
+            st.ops += 1;
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            #[test]
+            fn cell_ages_match_the_ground_truth_through_the_real_terminal(
+                rows in 3..=8usize,
+                cols in 8..=24usize,
+                frames in prop::collection::vec(
+                    (prop::collection::vec(op(), 1..=3), any::<bool>()),
+                    1..=8,
+                ),
+            ) {
+                use CellCause::{Pasted, Scrolled, Swap, Written};
+                let pool = pool();
+                let mut term = history_terminal(rows, cols, 10_000);
+                let mut snap = Snapshot::new();
+                let mut grid = CellGrid::default();
+                let mut sh = Shadow::new(rows, cols);
+                let mut expected: HashMap<u32, (u32, u32)> = HashMap::new();
+                let (mut moves, mut was_alt) = (0u64, false);
+                for (index, (ops, pasted)) in frames.iter().enumerate() {
+                    let start = sh.visible();
+                    let start_alt = sh.in_alt;
+                    let mut st = FrameState::default();
+                    for op in ops {
+                        apply(op, &mut sh, &mut term, &pool, (&start, start_alt), &mut st);
+                    }
+                    moves += u64::from(st.view_moved);
+                    let now_us = 1_000_000 * (i64::try_from(index).expect("few frames") + 1);
+                    let now = cell_clock_ms(now_us);
+                    refresh(&mut term, &mut snap, b"");
+                    let inputs = AgeInputs {
+                        typed_key_us: None,
+                        paste_open: *pasted,
+                        viewport_moves: moves,
+                        scroll_delta: None,
+                    };
+                    grid.set_age(Some(age_clock(now_us, &inputs)));
+                    grid.repack(&snap, &view(&snap, &params()));
+                    let swap = index > 0 && sh.in_alt != was_alt;
+                    was_alt = sh.in_alt;
+                    let before: HashSet<u32> = start.iter().flatten().copied().collect();
+                    let mut next = HashMap::new();
+                    for (r, row) in sh.visible().iter().enumerate() {
+                        for (c, &id) in row.iter().enumerate() {
+                            let want = if id == 0 || index == 0 {
+                                (0, 0)
+                            } else if swap {
+                                (now, Swap as u32)
+                            } else if before.contains(&id) {
+                                expected[&id]
+                            } else if st.view_moved {
+                                (now, Scrolled as u32)
+                            } else if *pasted {
+                                (now, Pasted as u32)
+                            } else {
+                                (now, Written as u32)
+                            };
+                            prop_assert_eq!(
+                                age_at(&grid, r, c),
+                                want,
+                                "frame {} cell ({}, {}) after {:?}",
+                                index,
+                                r,
+                                c,
+                                ops
+                            );
+                            if id != 0 {
+                                next.insert(id, want);
+                            }
+                        }
+                    }
+                    expected = next;
+                }
+            }
+        }
+    }
 }
