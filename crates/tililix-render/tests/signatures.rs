@@ -417,10 +417,7 @@ fn gl_signatures() {
         cell_px: (1, 1),
         grid: GridId(0),
     };
-    let _ = PaintStats {
-        draw_calls: 0,
-        gpu_time_ns: None,
-    };
+    let _ = PaintStats { draw_calls: 0 };
 
     /// The impl's `'g` is early-bound, so the painter methods are pinned at one `'g`.
     #[allow(clippy::extra_unused_lifetimes)] // `'g` is the point: it pins one lifetime

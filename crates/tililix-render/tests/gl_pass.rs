@@ -1,6 +1,6 @@
 //! Frame passes: clears through the final pass (opaque and translucent), y-flip, draw-call
-//! counts, luminance correction, colour glyph and image blending, GPU time and the final-pass
-//! golden, under GLES 3.0 and GL 3.3 core on llvmpipe.
+//! counts, luminance correction, colour glyph and image blending and the final-pass golden,
+//! under GLES 3.0 and GL 3.3 core on llvmpipe.
 
 mod golden_common;
 
@@ -448,27 +448,6 @@ fn colour_glyphs_and_images_blend_as_linear_premultiplied() {
         glyphs.delete(gl);
         image.delete(gl);
         gl.drop_atlas(grid);
-    }
-}
-
-#[test]
-fn gpu_time_arrives_one_frame_late() {
-    for api in apis_under_test() {
-        let h = harness(api);
-        if !h.gl().caps().timer_query {
-            println!("{api:?}: no timer query, GPU time not measured");
-            continue;
-        }
-        let (_, first) = paint(&h, (8, 8), (0, 0), BLACK, GridId(1), |_| {});
-        let (_, second) = paint(&h, (8, 8), (0, 0), BLACK, GridId(1), |_| {});
-        assert_eq!(
-            first.gpu_time_ns, None,
-            "{api:?}: nothing to report on the first frame"
-        );
-        assert!(
-            second.gpu_time_ns.is_some(),
-            "{api:?}: the first frame's time after its readback"
-        );
     }
 }
 

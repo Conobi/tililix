@@ -693,7 +693,7 @@ impl Renderer {
         Ok(ranges)
     }
 
-    /// Font counters, draw calls, GPU time and what the pane holds after the frame.
+    /// Font counters, draw calls and what the pane holds after the frame.
     fn close_stats(&self, fonts: &mut FontSystem, stats: &mut FrameStats, paint: PaintStats) {
         let font = fonts.take_stats();
         stats.glyphs_rasterized = font.glyphs_rasterized;
@@ -702,7 +702,6 @@ impl Renderer {
         stats.shape_hits = font.shape_hits;
         stats.shape_misses = font.shape_misses;
         stats.draw_calls = paint.draw_calls;
-        stats.gpu_time_ns = paint.gpu_time_ns;
         let memory = self.memory();
         stats.texture_bytes_resident = memory.texture_bytes + memory.image_texture_bytes;
         stats.image_texture_bytes = memory.image_texture_bytes;
@@ -743,11 +742,11 @@ impl Renderer {
     }
 
     /// Pictures, uniforms, the stack's steps, the preedit overlay over their output and the
-    /// composite into `target`. While a recent
-    /// failure is being diagnosed, GL errors left by earlier work are drained first, so none is
-    /// blamed on this frame's steps. A
-    /// Ghostty-only stack paints its scene and runs its passes as the unshaded path's
-    /// successor always did; a stack with a Tililix step goes through `draw_tililix`.
+    /// composite into `target`. While a recent failure is being diagnosed, GL errors left by
+    /// earlier work are drained first, so none is blamed on this frame's steps. A Ghostty-only
+    /// stack paints its scene and runs its passes as the unshaded path's successor always did;
+    /// a stack with a Tililix step goes through `draw_tililix`. One GPU timer query brackets
+    /// it all: opened on entry, closed right after the composite and before the fence.
     fn draw_stack(
         &mut self,
         gl: &Gl,
@@ -756,6 +755,7 @@ impl Renderer {
         target: TargetId,
         stats: &mut FrameStats,
     ) -> Result<(FenceHandle, PaintStats), StackError> {
+        let gpu_time_ns = gl.timer_begin();
         if self.stack.diagnose() {
             if let Err(GlError::ContextLost) = gl.check_error() {
                 return Err(GlError::ContextLost.into());
@@ -811,6 +811,8 @@ impl Renderer {
             .texture(target)
             .ok_or_else(|| StackError::from(GlError::Other("frame targets missing".into())))?;
         paint.draw_calls += drawn.draw_calls + stack::composite(gl, present, drawn.last)?;
+        gl.timer_end();
+        stats.gpu_time_ns = gpu_time_ns;
         gl.check_error()?;
         let fence = gl.raw().fence()?;
         Ok((FenceHandle::from_raw(fence), paint))
@@ -1114,8 +1116,11 @@ impl Renderer {
             cell_px: (metrics.width, metrics.height),
             grid: grid.id(),
         };
+        let gpu_time_ns = gl.timer_begin();
         let (fence, paint) =
             self.paint(gl, &uniforms, palette.clear(), &ranges, target, snapshot)?;
+        gl.timer_end();
+        stats.gpu_time_ns = gpu_time_ns;
         self.pool.hold(target);
         // Drawn: the pane is visible again. A frame that failed above leaves it hidden.
         self.hidden = None;

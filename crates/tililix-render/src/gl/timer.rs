@@ -11,6 +11,9 @@ pub(crate) struct Timer {
     active: Option<glow::NativeQuery>,
     pending: Option<glow::NativeQuery>,
     spare: Vec<glow::NativeQuery>,
+    /// Queries begun on this context (test seam).
+    #[cfg(feature = "test-egl")]
+    pub(crate) begun: u32,
 }
 
 impl Timer {
@@ -36,6 +39,10 @@ impl Timer {
         if let Some(query) = query {
             raw.query_begin_elapsed(query);
             self.active = Some(query);
+            #[cfg(feature = "test-egl")]
+            {
+                self.begun = self.begun.saturating_add(1);
+            }
         }
         if disjoint {
             None

@@ -221,3 +221,27 @@ fn kitty_placement_draws_are_capped_per_frame() {
         );
     }
 }
+
+/// The timer brackets the whole frame and reports it one frame late. Each frame is read back,
+/// so its query has a result when the next frame asks (llvmpipe finishes them asynchronously).
+#[test]
+fn gpu_time_arrives_one_frame_late() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = setup(api, 2, 4, b"x");
+        if !fx.gl().caps().timer_query {
+            println!("{api:?}: no timer query, GPU time not measured");
+            continue;
+        }
+        let p = fx.params(&snap);
+        let (first, _) = fx.draw(&snap, &p);
+        let (second, _) = fx.draw(&snap, &p);
+        assert_eq!(
+            first.gpu_time_ns, None,
+            "{api:?}: nothing to report on the first frame"
+        );
+        assert!(
+            second.gpu_time_ns.is_some(),
+            "{api:?}: the first frame's time after its readback"
+        );
+    }
+}

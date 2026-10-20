@@ -58,6 +58,9 @@ required-features = ["test-egl"]
 name = "render_cpu"
 required-features = ["test-egl"]
 [[test]]
+name = "cell_age"
+required-features = ["test-egl"]
+[[test]]
 name = "shader_parallel_compile"
 required-features = ["test-egl"]
 [[test]]

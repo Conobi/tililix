@@ -93,6 +93,9 @@ pub struct Gl {
     /// The next composite build is refused (test seam).
     #[cfg(feature = "test-egl")]
     composite_broken: std::cell::Cell<bool>,
+    /// Frames run no timer query (test seam).
+    #[cfg(feature = "test-egl")]
+    timer_refused: std::cell::Cell<bool>,
 }
 
 /// The stack programs' build state on this context.
@@ -200,6 +203,8 @@ impl Gl {
             composite_attempts: std::cell::Cell::new(0),
             #[cfg(feature = "test-egl")]
             composite_broken: std::cell::Cell::new(false),
+            #[cfg(feature = "test-egl")]
+            timer_refused: std::cell::Cell::new(false),
         };
         gl.check_error()?;
         Ok(gl)
@@ -290,9 +295,21 @@ impl Gl {
         (r8, rgba)
     }
 
-    /// Starts GPU timing of a frame; the previous frame's time, None without timer queries.
+    /// Whether frames run timer queries: the context has them and no test refused them.
+    fn timing(&self) -> bool {
+        #[cfg(feature = "test-egl")]
+        {
+            if self.timer_refused.get() {
+                return false;
+            }
+        }
+        self.caps.timer_query
+    }
+
+    /// Starts GPU timing of a frame: one query per frame, opened by the renderer around all of
+    /// it; the previous frame's time, None without timer queries.
     pub(crate) fn timer_begin(&self) -> Option<u64> {
-        if !self.caps.timer_query {
+        if !self.timing() {
             return None;
         }
         self.timer.borrow_mut().begin(&self.raw, self.caps.api)
@@ -300,7 +317,7 @@ impl Gl {
 
     /// Ends GPU timing of the frame `timer_begin` started.
     pub(crate) fn timer_end(&self) {
-        if self.caps.timer_query {
+        if self.timing() {
             self.timer.borrow_mut().end(&self.raw);
         }
     }
@@ -431,6 +448,22 @@ impl Gl {
     #[doc(hidden)]
     pub fn composite_attempts(&self) -> u32 {
         self.composite_attempts.get()
+    }
+
+    /// Test seam: frames run no timer query while `refuse` holds, as on GLES without
+    /// EXT_disjoint_timer_query. Set it before the first frame: a query already begun stays
+    /// open.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn refuse_timer_queries(&self, refuse: bool) {
+        self.timer_refused.set(refuse);
+    }
+
+    /// Test seam: timer queries begun on this context so far.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn timer_queries_begun(&self) -> u32 {
+        self.timer.borrow().begun
     }
 }
 

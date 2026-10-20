@@ -25,12 +25,11 @@ pub struct FrameUniforms {
     pub grid: GridId,
 }
 
-/// One painted frame: draw calls issued (final pass included) and, when the driver measures it,
-/// the previous frame's GPU time.
+/// One painted frame's draw calls (final pass included). GPU time is the renderer's: it
+/// brackets the whole frame, not one painter.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PaintStats {
     pub draw_calls: u32,
-    pub gpu_time_ns: Option<u64>,
 }
 
 /// Where a painter draws.
@@ -131,7 +130,6 @@ impl<'g> Painter<'g> {
             )));
         }
         let raw = gl.raw();
-        let gpu_time_ns = gl.timer_begin();
         raw.bind_framebuffer(Some(framebuffer));
         raw.viewport(size);
         if gl.caps().api == GlApi::Gl33Core {
@@ -147,10 +145,7 @@ impl<'g> Painter<'g> {
             destination,
             size,
             uniforms: *uniforms,
-            stats: PaintStats {
-                draw_calls: 0,
-                gpu_time_ns,
-            },
+            stats: PaintStats::default(),
             scene_open: true,
             shift: None,
         })
@@ -304,13 +299,12 @@ impl<'g> Painter<'g> {
         raw.uniform_vec2(program.uniform("u_grid_origin"), [x as f32, y as f32]);
     }
 
-    /// Leaves scene drawing: GPU timer stopped, blending and (desktop GL) sRGB writes off. Idempotent.
+    /// Leaves scene drawing: blending and (desktop GL) sRGB writes off. Idempotent.
     fn end_scene(&mut self) {
         if !self.scene_open {
             return;
         }
         self.scene_open = false;
-        self.gl.timer_end();
         let raw = self.gl.raw();
         raw.disable(glow::BLEND);
         if self.gl.caps().api == GlApi::Gl33Core {
@@ -321,8 +315,8 @@ impl<'g> Painter<'g> {
 
 // No `Drop` for `Painter` (no GL wrapper calls GL when dropped). A painter abandoned before
 // `finish` leaves blending, sRGB writes, program, VAO and FBO bound in our own context only;
-// the next `begin` sets the FBO, viewport, sRGB writes, blending and VAO again, and the GPU
-// timer ends the abandoned frame's still-active query before starting a new one.
+// the next `begin` sets the FBO, viewport, sRGB writes, blending and VAO again. The frame's GPU
+// timer query belongs to the renderer, and the next frame's `timer_begin` ends one left open.
 
 /// Straight sRGB + alpha to premultiplied linear, as the scene target stores colour. Alpha is
 /// clamped to 0..=1; a non-finite alpha counts as opaque.
