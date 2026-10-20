@@ -57,14 +57,11 @@ mod imp {
         /// re-parsing an unchanged stylesheet on a display-attached provider
         /// invalidates the style of every widget on the display.
         pub(super) indicator_css: RefCell<String>,
-        /// The badge colours (with fractions scaled to milli-units for
-        /// exact comparison) last written to the tab page's icon, and
-        /// whether that write landed (an unrooted tab has no page yet,
-        /// so the write has to be retried rather than cached as done).
-        #[allow(clippy::type_complexity)]
-        pub(super) indicator_colors: RefCell<Vec<((u8, u8, u8), u16)>>,
-        /// Whether `indicator_colors` was actually applied to a page icon.
-        pub(super) indicator_badge_applied: Cell<bool>,
+        /// The tab's context dot, `None` without a context. The tab page
+        /// shows it through its indicator (see `show_notify_indicator`).
+        pub(super) badge: RefCell<Option<crate::pane_status::TabBadge>>,
+        /// Per-tab CSS provider drawing the context dot beside a status icon.
+        pub(super) badge_css: gtk4::CssProvider,
         /// The `pane.*` action group, re-inserted on popovers anchored
         /// outside this widget (title, tab).
         pub(super) pane_actions: RefCell<Option<gio::SimpleActionGroup>>,
@@ -127,8 +124,8 @@ mod imp {
                 tab_id: Cell::new(None),
                 context_css: gtk4::CssProvider::new(),
                 indicator_css: RefCell::new(String::new()),
-                indicator_colors: RefCell::new(Vec::new()),
-                indicator_badge_applied: Cell::new(false),
+                badge: RefCell::new(None),
+                badge_css: gtk4::CssProvider::new(),
                 css_class: format!(
                     "{}{}",
                     super::TAB_CSS_PREFIX,
@@ -184,11 +181,13 @@ mod imp {
             widget.set_vexpand(true);
             widget.add_css_class(&self.css_class);
             let display = gdk4::Display::default().expect("display");
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &self.context_css,
-                gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
-            );
+            for provider in [&self.context_css, &self.badge_css] {
+                gtk4::style_context_add_provider_for_display(
+                    &display,
+                    provider,
+                    gtk4::STYLE_PROVIDER_PRIORITY_USER + 1,
+                );
+            }
             // A tab moved to another window travels whole: no relayout runs
             // there, so nothing else would push its panes' backgrounds. Every
             // arrival maps the tab, so the push runs again on map — from an
@@ -555,12 +554,14 @@ mod imp {
     impl WidgetImpl for TabWidget {}
 
     impl TabWidget {
-        /// Unregisters this tab's indicator `CssProvider` from the
+        /// Unregisters this tab's indicator `CssProvider`s from the
         /// display. Idempotent (GTK ignores a provider it does not hold), so
         /// `tear_down` and `dispose` may both call it.
         pub(super) fn remove_indicator_provider(&self) {
             if let Some(display) = gdk4::Display::default() {
-                gtk4::style_context_remove_provider_for_display(&display, &self.context_css);
+                for provider in [&self.context_css, &self.badge_css] {
+                    gtk4::style_context_remove_provider_for_display(&display, provider);
+                }
             }
         }
     }
@@ -652,60 +653,6 @@ fn feedback_pill(
         return None;
     }
     weak.upgrade()?.pane_status_widgets(pane)
-}
-
-/// Renders a badge circle as a `GIcon` texture.
-///
-/// A single color draws a solid 12 px filled circle. Multiple colors draw
-/// a 45° sharp-stop gradient clipped to the same circle, each band
-/// proportional to its fraction.
-fn badge_texture(colors: &[((u8, u8, u8), f64)]) -> gdk4::MemoryTexture {
-    const SIZE: i32 = 12;
-    let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, SIZE, SIZE)
-        .expect("a 12x12 image surface always allocates");
-    {
-        let cr = cairo::Context::new(&surface).expect("cairo context on a fresh surface");
-        let cx = SIZE as f64 / 2.0;
-        let cy = SIZE as f64 / 2.0;
-        let radius = cx - 0.5;
-
-        cr.arc(cx, cy, radius, 0.0, std::f64::consts::TAU);
-        cr.clip();
-
-        if colors.len() <= 1 {
-            let (r, g, b) = colors.first().map(|(c, _)| *c).unwrap_or((128, 128, 128));
-            cr.set_source_rgb(r as f64 / 255.0, g as f64 / 255.0, b as f64 / 255.0);
-            let _ = cr.paint();
-        } else {
-            // 45° gradient: bottom-left to top-right.
-            let grad = cairo::LinearGradient::new(0.0, SIZE as f64, SIZE as f64, 0.0);
-            let mut offset = 0.0_f64;
-            for (i, ((r, g, b), frac)) in colors.iter().enumerate() {
-                let rf = *r as f64 / 255.0;
-                let gf = *g as f64 / 255.0;
-                let bf = *b as f64 / 255.0;
-                grad.add_color_stop_rgb(offset, rf, gf, bf);
-                offset += frac;
-                if i < colors.len() - 1 {
-                    grad.add_color_stop_rgb(offset, rf, gf, bf);
-                }
-            }
-            let _ = cr.set_source(&grad);
-            let _ = cr.paint();
-        }
-    }
-    surface.flush();
-    let stride = surface.stride() as usize;
-    let data = surface
-        .take_data()
-        .expect("the only cairo context was dropped above");
-    gdk4::MemoryTexture::new(
-        SIZE,
-        SIZE,
-        gdk4::MemoryFormat::B8g8r8a8Premultiplied,
-        &glib::Bytes::from(&data[..]),
-        stride,
-    )
 }
 
 /// Counter for unique per-tab CSS class names.
@@ -2888,7 +2835,7 @@ impl TabWidget {
     /// through `resolve_pane_scheme_bg`.
     ///
     /// Both the stylesheet and the tab badge are cached: an unchanged
-    /// indicator neither re-parses the provider nor rewrites the page icon.
+    /// indicator neither re-parses the provider nor rewrites the page.
     fn paint_tab_indicator(
         &self,
         colors: &[(tililix_core::context::ContextColorSpec, f64)],
@@ -2899,17 +2846,11 @@ impl TabWidget {
             .and_then(|id| self.terminal_for(id))
             .and_then(|tw| tw.scheme_color_profile());
         let Some(profile) = profile else {
-            if !imp.indicator_colors.borrow().is_empty() {
+            if !imp.indicator_css.borrow().is_empty() {
                 imp.context_css.load_from_string("");
                 *imp.indicator_css.borrow_mut() = String::new();
-                *imp.indicator_colors.borrow_mut() = Vec::new();
-                imp.indicator_badge_applied.set(false);
-                if let Some((_, page)) =
-                    crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
-                {
-                    page.set_icon(None::<&gio::Icon>);
-                }
             }
+            self.set_badge(None);
             return;
         };
 
@@ -2955,33 +2896,27 @@ impl TabWidget {
             *imp.indicator_css.borrow_mut() = css;
         }
 
-        // The tab badge is the page's own icon: libadwaita draws it left of
-        // the title and hides the slot when it is `None`. Fractions are
-        // compared in milli-units because `f64` isn't `Eq`.
-        let cache_key: Vec<((u8, u8, u8), u16)> = resolved
-            .iter()
-            .map(|((r, g, b), frac)| ((*r, *g, *b), (*frac * 1000.0).round() as u16))
-            .collect();
-        if *imp.indicator_colors.borrow() == cache_key && imp.indicator_badge_applied.get() {
-            return;
-        }
-        *imp.indicator_colors.borrow_mut() = cache_key;
+        self.set_badge(crate::pane_status::TabBadge::new(&resolved));
+    }
 
-        let badge: Option<gio::Icon> = if resolved.is_empty() {
-            None
-        } else {
-            Some(badge_texture(&resolved).upcast())
-        };
-        if let Some((_, page)) =
+    /// Shows `badge` as this tab's context dot, beside whatever the tab's
+    /// indicator shows. Without a page yet nothing is written, so the next
+    /// call retries.
+    fn set_badge(&self, badge: Option<crate::pane_status::TabBadge>) {
+        *self.imp().badge.borrow_mut() = badge;
+        let Some((_, page)) =
             crate::window::find_page_in_any_view(self.upcast_ref::<gtk4::Widget>())
-        {
-            page.set_icon(badge.as_ref());
-            imp.indicator_badge_applied.set(true);
-        } else {
-            // No page yet: retry on the next paint rather than cache a write
-            // that never happened.
-            imp.indicator_badge_applied.set(false);
-        }
+        else {
+            return;
+        };
+        let shown = self
+            .imp()
+            .notify_indicator
+            .borrow()
+            .as_ref()
+            .map(|(_, indicator)| indicator.clone())
+            .unwrap_or_default();
+        self.show_notify_indicator(&page, shown);
     }
 
     /// Repaints the tab-wide indicator from the model (the tab's
@@ -3867,24 +3802,36 @@ impl TabWidget {
             .unwrap_or((128, 128, 128))
     }
 
-    /// Writes `indicator` to `page` unless it already shows there.
+    /// Writes `indicator`, with this tab's context dot, to `page` unless it
+    /// already shows there.
     fn show_notify_indicator(
         &self,
         page: &libadwaita::TabPage,
         indicator: crate::pane_status::TabIndicator,
     ) {
-        let unchanged =
-            self.imp()
-                .notify_indicator
-                .borrow()
-                .as_ref()
-                .is_some_and(|(shown_on, shown)| {
-                    shown_on.upgrade().as_ref() == Some(page) && *shown == indicator
-                });
+        let indicator = crate::pane_status::TabIndicator {
+            badge: self.imp().badge.borrow().clone(),
+            ..indicator
+        };
+        let previous = self.imp().notify_indicator.borrow().clone();
+        let unchanged = previous.as_ref().is_some_and(|(shown_on, shown)| {
+            shown_on.upgrade().as_ref() == Some(page) && *shown == indicator
+        });
         if unchanged {
             return;
         }
         crate::pane_status::apply_tab_indicator(page, &indicator);
+        // The dot's rule only depends on whether an icon shows beside it, so
+        // a progress tick does not re-encode it.
+        let dot_rule = |i: &crate::pane_status::TabIndicator| (i.icon.is_some(), i.badge.clone());
+        if previous.map(|(_, shown)| dot_rule(&shown)) != Some(dot_rule(&indicator)) {
+            self.imp()
+                .badge_css
+                .load_from_string(&crate::pane_status::tab_badge_css(
+                    &self.imp().css_class,
+                    &indicator,
+                ));
+        }
         *self.imp().notify_indicator.borrow_mut() = Some((page.downgrade(), indicator));
     }
 

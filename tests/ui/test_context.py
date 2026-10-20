@@ -45,7 +45,7 @@ def _showing_images(atspi, name):
 
 
 def _unnamed_showing_images(atspi):
-    """Showing IMAGE nodes without a name — the tab badge is one (AdwTab's icon)."""
+    """Showing IMAGE nodes without a name — the tab badge is one (the tab's indicator)."""
     return [
         i for i in atspi.find_all_by_role("image")
         if not (i.get_name() or "") and atspi.is_showing(i)

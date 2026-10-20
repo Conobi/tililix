@@ -1680,6 +1680,43 @@ pub(crate) struct TabIndicator {
     pub(crate) color: (u8, u8, u8),
     /// The tab label's colour, outlining the pie.
     pub(crate) outline: (u8, u8, u8),
+    /// The tab's context dot, drawn beside the icon, or in its place when
+    /// there is none.
+    pub(crate) badge: Option<TabBadge>,
+}
+
+/// A tab's context dot: its colours with their fractions in thousandths, so
+/// two badges compare exactly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TabBadge(Vec<((u8, u8, u8), u16)>);
+
+impl TabBadge {
+    /// The dot for `colors`, each with its share of the dot; `None` without
+    /// colours.
+    pub(crate) fn new(colors: &[((u8, u8, u8), f64)]) -> Option<Self> {
+        if colors.is_empty() {
+            return None;
+        }
+        Some(Self(
+            colors
+                .iter()
+                .map(|(rgb, frac)| (*rgb, (frac.clamp(0.0, 1.0) * 1000.0).round() as u16))
+                .collect(),
+        ))
+    }
+
+    /// The dot centred in a tab icon box, as a texture `GIcon`.
+    fn texture(&self) -> gdk4::MemoryTexture {
+        let size = PIE_SIZE * PIE_SCALE;
+        let (data, stride) = badge_pixels(&self.0, size);
+        gdk4::MemoryTexture::new(
+            size,
+            size,
+            gdk4::MemoryFormat::B8g8r8a8Premultiplied,
+            &glib::Bytes::from_owned(data),
+            stride,
+        )
+    }
 }
 
 /// Maps a tab's status to its indicator, drawn in `color` and outlined in
@@ -1696,6 +1733,7 @@ pub(crate) fn tab_indicator(
             needs_attention: true,
             color,
             outline,
+            badge: None,
         };
     }
     let (icon, tooltip) = match status.progress {
@@ -1713,6 +1751,7 @@ pub(crate) fn tab_indicator(
         needs_attention: false,
         color,
         outline,
+        badge: None,
     }
 }
 
@@ -1725,17 +1764,58 @@ pub(crate) fn tab_attention_css(tab_class: &str, color: (u8, u8, u8)) -> String 
     )
 }
 
-/// Writes `indicator` to `page`. The indicator is informational only, so it
-/// is never activatable.
+/// Room the context dot takes after a status icon in the tab's indicator
+/// button, in logical pixels: 4 px clear between a full 16 px icon and the dot.
+const TAB_DOT_ROOM: i32 = 14;
+
+/// The rule drawing `indicator`'s context dot after its status icon, in the
+/// indicator button of the tab carrying `tab_class`; empty unless both show.
+///
+/// libadwaita lays the indicator button out at the tab's start edge, apart
+/// from the centred icon and title, and sizes it from its CSS box, while its
+/// image keeps a square icon box. So the dot is the button's background, in
+/// padding the rule adds after the icon, rather than part of the icon.
+pub(crate) fn tab_badge_css(tab_class: &str, indicator: &TabIndicator) -> String {
+    let (Some(_), Some(badge)) = (&indicator.icon, &indicator.badge) else {
+        return String::new();
+    };
+    let png = badge
+        .texture()
+        .upcast::<gdk4::Texture>()
+        .save_to_png_bytes();
+    let url = format!("data:image/png;base64,{}", glib::base64_encode(&png));
+    format!(
+        "tab.{tab_class} button.tab-indicator {{ \
+             padding-right: {TAB_DOT_ROOM}px; \
+             background-image: url(\"{url}\"); \
+             background-size: {PIE_SIZE}px {PIE_SIZE}px; \
+             background-repeat: no-repeat; \
+             background-position: right center; \
+         }} \
+         tab.{tab_class} button.tab-indicator:dir(rtl) {{ \
+             padding-right: 0; \
+             padding-left: {TAB_DOT_ROOM}px; \
+             background-position: left center; \
+         }} "
+    )
+}
+
+/// Writes `indicator` to `page`, the context dot standing in for a missing
+/// status icon. The indicator is informational only, so it is never
+/// activatable.
 pub(crate) fn apply_tab_indicator(page: &adw::TabPage, indicator: &TabIndicator) {
-    let icon = indicator
-        .icon
-        .as_ref()
-        .map(|icon| indicator_gicon(icon, indicator.color, indicator.outline));
-    page.set_indicator_icon(icon.as_ref());
+    page.set_indicator_icon(tab_indicator_gicon(indicator).as_ref());
     page.set_indicator_tooltip(&indicator.tooltip);
     page.set_indicator_activatable(false);
     page.set_needs_attention(indicator.needs_attention);
+}
+
+fn tab_indicator_gicon(indicator: &TabIndicator) -> Option<gio::Icon> {
+    match (&indicator.icon, &indicator.badge) {
+        (Some(icon), _) => Some(indicator_gicon(icon, indicator.color, indicator.outline)),
+        (None, Some(badge)) => Some(badge.texture().upcast()),
+        (None, None) => None,
+    }
 }
 
 fn indicator_gicon(icon: &IndicatorIcon, color: (u8, u8, u8), outline: (u8, u8, u8)) -> gio::Icon {
@@ -1772,6 +1852,50 @@ fn pie_texture(
         &glib::Bytes::from_owned(data),
         stride,
     )
+}
+
+/// Diameter of the context dot, in logical pixels.
+const TAB_DOT_SIZE: i32 = 12;
+
+/// The context dot's BGRA premultiplied pixels and their stride: a disc
+/// [`TAB_DOT_SIZE`]/[`PIE_SIZE`] of the `size` box, centred. One colour fills
+/// it; several split it into 45° bands, bottom-left to top-right, each as
+/// wide as its share in thousandths.
+fn badge_pixels(colors: &[((u8, u8, u8), u16)], size: i32) -> (Vec<u8>, usize) {
+    let mut surface = cairo::ImageSurface::create(cairo::Format::ARgb32, size, size)
+        .expect("a small image surface always allocates");
+    {
+        let cr = cairo::Context::new(&surface).expect("cairo context on a fresh surface");
+        let unit = |v: u8| f64::from(v) / 255.0;
+        let box_size = f64::from(size);
+        let c = box_size / 2.0;
+        let r = box_size * f64::from(TAB_DOT_SIZE) / f64::from(PIE_SIZE) / 2.0;
+        cr.arc(c, c, r, 0.0, std::f64::consts::TAU);
+        cr.clip();
+        if let [((red, green, blue), _)] = colors {
+            cr.set_source_rgb(unit(*red), unit(*green), unit(*blue));
+        } else {
+            // Across the dot's own square, so the bands split the dot itself.
+            let grad = cairo::LinearGradient::new(c - r, c + r, c + r, c - r);
+            let mut offset = 0.0_f64;
+            for (i, ((red, green, blue), share)) in colors.iter().enumerate() {
+                let (red, green, blue) = (unit(*red), unit(*green), unit(*blue));
+                grad.add_color_stop_rgb(offset, red, green, blue);
+                offset += f64::from(*share) / 1000.0;
+                if i + 1 < colors.len() {
+                    grad.add_color_stop_rgb(offset, red, green, blue);
+                }
+            }
+            let _ = cr.set_source(&grad);
+        }
+        let _ = cr.paint();
+    }
+    surface.flush();
+    let stride = usize::try_from(surface.stride()).expect("cairo strides are positive");
+    let data = surface
+        .data()
+        .expect("the only cairo context was dropped above");
+    (data.to_vec(), stride)
 }
 
 /// Alpha of the pie's track, the unfilled part of the disc.
@@ -1864,6 +1988,7 @@ mod tests {
                 needs_attention: true,
                 color: (1, 2, 3),
                 outline: (4, 5, 6),
+                badge: None,
             }
         );
     }
@@ -1910,6 +2035,64 @@ mod tests {
     }
 
     const SIZE: i32 = PIE_SIZE * PIE_SCALE;
+
+    #[test]
+    fn the_dot_is_centred_in_the_icon_box_with_a_clear_rim() {
+        let (pixels, stride) = badge_pixels(&[((255, 0, 0), 1000)], SIZE);
+        let size = usize::try_from(SIZE).expect("positive");
+        assert_eq!(pixel(&pixels, stride, size / 2, size / 2), [0, 0, 255, 255]);
+        // 12 of 16 px: a 2 px clear rim, so the dot matches the icons' inset.
+        let rim = size * 2 / 16;
+        assert_eq!(pixel(&pixels, stride, size / 2, rim - 1)[3], 0);
+        assert_eq!(pixel(&pixels, stride, size / 2, rim + 1)[3], 255);
+        assert_eq!(pixel(&pixels, stride, 0, 0)[3], 0);
+    }
+
+    #[test]
+    fn a_split_dot_runs_its_colours_bottom_left_to_top_right() {
+        let (pixels, stride) = badge_pixels(&[((255, 0, 0), 500), ((0, 0, 255), 500)], SIZE);
+        let size = usize::try_from(SIZE).expect("positive");
+        let (low, high) = (size * 3 / 8, size * 5 / 8);
+        assert_eq!(pixel(&pixels, stride, low, high), [0, 0, 255, 255], "red");
+        assert_eq!(pixel(&pixels, stride, high, low), [255, 0, 0, 255], "blue");
+    }
+
+    fn badged(icon: Option<IndicatorIcon>) -> TabIndicator {
+        TabIndicator {
+            icon,
+            badge: TabBadge::new(&[((1, 2, 3), 1.0)]),
+            ..TabIndicator::default()
+        }
+    }
+
+    #[test]
+    fn the_dot_stands_in_for_a_missing_status_icon() {
+        let alone = tab_indicator_gicon(&badged(None)).expect("the dot");
+        assert!(alone.is::<gdk4::Texture>());
+        let bell =
+            tab_indicator_gicon(&badged(Some(IndicatorIcon::Attention(AttentionKind::Bell))))
+                .expect("the bell");
+        assert!(bell.is::<gio::ThemedIcon>(), "the dot moves to the CSS");
+        assert!(tab_indicator_gicon(&TabIndicator::default()).is_none());
+        assert_eq!(TabBadge::new(&[]), None);
+    }
+
+    #[test]
+    fn the_dot_rule_pads_the_indicator_only_beside_an_icon() {
+        assert_eq!(tab_badge_css("tililix-t-2", &badged(None)), "");
+        let bare = TabIndicator {
+            badge: None,
+            ..badged(Some(IndicatorIcon::Pie(40)))
+        };
+        assert_eq!(tab_badge_css("tililix-t-2", &bare), "");
+        let css = tab_badge_css("tililix-t-2", &badged(Some(IndicatorIcon::Pie(40))));
+        assert!(css.contains("tab.tililix-t-2 button.tab-indicator {"));
+        assert!(css.contains("padding-right: 14px"));
+        assert!(css.contains("background-image: url(\"data:image/png;base64,"));
+        assert!(css.contains("background-size: 16px 16px"));
+        assert!(css.contains("button.tab-indicator:dir(rtl) {"));
+        assert!(css.contains("padding-left: 14px"));
+    }
 
     #[test]
     fn the_wedge_is_the_attention_colour_over_a_faint_track() {
