@@ -53,7 +53,7 @@ pub mod sched;
 pub mod writer;
 
 pub use launch::{default_shell, Launch};
-pub use spawn::PtyProcess;
+pub use spawn::{ForegroundJob, PtyProcess};
 
 /// Errors that can occur during PTY operations.
 #[derive(Debug, thiserror::Error)]

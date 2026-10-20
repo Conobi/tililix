@@ -20,6 +20,17 @@ static NEXT_WINDOW_CSS_ID: AtomicU32 = AtomicU32::new(1);
 #[cfg(feature = "bench")]
 static NEXT_PACER_ID: AtomicU32 = AtomicU32::new(1);
 
+/// Where a user close of a window stands in the running-jobs confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CloseGate {
+    /// The next user close checks for running jobs.
+    Ask,
+    /// The dialog is up; further close requests are swallowed.
+    Asking,
+    /// The user chose Close; the next close request goes through.
+    Confirmed,
+}
+
 thread_local! {
     /// When true, Window::constructed() skips create_tab().
     /// Set by new_empty(), cleared immediately after construction.
@@ -132,6 +143,9 @@ mod imp {
         /// The compositor blur behind this window, on while the appearance
         /// settings ask for it.
         pub(super) compositor_blur: crate::compositor_blur::WindowBlur,
+        /// Where a user close of this window stands in the running-jobs
+        /// confirmation.
+        pub(super) close_gate: Cell<super::CloseGate>,
     }
 
     impl Default for Window {
@@ -174,6 +188,7 @@ mod imp {
                 #[cfg(test)]
                 pacer_counts: Cell::new((0, 0)),
                 compositor_blur: Default::default(),
+                close_gate: Cell::new(super::CloseGate::Ask),
             }
         }
     }
@@ -560,35 +575,36 @@ mod imp {
             // still land here (a tab already gone from the workspace), it
             // is simply completed, never routed a second time. An unregistered
             // legacy tab is completed directly.
+            //
+            // A user close of a tab running jobs first asks
+            // (`close_confirm::ask`): the page stays "closing" until the
+            // answer, and Cancel hands it back with `close_page_finish(false)`.
             let close_page_id = tab_view.connect_close_page(move |tab_view, page| {
-                let tid = page
-                    .child()
-                    .downcast_ref::<crate::tab::TabWidget>()
-                    .and_then(|s| s.tab_id());
-                let app = gio::Application::default()
-                    .and_then(|a| a.downcast::<crate::application::Application>().ok());
-                match (tid, app) {
-                    (Some(tid), Some(app)) => {
-                        // Borrow scoped to this line: still authoritative?
-                        let still_live = app.workspace().borrow().tab(tid).is_some();
-                        tab_view.close_page_finish(page, true);
-                        if still_live {
-                            app.set_closing_from_ui(Some(tid));
-                            // Borrow dropped at the semicolon, before `apply`.
-                            let summary = app.workspace().borrow_mut().close_tab(tid);
-                            match summary {
-                                Ok(summary) => crate::reconcile::apply(&app, &summary),
-                                Err(e) => {
-                                    log::warn!("close-page: workspace refused close_tab: {e}")
-                                }
+                let tab = page.child().downcast::<crate::tab::TabWidget>().ok();
+                if let Some(tab) = tab.filter(|_| super::tab_is_modelled(page)) {
+                    let (view, pending) = (tab_view.downgrade(), page.clone());
+                    let asked = crate::close_confirm::ask(
+                        tab_view,
+                        crate::close_confirm::CloseScope::Tab,
+                        &tab.busy_panes(),
+                        move |close| {
+                            let Some(view) = view.upgrade() else {
+                                return;
+                            };
+                            // A tab the model dropped meanwhile (its shells
+                            // exited) is finished either way.
+                            if close || !super::tab_is_modelled(&pending) {
+                                super::finish_close_page(&view, &pending);
+                            } else {
+                                view.close_page_finish(&pending, false);
                             }
-                            app.set_closing_from_ui(None);
-                        }
-                    }
-                    _ => {
-                        tab_view.close_page_finish(page, true);
+                        },
+                    );
+                    if asked {
+                        return glib::Propagation::Stop;
                     }
                 }
+                super::finish_close_page(tab_view, page);
                 glib::Propagation::Stop
             });
             *self.close_page_handler.borrow_mut() = Some(close_page_id);
@@ -654,7 +670,14 @@ mod imp {
             // `remove_window` cannot re-enter this in-flight close by calling
             // `window.close()` again. An unregistered legacy window carries no id
             // and closes with no model change.
+            //
+            // A registered window whose panes run jobs asks first
+            // (`confirm_close`) and stops this close; a confirmed close
+            // re-enters here and falls through.
             window.connect_close_request(move |window| {
+                if window.confirm_close() {
+                    return glib::Propagation::Stop;
+                }
                 if let Some(wid) = window.window_id() {
                     if let Some(app) = window
                         .application()
@@ -2135,6 +2158,67 @@ impl Window {
         crate::reconcile::queue_select_page(app, model_window.id, model_window.active);
     }
 
+    /// Decides whether a close request must wait for the user, showing the
+    /// confirmation when it must. True means "stop this close".
+    ///
+    /// Only a window the registry holds asks: the reconcile and
+    /// `close_if_empty` unregister a window before closing it, so their
+    /// closes, already settled in the model, never ask. Otherwise it asks
+    /// when a pane runs a job or the window holds several tabs, as far as
+    /// the preferences allow; see [`crate::close_confirm::ask_window`].
+    fn confirm_close(&self) -> bool {
+        let gate = &self.imp().close_gate;
+        match gate.get() {
+            CloseGate::Asking => return true,
+            CloseGate::Confirmed => return false,
+            CloseGate::Ask => {}
+        }
+        let registered = self.window_id().is_some_and(|wid| {
+            self.application()
+                .and_then(|a| a.downcast::<crate::application::Application>().ok())
+                .and_then(|app| app.window_widget(wid))
+                .is_some_and(|w| w == *self)
+        });
+        if !registered {
+            return false;
+        }
+        let weak = self.downgrade();
+        let asked = crate::close_confirm::ask_window(
+            self,
+            &self.busy_panes(),
+            self.imp().tab_view.n_pages().max(0) as u32,
+            move |close| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                if close {
+                    window.imp().close_gate.set(CloseGate::Confirmed);
+                    window.close();
+                } else {
+                    window.imp().close_gate.set(CloseGate::Ask);
+                }
+            },
+        );
+        if asked {
+            gate.set(CloseGate::Asking);
+        }
+        asked
+    }
+
+    /// This window's panes running a command, every tab included.
+    pub(crate) fn busy_panes(&self) -> Vec<crate::close_confirm::BusyPane> {
+        let view = &self.imp().tab_view;
+        (0..view.n_pages())
+            .filter_map(|i| {
+                view.nth_page(i)
+                    .child()
+                    .downcast::<crate::tab::TabWidget>()
+                    .ok()
+            })
+            .flat_map(|tab| tab.busy_panes())
+            .collect()
+    }
+
     /// Tears this window down for a removed window (idempotent-guarded).
     pub(crate) fn tear_down(&self) {
         self.close();
@@ -2469,6 +2553,53 @@ fn page_of_view(view: &adw::TabView, widget: &gtk4::Widget) -> Option<adw::TabPa
         }
     }
     None
+}
+
+/// Completes the user close of `page` and routes it through the model: the
+/// confirmed half of the `close-page` handler.
+///
+/// The page removal is completed (`close_page_finish`) first, then
+/// `Workspace::close_tab` + reconcile run under the origin guard, so the
+/// reconcile's teardown does not `close_page` the removed page again. A tab
+/// the workspace no longer lists, or an unregistered one, is only completed.
+fn finish_close_page(view: &adw::TabView, page: &adw::TabPage) {
+    let tid = page
+        .child()
+        .downcast_ref::<crate::tab::TabWidget>()
+        .and_then(|s| s.tab_id());
+    let app = gio::Application::default()
+        .and_then(|a| a.downcast::<crate::application::Application>().ok());
+    let (Some(tid), Some(app)) = (tid, app) else {
+        view.close_page_finish(page, true);
+        return;
+    };
+    // Borrow scoped to this line: still authoritative?
+    let still_live = app.workspace().borrow().tab(tid).is_some();
+    view.close_page_finish(page, true);
+    if still_live {
+        app.set_closing_from_ui(Some(tid));
+        // Borrow dropped at the semicolon, before `apply`.
+        let summary = app.workspace().borrow_mut().close_tab(tid);
+        match summary {
+            Ok(summary) => crate::reconcile::apply(&app, &summary),
+            Err(e) => log::warn!("close-page: workspace refused close_tab: {e}"),
+        }
+        app.set_closing_from_ui(None);
+    }
+}
+
+/// Whether the workspace still lists the tab `page` shows.
+fn tab_is_modelled(page: &adw::TabPage) -> bool {
+    let tid = page
+        .child()
+        .downcast_ref::<crate::tab::TabWidget>()
+        .and_then(|s| s.tab_id());
+    let app = gio::Application::default()
+        .and_then(|a| a.downcast::<crate::application::Application>().ok());
+    match (tid, app) {
+        (Some(tid), Some(app)) => app.workspace().borrow().tab(tid).is_some(),
+        _ => false,
+    }
 }
 
 /// Closes `page` with `handler` (the view's `close-page` connection) blocked,
@@ -3349,5 +3480,458 @@ mod tests {
             "registered with the dropped-on view"
         );
         assert_eq!(window.tab_view().n_pages(), 1);
+    }
+
+    /// The first `AlertDialog` under any toplevel.
+    fn open_alert() -> Option<adw::AlertDialog> {
+        let mut pending: Vec<gtk4::Widget> = gtk4::Window::list_toplevels();
+        while let Some(widget) = pending.pop() {
+            if let Ok(alert) = widget.clone().downcast::<adw::AlertDialog>() {
+                return Some(alert);
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        None
+    }
+
+    fn modelled(app: &crate::application::Application, wid: tililix_core::WindowId) -> bool {
+        app.workspace()
+            .borrow()
+            .windows()
+            .iter()
+            .any(|w| w.id == wid)
+    }
+
+    /// A one-window app reading and saving its config under a scratch
+    /// `XDG_CONFIG_HOME`, so neither the user's settings nor their file are
+    /// involved; returns the config file's path too.
+    fn scratch_window(name: &str) -> (crate::application::Application, Window, std::path::PathBuf) {
+        let home = std::env::temp_dir().join(format!("tililix-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_file = crate::config_watcher::config_path();
+        assert!(config_file.starts_with(&home));
+        let (app, window) = seeded_window();
+        (app, window, config_file)
+    }
+
+    /// Runs `sleep 30` in `terminal`'s shell and waits until it holds the
+    /// foreground. By name: the shell's fork leads the job, as `zsh`, until
+    /// it execs.
+    fn run_sleep(terminal: &crate::terminal_widget::TerminalWidget) {
+        use crate::presenter::test_support::pump_until;
+        terminal.type_bytes(b"sleep 30\r");
+        assert!(
+            pump_until(Duration::from_secs(10), || terminal
+                .foreground_job()
+                .is_some_and(|job| job.name.as_deref() == Some("sleep"))),
+            "the shell never ran sleep"
+        );
+    }
+
+    /// Every widget at or below `root`, depth first.
+    fn descendants(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+        let mut found = vec![root.clone()];
+        let mut child = root.first_child();
+        while let Some(next) = child {
+            child = next.next_sibling();
+            found.extend(descendants(&next));
+        }
+        found
+    }
+
+    /// The (title, subtitle) of each busy-pane row of `alert`, in order.
+    fn busy_rows(alert: &adw::AlertDialog) -> Vec<(String, String)> {
+        use libadwaita::prelude::{ActionRowExt, AlertDialogExt, PreferencesRowExt};
+        alert
+            .extra_child()
+            .map(|extra| descendants(&extra))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|w| w.downcast::<adw::ActionRow>().ok())
+            .map(|row| {
+                assert!(!row.uses_markup(), "row text is shown as markup");
+                (
+                    row.title().to_string(),
+                    row.subtitle().map(|s| s.to_string()).unwrap_or_default(),
+                )
+            })
+            .collect()
+    }
+
+    /// The dialog's "Don't ask again" check.
+    fn dont_ask_check(alert: &adw::AlertDialog) -> gtk4::CheckButton {
+        use libadwaita::prelude::AlertDialogExt;
+        alert
+            .extra_child()
+            .map(|extra| descendants(&extra))
+            .unwrap_or_default()
+            .into_iter()
+            .find_map(|w| w.downcast::<gtk4::CheckButton>().ok())
+            .expect("the Don't ask again check")
+    }
+
+    /// The open alert, asserting its heading.
+    fn alert_headed(heading: &str) -> adw::AlertDialog {
+        use libadwaita::prelude::AlertDialogExt;
+        pump(50);
+        let alert = open_alert().unwrap_or_else(|| panic!("no {heading:?} alert"));
+        assert_eq!(alert.heading().as_deref(), Some(heading));
+        alert
+    }
+
+    /// The first `adw::SwitchRow` titled `title` under any toplevel.
+    fn switch_titled(title: &str) -> adw::SwitchRow {
+        use libadwaita::prelude::PreferencesRowExt;
+        let mut pending: Vec<gtk4::Widget> = gtk4::Window::list_toplevels();
+        while let Some(widget) = pending.pop() {
+            if let Some(row) = widget
+                .downcast_ref::<adw::SwitchRow>()
+                .filter(|r| r.title() == title)
+            {
+                return row.clone();
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        panic!("no {title:?} switch");
+    }
+
+    /// Clicks the dialog's own Close button: libadwaita closes the dialog,
+    /// then emits the response.
+    fn click_close(alert: &adw::AlertDialog) {
+        let mut pending: Vec<gtk4::Widget> = vec![alert.clone().upcast()];
+        let mut button = None;
+        while let Some(widget) = pending.pop() {
+            if let Some(b) = widget
+                .downcast_ref::<gtk4::Button>()
+                .filter(|b| b.label().as_deref() == Some("_Close"))
+            {
+                button = Some(b.clone());
+                break;
+            }
+            let mut child = widget.first_child();
+            while let Some(next) = child {
+                child = next.next_sibling();
+                pending.push(next);
+            }
+        }
+        button.expect("the dialog's Close button").emit_clicked();
+        pump(100);
+    }
+
+    /// What Escape does: the dialog closes with its close response, Cancel.
+    fn press_escape(alert: &adw::AlertDialog) {
+        use libadwaita::prelude::AdwDialogExt;
+        alert.close();
+        pump(100);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_window_running_a_job_asks_before_closing"]
+    fn a_window_running_a_job_asks_before_closing() {
+        use libadwaita::prelude::AlertDialogExt;
+        let (app, window, _) = scratch_window("close-window");
+        let wid = window.window_id().expect("registered");
+        let tab = window.selected_tab().expect("seed tab");
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("seed terminal"));
+
+        window.close();
+        let alert = alert_headed("Close Window?");
+        assert_eq!(alert.body(), "A process is still running.");
+        let rows = busy_rows(&alert);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "sleep");
+        assert!(window.is_visible() && modelled(&app, wid));
+
+        // A second close while it asks dismisses the dialog (libadwaita's
+        // dialog host closes it, answering Cancel) and nothing else.
+        window.close();
+        pump(50);
+        assert!(open_alert().is_none(), "the dialog is still up");
+        assert!(window.is_visible() && modelled(&app, wid));
+        assert_eq!(window.imp().close_gate.get(), CloseGate::Ask);
+
+        window.close();
+        click_close(&alert_headed("Close Window?"));
+        assert!(!modelled(&app, wid), "the model still lists the window");
+        assert!(app.window_widget(wid).is_none());
+        assert!(!window.is_visible());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_window_at_its_prompt_closes_without_asking"]
+    fn a_window_at_its_prompt_closes_without_asking() {
+        use crate::presenter::test_support::pump_until;
+        let (app, window, _) = scratch_window("close-idle");
+        let wid = window.window_id().expect("registered");
+        assert!(
+            pump_until(Duration::from_secs(10), || window.busy_panes().is_empty()),
+            "the shell never reached its prompt"
+        );
+        window.close();
+        pump(50);
+        assert!(open_alert().is_none(), "an idle window asked");
+        assert!(!modelled(&app, wid));
+        assert!(!window.is_visible());
+    }
+
+    /// The close-pane action asks for a busy pane; closing the last pane,
+    /// which takes the window, asks once, as a pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_busy_pane_closed_by_its_action_asks_once"]
+    fn a_busy_pane_closed_by_its_action_asks_once() {
+        let (app, window, _) = scratch_window("close-pane");
+        let wid = window.window_id().expect("registered");
+        let tab = window.selected_tab().expect("seed tab");
+        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
+        pump(300);
+        assert_eq!(tab.pane_count(), 2);
+        run_sleep(
+            &tab.terminal_for(tab.focused_pane())
+                .expect("split terminal"),
+        );
+
+        tab.activate_action("terminal.close", None)
+            .expect("the close-pane action");
+        press_escape(&alert_headed("Close Pane?"));
+        assert_eq!(tab.pane_count(), 2, "Cancel kept the pane");
+
+        tab.activate_action("terminal.close", None)
+            .expect("the close-pane action");
+        click_close(&alert_headed("Close Pane?"));
+        pump(200);
+        assert_eq!(tab.pane_count(), 1, "Close closed the pane");
+        assert!(open_alert().is_none());
+        assert!(window.is_visible() && modelled(&app, wid));
+
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("last terminal"));
+        tab.activate_action("terminal.close", None)
+            .expect("the close-pane action");
+        click_close(&alert_headed("Close Pane?"));
+        pump(200);
+        assert!(open_alert().is_none(), "the window's close asked again");
+        assert!(!modelled(&app, wid), "the last pane took the window");
+        assert!(!window.is_visible());
+    }
+
+    /// A busy tab's close (its close button's `close_page`, then the
+    /// close-tab action) asks: Cancel keeps the tab, Close removes it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_busy_tab_closed_by_its_button_asks_first"]
+    fn a_busy_tab_closed_by_its_button_asks_first() {
+        let (app, window, _) = scratch_window("close-tab");
+        let wid = window.window_id().expect("registered");
+        window.create_tab(None);
+        pump(300);
+        assert_eq!(window.tab_view().n_pages(), 2);
+        let tab = window.selected_tab().expect("the new tab");
+        let tid = tab.tab_id().expect("modelled tab");
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("tab terminal"));
+        let page = window.tab_view().page(&tab);
+
+        window.tab_view().close_page(&page);
+        press_escape(&alert_headed("Close Tab?"));
+        assert_eq!(window.tab_view().n_pages(), 2, "Cancel kept the tab");
+        assert!(app.workspace().borrow().tab(tid).is_some());
+
+        WidgetExt::activate_action(&window, "win.close-tab", None).expect("the close-tab action");
+        click_close(&alert_headed("Close Tab?"));
+        pump(200);
+        assert_eq!(window.tab_view().n_pages(), 1, "Close removed the tab");
+        assert!(app.workspace().borrow().tab(tid).is_none());
+        assert!(open_alert().is_none());
+        assert!(window.is_visible() && modelled(&app, wid));
+    }
+
+    /// "Don't ask again" with Close turns the preference off and saves it;
+    /// with it off, a busy close asks nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh dont_ask_again_turns_the_question_off"]
+    fn dont_ask_again_turns_the_question_off() {
+        use crate::presenter::test_support::pump_until;
+        let (app, window, config_file) = scratch_window("close-dont-ask");
+        let tab = window.selected_tab().expect("seed tab");
+        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
+        pump(300);
+        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
+        pump(300);
+        assert_eq!(tab.pane_count(), 3);
+
+        // Preferences stays open meanwhile: its switch must follow.
+        crate::preferences::show_preferences(&window);
+        pump(100);
+        let switch = switch_titled("Confirm Closing Running Processes");
+        assert!(switch.is_active());
+
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+        tab.activate_action("terminal.close", None)
+            .expect("the close-pane action");
+        let alert = alert_headed("Close Pane?");
+        dont_ask_check(&alert).set_active(true);
+        click_close(&alert);
+        assert_eq!(tab.pane_count(), 2);
+        assert!(!app.config().behavior.prompt_on_close_process);
+        assert!(
+            !switch.is_active(),
+            "the open Preferences switch did not follow"
+        );
+        assert!(
+            pump_until(Duration::from_secs(5), || std::fs::read_to_string(
+                &config_file
+            )
+            .is_ok_and(|t| t.contains("prompt_on_close_process = false"))),
+            "the preference was not saved"
+        );
+
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+        tab.activate_action("terminal.close", None)
+            .expect("the close-pane action");
+        pump(200);
+        assert!(open_alert().is_none(), "asked with the preference off");
+        assert_eq!(tab.pane_count(), 1);
+    }
+
+    /// Opens a second tab in `window` and waits until no pane runs a job.
+    fn two_idle_tabs(window: &Window) {
+        use crate::presenter::test_support::pump_until;
+        window.create_tab(None);
+        pump(300);
+        assert_eq!(window.tab_view().n_pages(), 2);
+        assert!(
+            pump_until(Duration::from_secs(10), || window.busy_panes().is_empty()),
+            "a shell never reached its prompt"
+        );
+    }
+
+    /// An idle window of two tabs asks (Cancel keeps it, Close closes it),
+    /// and its "Don't ask again" turns off only the several-tabs question.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_idle_window_with_two_tabs_asks_before_closing"]
+    fn an_idle_window_with_two_tabs_asks_before_closing() {
+        use libadwaita::prelude::AlertDialogExt;
+        let (app, window, _) = scratch_window("close-two-tabs");
+        let wid = window.window_id().expect("registered");
+        two_idle_tabs(&window);
+
+        window.close();
+        let alert = alert_headed("Close Window?");
+        assert_eq!(alert.body(), "This window has 2 tabs open.");
+        assert!(busy_rows(&alert).is_empty(), "nothing runs, so no list");
+        press_escape(&alert);
+        assert!(
+            window.is_visible() && modelled(&app, wid),
+            "Cancel kept the window"
+        );
+        assert_eq!(window.tab_view().n_pages(), 2);
+
+        window.close();
+        let alert = alert_headed("Close Window?");
+        dont_ask_check(&alert).set_active(true);
+        click_close(&alert);
+        assert!(!modelled(&app, wid), "Close closed the window");
+        assert!(!window.is_visible());
+        let behavior = app.config().behavior;
+        assert!(!behavior.prompt_on_close_multiple_tabs);
+        assert!(
+            behavior.prompt_on_close_process,
+            "only the asked question went off"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh two_tabs_close_at_once_with_their_question_off"]
+    fn two_tabs_close_at_once_with_their_question_off() {
+        let (app, window, _) = scratch_window("close-two-tabs-off");
+        let wid = window.window_id().expect("registered");
+        let mut config = app.config();
+        config.behavior.prompt_on_close_multiple_tabs = false;
+        app.set_config_for_test(config);
+        two_idle_tabs(&window);
+
+        window.close();
+        pump(50);
+        assert!(open_alert().is_none(), "asked with the question off");
+        assert!(!modelled(&app, wid));
+        assert!(!window.is_visible());
+    }
+
+    /// A busy window of two tabs asks once, the running-jobs question
+    /// naming the tab count too.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_busy_window_with_two_tabs_asks_once"]
+    fn a_busy_window_with_two_tabs_asks_once() {
+        use libadwaita::prelude::AlertDialogExt;
+        let (app, window, _) = scratch_window("close-two-tabs-busy");
+        let wid = window.window_id().expect("registered");
+        two_idle_tabs(&window);
+        let tab = window.selected_tab().expect("a tab");
+        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+
+        window.close();
+        let alert = alert_headed("Close Window?");
+        assert_eq!(alert.body(), "A process is still running.");
+        let rows = busy_rows(&alert);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].0, "sleep");
+        click_close(&alert);
+        assert!(open_alert().is_none(), "a second question followed");
+        assert!(!modelled(&app, wid));
+        assert!(!window.is_visible());
+    }
+
+    /// Runs `command` in `dir` in `terminal`'s shell and waits until `name`
+    /// holds the foreground.
+    fn run_in(
+        terminal: &crate::terminal_widget::TerminalWidget,
+        dir: &str,
+        command: &str,
+        name: &str,
+    ) {
+        use crate::presenter::test_support::pump_until;
+        terminal.type_bytes(format!("cd {dir} && {command}\r").as_bytes());
+        assert!(
+            pump_until(Duration::from_secs(10), || terminal
+                .foreground_job()
+                .is_some_and(|job| job.name.as_deref() == Some(name))),
+            "the shell never ran {name}"
+        );
+    }
+
+    /// Two busy panes in different directories give two rows, each with its
+    /// own directory, in layout order.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh each_busy_pane_gets_its_own_row"]
+    fn each_busy_pane_gets_its_own_row() {
+        use libadwaita::prelude::AlertDialogExt;
+        let (_app, window, _) = scratch_window("close-rows");
+        let tab = window.selected_tab().expect("seed tab");
+        let first = tab.terminal_for(tab.focused_pane()).expect("seed terminal");
+        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
+        pump(300);
+        let second = tab
+            .terminal_for(tab.focused_pane())
+            .expect("split terminal");
+        run_in(&first, "/tmp", "sleep 30", "sleep");
+        run_in(&second, "/", "sleep 30", "sleep");
+
+        window.close();
+        let alert = alert_headed("Close Window?");
+        assert_eq!(alert.body(), "Some processes are still running.");
+        assert_eq!(
+            busy_rows(&alert),
+            [
+                ("sleep".to_owned(), "/tmp".to_owned()),
+                ("sleep".to_owned(), "/".to_owned()),
+            ]
+        );
     }
 }

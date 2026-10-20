@@ -60,8 +60,9 @@ pub mod workspace;
 
 pub use color_scheme::{featured_scheme_names, ColorScheme, DEFAULT_SCHEME};
 pub use config::{
-    AppearanceConfig, ColorConfig, Config, ConfigChange, ConfigWarning, ConfigWriteError,
-    CursorStyle, HexColor, RenameProfileError, DEFAULT_CONTEXT_TINT, DEFAULT_MAX_SCROLLBACK,
+    AppearanceConfig, BehaviorConfig, ColorConfig, Config, ConfigChange, ConfigWarning,
+    ConfigWriteError, CursorStyle, HexColor, RenameProfileError, DEFAULT_CONTEXT_TINT,
+    DEFAULT_MAX_SCROLLBACK,
 };
 pub use context::{
     pane_background, ContextColorSpec, ContextSeed, ContextTag, PaneBackground, ResolvedContext,

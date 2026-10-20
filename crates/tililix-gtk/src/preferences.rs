@@ -1844,8 +1844,59 @@ fn build_general_page(
     page.add(&build_pane_feedback_group(app, draft));
     page.add(&build_global_notifications_group(app, draft));
     page.add(&build_clipboard_group(app, draft));
+    page.add(&build_behavior_group(app, draft));
 
     page
+}
+
+/// An open Preferences switch for a `[behavior]` key, and the key it shows.
+pub(crate) type BehaviorRow = (
+    glib::WeakRef<adw::SwitchRow>,
+    fn(&mut tililix_core::BehaviorConfig) -> &mut bool,
+);
+
+/// The "Behavior" group: the `[behavior]` switches, which follow the config
+/// while open.
+fn build_behavior_group(
+    app: &crate::application::Application,
+    draft: &Rc<DraftState>,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder().title("Behavior").build();
+    let mut behavior = draft.config.borrow().behavior;
+    /// Picks one switch out of the behavior config.
+    type Field = fn(&mut tililix_core::BehaviorConfig) -> &mut bool;
+    let rows: [(&str, &str, Field); 2] = [
+        (
+            "Confirm Closing Running Processes",
+            "Ask before closing a pane, tab or window whose shell is running a command.",
+            |b| &mut b.prompt_on_close_process,
+        ),
+        (
+            "Confirm Closing Windows with Several Tabs",
+            "Ask before closing a window that has two tabs or more open.",
+            |b| &mut b.prompt_on_close_multiple_tabs,
+        ),
+    ];
+    for (title, subtitle, field) in rows {
+        let row = adw::SwitchRow::builder()
+            .title(title)
+            .subtitle(subtitle)
+            .active(*field(&mut behavior))
+            .build();
+        app.track_behavior_row(&row, field);
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        row.connect_active_notify(move |row| {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            let mut config = app.config();
+            *field(&mut config.behavior) = row.is_active();
+            app.apply_and_persist_config(config);
+            *field(&mut draft.config.borrow_mut().behavior) = row.is_active();
+        });
+        group.add(&row);
+    }
+    group
 }
 
 /// The "Pane Feedback" group: switches for the size hint and the copy pill.

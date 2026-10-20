@@ -70,6 +70,23 @@ impl PtyProcess {
             .or_else(|| proc_cwd(self.child_pid))
     }
 
+    /// The job holding this PTY's foreground when it is not the child itself:
+    /// a command the shell is running, as opposed to the shell at its prompt.
+    ///
+    /// Tilix's test: the foreground process group differs from the child's
+    /// pid. A job-control shell leads its own group and hands the foreground
+    /// to each job it runs, so it is idle exactly when it holds the
+    /// foreground. A child without job control (`sh -c 'make'`) never gives
+    /// the foreground away and reads as idle, as in Tilix. `None` too once
+    /// the PTY has no foreground group (the child is gone).
+    pub fn foreground_job(&self) -> Option<ForegroundJob> {
+        let pgid = crate::ffi::foreground_pgrp(self.master_fd.as_fd())?;
+        (pgid != self.child_pid).then(|| ForegroundJob {
+            pgid,
+            name: process_name(pgid),
+        })
+    }
+
     /// Waits for the child process to exit, returning its exit status.
     ///
     /// This is a blocking call. Returns the raw status from `waitpid`.
@@ -111,6 +128,24 @@ impl PtyProcess {
         }
         false
     }
+}
+
+/// A job in a PTY's foreground other than the pane's own process; see
+/// [`PtyProcess::foreground_job`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForegroundJob {
+    /// The process group id, which is also its leader's pid.
+    pub pgid: libc::pid_t,
+    /// The group leader's command name (`/proc/<pgid>/comm`, at most 15
+    /// bytes); `None` when `/proc` does not show it.
+    pub name: Option<String>,
+}
+
+/// The command name of `pid` from `/proc/<pid>/comm`, without its newline.
+fn process_name(pid: libc::pid_t) -> Option<String> {
+    let comm = std::fs::read(format!("/proc/{pid}/comm")).ok()?;
+    let comm = comm.strip_suffix(b"\n").unwrap_or(&comm);
+    (!comm.is_empty()).then(|| String::from_utf8_lossy(comm).into_owned())
 }
 
 impl Drop for PtyProcess {
@@ -364,5 +399,60 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(2))
             .expect("the read blocked: the master is in blocking mode");
         assert_eq!(result, Err(std::io::ErrorKind::WouldBlock));
+    }
+
+    /// Polls `process.foreground_job()` until `done` holds, for at most 5 s.
+    fn wait_for_job(
+        process: &PtyProcess,
+        done: impl Fn(&Option<ForegroundJob>) -> bool,
+    ) -> Option<ForegroundJob> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let job = process.foreground_job();
+            if done(&job) {
+                return job;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the foreground job stayed {job:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn a_child_holding_the_foreground_runs_no_job() {
+        let process = spawn_argv(&["/bin/sh", "-c", "exec sleep 30"]);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert_eq!(process.foreground_job(), None);
+    }
+
+    #[test]
+    fn a_shell_running_a_command_reports_it_until_it_ends() {
+        // `set -m` turns job control on, so `sleep` gets its own process
+        // group and the foreground, as at an interactive prompt; the `exec`
+        // then puts the shell's own pid back in the foreground.
+        let process = spawn_argv(&["/bin/sh", "-c", "set -m; sleep 0.5; exec sleep 30"]);
+        let job = wait_for_job(&process, Option::is_some).expect("a job");
+        assert_ne!(job.pgid, process.child_pid());
+        assert_eq!(job.name.as_deref(), Some("sleep"));
+        wait_for_job(&process, Option::is_none);
+    }
+
+    #[test]
+    fn a_gone_child_runs_no_job() {
+        let process = spawn_argv(&["/bin/true"]);
+        process.wait().expect("child exits");
+        assert_eq!(process.foreground_job(), None);
+    }
+
+    #[test]
+    fn process_name_reads_comm_without_the_newline() {
+        let own = std::fs::read_to_string("/proc/self/comm").expect("own comm");
+        assert_eq!(
+            process_name(std::process::id() as libc::pid_t).as_deref(),
+            Some(own.trim_end_matches('\n'))
+        );
+        assert_eq!(process_name(-1), None);
     }
 }

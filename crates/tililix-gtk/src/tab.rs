@@ -1178,7 +1178,8 @@ impl TabWidget {
     /// tab the model no longer lists (a queued shell-exit landing after a
     /// user close) is already gone and is ignored. Logs an error and no-ops if
     /// the tab has no model id. The `workspace` borrow is dropped before
-    /// `apply` re-enters GTK.
+    /// `apply` re-enters GTK. Never asks: user closes go through
+    /// [`Self::request_close_pane`].
     pub fn close_pane(&self, pane_id: PaneId) {
         if let Some(tid) = self.tab_id() {
             if let Some(app) = gio::Application::default()
@@ -1199,10 +1200,34 @@ impl TabWidget {
         log::error!("close_pane: tab has no model id, ignoring close for {pane_id}");
     }
 
-    /// Closes the currently focused pane.
+    /// A user's close of `pane_id` (header button, `terminal.close`): asks
+    /// first when its shell is running a command, then [`Self::close_pane`].
+    pub(crate) fn request_close_pane(&self, pane_id: PaneId) {
+        let busy: Vec<_> = self
+            .terminal_for(pane_id)
+            .and_then(|t| crate::close_confirm::BusyPane::of(&t))
+            .into_iter()
+            .collect();
+        let weak = self.downgrade();
+        let asked = crate::close_confirm::ask(
+            self,
+            crate::close_confirm::CloseScope::Pane,
+            &busy,
+            move |close| {
+                if let Some(tab) = weak.upgrade().filter(|_| close) {
+                    tab.close_pane(pane_id);
+                }
+            },
+        );
+        if !asked {
+            self.close_pane(pane_id);
+        }
+    }
+
+    /// The user's close of the focused pane; see [`Self::request_close_pane`].
     pub fn close_focused(&self) {
         let focused = self.imp().model.borrow().focused();
-        self.close_pane(focused);
+        self.request_close_pane(focused);
     }
 
     /// Switches the focused pane's profile and applies the new color scheme.
@@ -1912,7 +1937,7 @@ impl TabWidget {
         let weak_tab = self.downgrade();
         close_btn.connect_clicked(move |_| {
             if let Some(tab) = weak_tab.upgrade() {
-                tab.close_pane(pane_id);
+                tab.request_close_pane(pane_id);
             }
         });
 
@@ -3294,6 +3319,21 @@ impl TabWidget {
     /// last pane has been detached.
     pub(crate) fn has_live_panes(&self) -> bool {
         !self.imp().terminals.borrow().is_empty()
+    }
+
+    /// This tab's panes running a command instead of sitting at a prompt,
+    /// in layout order.
+    pub(crate) fn busy_panes(&self) -> Vec<crate::close_confirm::BusyPane> {
+        let leaves = self.imp().model.borrow().leaves();
+        // Looked up first: no borrow is held while `/proc` is read.
+        let terminals: Vec<TerminalWidget> = leaves
+            .into_iter()
+            .filter_map(|pane| self.terminal_for(pane))
+            .collect();
+        terminals
+            .iter()
+            .filter_map(crate::close_confirm::BusyPane::of)
+            .collect()
     }
 
     /// Calls `f` on every live terminal widget with its pane ID.

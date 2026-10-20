@@ -428,8 +428,10 @@ fn direction(dir: FocusDir) -> Direction {
 
 /// `tililix close`: checks the target now, then closes on idle, after the
 /// reply is sent: closing the caller's own pane must not hang up the caller
-/// before it reads the reply. Same model ops and reconcile as the UI; no
-/// confirmation exists today, so nothing can be declined.
+/// before it reads the reply. Same model ops and reconcile as the UI, but
+/// never the running-jobs confirmation of a UI window close: a script cannot
+/// answer it, and the caller's own pane, still running `tililix`, would be
+/// listed. So nothing can be declined.
 pub(crate) fn close(app: &Application, target: u32, what: &str) -> Result<(), CliError> {
     let what = from_wire::<CloseWhat>(what)
         .ok_or_else(|| CliError::InvalidArgs(format!("unknown close target '{what}'")))?;

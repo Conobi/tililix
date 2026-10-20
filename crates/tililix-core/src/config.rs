@@ -175,11 +175,33 @@ impl Default for AppearanceConfig {
     }
 }
 
+/// `[behavior]`: how the application acts, for every profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BehaviorConfig {
+    /// Ask before closing a pane, tab or window whose shell is running a
+    /// command (Tilix's `prompt-on-close-process`).
+    pub prompt_on_close_process: bool,
+    /// Ask before closing a window that holds two tabs or more, even with
+    /// nothing running (Tilix's `prompt-on-close`).
+    pub prompt_on_close_multiple_tabs: bool,
+}
+
+impl Default for BehaviorConfig {
+    fn default() -> Self {
+        Self {
+            prompt_on_close_process: true,
+            prompt_on_close_multiple_tabs: true,
+        }
+    }
+}
+
 /// Complete application configuration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Config {
     /// Global appearance settings (border, opacity).
     pub appearance: AppearanceConfig,
+    /// `[behavior]`: global behaviour switches.
+    pub behavior: BehaviorConfig,
     /// `[notifications]`: toast placement and routing, shared by every profile.
     pub notifications: crate::notify::GlobalNotificationSettings,
     /// `[clipboard]`: what programs may do with the clipboard, for every profile.
@@ -203,6 +225,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             appearance: AppearanceConfig::default(),
+            behavior: BehaviorConfig::default(),
             notifications: Default::default(),
             clipboard: Default::default(),
             keybindings: HashMap::new(),
@@ -989,6 +1012,23 @@ impl Config {
         let clipboard = get_section(&table, "clipboard", &mut warnings)
             .map(|t| parse_clipboard(t, &mut warnings))
             .unwrap_or_default();
+        let behavior_defaults = BehaviorConfig::default();
+        let behavior_section = get_section(&table, "behavior", &mut warnings);
+        let mut behavior_bool = |key: &str, default: bool| {
+            behavior_section
+                .and_then(|t| extract_bool(t, "behavior", key, &mut warnings))
+                .unwrap_or(default)
+        };
+        let behavior = BehaviorConfig {
+            prompt_on_close_process: behavior_bool(
+                "prompt_on_close_process",
+                behavior_defaults.prompt_on_close_process,
+            ),
+            prompt_on_close_multiple_tabs: behavior_bool(
+                "prompt_on_close_multiple_tabs",
+                behavior_defaults.prompt_on_close_multiple_tabs,
+            ),
+        };
 
         // -------------------------------------------------------------------
         // Keybindings
@@ -1357,6 +1397,7 @@ impl Config {
         (
             Config {
                 appearance,
+                behavior,
                 notifications,
                 clipboard,
                 keybindings,
@@ -1442,6 +1483,9 @@ bitflags::bitflags! {
         /// Only `profile_order` changed. Lists of profiles read it when they
         /// are shown, so nothing is redrawn; the change is only persisted.
         const PROFILE_ORDER = 0b0001_0000_0000_0000;
+        /// The `[behavior]` table changed. Its switches are read when they
+        /// act, so nothing is applied; the change is only persisted.
+        const BEHAVIOR = 0b0010_0000_0000_0000;
     }
 }
 
@@ -1477,6 +1521,9 @@ impl Config {
         }
         if self.clipboard != other.clipboard {
             changes |= ConfigChange::CLIPBOARD;
+        }
+        if self.behavior != other.behavior {
+            changes |= ConfigChange::BEHAVIOR;
         }
         changes
     }
@@ -2264,6 +2311,35 @@ impl Config {
         );
         let mut orphans = Vec::new();
         drop_if_empty(doc.as_item_mut(), "clipboard", &mut orphans);
+        rehome_comments(&mut doc, orphans);
+        Ok(doc.to_string())
+    }
+
+    /// Edits the `behavior` table of `existing_toml` in place: keys equal
+    /// to their default are dropped, the table too once empty.
+    pub fn write_behavior_to_toml(
+        existing_toml: &str,
+        behavior: &BehaviorConfig,
+    ) -> Result<String, ConfigWriteError> {
+        let defaults = BehaviorConfig::default();
+        let mut doc = parse_for_edit(existing_toml)?;
+        let table = child_table(doc.as_item_mut(), "behavior", "behavior")?;
+        for (key, value, default) in [
+            (
+                "prompt_on_close_process",
+                behavior.prompt_on_close_process,
+                defaults.prompt_on_close_process,
+            ),
+            (
+                "prompt_on_close_multiple_tabs",
+                behavior.prompt_on_close_multiple_tabs,
+                defaults.prompt_on_close_multiple_tabs,
+            ),
+        ] {
+            put(table, key, value.into(), value == default);
+        }
+        let mut orphans = Vec::new();
+        drop_if_empty(doc.as_item_mut(), "behavior", &mut orphans);
         rehome_comments(&mut doc, orphans);
         Ok(doc.to_string())
     }
@@ -4513,6 +4589,93 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn prompt_on_close_multiple_tabs_defaults_on_and_parses_alone() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.behavior.prompt_on_close_multiple_tabs);
+        let (cfg, warnings) =
+            Config::from_toml("[behavior]\nprompt_on_close_multiple_tabs = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.behavior.prompt_on_close_multiple_tabs);
+        assert!(
+            cfg.behavior.prompt_on_close_process,
+            "the other key keeps its default"
+        );
+        let (cfg, warnings) = Config::from_toml("[behavior]\nprompt_on_close_multiple_tabs = 0\n");
+        assert!(
+            cfg.behavior.prompt_on_close_multiple_tabs,
+            "a bad value keeps the default"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn prompt_on_close_process_defaults_on_and_parses() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.behavior.prompt_on_close_process);
+        let (cfg, warnings) = Config::from_toml("[behavior]\nprompt_on_close_process = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.behavior.prompt_on_close_process);
+        let (cfg, warnings) = Config::from_toml("[behavior]\nprompt_on_close_process = \"no\"\n");
+        assert!(
+            cfg.behavior.prompt_on_close_process,
+            "a bad value keeps the default"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn the_behavior_table_round_trips_through_its_writer() {
+        let existing =
+            "# mine\n[behavior]\nprompt_on_close_process = true # keep me\n\n[future]\nkey = 1\n";
+        let off = BehaviorConfig {
+            prompt_on_close_process: false,
+            prompt_on_close_multiple_tabs: false,
+        };
+        let text = Config::write_behavior_to_toml(existing, &off).unwrap();
+        assert_eq!(Config::from_toml(&text).0.behavior, off, "{text}");
+        assert!(
+            text.contains("# mine") && text.contains("[future]"),
+            "{text}"
+        );
+        assert_eq!(text.matches("[behavior]").count(), 1, "{text}");
+        assert_eq!(
+            Config::write_behavior_to_toml(&text, &off).unwrap(),
+            text,
+            "idempotent"
+        );
+        let text = Config::write_behavior_to_toml(
+            "[behavior]\nprompt_on_close_process = false\n",
+            &BehaviorConfig::default(),
+        )
+        .unwrap();
+        assert!(
+            !text.contains("[behavior]"),
+            "defaults write no table: {text}"
+        );
+        assert!(Config::from_toml(&text).0.behavior.prompt_on_close_process);
+        let tabs_only = BehaviorConfig {
+            prompt_on_close_multiple_tabs: false,
+            ..BehaviorConfig::default()
+        };
+        let text = Config::write_behavior_to_toml("", &tabs_only).unwrap();
+        assert_eq!(
+            text.trim(),
+            "[behavior]\nprompt_on_close_multiple_tabs = false",
+            "{text}"
+        );
+        assert_eq!(Config::from_toml(&text).0.behavior, tabs_only);
+    }
+
+    #[test]
+    fn a_behavior_edit_is_its_own_change() {
+        let mut edited = Config::default();
+        edited.behavior.prompt_on_close_process = false;
+        assert_eq!(Config::default().diff(&edited), ConfigChange::BEHAVIOR);
+    }
+
+    #[test]
     fn the_clipboard_table_round_trips_through_its_writer() {
         use crate::clipboard::{ClipboardConfig, ClipboardPolicy};
         let existing = "# mine\n[clipboard]\nread = \"ask\" # keep me\n\n[future]\nkey = 1\n";
@@ -4578,7 +4741,7 @@ unfocused_text_desaturation = -0.3
     // In-place editing of a hand-written config.toml
     // -----------------------------------------------------------------------
 
-    /// Runs the four writers in the order the app saves with.
+    /// Runs the writers in the order the app saves with.
     fn save_all(existing: &str, cfg: &Config) -> Result<String, ConfigWriteError> {
         let text = Config::write_profiles_to_toml(
             existing,
@@ -4588,7 +4751,8 @@ unfocused_text_desaturation = -0.3
         )?;
         let text = Config::write_notifications_to_toml(&text, &cfg.notifications)?;
         let text = Config::write_appearance_to_toml(&text, &cfg.appearance)?;
-        Config::write_clipboard_to_toml(&text, &cfg.clipboard)
+        let text = Config::write_clipboard_to_toml(&text, &cfg.clipboard)?;
+        Config::write_behavior_to_toml(&text, &cfg.behavior)
     }
 
     /// A config whose every owned section differs from the defaults.
@@ -4634,6 +4798,10 @@ unfocused_text_desaturation = -0.3
             write: crate::clipboard::ClipboardPolicy::Ask,
             read: crate::clipboard::ClipboardPolicy::Deny,
         };
+        cfg.behavior = BehaviorConfig {
+            prompt_on_close_process: false,
+            prompt_on_close_multiple_tabs: false,
+        };
         cfg
     }
 
@@ -4647,6 +4815,7 @@ unfocused_text_desaturation = -0.3
         assert_eq!(parsed.notifications, cfg.notifications, "{text}");
         assert_eq!(parsed.appearance, cfg.appearance, "{text}");
         assert_eq!(parsed.clipboard, cfg.clipboard, "{text}");
+        assert_eq!(parsed.behavior, cfg.behavior, "{text}");
     }
 
     #[test]
@@ -4827,6 +4996,7 @@ context_border = false
             assert!(Config::write_notifications_to_toml(broken, &cfg.notifications).is_err());
             assert!(Config::write_appearance_to_toml(broken, &cfg.appearance).is_err());
             assert!(Config::write_clipboard_to_toml(broken, &cfg.clipboard).is_err());
+            assert!(Config::write_behavior_to_toml(broken, &cfg.behavior).is_err());
         }
     }
 

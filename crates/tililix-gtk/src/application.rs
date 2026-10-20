@@ -670,6 +670,10 @@ mod imp {
         /// Cancelled and replaced on every call to `schedule_config_write()` so
         /// rapid consecutive profile edits coalesce into a single disk write.
         pub(super) write_timer: Cell<Option<glib::SourceId>>,
+        /// Open Preferences switches showing `[behavior]` keys, with the key
+        /// each shows; `apply_config_changes` sets them when the table
+        /// changes elsewhere (the close dialog's "Don't ask again", a reload).
+        pub(super) behavior_rows: RefCell<Vec<crate::preferences::BehaviorRow>>,
         /// Why the last save of the config failed; `None` once one succeeds.
         pub(super) save_error: RefCell<Option<String>>,
         /// A window toast already told of the current save failure.
@@ -995,6 +999,17 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            // A change made just before the last window closed (its close
+            // dialog's "Don't ask again") is still waiting on the debounce.
+            if let Some(pending) = self.write_timer.take() {
+                pending.remove();
+                if let Err(failure) = self.obj().write_config() {
+                    log::warn!(
+                        "not saving settings to {}: {failure}",
+                        crate::config_watcher::config_path().display()
+                    );
+                }
+            }
             crate::notifications::shutdown(&self.obj());
             // While the windows and GDK's Wayland connection are still alive.
             crate::compositor_blur::shutdown();
@@ -1307,6 +1322,19 @@ impl Application {
         self.apply_config_changes(&new_config, changes);
     }
 
+    /// Keeps `row` showing `key` of `[behavior]` while it lives; see
+    /// `apply_config_changes`.
+    pub(crate) fn track_behavior_row(
+        &self,
+        row: &libadwaita::SwitchRow,
+        key: fn(&mut tililix_core::BehaviorConfig) -> &mut bool,
+    ) {
+        self.imp()
+            .behavior_rows
+            .borrow_mut()
+            .push((row.downgrade(), key));
+    }
+
     /// Schedules a debounced write of the current config to the config file.
     ///
     /// Cancels any pending write timer and starts a fresh 500ms one-shot
@@ -1370,6 +1398,7 @@ impl Application {
         })
         .and_then(|text| tililix_core::Config::write_appearance_to_toml(&text, &config.appearance))
         .and_then(|text| tililix_core::Config::write_clipboard_to_toml(&text, &config.clipboard))
+        .and_then(|text| tililix_core::Config::write_behavior_to_toml(&text, &config.behavior))
         .map_err(SaveFailure::Edit)?;
 
         if let Some(watcher) = self.imp().config_watcher.borrow().as_ref() {
@@ -1518,6 +1547,23 @@ impl Application {
             for tab in &self.tab_widgets_snapshot() {
                 tab.update_context_visuals();
                 tab.apply_appearance_to_terminals(&config.appearance);
+            }
+        }
+
+        // Setting a row fires its notify handler, which applies the value
+        // the config already holds: an empty diff, so nothing loops back.
+        // The list is copied out first, so no borrow is held while it runs.
+        if changes.contains(tililix_core::ConfigChange::BEHAVIOR) {
+            let rows = {
+                let mut rows = self.imp().behavior_rows.borrow_mut();
+                rows.retain(|(row, _)| row.upgrade().is_some());
+                rows.clone()
+            };
+            for (row, key) in rows {
+                if let Some(row) = row.upgrade() {
+                    let mut behavior = config.behavior;
+                    row.set_active(*key(&mut behavior));
+                }
             }
         }
 

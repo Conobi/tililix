@@ -15,6 +15,7 @@ mod bench;
 mod cli_client;
 mod cli_ops;
 mod cli_server;
+mod close_confirm;
 mod completion;
 mod compositor_blur;
 mod config_save;

@@ -429,6 +429,17 @@ impl crate::terminal_widget::TerminalWidget {
         self.imp().io.pty_process.borrow().as_ref()?.cwd()
     }
 
+    /// The command this pane's shell is running, if it is not at its prompt;
+    /// see [`tililix_pty::PtyProcess::foreground_job`].
+    pub(crate) fn foreground_job(&self) -> Option<tililix_pty::ForegroundJob> {
+        self.imp()
+            .io
+            .pty_process
+            .borrow()
+            .as_ref()?
+            .foreground_job()
+    }
+
     /// Diverts every later PTY write to the returned receiver; the program
     /// stops receiving input. Test-only: observes what the terminal sends.
     #[cfg(test)]
