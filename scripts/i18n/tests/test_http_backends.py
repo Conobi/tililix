@@ -222,9 +222,9 @@ def test_anthropic_truncated_or_toolless_reply_fails(server):
         backend.call(TASK)
 
 
-def _openai_backend(server, reasoning_effort=None):
+def _openai_backend(server, reasoning_effort=None, review_reasoning_effort=None):
     """An OpenAIBackend on the scripted server."""
-    config = HttpConfig(server.url + "/v1", "m", "K", True, 100, reasoning_effort)
+    config = HttpConfig(server.url + "/v1", "m", "K", True, 100, reasoning_effort, review_reasoning_effort)
     return OpenAIBackend(config, "sk-1", 5, 10_000, lambda s: None)
 
 
@@ -236,6 +236,17 @@ def test_openai_sends_reasoning_effort_only_when_configured(server):
     _openai_backend(server).call(TASK)
     assert server.seen[0][2]["reasoning_effort"] == "none"
     assert "reasoning_effort" not in server.seen[1][2]
+
+
+def test_openai_sends_the_review_effort_for_catalogue_reviews_only(server):
+    reply = {"choices": [{"finish_reason": "stop", "message": {"content": '{"a": 1}'}}]}
+    for _ in range(3):
+        server.reply(200, reply)
+    backend = _openai_backend(server, "none", "low")
+    backend.call(Task("catalogue-review", "check", {"q": 1}, {"type": "object"}))
+    backend.call(TASK)
+    backend.call(Task("review", "check", {"q": 1}, {"type": "object"}))
+    assert [seen[2]["reasoning_effort"] for seen in server.seen] == ["low", "none", "none"]
 
 
 def test_openai_joins_the_text_chunks_of_a_chunked_reply(server):

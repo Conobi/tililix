@@ -4,7 +4,9 @@ Top level: `backend` ("openai", "anthropic" or "command"), `timeout_s`,
 `max_response_bytes`. `[openai]` and `[anthropic]` take `base_url`, `model`,
 `api_key_env`, `json_schema` and `max_tokens`; `[openai]` also takes an
 optional `reasoning_effort` (one of REASONING_EFFORTS), sent as is so a
-reasoning model (Mistral, OpenAI) can be told not to think. `[command]` takes
+reasoning model (Mistral, OpenAI) can be told not to think, and an optional
+`review_reasoning_effort` (same values) sent instead for catalogue-review
+requests only; it defaults to `reasoning_effort`. `[command]` takes
 `argv`, `stdin` and `result_pointer`. Unknown keys are refused.
 
 API keys come only from the environment variable the config names; they are
@@ -21,7 +23,7 @@ LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 BACKENDS = ("openai", "anthropic", "command")
 _TOP_KEYS = {"backend", "timeout_s", "max_response_bytes", *BACKENDS}
 _HTTP_KEYS = {"base_url", "model", "api_key_env", "json_schema", "max_tokens"}
-_SECTION_KEYS = {"openai": _HTTP_KEYS | {"reasoning_effort"}, "anthropic": _HTTP_KEYS}
+_SECTION_KEYS = {"openai": _HTTP_KEYS | {"reasoning_effort", "review_reasoning_effort"}, "anthropic": _HTTP_KEYS}
 # Chat-completions values OpenAI documents; other providers (Mistral) may accept only a subset.
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh")
 _COMMAND_KEYS = {"argv", "stdin", "result_pointer"}
@@ -41,8 +43,10 @@ class ConfigError(ValueError):
 class HttpConfig:
     """An HTTP provider section; `api_key_env` names the variable holding the key.
 
-    `reasoning_effort` is only ever set for `[openai]`; None means the field is
-    left out of the request and the server's default applies.
+    `reasoning_effort` and `review_reasoning_effort` (for catalogue reviews,
+    already defaulted to `reasoning_effort`) are only ever set for `[openai]`;
+    None means the field is left out of the request and the server's default
+    applies.
     """
 
     base_url: str
@@ -51,6 +55,7 @@ class HttpConfig:
     json_schema: bool
     max_tokens: int
     reasoning_effort: str | None = None
+    review_reasoning_effort: str | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +207,9 @@ def parse_config(data: Mapping) -> BackendConfig:
     effort = section.get("reasoning_effort")
     if effort is not None and effort not in REASONING_EFFORTS:
         raise ConfigError(f"[{backend}] reasoning_effort must be one of {list(REASONING_EFFORTS)}")
+    review_effort = section.get("review_reasoning_effort", effort)
+    if review_effort is not None and review_effort not in REASONING_EFFORTS:
+        raise ConfigError(f"[{backend}] review_reasoning_effort must be one of {list(REASONING_EFFORTS)}")
     http = HttpConfig(
         base_url=base_url,
         model=model,
@@ -209,6 +217,7 @@ def parse_config(data: Mapping) -> BackendConfig:
         json_schema=json_schema,
         max_tokens=int(_positive(section.get("max_tokens", 16000), "max_tokens")),
         reasoning_effort=effort,
+        review_reasoning_effort=review_effort,
     )
     return BackendConfig(backend, timeout, cap, http, None)
 

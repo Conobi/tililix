@@ -3,7 +3,7 @@
 import json
 
 from ..prompt import DecodeError, decode_object, instructions
-from . import BackendError, Task
+from . import CATALOGUE_REVIEW, BackendError, Task
 from .http import post_json
 
 
@@ -25,7 +25,8 @@ def message_text(content) -> str:
 
 class OpenAIBackend:
     """`POST {base_url}/chat/completions`; `json_schema` sends a strict response_format,
-    `reasoning_effort` (when configured) is sent as is."""
+    `reasoning_effort` (when configured) is sent as is, `review_reasoning_effort`
+    in its place for catalogue reviews."""
 
     def __init__(self, config, key, timeout, cap, sleep):
         """Holds the section, the key (None for keyless local servers) and the call limits."""
@@ -40,8 +41,10 @@ class OpenAIBackend:
                 {"role": "user", "content": json.dumps(task.payload, ensure_ascii=False)},
             ],
         }
-        if self.config.reasoning_effort is not None:
-            body["reasoning_effort"] = self.config.reasoning_effort
+        effort = (self.config.review_reasoning_effort if task.name == CATALOGUE_REVIEW
+                  else self.config.reasoning_effort)
+        if effort is not None:
+            body["reasoning_effort"] = effort
         if self.config.json_schema:
             body["response_format"] = {"type": "json_schema", "json_schema": {
                 "name": f"tililix_{task.name}", "strict": True, "schema": task.schema}}

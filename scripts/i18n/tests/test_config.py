@@ -116,3 +116,23 @@ def test_the_anthropic_section_refuses_reasoning_effort():
     with pytest.raises(ConfigError, match="unknown keys"):
         parse_config({"backend": "anthropic", "anthropic": {
             "base_url": "https://api.anthropic.com", "model": "m", "api_key_env": "K", "reasoning_effort": "low"}})
+
+
+def test_review_reasoning_effort_defaults_to_reasoning_effort():
+    assert parse_config(_openai(reasoning_effort="none")).http.review_reasoning_effort == "none"
+    assert parse_config(_openai()).http.review_reasoning_effort is None
+    config = parse_config(_openai(reasoning_effort="none", review_reasoning_effort="low"))
+    assert (config.http.reasoning_effort, config.http.review_reasoning_effort) == ("none", "low")
+
+
+@pytest.mark.parametrize("value", ["", "max", 1])
+def test_an_unknown_review_reasoning_effort_is_refused(value):
+    with pytest.raises(ConfigError, match="review_reasoning_effort must"):
+        parse_config(_openai(review_reasoning_effort=value))
+
+
+def test_the_anthropic_section_refuses_review_reasoning_effort():
+    with pytest.raises(ConfigError, match="unknown keys"):
+        parse_config({"backend": "anthropic", "anthropic": {
+            "base_url": "https://api.anthropic.com", "model": "m", "api_key_env": "K",
+            "review_reasoning_effort": "low"}})

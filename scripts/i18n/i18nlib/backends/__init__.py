@@ -13,10 +13,14 @@ class BackendUnavailable(RuntimeError):
     """The backend cannot work at all (missing program, auth refused, redirect); exit 3."""
 
 
+CATALOGUE_REVIEW = "catalogue-review"
+
+
 @dataclass(frozen=True)
 class Task:
-    """One model call: `name` is "translate" or "review"; `payload` is the request
-    object and `schema` the JSON Schema the reply must match."""
+    """One model call: `name` is "translate", "review" (security back-translation)
+    or CATALOGUE_REVIEW; `payload` is the request object and `schema` the JSON
+    Schema the reply must match."""
 
     name: str
     instructions: str
