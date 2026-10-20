@@ -5,15 +5,21 @@
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
 mod font_common;
+mod gl_runner;
 mod golden_common;
+mod scene_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
 use fixture::{near, opaque, px, refresh, Fixture};
+use gl_runner::GlRunner;
+use scene_common::{run_scene, SceneId, SceneRenderer};
 use shaded::{at, inline, library_with, steps, Chain};
+use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{CauseSet, CellCause, StackStep};
 use tililix_vt::snapshot::Snapshot;
+use tililix_vt::Terminal;
 
 /// The text picture as it is: reads nothing of the grid.
 const PLAIN: &str = "#pragma tililix
@@ -221,5 +227,154 @@ fn hiding_or_losing_the_context_restarts_ages_unknown() {
             near(pixel_at(&mut fx, &snap, 1_064), opaque(BLACK), 2),
             "{api:?}: after a context loss, ages start unknown"
         );
+    }
+}
+
+/// Measurement variant: no grid read.
+const BASE: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    float age = 2.0;
+    uint cause = TILILIX_CAUSE_WRITTEN;
+    float fade = (age >= 0.0 && cause == TILILIX_CAUSE_WRITTEN) ? clamp(age, 0.0, 1.0) : 1.0;
+    return vec4(picture.rgb * mix(0.3, 1.0, fade), picture.a);
+}
+";
+
+/// Measurement variant: the same arithmetic over the grid.
+const GRID: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    TililixCell c = tililixCell(tililixCellAt(fragCoord));
+    float age = c.codepoint == 0u ? -1.0 : 2.0;
+    uint cause = c.flags & 1u;
+    float fade = (age >= 0.0 && cause == 0u) ? clamp(age, 0.0, 1.0) : 1.0;
+    return vec4(picture.rgb * mix(0.3, 1.0, fade), picture.a);
+}
+";
+
+/// Measurement variant: the same arithmetic over cell ages.
+const AGE: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    ivec2 cell = tililixCellAt(fragCoord);
+    float age = tililixCellAge(cell);
+    uint cause = tililixCellCause(cell);
+    float fade = (age >= 0.0 && cause == TILILIX_CAUSE_WRITTEN) ? clamp(age, 0.0, 1.0) : 1.0;
+    return vec4(picture.rgb * mix(0.3, 1.0, fade), picture.a);
+}
+";
+
+const VARIANTS: [(&str, Option<&str>); 5] = [
+    ("unshaded", None),
+    ("base", Some(BASE)),
+    ("grid", Some(GRID)),
+    ("age", Some(AGE)),
+    ("base-again", Some(BASE)),
+];
+
+fn us(ns: u64) -> f64 {
+    ns as f64 / 1e3
+}
+
+/// Percentile `p` of `sorted`; 0 when empty.
+fn pct(sorted: &[u64], p: f64) -> u64 {
+    if sorted.is_empty() {
+        return 0;
+    }
+    sorted[((sorted.len() - 1) as f64 * p).round() as usize]
+}
+
+/// Thread CPU per frame of the render_cpu scenes, per variant, with grid upload bytes.
+#[test]
+#[ignore = "measurement: --release --ignored --nocapture --test-threads=1"]
+fn cell_age_cpu() {
+    let mut runner = GlRunner::new(GlApi::Gles30).expect("GL context");
+    println!(
+        "driver {} (software: {})",
+        runner.driver(),
+        runner.is_software()
+    );
+    for id in [
+        SceneId::Full200x50,
+        SceneId::OneDirtyRow,
+        SceneId::SourceCat,
+        SceneId::Flood4x,
+    ] {
+        for (name, shader) in VARIANTS {
+            runner.set_shader(shader);
+            let replays = if id == SceneId::Flood4x { 2 } else { 1 };
+            let reports = run_scene(id, replays, &mut runner);
+            let r = reports.last().expect("a report");
+            println!(
+                "cpu scene={id:?} variant={name} frames={} p50_us={:.1} p95_us={:.1} \
+                 grid_upload_bytes={} per_frame={}",
+                r.frames,
+                us(r.p50_ns),
+                us(r.p95_ns),
+                r.stats.grid_upload_bytes,
+                r.stats.grid_upload_bytes / u64::from(r.frames.max(1)),
+            );
+        }
+    }
+}
+
+/// GPU time per frame (the whole-frame timer) of the grid and age variants, GL 3.3 core.
+#[test]
+#[ignore = "measurement: --release --ignored --nocapture --test-threads=1"]
+fn cell_age_gpu() {
+    let mut runner = GlRunner::new(GlApi::Gl33Core).expect("GL context");
+    if !runner.timer_query() {
+        println!("no timer query: nothing measured");
+        return;
+    }
+    runner.read_back = true;
+    println!(
+        "driver {} (software: {})",
+        runner.driver(),
+        runner.is_software()
+    );
+    for id in [SceneId::Full200x50, SceneId::OneDirtyRow, SceneId::Flood4x] {
+        for (name, shader) in [("grid", GRID), ("age", AGE), ("grid-again", GRID)] {
+            runner.set_shader(Some(shader));
+            runner.gpu_ns.clear();
+            let _ = run_scene(id, 1, &mut runner);
+            let mut ns = std::mem::take(&mut runner.gpu_ns);
+            let skip = 20.min(ns.len() / 4);
+            let mut measured: Vec<u64> = ns.drain(skip..).collect();
+            measured.sort_unstable();
+            println!(
+                "gpu scene={id:?} variant={name} frames={} p50_us={:.1} p95_us={:.1}",
+                measured.len(),
+                us(pct(&measured, 0.5)),
+                us(pct(&measured, 0.95)),
+            );
+        }
+    }
+}
+
+/// Grid upload bytes of one frame after a one-line scroll, one typed character and nothing,
+/// per variant: equal bytes mean ages add no upload.
+#[test]
+#[ignore = "measurement: --release --ignored --nocapture --test-threads=1"]
+fn cell_age_upload_bytes() {
+    let mut runner = GlRunner::new(GlApi::Gles30).expect("GL context");
+    for (name, shader) in VARIANTS {
+        runner.set_shader(shader);
+        runner.begin_scene(2, 50, 200);
+        runner.begin_scene(1, 50, 200);
+        let mut term = Terminal::new(50, 200, 1000).expect("terminal");
+        let mut snap = Snapshot::new();
+        let mut lines = Vec::new();
+        for i in 0..60 {
+            lines.extend(format!("line {i} lorem ipsum dolor sit amet\r\n").bytes());
+        }
+        refresh(&mut term, &mut snap, &lines);
+        for _ in 0..3 {
+            runner.frame(0, &snap);
+        }
+        refresh(&mut term, &mut snap, b"one more line\r\n");
+        let scroll = runner.frame(0, &snap).expect("stats").grid_upload_bytes;
+        refresh(&mut term, &mut snap, b"x");
+        let typed = runner.frame(0, &snap).expect("stats").grid_upload_bytes;
+        let idle = runner.frame(0, &snap).expect("stats").grid_upload_bytes;
+        println!("upload variant={name} one_line_scroll={scroll} one_char={typed} idle={idle}");
     }
 }

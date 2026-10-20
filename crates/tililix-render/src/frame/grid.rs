@@ -132,6 +132,9 @@ pub(crate) struct CellGrid {
     births: CauseSet,
     /// The youngest typed cells after the last repack; empty while ages are off.
     typed: TypedCells,
+    /// The last stamped frame's work counters, for the repack measurement.
+    #[cfg(test)]
+    work: Option<age::AgeWork>,
 }
 
 impl CellGrid {
@@ -252,6 +255,10 @@ impl CellGrid {
         let ages = age.end();
         self.births = self.births.union(ages.births);
         self.typed = typed_cells(&ages.typed);
+        #[cfg(test)]
+        {
+            self.work = Some(ages.work);
+        }
     }
 
     /// Causes stamped since the last call: what the frame that just synced reports to gtk.
@@ -1637,6 +1644,92 @@ mod tests {
                     expected = next;
                 }
             }
+        }
+    }
+
+    /// Repack time with and without ages over the same snapshots, five scenes at 200×50:
+    /// p50/p95 µs, the last frame's `AgeWork`, the most rows any frame searched, and whether
+    /// every frame's `AgeWork` stayed within plan A's bounds. A measurement, never gated here
+    /// (plan C gates it once).
+    #[test]
+    #[ignore = "measurement: --release --ignored --nocapture --test-threads=1"]
+    fn age_repack_cost() {
+        type Scene = (&'static str, fn(usize) -> Vec<u8>);
+        let scenes: [Scene; 5] = [
+            ("flood, 3 lines/frame", |f| {
+                format!("{f:0150}\r\n{f:0140}\r\n{f:0130}\r\n").into_bytes()
+            }),
+            ("one dirty row/frame", |f| {
+                format!("\x1b[{};1H{:0200}", f % 50 + 1, f).into_bytes()
+            }),
+            ("one typed char/frame", |f| {
+                if f % 150 == 149 {
+                    b"\r\n".to_vec()
+                } else {
+                    vec![b'a' + (f % 26) as u8]
+                }
+            }),
+            ("identical repaint/frame", |_| {
+                let mut v = Vec::new();
+                for r in 0..50 {
+                    v.extend(format!("\x1b[{};1H{:0200}", r + 1, r).bytes());
+                }
+                v
+            }),
+            ("vim-like region scroll/frame", |f| {
+                format!("\x1b[1;49r\x1b[49;1H\n{f:0120}\x1b[r").into_bytes()
+            }),
+        ];
+        let p = params();
+        for (name, bytes) in scenes {
+            let mut term = history_terminal(50, 200, 1000);
+            let mut snap = Snapshot::new();
+            let (mut plain, mut aged) = (CellGrid::default(), CellGrid::default());
+            let mut times = [Vec::new(), Vec::new()];
+            let (mut bounded, mut most_searched) = (true, 0usize);
+            for f in 0..3000usize {
+                refresh(&mut term, &mut snap, &bytes(f));
+                let v = view(&snap, &p);
+                let now_us = 1_000_000 + 16_667 * i64::try_from(f).expect("few frames");
+                let inputs = AgeInputs {
+                    typed_key_us: Some(now_us),
+                    ..AgeInputs::default()
+                };
+                let order = if f % 2 == 0 { [0, 1] } else { [1, 0] };
+                for which in order {
+                    let start = std::time::Instant::now();
+                    if which == 0 {
+                        plain.repack(&snap, &v);
+                    } else {
+                        aged.set_age(Some(age_clock(now_us, &inputs)));
+                        aged.repack(&snap, &v);
+                    }
+                    if f >= 100 {
+                        times[which].push(start.elapsed().as_nanos());
+                    }
+                }
+                if let Some(work) = aged.work {
+                    bounded &= work.within_bounds(200 * 50);
+                    most_searched = most_searched.max(work.searched_rows);
+                }
+            }
+            let stat = |t: &mut Vec<u128>| {
+                t.sort_unstable();
+                let n = t.len();
+                (t[n / 2] as f64 / 1e3, t[n * 95 / 100] as f64 / 1e3)
+            };
+            let (off, on) = (stat(&mut times[0]), stat(&mut times[1]));
+            println!(
+                "repack {name}: ages off p50 {:.1} us p95 {:.1} us | ages on p50 {:.1} us p95 {:.1} us \
+                 ({:+.0} % p50) | work within bounds every frame: {bounded} | most searched rows \
+                 per frame: {most_searched} | last work {:?}",
+                off.0,
+                off.1,
+                on.0,
+                on.1,
+                (on.0 / off.0 - 1.0) * 100.0,
+                aged.work
+            );
         }
     }
 }

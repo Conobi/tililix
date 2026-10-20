@@ -4,6 +4,15 @@
 
 #![allow(dead_code)]
 
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tililix_render::shader::inputs::PaneInputs;
+use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
+use tililix_render::shader::source::validate;
+use tililix_render::types::{AgeInputs, ShaderFrame, SlotId, StackEntry, StackStep};
+
 use tililix_render::font::registry::GridHandle;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer};
@@ -18,6 +27,13 @@ use tililix_vt::snapshot::Snapshot;
 use crate::font_common;
 use crate::scene_common::{SceneRenderer, MEASURED_FRAMES, SCENE_FONT, WARMUP_FRAMES};
 
+/// One Tililix shader every pane of a measurement runs; the library keeps its program alive.
+struct Shaded {
+    lib: ShaderLibrary,
+    steps: Vec<StackStep>,
+    entries: Vec<StackEntry>,
+}
+
 /// The GL side of the measurement: what one main thread renders for `panes` panes.
 pub struct GlRunner {
     harness: EglHarness,
@@ -28,6 +44,16 @@ pub struct GlRunner {
     panes: Vec<Renderer>,
     name: String,
     budget: (usize, usize),
+    shaded: Option<Shaded>,
+    /// Pane clock, µs; advances 16.667 ms per shaded frame.
+    pub clock_us: i64,
+    /// Last key press handed to shaded frames, as the key age and the typed-key instant.
+    pub key_us: Option<i64>,
+    /// GPU time of each frame that reported one (the previous frame's), ns.
+    pub gpu_ns: Vec<u64>,
+    /// Reads each frame back before releasing it, so its GPU time arrives: llvmpipe answers
+    /// timer queries only once the frame's work has run. Off for CPU measurements.
+    pub read_back: bool,
 }
 
 impl GlRunner {
@@ -55,6 +81,11 @@ impl GlRunner {
             panes: Vec::new(),
             name: format!("gl-{api:?}"),
             budget: (WARMUP_FRAMES, MEASURED_FRAMES),
+            shaded: None,
+            clock_us: 1_000_000_000,
+            key_us: None,
+            gpu_ns: Vec::new(),
+            read_back: false,
         })
     }
 
@@ -77,6 +108,45 @@ impl GlRunner {
     /// the same frames.
     pub fn set_frame_budget(&mut self, budget: (usize, usize)) {
         self.budget = budget;
+    }
+
+    /// Every later frame runs the Tililix shader `text` (None: unshaded). Panics when it does
+    /// not build within 20 s.
+    pub fn set_shader(&mut self, text: Option<&str>) {
+        self.shaded = text.map(|text| {
+            static NEXT: AtomicU64 = AtomicU64::new(1 << 40);
+            let gl = self.harness.gl();
+            let source = Arc::new(validate(text.as_bytes().to_vec()).expect("valid shader"));
+            let mut lib = ShaderLibrary::new(gl.caps());
+            let shader = lib.request(gl, &source);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                lib.poll(gl);
+                match lib.status(shader) {
+                    ShaderStatus::Compiling => {
+                        assert!(
+                            Instant::now() < deadline,
+                            "shader still compiling after 20 s"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    ShaderStatus::Ready => break,
+                    ShaderStatus::Failed(failure) => panic!("shader failed: {failure:?}"),
+                }
+            }
+            let slot = SlotId(NEXT.fetch_add(1, Ordering::Relaxed));
+            let program = lib.program(shader).expect("ready program");
+            Shaded {
+                lib,
+                steps: vec![StackStep { slot, program }],
+                entries: vec![StackEntry { slot, shader }],
+            }
+        });
+    }
+
+    /// Whether the context measures GPU time.
+    pub fn timer_query(&self) -> bool {
+        self.harness.gl().caps().timer_query
     }
 
     fn params(&self, snap: &Snapshot) -> FrameParams {
@@ -127,14 +197,51 @@ impl SceneRenderer for GlRunner {
         self.panes = (0..panes).map(|_| Renderer::new()).collect();
     }
 
-    /// Renders the pane and releases its texture at once, as GDK does a frame later.
+    /// Renders the pane (through the shader set by `set_shader`, if any), reads it back when
+    /// `read_back` is on, and releases its texture at once, as GDK does a frame later.
     fn frame(&mut self, pane: usize, snap: &Snapshot) -> Option<FrameStats> {
-        let params = self.params(snap);
+        let mut params = self.params(snap);
         let gl = self.harness.gl();
         let renderer = &mut self.panes[pane];
-        let frame = renderer
-            .render(gl, &mut self.fonts, &self.grid, snap, &params)
-            .expect("GL frame");
+        let frame = match &self.shaded {
+            Some(shaded) => {
+                self.clock_us += 16_667;
+                params.shader = Some(ShaderFrame {
+                    stack: shaded.entries.clone(),
+                    anim_seq: u64::try_from(self.clock_us).unwrap_or(0),
+                    frame_time: Duration::from_micros(
+                        u64::try_from(self.clock_us - 1_000_000_000).unwrap_or(0),
+                    ),
+                    now_us: self.clock_us,
+                    inputs: PaneInputs {
+                        key_us: self.key_us,
+                        ..PaneInputs::default()
+                    },
+                    age: AgeInputs {
+                        typed_key_us: self.key_us,
+                        ..AgeInputs::default()
+                    },
+                });
+                renderer.render_shaded(
+                    gl,
+                    &mut self.fonts,
+                    &self.grid,
+                    snap,
+                    &params,
+                    &shaded.steps,
+                )
+            }
+            None => renderer.render(gl, &mut self.fonts, &self.grid, snap, &params),
+        }
+        .expect("GL frame");
+        if let Some(ns) = frame.stats.gpu_time_ns {
+            self.gpu_ns.push(ns);
+        }
+        if self.read_back {
+            self.harness
+                .read_rgba(frame.texture, frame.size_px)
+                .expect("read back");
+        }
         renderer.reclaim(gl, frame.texture, frame.fence);
         Some(frame.stats)
     }
