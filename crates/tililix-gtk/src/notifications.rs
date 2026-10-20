@@ -31,6 +31,10 @@ const NO_VALUE: i32 = -1;
 /// The title of the toast confirming a copy.
 pub(crate) const COPY_TOAST_TITLE: &str = "Copied to clipboard";
 
+/// The title of the toast refusing a split that would leave a terminal
+/// under [`tililix_core::MIN_SPLIT_CELLS`].
+pub(crate) const NO_ROOM_TOAST_TITLE: &str = "Not enough room to split";
+
 /// The attention state the application owns: the core notifier, plus what
 /// the view keeps for it.
 pub(crate) struct Runtime {
@@ -42,10 +46,10 @@ pub(crate) struct Runtime {
     /// toast for the pane dismisses the older wherever it is shown: one live
     /// toast per pane, app-wide.
     toasts: RefCell<HashMap<PaneId, crate::toast::ToastWidget>>,
-    /// The live copy confirmation and the pane that copied: one app-wide,
-    /// apart from `toasts`, so a copy and a notification never dismiss
-    /// each other.
-    copy_toast: RefCell<Option<(PaneId, crate::toast::ToastWidget)>>,
+    /// The live confirmation (a copy, or a refused split) and its pane: one
+    /// app-wide, apart from `toasts`, so a confirmation and a notification
+    /// never dismiss each other.
+    confirmation: RefCell<Option<(PaneId, crate::toast::ToastWidget)>>,
     /// The timeout armed for the notifier's next deadline.
     timer: RefCell<Option<glib::SourceId>>,
     /// Whether a [`resync`] is already queued on idle.
@@ -60,7 +64,7 @@ impl Default for Runtime {
             notifier: RefCell::new(Notifier::new()),
             nonce: uuid::Uuid::new_v4().simple().to_string(),
             toasts: RefCell::new(HashMap::new()),
-            copy_toast: RefCell::new(None),
+            confirmation: RefCell::new(None),
             timer: RefCell::new(None),
             resync_queued: Cell::new(false),
             sink: RefCell::new(Rc::new(NullDesktopSink)),
@@ -217,7 +221,7 @@ pub(crate) fn resync(app: &Application) {
     crate::accent::refresh_selections(app);
 }
 
-/// Repaints every live pane toast, the copy toast included, in the scheme
+/// Repaints every live pane toast, the confirmation included, in the scheme
 /// of the tab its window shows now, so a tab switch (or a profile change)
 /// under a toast recolours it.
 fn recolor_toasts(app: &Application) {
@@ -227,7 +231,7 @@ fn recolor_toasts(app: &Application) {
         .borrow()
         .iter()
         .map(|(pane, toast)| (*pane, toast.clone()))
-        .chain(runtime.copy_toast.borrow().clone())
+        .chain(runtime.confirmation.borrow().clone())
         .collect();
     for (pane, toast) in toasts {
         if let Some(window) = toast.host_window() {
@@ -329,7 +333,7 @@ pub(crate) fn window_for_target(app: &Application, target: &str) -> Option<crate
 pub(crate) fn shutdown(app: &Application) {
     app.attention().sink().withdraw_all();
     let mut toasts: Vec<_> = app.attention().toasts.borrow_mut().drain().collect();
-    toasts.extend(app.attention().copy_toast.take());
+    toasts.extend(app.attention().confirmation.take());
     for (_, toast) in toasts {
         toast.dismiss();
     }
@@ -492,19 +496,30 @@ fn show_pane_toast(
 
 /// Confirms a copy from `pane` with a toast in its window when the "Confirm
 /// Copies" switch is on (read at copy time). The pane is the focused one, so
-/// the toast has no origin line, and a click dismisses it. Only a toast: it
-/// bypasses the notifier, so no routing, rate limit, dedupe, sound, desktop
-/// notification or attention. One copy toast app-wide, apart from the pane's
-/// notification toast: a new copy slides the previous one out and a fresh
-/// one in, so every copy shows.
+/// the toast has no origin line. See [`confirm`].
 pub(crate) fn confirm_copy(app: &Application, pane: PaneId) {
-    if !app.config().appearance.copy_toast {
-        return;
+    if app.config().appearance.copy_toast {
+        confirm(app, pane, COPY_TOAST_TITLE);
     }
+}
+
+/// Tells the user in `pane`'s window that splitting it was refused for
+/// lack of room. See [`confirm`].
+pub(crate) fn refuse_split(app: &Application, pane: PaneId) {
+    confirm(app, pane, NO_ROOM_TOAST_TITLE);
+}
+
+/// Shows `title` in a confirmation toast in `pane`'s window, without an
+/// origin line; a click dismisses it. Only a toast: it bypasses the
+/// notifier, so no routing, rate limit, dedupe, sound, desktop notification
+/// or attention. One confirmation app-wide, apart from the pane's
+/// notification toast: a new one slides the previous one out and a fresh
+/// one in, so every copy (or refused split) shows.
+fn confirm(app: &Application, pane: PaneId, title: &str) {
     let Some(window) = window_of_pane(app, pane) else {
         return;
     };
-    let previous = app.attention().copy_toast.take();
+    let previous = app.attention().confirmation.take();
     if let Some((_, toast)) = previous {
         toast.dismiss();
     }
@@ -512,7 +527,7 @@ pub(crate) fn confirm_copy(app: &Application, pane: PaneId) {
         origin: "",
         dot: None,
         colors: toast_look(app, &window, pane).0,
-        title: COPY_TOAST_TITLE,
+        title,
         body: "",
         target: None,
     };
@@ -527,14 +542,14 @@ pub(crate) fn confirm_copy(app: &Application, pane: PaneId) {
             return;
         };
         // A dismissal from code already holding the slot left it there.
-        let Ok(mut slot) = app.attention().copy_toast.try_borrow_mut() else {
+        let Ok(mut slot) = app.attention().confirmation.try_borrow_mut() else {
             return;
         };
         if slot.as_ref().is_some_and(|(_, t)| t.is(gone)) {
             *slot = None;
         }
     });
-    *app.attention().copy_toast.borrow_mut() = Some((pane, shown));
+    *app.attention().confirmation.borrow_mut() = Some((pane, shown));
 }
 
 /// How a toast for `pane` shown in `window` looks: the colours of

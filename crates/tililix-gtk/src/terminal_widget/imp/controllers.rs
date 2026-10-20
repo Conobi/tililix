@@ -184,6 +184,34 @@ impl super::TerminalWidget {
             .with_presenter(|p| p.metrics())
     }
 
+    /// [`tililix_core::split_fits`] for a `pane`-sized slot of this
+    /// terminal's: each half becomes a surface of this one's scale with
+    /// `inset` logical px on top, sized by [`grid_for`] exactly as
+    /// [`Self::resize_grid`] will size it. True before the pane has a font or
+    /// a surface.
+    pub(in crate::terminal_widget) fn split_fits(
+        &self,
+        pane: (i32, i32),
+        direction: tililix_core::SplitDirection,
+        handle: i32,
+        inset: i32,
+    ) -> bool {
+        let Some(metrics) = self.cell_metrics() else {
+            return true;
+        };
+        let Some(scale) = self.surface.borrow().as_ref().map(|s| s.geometry().scale) else {
+            return true;
+        };
+        tililix_core::split_fits(pane, direction, handle, |half| {
+            let geometry = SurfaceGeometry {
+                size_px: crate::pane_surface::device_size(half, scale),
+                scale,
+                top_inset_px: crate::pane_surface::inset_px(inset, scale),
+            };
+            grid_for(&metrics, &geometry).map_or((0, 0), |g| (g.cols, g.rows))
+        })
+    }
+
     /// Sizes the terminal (cell size first, so libghostty's pixel sizes use
     /// the new font) and then the PTY to the current font and geometry, in
     /// device px. A no-op when the grid did not change; a refused terminal

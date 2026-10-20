@@ -702,6 +702,10 @@ const RESIZE_STEP: f64 = 0.05;
 /// Pane header height in pixels (min-height + padding from CSS).
 pub(crate) const HEADER_HEIGHT: i32 = 34;
 
+/// Logical px a split's divider takes: the separator's CSS min size, which
+/// the split floor's prediction subtracts from the second half.
+pub(crate) const SPLIT_HANDLE: i32 = 2;
+
 /// Top inset (logical px) keeping a terminal's first row clear of what is drawn over it.
 ///
 /// A multi-pane tab always reserves the header, so focus switches never
@@ -1029,7 +1033,8 @@ impl TabWidget {
     ///
     /// A maximized tab is restored before the split. Does nothing --
     /// spawning no shell -- if the focused pane has no live widget, which is
-    /// the case for a tab awaiting a transferred pane.
+    /// the case for a tab awaiting a transferred pane, or (with a toast) when
+    /// a half would fall under the split floor.
     pub fn split_focused(&self, direction: SplitDirection, profile_name: Option<&str>) {
         self.split_focused_with(direction, profile_name, None)
     }
@@ -1047,11 +1052,46 @@ impl TabWidget {
         profile_name: Option<&str>,
         context: Option<tililix_core::context::ContextTag>,
     ) {
-        if let Err(e) =
-            self.split_pane_at(self.focused_pane(), direction, profile_name, context, None)
-        {
-            log::warn!("split_focused_with: split refused: {e}");
+        match self.split_pane_at(self.focused_pane(), direction, profile_name, context, None) {
+            Ok(_) => {}
+            Err(tililix_core::OpError::NoRoom(_)) => {
+                log::debug!("split_focused_with: no room to split")
+            }
+            Err(e) => log::warn!("split_focused_with: split refused: {e}"),
         }
+    }
+
+    /// Whether splitting `pane` along `direction` would leave a terminal
+    /// under [`tililix_core::MIN_SPLIT_CELLS`]; if so, says so in a toast.
+    ///
+    /// Predicted from the pane's slot as it is now, with the header every
+    /// pane of a split tab reserves. A maximized tab is restored by the
+    /// split, so there the slot is the one the model's layout gives the pane
+    /// in the tab's area, not the whole tab it covers. A pane without a
+    /// terminal here (or not yet laid out) is never refused.
+    pub(crate) fn refuse_cramped_split(&self, pane: PaneId, direction: SplitDirection) -> bool {
+        let Some(terminal) = self.terminal_for(pane) else {
+            return false;
+        };
+        let slot = match (self.maximized_pane(), self.first_child()) {
+            (Some(_), Some(root)) => tililix_core::leaf_size(
+                self.imp().model.borrow().root(),
+                pane,
+                (root.width(), root.height()),
+                SPLIT_HANDLE,
+            ),
+            _ => None,
+        }
+        .unwrap_or((terminal.width(), terminal.height()));
+        if terminal.split_fits(slot, direction, SPLIT_HANDLE, HEADER_HEIGHT) {
+            return false;
+        }
+        if let Some(app) = gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())
+        {
+            crate::notifications::refuse_split(&app, pane);
+        }
+        true
     }
 
     /// Splits `pane` through the model, applies the result, and returns the
@@ -1068,6 +1108,9 @@ impl TabWidget {
     /// The model's refusal (`UnknownPane`), or `UnknownPane` when
     /// `pane` has no live widget here: a tab awaiting a transferred pane
     /// has a placeholder-only model that the op would happily split.
+    /// `NoRoom` (after a toast) when a half would fall under the split floor
+    /// ([`Self::refuse_cramped_split`]); nothing changes then, maximize
+    /// included.
     pub(crate) fn split_pane_at(
         &self,
         pane: PaneId,
@@ -1088,6 +1131,9 @@ impl TabWidget {
         let Some(tid) = self.tab_id() else {
             return Err(unknown);
         };
+        if self.refuse_cramped_split(pane, direction) {
+            return Err(tililix_core::OpError::NoRoom(pane));
+        }
         let effective_profile = profile_name
             .map(String::from)
             .or_else(|| self.pane_profile(pane));
@@ -4149,13 +4195,20 @@ impl TabWidget {
     /// self-drop and only enters here when both panes live in this multi-leaf
     /// tab) is a genuine no-op and is only logged. Logs an error and no-ops
     /// if the tab has no model id. The `workspace` borrow is dropped before
-    /// `apply` re-enters GTK. Returns whether the move happened.
+    /// `apply` re-enters GTK. A drop that would leave `target` or the moved
+    /// pane under the split floor is refused with a toast
+    /// ([`Self::refuse_cramped_split`]), judged on `target`'s current slot.
+    /// Returns whether the move happened.
     pub(crate) fn move_pane_here(
         &self,
         source_id: PaneId,
         target_id: PaneId,
         quadrant: DragQuadrant,
     ) -> bool {
+        if !self.is_maximized() && self.refuse_cramped_split(target_id, quadrant.split_direction())
+        {
+            return false;
+        }
         if let Some(tid) = self.tab_id() {
             if let Some(app) = gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -4190,7 +4243,9 @@ impl TabWidget {
     /// pane in another window targets that window's tab). The leaf
     /// arrives with its profile and pane context; a dissolved source pushes
     /// its tab context down. Every precondition — maximize included — is
-    /// checked by the op before it mutates. Returns whether the move happened.
+    /// checked by the op before it mutates; the split floor
+    /// ([`Self::refuse_cramped_split`]) is checked here first. Returns whether
+    /// the move happened.
     pub(crate) fn move_pane_here_from(
         &self,
         src_tab: &TabWidget,
@@ -4207,6 +4262,10 @@ impl TabWidget {
             log::error!("move_pane_here_from: a tab has no model id; ignoring drop");
             return false;
         };
+        if !self.is_maximized() && self.refuse_cramped_split(target_id, quadrant.split_direction())
+        {
+            return false;
+        }
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
         let summary = app
             .workspace()
@@ -5054,6 +5113,147 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_vertical_divider_survives_a_later_split"]
     fn a_dragged_vertical_divider_survives_a_later_split() {
         dragged_divider_survives_a_later_split(SplitDirection::Vertical);
+    }
+
+    /// Pumps until `pane`'s terminal has a font and a grid; returns it.
+    fn laid_out_terminal(tab: &TabWidget, pane: PaneId) -> TerminalWidget {
+        for _ in 0..3000 {
+            if let Some(t) = tab.terminal_for(pane) {
+                if t.device_cell_for_test().is_some() && t.grid_for_test().is_some() {
+                    return t;
+                }
+            }
+            pump(1);
+        }
+        panic!("pane {pane} never got a font and a grid");
+    }
+
+    /// The grid `split_fits` predicts for a `size` slot of `t`, under the header.
+    fn predicted_grid(t: &TerminalWidget, size: (i32, i32)) -> (usize, usize) {
+        let (cw, ch) = t.device_cell_for_test().expect("a font");
+        let scale = t.surface_geometry().expect("a surface").scale;
+        let (w, h) = crate::pane_surface::device_size(size, scale);
+        let inset = crate::pane_surface::inset_px(HEADER_HEIGHT, scale);
+        (
+            (w / cw).max(1) as usize,
+            (h.saturating_sub(inset) / ch).max(1) as usize,
+        )
+    }
+
+    /// The split floor's prediction is what the split really gives: both
+    /// halves' sizes and grids, for either direction.
+    ///
+    /// The app's stylesheet is loaded at `startup`, which a test app never
+    /// runs, so the handle rule it carries is installed here the same way
+    /// (application priority, over libadwaita's more specific 5 px `.wide`).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_split_lands_on_the_predicted_grids"]
+    fn a_split_lands_on_the_predicted_grids() {
+        let (_app, _tid, tab) = seeded_app();
+        let css = gtk4::CssProvider::new();
+        css.load_from_string(&format!(
+            "window.{} paned > separator {{ min-width: {SPLIT_HANDLE}px; min-height: {SPLIT_HANDLE}px; }}",
+            crate::window::TILILIX_WINDOW_CLASS
+        ));
+        gtk4::style_context_add_provider_for_display(
+            &gdk4::Display::default().expect("a display"),
+            &css,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        let mut pane = tab.focused_pane();
+        for direction in [SplitDirection::Horizontal, SplitDirection::Vertical] {
+            let before = laid_out_terminal(&tab, pane);
+            let (w, h) = (before.width(), before.height());
+            let (a, b) = match direction {
+                SplitDirection::Horizontal => {
+                    let (a, b) = tililix_core::split_room::divide(w, 0.5, SPLIT_HANDLE);
+                    ((a, h), (b, h))
+                }
+                SplitDirection::Vertical => {
+                    let (a, b) = tililix_core::split_room::divide(h, 0.5, SPLIT_HANDLE);
+                    ((w, a), (w, b))
+                }
+            };
+            let new = tab
+                .split_pane_at(pane, direction, None, None, None)
+                .expect("an 800x600 window has room");
+            pump(400);
+            let first = laid_out_terminal(&tab, pane);
+            let second = laid_out_terminal(&tab, new);
+            for (t, size) in [(&first, a), (&second, b)] {
+                assert_eq!((t.width(), t.height()), size, "{direction:?} slot");
+                assert_eq!(
+                    t.grid_for_test(),
+                    Some(predicted_grid(t, size)),
+                    "{direction:?} grid"
+                );
+            }
+            pane = new;
+        }
+    }
+
+    /// A split that would leave a terminal under the floor changes nothing,
+    /// from the keyboard path and the CLI alike, and says why in a toast.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_split_without_room_is_refused"]
+    fn a_split_without_room_is_refused() {
+        let (app, tid, tab) = seeded_app();
+        let window = tab
+            .root()
+            .and_then(|r| r.downcast::<crate::window::Window>().ok())
+            .expect("the tab's window");
+        window.set_default_size(300, 200);
+        pump(400);
+        let pane = tab.focused_pane();
+        let terminal = laid_out_terminal(&tab, pane);
+        let slot = (terminal.width(), terminal.height());
+        assert!(
+            !terminal.split_fits(slot, SplitDirection::Vertical, SPLIT_HANDLE, HEADER_HEIGHT),
+            "the window must be small enough for this test: {slot:?}"
+        );
+        let layout = || {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("the tab").layout.clone()
+        };
+        let before = layout();
+
+        tab.split_focused(SplitDirection::Vertical, None);
+        pump(100);
+        assert!(layout().structurally_eq(&before), "the layout changed");
+        assert_eq!(tab.registered_pane_ids(), vec![pane], "a pane was added");
+
+        let number = terminal.pane_number().expect("a pane number");
+        let refused = crate::cli_ops::split(
+            &app,
+            number,
+            "down",
+            &tililix_core::cli::SpawnOpts::default(),
+            None,
+        );
+        assert!(
+            matches!(
+                refused,
+                Err(tililix_core::cli::request::CliError::Refused(_))
+            ),
+            "{refused:?}"
+        );
+        assert!(
+            layout().structurally_eq(&before),
+            "the CLI changed the layout"
+        );
+
+        let (layer, _) = window.toast_layer_and_overview();
+        let no_room: Vec<_> = layer
+            .live()
+            .into_iter()
+            .filter(|t| {
+                t.texts()
+                    .iter()
+                    .any(|s| s == crate::notifications::NO_ROOM_TOAST_TITLE)
+            })
+            .collect();
+        assert_eq!(no_room.len(), 1, "one refusal toast, the newest");
     }
 
     /// Closing a pane elsewhere must not move a dragged divider either — the

@@ -203,6 +203,21 @@ impl TerminalWidget {
         }
     }
 
+    /// Whether splitting a `pane`-sized (logical px) slot of this terminal
+    /// along `direction` leaves both terminals at least
+    /// [`tililix_core::MIN_SPLIT_CELLS`] cells at its font and scale, with a
+    /// `handle` px divider and an `inset` px header over each half. True
+    /// while the slot is unallocated or the pane has no font yet.
+    pub(crate) fn split_fits(
+        &self,
+        pane: (i32, i32),
+        direction: tililix_core::SplitDirection,
+        handle: i32,
+        inset: i32,
+    ) -> bool {
+        self.imp().split_fits(pane, direction, handle, inset)
+    }
+
     /// This pane's key in its window's pacer.
     pub(crate) fn pane_key(&self) -> PaneKey {
         self.imp().pane_key
@@ -249,6 +264,12 @@ impl TerminalWidget {
     #[cfg(test)]
     pub(crate) fn device_cell_for_test(&self) -> Option<(u32, u32)> {
         self.imp().cell_metrics().map(|m| (m.width, m.height))
+    }
+
+    /// The `(cols, rows)` the terminal was last resized to. Test-only.
+    #[cfg(test)]
+    pub(crate) fn grid_for_test(&self) -> Option<(usize, usize)> {
+        self.imp().frame.grid.get().map(|g| (g.cols, g.rows))
     }
 
     /// Feeds `bytes` as program output, then copies the snapshot the way a draw does.

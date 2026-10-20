@@ -814,11 +814,12 @@ mod imp {
             };
             let win = crate::window::TILILIX_WINDOW_CLASS;
             let status_css = crate::pane_status::STATUS_CSS;
+            let handle = crate::tab::SPLIT_HANDLE;
             pane_css.load_from_string(&format!(
                 "window.{win} paned > separator {{ \
                      background-color: {separator_color}; \
-                     min-width: 2px; \
-                     min-height: 2px; \
+                     min-width: {handle}px; \
+                     min-height: {handle}px; \
                  }} \
                  .pane-header {{ \
                      background: rgba(255,255,255,0.06); \

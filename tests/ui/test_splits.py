@@ -40,10 +40,20 @@ def test_close_pane_returns_single(app, atspi):
 
 
 def test_nested_splits(app, atspi):
-    """Three splits produce four terminal panes."""
-    for i in range(3):
+    """Three splits, one nested in another, produce four terminal panes.
+
+    They build a 2x2 grid: a third split-right in a row would leave panes
+    under the split floor in the test window, and be refused.
+    """
+    steps = [
+        ["pane.split-right"],
+        ["pane.split-down"],
+        ["pane.focus-left", "pane.split-down"],
+    ]
+    for i, keys in enumerate(steps):
         expected = i + 2
-        app.send_keys(KEYBINDS["pane.split-right"])
+        for key in keys:
+            app.send_keys(KEYBINDS[key])
         atspi.wait_for(
             lambda e=expected: _count_terminal_panes(atspi) == e,
             msg=f"pane count to reach {expected} after split {i + 1}",

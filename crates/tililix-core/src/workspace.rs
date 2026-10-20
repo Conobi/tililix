@@ -160,6 +160,11 @@ pub enum OpError {
     /// A `ContextTag` argument holds a non-finite hue or chroma.
     #[error("context colour is not finite")]
     InvalidContext,
+    /// Splitting the pane would leave a half under
+    /// [`crate::MIN_SPLIT_CELLS`]. Only the view can measure that, so it
+    /// returns this before calling the op; the model never does.
+    #[error("not enough room to split")]
+    NoRoom(PaneId),
 }
 
 /// The single authoritative model of every tab and window. The model holds

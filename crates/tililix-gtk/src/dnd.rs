@@ -595,6 +595,12 @@ pub(crate) fn create_tab_drop_surface(
             gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok()),
         ) {
+            (Some(_), Some(_), Some(_))
+                if !target_tab.is_maximized()
+                    && target_tab.refuse_cramped_split(target_pane, quadrant.split_direction()) =>
+            {
+                false
+            }
             (Some(src_tid), Some(tgt_tid), Some(app)) => {
                 // Borrow dropped at the semicolon, before `apply_graft` re-enters
                 // GTK.
