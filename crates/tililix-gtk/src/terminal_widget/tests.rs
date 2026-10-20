@@ -222,6 +222,35 @@ fn keystrokes_are_written_on_the_main_thread() {
     );
 }
 
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh the_wheel_on_the_alternate_screen_writes_cursor_keys"]
+fn the_wheel_on_the_alternate_screen_writes_cursor_keys() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1049h"));
+    widget.imp().set_selection((0, 0), (0, 4));
+    let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
+    widget.pty_writer().set_observer(Some(recorder.clone()));
+    let stop = widget
+        .imp()
+        .on_wheel(1.0, (2.0, 2.0), gdk4::ModifierType::empty());
+    assert_eq!(stop, glib::Propagation::Stop);
+    let written: Vec<u8> = recorder
+        .0
+        .lock()
+        .expect("recorder")
+        .iter()
+        .flat_map(|(_, bytes)| bytes.clone())
+        .collect();
+    assert_eq!(written, b"\x1b[B\x1b[B\x1b[B");
+    assert!(
+        !widget.imp().has_selection(),
+        "the wheel's cursor keys kept the selection"
+    );
+}
+
 /// The wake callback takes no terminal lock: under a flood each acquisition
 /// waits behind a parse slice while the parse thread re-posts wakes that
 /// starve GTK's paint.

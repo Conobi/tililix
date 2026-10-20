@@ -428,6 +428,29 @@ impl Terminal {
         ffi::terminal_mouse_tracking(self.handle)
     }
 
+    /// The cursor Up/Down presses, one per line, that a wheel turn of
+    /// `lines` (negative = up) becomes under alternate scroll: on the
+    /// alternate screen, without mouse tracking, with DECSET 1007 set, as in
+    /// xterm and Ghostty. The keys follow DECCKM. `None` when the wheel
+    /// should scroll the viewport or be reported to the program instead.
+    pub fn alternate_scroll_keys(&self, lines: isize) -> Option<Vec<u8>> {
+        let applies = ffi::terminal_alternate_screen(self.handle)
+            && !self.is_mouse_tracking()
+            && ffi::terminal_mode(self.handle, ffi::GHOSTTY_MODE_ALTERNATE_SCROLL).unwrap_or(false);
+        if !applies {
+            return None;
+        }
+        let application =
+            ffi::terminal_mode(self.handle, ffi::GHOSTTY_MODE_CURSOR_KEYS).unwrap_or(false);
+        let key: &[u8] = match (lines < 0, application) {
+            (true, false) => b"\x1b[A",
+            (false, false) => b"\x1b[B",
+            (true, true) => b"\x1bOA",
+            (false, true) => b"\x1bOB",
+        };
+        Some(key.repeat(lines.unsigned_abs()))
+    }
+
     /// Query the scrollbar state: (total, offset, visible_len).
     pub fn scrollbar_state(&self) -> (u64, u64, u64) {
         ffi::terminal_scrollbar(self.handle)
@@ -748,5 +771,60 @@ mod tests {
             27
         ));
         assert!(buf.is_empty());
+    }
+
+    /// A terminal on the alternate screen, as a pager leaves it.
+    fn on_alternate_screen() -> Terminal {
+        let mut t = Terminal::new(4, 20, 100).expect("terminal");
+        t.feed(b"\x1b[?1049h");
+        t
+    }
+
+    #[test]
+    fn the_wheel_on_the_alternate_screen_sends_one_normal_cursor_key_per_line() {
+        let t = on_alternate_screen();
+        assert_eq!(
+            t.alternate_scroll_keys(-3).as_deref(),
+            Some(&b"\x1b[A\x1b[A\x1b[A"[..])
+        );
+        assert_eq!(
+            t.alternate_scroll_keys(3).as_deref(),
+            Some(&b"\x1b[B\x1b[B\x1b[B"[..])
+        );
+    }
+
+    #[test]
+    fn application_cursor_mode_turns_the_wheel_into_ss3_cursor_keys() {
+        let mut t = on_alternate_screen();
+        t.feed(b"\x1b[?1h");
+        assert_eq!(
+            t.alternate_scroll_keys(-2).as_deref(),
+            Some(&b"\x1bOA\x1bOA"[..])
+        );
+        assert_eq!(t.alternate_scroll_keys(1).as_deref(), Some(&b"\x1bOB"[..]));
+    }
+
+    #[test]
+    fn resetting_alternate_scroll_leaves_the_wheel_without_keys() {
+        let mut t = on_alternate_screen();
+        t.feed(b"\x1b[?1007l");
+        assert_eq!(t.alternate_scroll_keys(3), None);
+        t.feed(b"\x1b[?1007h");
+        assert!(t.alternate_scroll_keys(3).is_some());
+    }
+
+    #[test]
+    fn the_primary_screen_never_turns_the_wheel_into_keys() {
+        let mut t = Terminal::new(4, 20, 100).expect("terminal");
+        assert_eq!(t.alternate_scroll_keys(-3), None);
+        t.feed(b"\x1b[?1049h\x1b[?1049l");
+        assert_eq!(t.alternate_scroll_keys(-3), None);
+    }
+
+    #[test]
+    fn mouse_tracking_on_the_alternate_screen_keeps_the_wheel_a_mouse_report() {
+        let mut t = on_alternate_screen();
+        t.feed(b"\x1b[?1000h");
+        assert_eq!(t.alternate_scroll_keys(3), None);
     }
 }

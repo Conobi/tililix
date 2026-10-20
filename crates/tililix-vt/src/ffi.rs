@@ -587,6 +587,15 @@ pub const GHOSTTY_MODE_FOCUS_EVENT: GhosttyMode = ghostty_mode_new(1004, false);
 /// Bracketed paste mode (DECSET 2004).
 pub const GHOSTTY_MODE_BRACKETED_PASTE: GhosttyMode = ghostty_mode_new(2004, false);
 
+/// Application cursor keys (DECCKM, DEC private mode 1).
+pub const GHOSTTY_MODE_CURSOR_KEYS: GhosttyMode = ghostty_mode_new(1, false);
+
+/// Alternate scroll (DEC private mode 1007, on by default).
+pub const GHOSTTY_MODE_ALTERNATE_SCROLL: GhosttyMode = ghostty_mode_new(1007, false);
+
+/// `GhosttyTerminalScreen` value of the alternate screen.
+pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: i32 = 1;
+
 /// A mode and its value, as `GHOSTTY_TERMINAL_DATA_MODE` reads it
 /// (`mode` in, `value` out). Frozen layout upstream.
 #[repr(C)]
@@ -3026,6 +3035,13 @@ pub(crate) fn terminal_scrollback_rows(terminal: GhosttyTerminal) -> usize {
 /// Whether any mouse tracking mode is on in a live `terminal`.
 pub(crate) fn terminal_mouse_tracking(terminal: GhosttyTerminal) -> bool {
     terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
+}
+
+/// Whether a live `terminal` shows its alternate screen.
+pub(crate) fn terminal_alternate_screen(terminal: GhosttyTerminal) -> bool {
+    // `GhosttyTerminalScreen` is a C enum, so an `int`.
+    terminal_get_value::<std::ffi::c_int>(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN)
+        == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
 }
 
 /// A live `terminal`'s scrollbar `(total, offset, len)`; zeros when the

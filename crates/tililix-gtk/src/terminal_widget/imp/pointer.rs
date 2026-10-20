@@ -19,6 +19,9 @@ enum ScrollOutcome {
     Scrolled,
     /// The program tracks the mouse: write these bytes to the PTY.
     Write(Vec<u8>),
+    /// Alternate scroll turned the wheel into these cursor keys: write them
+    /// and drop the selection, as Ghostty does.
+    CursorKeys(Vec<u8>),
     /// The program tracks the mouse but the pointer is over the inset strip,
     /// which maps to no cell: report nothing and stop the event.
     Dropped,
@@ -117,9 +120,11 @@ impl super::TerminalWidget {
         true
     }
 
-    /// One wheel step `dy` at logical `position`: scrolls the viewport, or
-    /// reports the wheel to a program tracking the mouse. Over the inset strip
-    /// a tracking program gets nothing.
+    /// One wheel step `dy` at logical `position`: scrolls the viewport,
+    /// reports the wheel to a program tracking the mouse, or on the alternate
+    /// screen (which has no scrollback) sends cursor keys, so pagers scroll,
+    /// and drops the selection. Over the inset strip a tracking program gets
+    /// nothing.
     pub(in crate::terminal_widget) fn on_wheel(
         &self,
         dy: f64,
@@ -128,8 +133,12 @@ impl super::TerminalWidget {
     ) -> glib::Propagation {
         let geometry = self.hit_geometry();
         let outcome = self.with_terminal(LockSite::Key, |t| {
+            let lines = (dy * SCROLL_LINES) as isize;
+            if let Some(keys) = t.alternate_scroll_keys(lines) {
+                return ScrollOutcome::CursorKeys(keys);
+            }
             if !t.is_mouse_tracking() {
-                t.scroll_viewport_delta((dy * SCROLL_LINES) as isize);
+                t.scroll_viewport_delta(lines);
                 return ScrollOutcome::Scrolled;
             }
             let Some(geometry) = geometry else {
@@ -161,6 +170,12 @@ impl super::TerminalWidget {
         match outcome {
             None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
             Some(ScrollOutcome::Write(bytes)) => self.send_pty_bytes(bytes),
+            // Ghostty clears only when keys go out, not for a zero-line turn.
+            Some(ScrollOutcome::CursorKeys(keys)) if keys.is_empty() => {}
+            Some(ScrollOutcome::CursorKeys(keys)) => {
+                self.clear_selection();
+                self.send_pty_bytes(keys);
+            }
             // The user moved the viewport: show them live content. Wheel
             // events sent to the program leave its hold alone.
             Some(ScrollOutcome::Scrolled) => {
