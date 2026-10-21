@@ -109,6 +109,9 @@ required-features = ["test-egl"]
 name = "fractal_worlds"
 required-features = ["test-egl"]
 [[test]]
+name = "cell_age_examples"
+required-features = ["test-egl"]
+[[test]]
 name = "tililix_images"
 required-features = ["test-egl"]
 
