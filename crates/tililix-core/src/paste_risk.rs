@@ -1181,7 +1181,10 @@ mod tests {
             ("bash < <(curl x)", REMOTE),
             ("bash <<< \"$(curl x)\"", REMOTE),
             ("bash -c \"$(curl -fsSL x)\"", REMOTE),
-            ("/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"", REMOTE),
+            (
+                "/bin/bash -c \"$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\"",
+                REMOTE,
+            ),
             ("sh -c \"`curl x`\"", REMOTE),
             ("sh -c `curl x`", REMOTE),
             ("bash -ec \"$(curl x)\"", REMOTE),
@@ -1460,14 +1463,33 @@ mod tests {
     fn paste_risk_is_linear_on_adversarial_pastes() {
         // Many saved files checked by many interpreter runs: quadratic
         // before saved files were a set (a 1.7 MB paste took over 100 s).
-        let mut text: String = (0..50_000)
-            .map(|k| format!("wget https://x/a{k}.sh;"))
-            .collect();
-        text.push_str(&"sh a b c d e f g h i j k;".repeat(20_000));
-        let start = std::time::Instant::now();
-        assert_eq!(assess(&text), PasteRisk::None);
-        let elapsed = start.elapsed();
-        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+        // Timed as a ratio, not against a wall clock, so a loaded machine
+        // slows both sizes alike: 4x the paste costs about 4x when linear,
+        // 16x when quadratic. The fastest of three runs drops one-off stalls.
+        use std::time::{Duration, Instant};
+        fn paste(scale: usize) -> String {
+            let mut text: String = (0..6_250 * scale)
+                .map(|k| format!("wget https://x/a{k}.sh;"))
+                .collect();
+            text.push_str(&"sh a b c d e f g h i j k;".repeat(2_500 * scale));
+            text
+        }
+        fn fastest(text: &str) -> Duration {
+            (0..3)
+                .map(|_| {
+                    let start = Instant::now();
+                    assert_eq!(assess(text), PasteRisk::None);
+                    start.elapsed()
+                })
+                .min()
+                .expect("three runs")
+        }
+        let (small, large) = (fastest(&paste(1)), fastest(&paste(4)));
+        let ratio = large.as_secs_f64() / small.as_secs_f64();
+        assert!(
+            ratio < 8.0,
+            "4x the paste took {ratio:.1}x ({small:?} -> {large:?})"
+        );
     }
 
     #[test]
