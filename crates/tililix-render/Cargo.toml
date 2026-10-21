@@ -100,7 +100,7 @@ required-features = ["test-egl"]
 name = "tililix_cursor_track"
 required-features = ["test-egl"]
 [[test]]
-name = "koi_and_sakura"
+name = "koi_pond"
 required-features = ["test-egl"]
 [[test]]
 name = "fractal_worlds"
