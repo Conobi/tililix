@@ -741,6 +741,88 @@ pub enum RenderError {
     ZeroSize,
 }
 
+/// What made a cell's character appear. The discriminant is the shader constant
+/// (`TILILIX_CAUSE_*`, 0 being unknown); `index()` (cause − 1) is what a texel stores in
+/// bits 29–31 of word 2 and the index of per-cause arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum CellCause {
+    Written = 1,
+    Typed = 2,
+    Scrolled = 3,
+    Swap = 4,
+    Pasted = 5,
+}
+
+impl CellCause {
+    /// Every cause, in discriminant order.
+    pub const ALL: [CellCause; 5] = [
+        CellCause::Written,
+        CellCause::Typed,
+        CellCause::Scrolled,
+        CellCause::Swap,
+        CellCause::Pasted,
+    ];
+
+    /// cause − 1: the stored texel value and the per-cause array index.
+    pub const fn index(self) -> usize {
+        self as usize - 1
+    }
+
+    /// The cause stored as `index`; None for the unused values 5–7 and beyond.
+    pub const fn from_index(index: usize) -> Option<CellCause> {
+        match index {
+            0 => Some(CellCause::Written),
+            1 => Some(CellCause::Typed),
+            2 => Some(CellCause::Scrolled),
+            3 => Some(CellCause::Swap),
+            4 => Some(CellCause::Pasted),
+            _ => None,
+        }
+    }
+}
+
+/// A set of causes, bit `index()` per cause.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct CauseSet(u8);
+
+impl CauseSet {
+    pub const EMPTY: CauseSet = CauseSet(0);
+    pub const ALL: CauseSet = CauseSet(0b1_1111);
+
+    /// This set plus `cause`.
+    pub const fn with(self, cause: CellCause) -> CauseSet {
+        CauseSet(self.0 | 1 << cause.index())
+    }
+
+    /// Adds `cause`.
+    pub fn insert(&mut self, cause: CellCause) {
+        *self = self.with(cause);
+    }
+
+    /// Whether `cause` is in the set.
+    pub const fn contains(self, cause: CellCause) -> bool {
+        self.0 & 1 << cause.index() != 0
+    }
+
+    /// No cause at all.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Causes in either set.
+    pub const fn union(self, other: CauseSet) -> CauseSet {
+        CauseSet(self.0 | other.0)
+    }
+
+    /// The causes held, in `CellCause::ALL` order.
+    pub fn iter(self) -> impl Iterator<Item = CellCause> {
+        CellCause::ALL
+            .into_iter()
+            .filter(move |&c| self.contains(c))
+    }
+}
+
 // Every type of this module may move to another thread.
 const _: () = {
     const fn send_static<T: Send + 'static>() {}
@@ -776,6 +858,8 @@ const _: () = {
     send_static::<FenceHandle>();
     send_static::<RenderedFrame>();
     send_static::<FrameStats>();
+    send_static::<CellCause>();
+    send_static::<CauseSet>();
     send_static::<PaneMemory>();
     send_static::<FontStats>();
     send_static::<GlError>();
@@ -890,5 +974,37 @@ mod tests {
             ..FrameStats::default()
         });
         assert_eq!(sum.shader_passes, 5);
+    }
+
+    #[test]
+    fn cell_causes_store_their_value_minus_one() {
+        for (i, cause) in CellCause::ALL.into_iter().enumerate() {
+            assert_eq!(cause as usize, i + 1, "the shader constant");
+            assert_eq!(cause.index(), i);
+            assert_eq!(CellCause::from_index(i), Some(cause));
+        }
+        for stored in [5, 6, 7, 8] {
+            assert_eq!(CellCause::from_index(stored), None);
+        }
+    }
+
+    #[test]
+    fn cause_sets_hold_each_cause_once() {
+        let set = CauseSet::EMPTY
+            .with(CellCause::Typed)
+            .with(CellCause::Pasted)
+            .with(CellCause::Typed);
+        assert!(set.contains(CellCause::Typed) && set.contains(CellCause::Pasted));
+        assert!(!set.contains(CellCause::Written));
+        assert_eq!(
+            set.iter().collect::<Vec<_>>(),
+            [CellCause::Typed, CellCause::Pasted]
+        );
+        assert!(CauseSet::EMPTY.is_empty() && !set.is_empty());
+        assert_eq!(set.union(CauseSet::ALL), CauseSet::ALL);
+        assert_eq!(CauseSet::ALL.iter().count(), 5);
+        let mut grown = CauseSet::default();
+        grown.insert(CellCause::Swap);
+        assert_eq!(grown, CauseSet::EMPTY.with(CellCause::Swap));
     }
 }

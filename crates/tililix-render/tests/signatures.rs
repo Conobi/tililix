@@ -899,3 +899,106 @@ fn shader_stack_signatures() {
     let _: fn(char) -> String = too_large_message;
     let _: fn(&str) -> Option<char> = too_large_buffer;
 }
+
+#[test]
+fn age_signatures() {
+    use tililix_render::frame::age::{
+        cell_clock_ms, cell_key, AgeClock, AgeCursor, AgeWork, CellAge, FrameAges, FramePlan,
+        TypedCell, TypedList, CAUSE_BITS, CAUSE_SHIFT, CHUNK, CHUNK_NON_BLANK_MIN, KEY_GRAPHEME,
+        KEY_SPACER, KEY_SPACER_HEAD, KEY_WIDE, RETIRE_MS, RUN_EQUAL_MIN, SEARCH_MIN, SPAN_MIN,
+        TYPED_LIST_LEN, TYPED_PATH_MAX, TYPED_WINDOW_MS, VOTED,
+    };
+    use tililix_render::types::{CauseSet, CellCause};
+    use tililix_vt::snapshot::{Snapshot, SnapshotModes};
+    use tililix_vt::Cell;
+
+    let _: fn(&Cell) -> u32 = cell_key;
+    let _: fn(i64) -> u32 = cell_clock_ms;
+    let _: fn(
+        &mut CellAge,
+        &[[u64; 2]],
+        usize,
+        usize,
+        bool,
+        Option<AgeCursor>,
+        AgeClock,
+    ) -> FramePlan = CellAge::begin;
+    let _: fn(&mut CellAge, usize, &[u8], &[u32]) = CellAge::save_old_row;
+    let _: fn(&mut CellAge, usize, &[u8], &[u32]) = CellAge::align_row;
+    let _: fn(&mut CellAge, &mut [u8], &[u32]) = CellAge::stamp;
+    let _: fn(&mut CellAge) -> FrameAges = CellAge::end;
+    let _: fn(&AgeWork, usize) -> bool = AgeWork::within_bounds;
+    let _: fn(&TypedList) -> &[TypedCell] = TypedList::as_slice;
+    let _: fn(&TypedList) -> usize = TypedList::len;
+    let _: fn(&TypedList) -> bool = TypedList::is_empty;
+    let _: fn(CellCause) -> usize = CellCause::index;
+    let _: fn(usize) -> Option<CellCause> = CellCause::from_index;
+    let _: fn(CauseSet, CellCause) -> CauseSet = CauseSet::with;
+    let _: fn(&mut CauseSet, CellCause) = CauseSet::insert;
+    let _: fn(CauseSet, CellCause) -> bool = CauseSet::contains;
+    let _: fn(CauseSet) -> bool = CauseSet::is_empty;
+    let _: fn(CauseSet, CauseSet) -> CauseSet = CauseSet::union;
+    let _: fn(&Snapshot) -> &[[u64; 2]] = Snapshot::row_ids;
+    let _: [CellCause; 5] = CellCause::ALL;
+    let _: (CauseSet, CauseSet) = (CauseSet::EMPTY, CauseSet::ALL);
+    let _ = AgeClock {
+        now_us: 0,
+        typed_key_us: None,
+        paste_open: false,
+        viewport_moves: 0,
+        scroll_delta: None,
+    };
+    let _ = AgeCursor {
+        row: 0,
+        col: 0,
+        pending_wrap: false,
+    };
+    let _ = FramePlan {
+        pack_all: false,
+        rows: Vec::new(),
+    };
+    let _ = AgeWork {
+        rewritten_cells: 0,
+        copied_cells: 0,
+        searched_rows: 0,
+        searched_cells: 0,
+        candidates: 0,
+        key_compares: 0,
+        chunk_hashes: 0,
+        map_inserts: 0,
+    };
+    let _ = TypedCell {
+        col: 0,
+        row: 0,
+        birth_ms: 0,
+    };
+    let _ = FrameAges {
+        births: CauseSet::EMPTY,
+        typed: TypedList::default(),
+        work: AgeWork::default(),
+    };
+    let _ = SnapshotModes {
+        reverse_video: false,
+        mouse_tracking: false,
+        alt_screen: false,
+        cursor_pending_wrap: false,
+    };
+    let _: [usize; 6] = [
+        SEARCH_MIN,
+        SPAN_MIN,
+        RUN_EQUAL_MIN,
+        CHUNK,
+        CHUNK_NON_BLANK_MIN,
+        VOTED,
+    ];
+    let _: (i64, usize, usize) = (TYPED_WINDOW_MS, TYPED_PATH_MAX, TYPED_LIST_LEN);
+    let _: [u32; 7] = [
+        RETIRE_MS,
+        CAUSE_SHIFT,
+        CAUSE_BITS,
+        KEY_WIDE,
+        KEY_SPACER,
+        KEY_SPACER_HEAD,
+        KEY_GRAPHEME,
+    ];
+}
