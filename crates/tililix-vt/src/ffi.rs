@@ -227,7 +227,10 @@ pub const GHOSTTY_TERMINAL_DATA_COLS: i32 = 1;
 pub const GHOSTTY_TERMINAL_DATA_ROWS: i32 = 2;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_X: i32 = 3;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: i32 = 4;
+pub const GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP: i32 = 5;
 pub const GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN: i32 = 6;
+/// `GhosttyTerminalScreen` value of `GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN` for the alternate screen.
+pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: i32 = 1;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE: i32 = 7;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBAR: i32 = 9;
 pub const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: i32 = 11;
@@ -350,6 +353,8 @@ pub const GHOSTTY_RENDER_STATE_OPTION_DIRTY: i32 = 0;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY: i32 = 1;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_RAW: i32 = 2;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_CELLS: i32 = 3;
+/// `GhosttyRenderStateRowId` (two `uint64_t`): the row's identity across updates.
+pub const GHOSTTY_RENDER_STATE_ROW_DATA_ID: i32 = 7;
 
 // Row options.
 pub const GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY: i32 = 0;
@@ -592,9 +597,6 @@ pub const GHOSTTY_MODE_CURSOR_KEYS: GhosttyMode = ghostty_mode_new(1, false);
 
 /// Alternate scroll (DEC private mode 1007, on by default).
 pub const GHOSTTY_MODE_ALTERNATE_SCROLL: GhosttyMode = ghostty_mode_new(1007, false);
-
-/// `GhosttyTerminalScreen` value of the alternate screen.
-pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: i32 = 1;
 
 /// A mode and its value, as `GHOSTTY_TERMINAL_DATA_MODE` reads it
 /// (`mode` in, `value` out). Frozen layout upstream.
@@ -2750,6 +2752,28 @@ impl RenderStateHandles {
         rc != GHOSTTY_SUCCESS || dirty
     }
 
+    /// The current row's id, compared for equality only: it stays with the row while the
+    /// screen scrolls, but is no unique name. The primary and alternate screens can hold the
+    /// same ids, and a scroll region (DECSTBM) gives the rows it moves new ids. `[0, 0]`
+    /// (never a valid id) on error.
+    pub(crate) fn row_id(&self) -> [u64; 2] {
+        let mut id = [0u64; 2];
+        // SAFETY: `rows` is live and on a row; ROW_DATA_ID writes one
+        // `GhosttyRenderStateRowId { uint64_t bits[2]; }`, the layout of `[u64; 2]`.
+        let rc = unsafe {
+            ghostty_render_state_row_get(
+                self.rows,
+                GHOSTTY_RENDER_STATE_ROW_DATA_ID,
+                id.as_mut_ptr() as *mut c_void,
+            )
+        };
+        if rc == GHOSTTY_SUCCESS {
+            id
+        } else {
+            [0, 0]
+        }
+    }
+
     /// Soft-wrap flag of the current row; an error reads as not wrapped.
     pub(crate) fn row_wrap(&self) -> bool {
         render_row_wrap(self.rows).unwrap_or_else(|(step, rc)| {
@@ -3019,6 +3043,12 @@ fn terminal_get_value<T: Copy + Default>(terminal: GhosttyTerminal, data: i32) -
     value
 }
 
+/// Whether a live `terminal`'s cursor has a pending wrap: the last print filled the last
+/// column and the next one soft-wraps first. False when the library refuses.
+pub(crate) fn terminal_cursor_pending_wrap(terminal: GhosttyTerminal) -> bool {
+    terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP)
+}
+
 /// A live `terminal`'s size in pixels, `(width, height)`; 0 when unknown.
 pub(crate) fn terminal_pixel_size(terminal: GhosttyTerminal) -> (u32, u32) {
     (
@@ -3037,7 +3067,7 @@ pub(crate) fn terminal_mouse_tracking(terminal: GhosttyTerminal) -> bool {
     terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
 }
 
-/// Whether a live `terminal` shows its alternate screen.
+/// Whether a live `terminal` shows its alternate screen; a refused read counts as primary.
 pub(crate) fn terminal_alternate_screen(terminal: GhosttyTerminal) -> bool {
     // `GhosttyTerminalScreen` is a C enum, so an `int`.
     terminal_get_value::<std::ffi::c_int>(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN)

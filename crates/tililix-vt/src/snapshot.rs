@@ -109,11 +109,17 @@ pub struct SnapshotColors {
 /// Scrollback-absolute `(row, col)` ends, in reading order.
 pub type SelectionSpan = ((usize, usize), (usize, usize));
 
-/// Terminal modes the renderer and pointer handling read.
+/// Terminal state read with the terminal locked, at the last begin: the modes the renderer
+/// and pointer handling read, and the cursor's pending wrap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SnapshotModes {
     pub reverse_video: bool,
     pub mouse_tracking: bool,
+    /// The alternate screen is showing: a change between two frames is a screen switch.
+    pub alt_screen: bool,
+    /// The cursor has a pending wrap: the last print filled the last column, and the cursor
+    /// stays on that cell until the next print soft-wraps.
+    pub cursor_pending_wrap: bool,
 }
 
 /// Decoded RGBA8 pixels, converted once when an image first appears or changes.
@@ -170,6 +176,8 @@ pub struct Snapshot {
     generation: u64,
     /// Per viewport row, the `generation` value that last rewrote it.
     row_generations: Vec<u64>,
+    /// Per viewport row, libghostty's row id as of the last refresh; `[0, 0]` = blanked or unread.
+    row_ids: Vec<[u64; 2]>,
     /// The widget's selection, set after each refresh; never touched by a copy.
     selection: Option<SelectionSpan>,
     /// Phase 2 recorded a change (viewport, modes, Kitty) the row copy cannot see.
@@ -200,6 +208,7 @@ impl Snapshot {
             kitty: KittyFrame::default(),
             generation: 0,
             row_generations: Vec::new(),
+            row_ids: Vec::new(),
             selection: None,
             begin_changed: false,
             needs_full_copy: true,
@@ -258,6 +267,15 @@ impl Snapshot {
     /// Bumped by each copy that changed something, and by `release_memory`; never decreases.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Per viewport row, libghostty's row id as of the last refresh, read for clean rows too: it
+    /// stays with the row while it scrolls (output or viewport) and survives in-place writes;
+    /// a new row gets a new id. Ids are hints, compared for equality only: they repeat across
+    /// screens and a region scroll replaces them, even on rows it leaves clean. `[0, 0]`
+    /// (blanked row, failed read) matches nothing.
+    pub fn row_ids(&self) -> &[[u64; 2]] {
+        &self.row_ids
     }
 
     /// The `generation()` at which each viewport row was last rewritten, one
@@ -349,6 +367,7 @@ impl Snapshot {
         self.generation += 1;
         self.needs_full_copy = true;
         self.row_generations.clear();
+        self.row_ids.clear();
     }
 }
 
@@ -378,6 +397,7 @@ impl Clone for Snapshot {
             kitty: self.kitty.clone(),
             generation: self.generation,
             row_generations: self.row_generations.clone(),
+            row_ids: self.row_ids.clone(),
             selection: self.selection,
             begin_changed: self.begin_changed,
             needs_full_copy: true,
@@ -487,6 +507,8 @@ impl Terminal {
             reverse_video: ffi::terminal_mode(self.raw_handle(), ffi::GHOSTTY_MODE_REVERSE_COLORS)
                 .unwrap_or(false),
             mouse_tracking: self.is_mouse_tracking(),
+            alt_screen: ffi::terminal_alternate_screen(self.raw_handle()),
+            cursor_pending_wrap: ffi::terminal_cursor_pending_wrap(self.raw_handle()),
         });
         self.collect_kitty(snap);
         BeginOutcome::Updated
@@ -599,19 +621,24 @@ impl RenderInner {
         let before = snap.screen.generation();
         snap.screen.ensure_capacity(rows, cols);
         snap.row_generations.resize(rows, 0);
+        snap.row_ids.resize(rows, [0, 0]);
         // Rows rewritten now carry the generation this copy bumps to below.
         let stamp = snap.generation + 1;
-        snap.rows_copied = if full || dirty != ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE {
-            self.copy_rows(
-                &mut snap.screen,
-                &colors,
-                full,
-                &mut snap.row_generations,
-                stamp,
-            )
+        let mode = if full {
+            RowCopy::All
+        } else if dirty != ffi::GHOSTTY_RENDER_STATE_DIRTY_FALSE {
+            RowCopy::Dirty
         } else {
-            0
+            RowCopy::IdsOnly
         };
+        snap.rows_copied = self.copy_rows(
+            &mut snap.screen,
+            &colors,
+            mode,
+            &mut snap.row_generations,
+            &mut snap.row_ids,
+            stamp,
+        );
         snap.needs_full_copy = false;
         let cursor = cursor_snapshot(self.handles.cursor());
         let changed = snap.begin_changed
@@ -628,28 +655,41 @@ impl RenderInner {
         true
     }
 
-    /// Rewrites the captured rows (only the dirty ones unless `full`), sets
-    /// `stamps[row] = stamp` for each, and returns how many it rewrote. Rows
-    /// the render state did not provide are blanked, stamped and counted.
+    /// Rewrites the captured rows `mode` selects, sets `stamps[row] = stamp` for each, and
+    /// returns how many it rewrote. Every captured row's id is read, even when nothing is
+    /// dirty: a region scroll renews the ids of rows it leaves clean, including every visible
+    /// row of a viewport scrolled into history. Rows the render state did not provide get id
+    /// `[0, 0]`; unless `IdsOnly`, they are also blanked, stamped and counted.
     fn copy_rows(
         &mut self,
         screen: &mut Screen,
         colors: &ffi::GhosttyRenderStateColors,
-        full: bool,
+        mode: RowCopy,
         stamps: &mut [u64],
+        ids: &mut [[u64; 2]],
         stamp: u64,
     ) -> usize {
         let (rows, cols) = (screen.rows(), screen.cols());
         let (mut row, mut copied) = (0, 0);
         if self.handles.load_rows() {
             while row < rows && self.handles.next_row() {
-                if full || self.handles.row_dirty() {
+                let rewrite = match mode {
+                    RowCopy::All => true,
+                    RowCopy::Dirty => self.handles.row_dirty(),
+                    RowCopy::IdsOnly => false,
+                };
+                if rewrite {
                     self.copy_row(screen, row, cols, colors);
                     stamps[row] = stamp;
                     copied += 1;
                 }
+                ids[row] = self.handles.row_id();
                 row += 1;
             }
+        }
+        ids[row..rows].fill([0, 0]);
+        if mode == RowCopy::IdsOnly {
+            return copied;
         }
         for blank in row..rows {
             blank_row(screen, blank, cols);
@@ -690,6 +730,16 @@ impl RenderInner {
     }
 }
 
+/// Which captured rows a copy rewrites; every mode reads every row's id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowCopy {
+    All,
+    /// Only rows the render state flags dirty.
+    Dirty,
+    /// None: the render state is clean, but ids may have moved (region scroll off-screen).
+    IdsOnly,
+}
+
 /// Clears a row the render state did not provide.
 fn blank_row(screen: &mut Screen, row: usize, cols: usize) {
     for col in 0..cols {
@@ -725,8 +775,9 @@ fn resolve_cell(
     };
     let mut flags = match raw.wide {
         ffi::GHOSTTY_CELL_WIDE_WIDE => CellFlags::WIDE_CHAR,
-        ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL | ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD => {
-            CellFlags::WIDE_CHAR_SPACER
+        ffi::GHOSTTY_CELL_WIDE_SPACER_TAIL => CellFlags::WIDE_CHAR_SPACER,
+        ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD => {
+            CellFlags::WIDE_CHAR_SPACER | CellFlags::WIDE_CHAR_SPACER_HEAD
         }
         _ => CellFlags::empty(),
     };
@@ -1011,6 +1062,38 @@ mod tests {
     }
 
     #[test]
+    fn a_print_into_the_last_column_leaves_a_pending_wrap() {
+        let mut term = Terminal::new(2, 3, 0).expect("terminal");
+        term.feed(b"ab");
+        assert!(
+            !term.snapshot().modes().cursor_pending_wrap,
+            "a column left"
+        );
+        term.feed(b"c");
+        let snap = term.snapshot();
+        assert!(snap.modes().cursor_pending_wrap);
+        let cursor = snap.cursor().expect("cursor");
+        assert_eq!((cursor.row, cursor.col), (0, 2), "on the last column");
+        term.feed(b"d");
+        assert!(!term.snapshot().modes().cursor_pending_wrap, "wrapped");
+    }
+
+    #[test]
+    fn a_wide_character_that_wraps_leaves_a_spacer_head() {
+        let mut term = Terminal::new(2, 3, 0).expect("terminal");
+        term.feed("ab中".as_bytes());
+        let snap = term.snapshot();
+        let screen = snap.screen();
+        let head = screen.cell(0, 2).flags;
+        assert!(head.contains(CellFlags::WIDE_CHAR_SPACER), "still a spacer");
+        assert!(head.contains(CellFlags::WIDE_CHAR_SPACER_HEAD));
+        assert!(screen.cell(1, 0).flags.contains(CellFlags::WIDE_CHAR));
+        let tail = screen.cell(1, 1).flags;
+        assert!(tail.contains(CellFlags::WIDE_CHAR_SPACER));
+        assert!(!tail.contains(CellFlags::WIDE_CHAR_SPACER_HEAD), "a tail");
+    }
+
+    #[test]
     fn wide_and_grapheme_cells() {
         let snap = snap_of("中e\u{301}".as_bytes());
         let screen = snap.screen();
@@ -1146,10 +1229,25 @@ mod tests {
             snap_of(b"\x1b[?5h\x1b[?1000h").modes(),
             SnapshotModes {
                 reverse_video: true,
-                mouse_tracking: true
+                mouse_tracking: true,
+                alt_screen: false,
+                cursor_pending_wrap: false,
             }
         );
     }
+
+    #[test]
+    fn alt_screen_mode_follows_1049_enter_and_exit() {
+        let (mut term, render, mut snap) = live(4, 10);
+        assert!(!snap.modes().alt_screen);
+        term.feed(b"\x1b[?1049h");
+        refresh(&mut term, &render, &mut snap);
+        assert!(snap.modes().alt_screen, "entered");
+        term.feed(b"\x1b[?1049l");
+        refresh(&mut term, &render, &mut snap);
+        assert!(!snap.modes().alt_screen, "left");
+    }
+
     fn refresh(term: &mut Terminal, render: &RenderHandle, snap: &mut Snapshot) {
         let mut guard = render.lock();
         term.begin_snapshot(&mut guard, snap);
@@ -1218,6 +1316,155 @@ mod tests {
         let clone = snap.clone();
         assert_ne!(clone.consumer, snap.consumer);
     }
+
+    #[test]
+    fn row_ids_follow_rows_through_output_and_viewport_scrolling() {
+        let (mut term, render, mut snap) = live(5, 10);
+        term.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+        refresh(&mut term, &render, &mut snap);
+        let before = snap.row_ids().to_vec();
+        assert_eq!(before.len(), snap.rows());
+        assert!(before.iter().all(|id| *id != [0, 0]), "{before:?}");
+        let mut distinct = before.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), 5, "one id per row");
+        term.feed(b"\r\nf");
+        refresh(&mut term, &render, &mut snap);
+        let after = snap.row_ids().to_vec();
+        assert_eq!(&after[..4], &before[1..], "output scroll: every row up one");
+        term.scroll_viewport_delta(-1);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            &snap.row_ids()[1..],
+            &after[..4],
+            "viewport scroll: down one"
+        );
+        assert_eq!(snap.row_ids()[0], before[0], "the row back from history");
+        term.scroll_viewport_bottom();
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.row_ids(), &after[..]);
+    }
+
+    #[test]
+    fn row_ids_survive_in_place_writes_and_erase_display() {
+        let (mut term, render, mut snap) = live(3, 10);
+        term.feed(b"a\r\nb");
+        refresh(&mut term, &render, &mut snap);
+        let before = snap.row_ids().to_vec();
+        for bytes in [&b"x"[..], b"\x1b[H\x1b[2J", b"\x1b[1;1Hhello"] {
+            term.feed(bytes);
+            refresh(&mut term, &render, &mut snap);
+            assert_eq!(snap.row_ids(), &before[..], "after {bytes:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_row_gets_an_id_not_on_screen_before() {
+        let (mut term, render, mut snap) = live(3, 10);
+        term.feed(b"a\r\nb\r\nc");
+        refresh(&mut term, &render, &mut snap);
+        let before = snap.row_ids().to_vec();
+        term.feed(b"\r\nd");
+        refresh(&mut term, &render, &mut snap);
+        let new = snap.row_ids()[2];
+        assert_ne!(new, [0, 0]);
+        assert!(!before.contains(&new), "{new:?} in {before:?}");
+        snap.release_memory();
+        assert!(
+            snap.row_ids().is_empty(),
+            "a forced full copy starts from no ids"
+        );
+        let clone = snap.clone();
+        assert_eq!(clone.row_ids(), snap.row_ids());
+    }
+
+    /// The renderer reveals a screen switch or a resize by repacking every row: the snapshot
+    /// must rewrite them all.
+    #[test]
+    fn a_screen_switch_and_a_resize_rewrite_every_row() {
+        let (mut term, render, mut snap) = live(4, 10);
+        term.feed(b"a\r\nb");
+        refresh(&mut term, &render, &mut snap);
+        for bytes in [&b"\x1b[?1049h"[..], b"\x1b[?1049l"] {
+            term.feed(bytes);
+            refresh(&mut term, &render, &mut snap);
+            assert_eq!(snap.rows_copied, 4, "after {bytes:?}");
+        }
+        term.resize(5, 12).expect("valid size");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.rows_copied, 5, "resize");
+        assert_eq!(snap.row_ids().len(), 5);
+    }
+
+    /// Canary (Ghostty bump): a DECSTBM region scroll replaces the id of every row on the
+    /// page, so the renderer must align rows by content there.
+    #[test]
+    fn a_region_scroll_replaces_every_row_id() {
+        let (mut term, render, mut snap) = live(5, 10);
+        term.feed(b"a\r\nb\r\nc\r\nd\r\ne");
+        refresh(&mut term, &render, &mut snap);
+        let before = snap.row_ids().to_vec();
+        term.feed(b"\x1b[2;4r\x1b[4;1H\n\x1b[r");
+        refresh(&mut term, &render, &mut snap);
+        for (row, id) in snap.row_ids().iter().enumerate() {
+            assert!(!before.contains(id), "row {row} kept {id:?}");
+        }
+    }
+
+    /// Canary (Ghostty bump): ids are unique per screen only; the alternate screen's ids
+    /// repeat the primary's.
+    #[test]
+    fn alternate_screen_row_ids_may_repeat_primary_ids() {
+        let (mut term, render, mut snap) = live(4, 10);
+        term.feed(b"a\r\nb");
+        refresh(&mut term, &render, &mut snap);
+        let primary = snap.row_ids().to_vec();
+        term.feed(b"\x1b[?1049h");
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            snap.row_ids().iter().any(|id| primary.contains(id)),
+            "{:?} vs {primary:?}",
+            snap.row_ids()
+        );
+    }
+
+    /// A region scroll renews the id of a row outside the region without marking it dirty:
+    /// the incremental copy must still hold the full copy's ids.
+    #[test]
+    fn a_region_scroll_updates_the_id_of_a_clean_row_below_it() {
+        let (mut term, render, mut snap) = live(6, 10);
+        term.feed(b"abc\r\n");
+        refresh(&mut term, &render, &mut snap);
+        term.feed(b"\x1b[2;5r\x1b[2;1H\x1bM\x1b[r");
+        refresh(&mut term, &render, &mut snap);
+        assert!(
+            snap.rows_copied < 6,
+            "row 6 stays clean: {}",
+            snap.rows_copied
+        );
+        assert_eq!(snap.row_ids(), term.snapshot().row_ids());
+    }
+
+    /// Scrolled into history, a region scroll in the active area renews the visible rows'
+    /// page ids yet leaves the render state clean: an idle refresh must still read them,
+    /// without copying a row or moving the generation.
+    #[test]
+    fn a_region_scroll_below_a_scrolled_up_viewport_updates_its_row_ids() {
+        let (mut term, render, mut snap) = live(6, 10);
+        term.feed(&b"line\r\n".repeat(40));
+        term.scroll_viewport_delta(-5);
+        refresh(&mut term, &render, &mut snap);
+        term.feed(b"abc\r\n");
+        refresh(&mut term, &render, &mut snap);
+        let generation = snap.generation();
+        term.feed(b"\x1b[2;5r\x1b[2;1H\x1bM\x1b[r");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.row_ids(), term.snapshot().row_ids());
+        assert_eq!(snap.rows_copied, 0);
+        assert_eq!(snap.generation(), generation);
+    }
+
     /// The scheme defaults, as the app gives them: fg 10,20,30, bg 40,50,60,
     /// cursor 70,80,90, palette 1 = 1,2,3.
     fn scheme(term: &mut Terminal) {
@@ -1738,6 +1985,55 @@ mod tests {
                     let fresh = term.snapshot();
                     let expected: Vec<GridRow> = (0..fresh.rows()).map(|r| grid_row(&fresh, r)).collect();
                     prop_assert_eq!(&mirror, &expected, "after {:?}", op);
+                }
+            }
+        }
+
+        /// Byte chunks that move, replace or keep row ids: output, DECSTBM region scrolls, ED,
+        /// the alternate screen, RIS, and enough lines to prune at the scrollback cap.
+        fn id_chunk() -> impl Strategy<Value = Vec<u8>> {
+            prop::sample::select(vec![
+                b"abc\r\n".to_vec(),
+                b"x".to_vec(),
+                b"\x1b[2;4r\x1b[4;1H\n\x1b[r".to_vec(),
+                b"\x1b[2;5r\x1b[2;1H\x1bM\x1b[r".to_vec(),
+                b"\x1b[H\x1b[2J".to_vec(),
+                b"\x1b[3J".to_vec(),
+                b"\x1b[?1049h".to_vec(),
+                b"\x1b[?1049l".to_vec(),
+                b"\x1bc".to_vec(),
+                b"line\r\n".repeat(40),
+            ])
+        }
+
+        fn id_op() -> impl Strategy<Value = Op> {
+            prop_oneof![
+                4 => prop::collection::vec(id_chunk(), 1..4).prop_map(|c| Op::Feed(c.concat())),
+                1 => (-5i8..5).prop_map(Op::Scroll),
+                1 => Just(Op::Bottom),
+                1 => (2u8..8, 2u8..12).prop_map(|(r, c)| Op::Resize(r, c)),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(64))]
+
+            /// A long-lived snapshot that copies only dirty rows holds the same row ids as a
+            /// fresh full copy of a twin terminal fed the same operations (ids are per-page
+            /// serials, deterministic for equal histories).
+            #[test]
+            fn incremental_row_ids_equal_a_full_copy(ops in prop::collection::vec(id_op(), 1..24)) {
+                let mut term = Terminal::new(6, 10, 10).expect("terminal");
+                let mut twin = Terminal::new(6, 10, 10).expect("terminal");
+                let render = term.render_handle();
+                let mut snap = Snapshot::new();
+                for op in &ops {
+                    apply(&mut term, op);
+                    apply(&mut twin, op);
+                    refresh(&mut term, &render, &mut snap);
+                    let fresh = twin.snapshot();
+                    prop_assert_eq!(snap.row_ids().len(), snap.rows());
+                    prop_assert_eq!(snap.row_ids(), fresh.row_ids(), "after {:?}", op);
                 }
             }
         }

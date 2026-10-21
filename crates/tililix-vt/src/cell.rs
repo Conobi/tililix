@@ -83,6 +83,9 @@ impl CellFlags {
     /// The cell carries an OSC 8 link; its URI is read from the live
     /// terminal with `Terminal::hyperlink_at`, never copied here.
     pub const HYPERLINK: Self = Self(1 << 6);
+    /// With `WIDE_CHAR_SPACER`: the last column of a row whose wide char did not fit
+    /// and wrapped to the next row (its first half is there, not on the left).
+    pub const WIDE_CHAR_SPACER_HEAD: Self = Self(1 << 7);
 
     /// Empty flags (no bits set).
     pub const fn empty() -> Self {
