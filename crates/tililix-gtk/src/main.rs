@@ -265,60 +265,64 @@ fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use gio::prelude::*;
+    /// A second connection plays the running instance on a private bus. Run via
+    /// `scripts/bus-test.sh`.
+    mod bus_tests {
+        use gio::prelude::*;
 
-    /// A connection to the private bus `scripts/bus-test.sh` started.
-    fn private_bus() -> gio::DBusConnection {
-        assert_eq!(
-            std::env::var("TILILIX_TEST_BUS").as_deref(),
-            Ok("1"),
-            "D-Bus tests run only through scripts/bus-test.sh, on a private bus"
-        );
-        let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
-            .expect("dbus-run-session sets the bus address");
-        gio::DBusConnection::for_address_sync(
-            &address,
-            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
-                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
-            None,
-            gio::Cancellable::NONE,
-        )
-        .expect("connect to the private bus")
-    }
-
-    #[test]
-    #[ignore = "needs a private session bus; run via scripts/bus-test.sh no_shaders_refused_while_running"]
-    fn no_shaders_refused_while_running() {
-        let client = private_bus();
-        assert!(
-            !super::no_shaders_refused(&client, true),
-            "nobody owns the name yet"
-        );
-        let owner = private_bus();
-        owner
-            .call_sync(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                "org.freedesktop.DBus",
-                "RequestName",
-                Some(&(crate::application::app_id(), 4u32).to_variant()),
-                Some(glib::VariantTy::new("(u)").expect("valid type string")),
-                gio::DBusCallFlags::NONE,
-                -1,
+        /// A connection to the private bus `scripts/bus-test.sh` started.
+        fn private_bus() -> gio::DBusConnection {
+            assert_eq!(
+                std::env::var("TILILIX_TEST_BUS").as_deref(),
+                Ok("1"),
+                "D-Bus tests run only through scripts/bus-test.sh, on a private bus"
+            );
+            let address = std::env::var("DBUS_SESSION_BUS_ADDRESS")
+                .expect("dbus-run-session sets the bus address");
+            gio::DBusConnection::for_address_sync(
+                &address,
+                gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                    | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+                None,
                 gio::Cancellable::NONE,
             )
-            .expect("own the app name");
-        assert!(
-            super::no_shaders_refused(&client, true),
-            "a running instance refuses it"
-        );
-        assert!(
-            !super::no_shaders_refused(&client, false),
-            "a normal launch forwards"
-        );
-        assert_eq!(
-            super::ALREADY_RUNNING,
-            "Tililix is already running; close every Tililix window, then run tililix --no-shaders to start without shaders."
-        );
+            .expect("connect to the private bus")
+        }
+
+        #[test]
+        #[ignore = "needs a private session bus; run via scripts/bus-test.sh no_shaders_refused_while_running"]
+        fn no_shaders_refused_while_running() {
+            let client = private_bus();
+            assert!(
+                !crate::no_shaders_refused(&client, true),
+                "nobody owns the name yet"
+            );
+            let owner = private_bus();
+            owner
+                .call_sync(
+                    Some("org.freedesktop.DBus"),
+                    "/org/freedesktop/DBus",
+                    "org.freedesktop.DBus",
+                    "RequestName",
+                    Some(&(crate::application::app_id(), 4u32).to_variant()),
+                    Some(glib::VariantTy::new("(u)").expect("valid type string")),
+                    gio::DBusCallFlags::NONE,
+                    -1,
+                    gio::Cancellable::NONE,
+                )
+                .expect("own the app name");
+            assert!(
+                crate::no_shaders_refused(&client, true),
+                "a running instance refuses it"
+            );
+            assert!(
+                !crate::no_shaders_refused(&client, false),
+                "a normal launch forwards"
+            );
+            assert_eq!(
+                crate::ALREADY_RUNNING,
+                "Tililix is already running; close every Tililix window, then run tililix --no-shaders to start without shaders."
+            );
+        }
     }
 }
