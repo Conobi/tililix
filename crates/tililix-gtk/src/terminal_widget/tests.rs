@@ -2786,6 +2786,42 @@ mod shader_tests {
         );
     }
 
+    /// A settled, focused pane that takes a program another pane already linked (a new tab or
+    /// a switch to a profile in use) animates and draws shaded on its own: that program never
+    /// moves from compiling to linked for it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_shared_program_animates"]
+    fn shader_shared_program_animates() {
+        let (app, tid) = shader_app(shader_config(
+            "fx",
+            &["uniform_probe.glsl"],
+            ShaderAnimation::Focused,
+        ));
+        let term = pane(&app, tid, focused(&app, tid));
+        assert!(until_shaded(&term), "the first pane linked");
+        let (_, second) = split(&app, tid);
+        let tab = app.tab_widget(tid).expect("tab widget");
+        let other = pane(&app, tid, second);
+        tab.switch_pane_profile(second, "plain");
+        other.imp().force_toplevel_for_test(Some(true), Some(false));
+        other.imp().on_focus_change(true);
+        assert!(
+            pump_until(Duration::from_secs(5), || !shaded(&other)),
+            "plain draws unshaded"
+        );
+        pump_for(Duration::from_millis(300));
+
+        tab.switch_pane_profile(second, "fx");
+        assert!(
+            pump_until(Duration::from_secs(20), || {
+                other.imp().animation_state() == (true, false) && shaded(&other)
+            }),
+            "the pane never animated: animation {:?}, shaded {}",
+            other.imp().animation_state(),
+            shaded(&other)
+        );
+    }
+
     /// Counts `n` ticks of `widget`'s frame clock, queueing nothing (10 s cap).
     fn count_ticks(widget: &impl IsA<gtk4::Widget>, n: u32) -> u32 {
         let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));

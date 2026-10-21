@@ -696,9 +696,11 @@ impl ShaderRegistry {
         for shader in stray {
             release(shader);
         }
-        // A shader that already failed for another pane never moves again: tell these
-        // panes' windows now.
+        // A shader another pane already linked or failed never moves again, so the poll never
+        // tells these panes: restart them (animation, layout, a draw) and tell their windows
+        // now.
         for pane in served {
+            pane.on_shader_chain_changed();
             self.notify_pane_window(&pane);
         }
         for profile in profiles {
