@@ -684,19 +684,19 @@ mod tests {
         crate::test_display::init_test_display_without_gl();
         let preferred = run_gl_child("prefer", None);
         assert!(preferred.contains("api: Gl33Core"), "{preferred}");
-        assert!(preferred.contains("chain: Ready"), "{preferred}");
+        assert!(preferred.contains("shader: Ready"), "{preferred}");
         let control = run_gl_child("control", None);
         assert!(control.contains("api: Gles30"), "{control}");
-        assert!(control.contains("chain: Failed"), "{control}");
+        assert!(control.contains("shader: Failed"), "{control}");
         let disabled = run_gl_child("prefer", Some("gl-api"));
         assert!(disabled.contains("api: Gles30"), "{disabled}");
-        assert!(disabled.contains("chain: Failed"), "{disabled}");
+        assert!(disabled.contains("shader: Failed"), "{disabled}");
     }
 
     /// Runs in the child process: sets the preference in `prefer` mode (twice: idempotent),
     /// then initialises GTK and the app context, prints its API, and compiles a corpus shader
     /// that builds only under desktop GL through the app context's shader library, printing
-    /// the chain's status.
+    /// the shader's status.
     #[test]
     #[ignore = "child of gl_prefer_gl_picks_desktop_gl; passes at once when run alone"]
     fn gl_prefer_gl_child() {
