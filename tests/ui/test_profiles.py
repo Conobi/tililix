@@ -282,16 +282,6 @@ def test_split_from_the_picker_colours_the_new_pane(profile_app):
     ), "a split never colours the whole tab"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "The popover's model menu items fire their actions since the deferred "
-        "unparent fix, proven by the Rust display tests, but under AT-SPI the "
-        "items expose no accessible name and neither a click, Return nor space "
-        "reaches them. The lookup is what is broken here; unmark this test the "
-        "day the harness can address a model menu item."
-    ),
-)
 def test_profile_submenu_switches_only_the_clicked_pane(profile_app):
     """The terminal popover's Profile radio retags exactly one pane.
 
