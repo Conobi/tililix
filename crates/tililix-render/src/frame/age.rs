@@ -1781,6 +1781,8 @@ mod tests {
         scroll: Option<Option<i32>>,
         /// Rows packed next frame even when unchanged (a snapshot rewrite).
         force: Vec<usize>,
+        /// The row ids of the last frame shown.
+        last_ids: Vec<[u64; 2]>,
         /// The cursor has a pending wrap.
         pending: bool,
     }
@@ -1856,6 +1858,7 @@ mod tests {
             self.age.stamp(&mut self.texels, &self.keys);
             self.shown = Some(screen.clone());
             self.last_cursor = self.cursor;
+            self.last_ids = ids;
             self.force.clear();
             self.age.end()
         }
@@ -2615,6 +2618,37 @@ mod tests {
         assert_eq!(pane.at(8, 5), w(11), "+3, from its chunk vote alone");
     }
 
+    #[test]
+    fn equally_carried_shifts_prefer_the_one_with_more_votes() {
+        // Old rows 3 and 4 hold the same line; new row 2 shows it under a new id, so +1 and
+        // +2 carry it equally. Ids vote +1 once and +2 twice; |Δ| alone would pick +1.
+        let old = [
+            "zzzz", "yyyy", "QWERTYUI", "dupe xyz", "dupe xyz", "", "", "",
+        ];
+        let mut pane = Pane::default();
+        pane.show(&screen(8, &old), &[1, 2, 3, 4, 5, 6, 7, 8], 10);
+        let new = ["zzzz", "yyyy", "dupe xyz", "", "", "", "", ""];
+        pane.force = (2..8).collect();
+        pane.show(&screen(8, &new), &[1, 2, 99, 5, 7, 8, 96, 97], 20);
+        assert_eq!(pane.age.candidates, [2, 1, 0]);
+        assert!(!pane.age.rows[2].fast, "row 2 searches");
+        assert_eq!(pane.age.rows[2].shift, Some(2));
+    }
+
+    #[test]
+    fn equally_voted_shifts_rank_by_smaller_magnitude_then_smaller_shift() {
+        let lines: Vec<String> = (0..8).map(|i| format!("row{i}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut pane = Pane::default();
+        pane.show(&screen(8, &refs), &[1, 2, 3, 4, 5, 6, 7, 8], 10);
+        // One id vote each for +1, -1, +2 and -2; row 5 searches with no chunk vote.
+        let mut after = refs.clone();
+        after[5] = "XYZWVUTS";
+        pane.force = (0..8).collect();
+        pane.show(&screen(8, &after), &[2, 1, 5, 2, 98, 99, 7, 8], 20);
+        assert_eq!(pane.age.candidates, [-1, 1, -2, 0]);
+    }
+
     const SCROLLED: Option<CellCause> = Some(CellCause::Scrolled);
 
     #[test]
@@ -3057,6 +3091,1370 @@ mod tests {
                     .collect();
                 proptest::prop_assert_eq!(ages.typed.as_slice(), expected.as_slice());
             }
+        }
+    }
+
+    /// Ground truth: a model terminal that knows every cell's true source, the moves of the
+    /// domain, and a driver that checks the pane after every frame.
+    mod truth {
+        use super::*;
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+        use std::collections::{HashMap, HashSet};
+
+        /// Fresh keys sit above every code point the other tests use, one per character.
+        const FRESH: u32 = 0x1_0000;
+        /// Repeated text: short, common characters, a wide one and a grapheme cluster.
+        const ALPHABET: [(u32, bool); 6] = [
+            ('}' as u32, false),
+            ('{' as u32, false),
+            ('a' as u32, false),
+            ('b' as u32, false),
+            ('中' as u32 | KEY_WIDE, true),
+            (KEY_GRAPHEME | 0x0123_4567, false),
+        ];
+        /// The separator of a split in the repeated-text domain.
+        const SEP: u32 = '│' as u32;
+        /// Distinct non-zero row shifts a frame may hold on the fresh-text domain.
+        const MAX_SHIFTS: usize = 3;
+
+        /// A model cell: its key, colours, whether it is a wide first half, and its true
+        /// source (0 = blank, none; a spacer shares its first half's).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        struct MCell {
+            key: u32,
+            scheme: bool,
+            text: u32,
+            hidden: bool,
+            wide: bool,
+            src: u64,
+        }
+
+        const BLANK: MCell = MCell {
+            key: 32,
+            scheme: true,
+            text: PLAIN,
+            hidden: false,
+            wide: false,
+            src: 0,
+        };
+
+        /// What a model cell is for alignment, as `kind` reads the packed cell.
+        fn mkind(c: &MCell) -> Kind {
+            if c.key == KEY_SPACER {
+                Kind::Spacer
+            } else if (c.key == 0 || c.key == 32) && c.scheme {
+                Kind::Blank
+            } else {
+                Kind::Text
+            }
+        }
+
+        /// (non-blank, carried, differing) cells of row `new` over row `old`, counted as
+        /// `align_row` and `search_row` count them; spacers are skipped.
+        fn compare(new: &[MCell], old: &[MCell]) -> (usize, usize, usize) {
+            let (mut non_blank, mut carried, mut differ) = (0, 0, 0);
+            for (n, o) in new.iter().zip(old) {
+                let (nk, ok) = (mkind(n), mkind(o));
+                if nk == Kind::Spacer {
+                    continue;
+                }
+                if nk == Kind::Text || ok == Kind::Text {
+                    non_blank += 1;
+                    if n.key != o.key {
+                        differ += 1;
+                    }
+                }
+                if nk == Kind::Text && n.key == o.key && ok != Kind::Blank {
+                    carried += 1;
+                }
+            }
+            (non_blank, carried, differ)
+        }
+
+        /// One move; positions are reduced to the grid. A frame holds one to three.
+        #[derive(Debug, Clone)]
+        pub(super) enum Move {
+            /// Output scrolls the screen up by `lines`: fresh lines of `len` enter at the
+            /// bottom, ids move with their rows.
+            Output {
+                lines: usize,
+                len: usize,
+            },
+            /// DECSTBM: rows `top..=bottom` scroll by `by` (positive = up); a moved row keeps
+            /// its id when its bit of `keep` is set, else gets a new one.
+            Region {
+                top: usize,
+                bottom: usize,
+                by: i32,
+                len: usize,
+                keep: u64,
+            },
+            /// The rows whose bit of `mask` is set get new ids, their text unchanged.
+            IdLoss {
+                mask: u64,
+            },
+            /// Fresh characters written in place in one row.
+            Edit {
+                row: usize,
+                col: usize,
+                count: usize,
+            },
+            /// The first `width` columns of every row rewritten (`relativenumber`).
+            Gutter {
+                width: usize,
+            },
+            /// The columns from `from` to `to` (inclusive, either order) of a row turn coloured;
+            /// restored in their own frame.
+            CursorLine {
+                row: usize,
+                from: usize,
+                to: usize,
+            },
+            /// Text cells from column `from` to `to` (inclusive) of a row change colour, background or
+            /// concealment (`how`), never their character.
+            Recolour {
+                row: usize,
+                from: usize,
+                to: usize,
+                how: u8,
+            },
+            /// Every row filled with fresh text, with a separator column on wide grids.
+            Fill {
+                sep: usize,
+            },
+            /// One side of a filled split scrolls up by one line.
+            Split {
+                left: bool,
+            },
+            /// The user scrolls the view by `by` rows (negative = toward history); the shift
+            /// reaches the bookkeeping only when `known`.
+            UserScroll {
+                by: i32,
+                len: usize,
+                known: bool,
+            },
+            /// 1–5 cells of fresh characters typed at the cursor: with a wide character it
+            /// breaks at either end, a row still changes in fewer than 8 cells.
+            Typed {
+                count: usize,
+            },
+            /// Whole fresh lines pasted over `rows` rows from `row`.
+            Pasted {
+                row: usize,
+                rows: usize,
+                len: usize,
+            },
+            /// The alternate screen is entered or left.
+            AltScreen,
+            /// The grid changes size.
+            Resize {
+                cols: usize,
+                rows: usize,
+            },
+            Idle,
+        }
+
+        impl Move {
+            /// A move that makes its frame alone: reveals, splits, the cursorline, typing.
+            fn solo(&self) -> bool {
+                matches!(
+                    self,
+                    Move::CursorLine { .. }
+                        | Move::Fill { .. }
+                        | Move::Split { .. }
+                        | Move::Typed { .. }
+                        | Move::AltScreen
+                        | Move::Resize { .. }
+                        | Move::Idle
+                )
+            }
+        }
+
+        /// The model terminal.
+        #[derive(Clone)]
+        pub(super) struct Model {
+            pub(super) cols: usize,
+            pub(super) rows: usize,
+            cells: Vec<MCell>,
+            pub(super) ids: Vec<u64>,
+            /// The primary screen while the alternate one shows.
+            saved: Option<(Vec<MCell>, Vec<u64>)>,
+            pub(super) cursor: (usize, usize),
+            pub(super) cursorline: Option<usize>,
+            sep: Option<usize>,
+            pub(super) alt: bool,
+            fresh: bool,
+            next_key: u32,
+            next_src: u64,
+            next_id: u64,
+            /// Sources the last frame created, with their cause.
+            pub(super) born: Vec<(u64, CellCause)>,
+            pub(super) typed: bool,
+            pub(super) paste: bool,
+            /// The user scrolled this frame: the scroll shift when the bookkeeping knows it.
+            pub(super) scroll: Option<Option<i32>>,
+            /// The frame's first screen and ids.
+            start: (Vec<MCell>, Vec<u64>),
+            /// Per row: the row of the frame's first screen its text came from, if any.
+            prov: Vec<Option<usize>>,
+        }
+
+        impl Model {
+            pub(super) fn new(cols: usize, rows: usize, fresh: bool, lens: &[usize]) -> Self {
+                let mut model = Model {
+                    cols,
+                    rows,
+                    cells: vec![BLANK; cols * rows],
+                    ids: Vec::new(),
+                    saved: None,
+                    cursor: (0, 0),
+                    cursorline: None,
+                    sep: None,
+                    alt: false,
+                    fresh,
+                    next_key: 0,
+                    next_src: 0,
+                    next_id: 0,
+                    born: Vec::new(),
+                    typed: false,
+                    paste: false,
+                    scroll: None,
+                    start: (Vec::new(), Vec::new()),
+                    prov: Vec::new(),
+                };
+                for row in 0..rows {
+                    let len = lens.get(row).copied().unwrap_or(0);
+                    let line = model.line(len, CellCause::Written, row);
+                    model.set_row(row, &line);
+                    let id = model.id();
+                    model.ids.push(id);
+                }
+                model
+            }
+
+            fn cell(&self, row: usize, col: usize) -> MCell {
+                self.cells[row * self.cols + col]
+            }
+
+            pub(super) fn screen(&self) -> Screen {
+                Screen {
+                    cols: self.cols,
+                    rows: self.rows,
+                    cells: self
+                        .cells
+                        .iter()
+                        .map(|c| C {
+                            key: c.key,
+                            text: c.text,
+                            scheme: c.scheme,
+                            hidden: c.hidden,
+                        })
+                        .collect(),
+                }
+            }
+
+            fn set_row(&mut self, row: usize, line: &[MCell]) {
+                let cols = self.cols;
+                self.cells[row * cols..(row + 1) * cols].copy_from_slice(line);
+            }
+
+            /// A character key and whether it is wide: fresh ones never repeat (every eighth is
+            /// wide and the next a grapheme cluster); repeated ones are drawn from `ALPHABET`,
+            /// so equal keys sit side by side and at other positions.
+            fn key(&mut self, seed: usize) -> (u32, bool) {
+                if self.fresh {
+                    self.next_key += 1;
+                    let n = FRESH + self.next_key;
+                    match self.next_key % 8 {
+                        0 => (n | KEY_WIDE, true),
+                        1 => (KEY_GRAPHEME | n, false),
+                        _ => (n, false),
+                    }
+                } else {
+                    self.next_key = self.next_key.wrapping_add(1);
+                    let mixed = u64::from(self.next_key).wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32;
+                    ALPHABET[(mixed as usize ^ seed) % ALPHABET.len()]
+                }
+            }
+
+            /// A new row id: never seen before with fresh text, colliding freely otherwise.
+            fn id(&mut self) -> u64 {
+                self.next_id += 1;
+                if self.fresh {
+                    self.next_id
+                } else {
+                    self.next_id % 5 + 1
+                }
+            }
+
+            fn source(&mut self, key: u32, cause: CellCause) -> MCell {
+                self.next_src += 1;
+                self.born.push((self.next_src, cause));
+                MCell {
+                    key,
+                    src: self.next_src,
+                    ..BLANK
+                }
+            }
+
+            /// A new character with room for `room` cells: its first cell, and its spacer
+            /// when wide (a wide character without room for its spacer is written narrow).
+            fn glyph(
+                &mut self,
+                cause: CellCause,
+                seed: usize,
+                room: usize,
+            ) -> (MCell, Option<MCell>) {
+                let (key, wide) = self.key(seed);
+                if wide && room >= 2 {
+                    let first = MCell {
+                        wide: true,
+                        ..self.source(key, cause)
+                    };
+                    let spacer = MCell {
+                        key: KEY_SPACER,
+                        wide: false,
+                        ..first
+                    };
+                    (first, Some(spacer))
+                } else {
+                    (self.source(key & !KEY_WIDE, cause), None)
+                }
+            }
+
+            /// Writes a new character at row-major `cell`, never past column `end` of its
+            /// row; the cells it used.
+            fn put(&mut self, cell: usize, end: usize, cause: CellCause) -> usize {
+                let col = cell % self.cols;
+                let (first, spacer) = self.glyph(cause, cell, end.min(self.cols) - col);
+                self.cells[cell] = first;
+                match spacer {
+                    Some(spacer) => {
+                        self.cells[cell + 1] = spacer;
+                        2
+                    }
+                    None => 1,
+                }
+            }
+
+            /// A whole line: `len` cells of new characters, blank to the end.
+            fn line(&mut self, len: usize, cause: CellCause, seed: usize) -> Vec<MCell> {
+                let cols = self.cols;
+                let mut line = vec![BLANK; cols];
+                let mut col = 0;
+                while col < len.min(cols) {
+                    let (first, spacer) = self.glyph(cause, seed + col, len.min(cols) - col);
+                    line[col] = first;
+                    col += 1;
+                    if let Some(spacer) = spacer {
+                        line[col] = spacer;
+                        col += 1;
+                    }
+                }
+                line
+            }
+
+            /// Blanks every half of a wide character that lost its other half.
+            fn fix_wide(&mut self) {
+                let cols = self.cols;
+                for row in 0..self.rows {
+                    let cells = &mut self.cells[row * cols..(row + 1) * cols];
+                    let mut col = 0;
+                    while col < cols {
+                        let c = cells[col];
+                        let paired = c.wide
+                            && cells
+                                .get(col + 1)
+                                .is_some_and(|s| s.key == KEY_SPACER && s.src == c.src);
+                        if paired {
+                            col += 2;
+                            continue;
+                        }
+                        if c.wide || c.key == KEY_SPACER {
+                            cells[col] = BLANK;
+                        }
+                        col += 1;
+                    }
+                }
+            }
+
+            /// Opens a frame: its first screen is what the bookkeeping saw last.
+            fn begin(&mut self) {
+                self.born.clear();
+                self.typed = false;
+                self.paste = false;
+                self.scroll = None;
+                self.start = (self.cells.clone(), self.ids.clone());
+                self.prov = (0..self.rows).map(Some).collect();
+            }
+
+            /// Rows `top..=bottom` move: new row r shows old row r + by; rows with no old row
+            /// get a whole line of `len` (cause `cause`) and a new id. A moved row keeps its
+            /// id when its bit of `keep` is set.
+            fn shift(
+                &mut self,
+                (top, bottom): (usize, usize),
+                by: i32,
+                keep: u64,
+                len: usize,
+                cause: CellCause,
+            ) {
+                let (old, old_ids, old_prov) =
+                    (self.cells.clone(), self.ids.clone(), self.prov.clone());
+                let cols = self.cols;
+                for row in top..=bottom {
+                    let src = row as i64 + i64::from(by);
+                    if src >= top as i64 && src <= bottom as i64 {
+                        let src = src as usize;
+                        self.cells[row * cols..(row + 1) * cols]
+                            .copy_from_slice(&old[src * cols..(src + 1) * cols]);
+                        self.ids[row] = if keep >> (row % 64) & 1 == 1 {
+                            old_ids[src]
+                        } else {
+                            self.id()
+                        };
+                        self.prov[row] = old_prov[src];
+                    } else {
+                        let line = self.line(len, cause, row);
+                        self.set_row(row, &line);
+                        self.ids[row] = self.id();
+                        self.prov[row] = None;
+                    }
+                }
+            }
+
+            /// Every visible character becomes a new source with `cause` (a reveal).
+            fn renew(&mut self, cause: CellCause) {
+                for i in 0..self.cells.len() {
+                    let cell = self.cells[i];
+                    if cell.src == 0 || cell.key == KEY_SPACER {
+                        continue;
+                    }
+                    let renewed = self.source(cell.key, cause).src;
+                    self.cells[i].src = renewed;
+                    if cell.wide {
+                        if let Some(spacer) = self.cells.get_mut(i + 1) {
+                            spacer.src = renewed;
+                        }
+                    }
+                }
+            }
+
+            /// Whether old row `p` holds a voting chunk that new row `r` repeats at the same
+            /// columns and no other old row holds there.
+            fn unique_chunk(&self, r: usize, p: usize) -> bool {
+                let (cols, start) = (self.cols, &self.start.0);
+                let chunk = |cells: &[MCell], row: usize, j: usize| -> Vec<MCell> {
+                    cells[row * cols + j * CHUNK..row * cols + (j + 1) * CHUNK].to_vec()
+                };
+                let keys = |cells: &[MCell], row: usize, j: usize| -> Vec<u32> {
+                    chunk(cells, row, j).iter().map(|c| c.key).collect()
+                };
+                let voting = |cells: &[MCell], row: usize, j: usize| {
+                    let text = chunk(cells, row, j)
+                        .iter()
+                        .filter(|c| mkind(c) == Kind::Text)
+                        .count();
+                    text >= CHUNK_NON_BLANK_MIN
+                };
+                (0..cols / CHUNK).any(|j| {
+                    let old = keys(start, p, j);
+                    voting(&self.cells, r, j)
+                        && voting(start, p, j)
+                        && keys(&self.cells, r, j) == old
+                        && (0..self.rows).all(|o| o == p || keys(start, o, j) != old)
+                })
+            }
+
+            /// Whether the frame so far stays in the fresh-text domain: at most `MAX_SHIFTS`
+            /// distinct non-zero row shifts; every row keeping old text is kept by the fast
+            /// path under its own shift, or carries at least half its non-blank cells under a
+            /// shift some row votes for (a kept id or a unique voting chunk).
+            fn in_domain(&self) -> bool {
+                let (cols, (start, start_ids)) = (self.cols, &self.start);
+                let row = |cells: &[MCell], r: usize| -> Vec<MCell> {
+                    cells[r * cols..(r + 1) * cols].to_vec()
+                };
+                let (mut shifts, mut needed, mut voted) = (Vec::new(), Vec::new(), Vec::new());
+                for r in 0..self.rows {
+                    let Some(p) = self.prov[r] else {
+                        continue;
+                    };
+                    let delta = p as i32 - r as i32;
+                    if delta != 0 && !shifts.contains(&delta) {
+                        shifts.push(delta);
+                    }
+                    let new = row(&self.cells, r);
+                    if !new.iter().any(|c| mkind(c) == Kind::Text) {
+                        continue;
+                    }
+                    let kept = self.ids[r] == start_ids[p];
+                    let (non_blank, carried, differ) = compare(&new, &row(start, p));
+                    let fast = if kept {
+                        voted.push(delta);
+                        differ < SEARCH_MIN
+                    } else {
+                        let (n0, _, d0) = compare(&new, &row(start, r));
+                        let fast0 = d0 == 0 || d0 < SEARCH_MIN.min(n0.div_ceil(2));
+                        if fast0 && delta != 0 {
+                            return false;
+                        }
+                        fast0
+                    };
+                    if fast {
+                        continue;
+                    }
+                    if non_blank == 0 || carried < non_blank.div_ceil(2) {
+                        return false;
+                    }
+                    needed.push(delta);
+                    if self.unique_chunk(r, p) {
+                        voted.push(delta);
+                    }
+                }
+                shifts.len() <= MAX_SHIFTS && needed.iter().all(|d| *d == 0 || voted.contains(d))
+            }
+
+            /// Restores the cursorline row in a frame of its own: coloured blanks become
+            /// blanks again.
+            pub(super) fn restore_cursorline(&mut self) {
+                self.begin();
+                let cols = self.cols;
+                if let Some(row) = self.cursorline.take() {
+                    for cell in &mut self.cells[row * cols..(row + 1) * cols] {
+                        cell.scheme = true;
+                        if cell.key == 32 {
+                            cell.src = 0;
+                        }
+                    }
+                }
+            }
+
+            /// Plays one frame: a solo move alone, else every move of `moves` that keeps the
+            /// frame in the domain (fresh text) and combines with the ones before it.
+            pub(super) fn frame(&mut self, moves: &[Move]) {
+                self.begin();
+                let Some(first) = moves.first() else {
+                    return;
+                };
+                if first.solo() {
+                    self.apply(first);
+                    self.fix_wide();
+                    return;
+                }
+                for mv in moves.iter().filter(|mv| !mv.solo()) {
+                    let scrolls = matches!(mv, Move::UserScroll { .. });
+                    let pastes = matches!(mv, Move::Pasted { .. });
+                    if (scrolls && (self.scroll.is_some() || self.paste))
+                        || (pastes && self.scroll.is_some())
+                    {
+                        continue;
+                    }
+                    let before = self.clone();
+                    self.apply(mv);
+                    self.fix_wide();
+                    if self.fresh && !self.in_domain() {
+                        *self = before;
+                    }
+                }
+                self.settle_causes();
+            }
+
+            /// Causes decided by the whole frame: a cell born in a row with no old text while
+            /// the user scrolled is scrolled; any other cell born while a paste ran is pasted.
+            fn settle_causes(&mut self) {
+                let cols = self.cols;
+                let unmapped: HashSet<u64> = (0..self.rows)
+                    .filter(|&r| self.prov[r].is_none())
+                    .flat_map(|r| self.cells[r * cols..(r + 1) * cols].iter().map(|c| c.src))
+                    .collect();
+                let (scroll, paste) = (self.scroll.is_some(), self.paste);
+                for (src, cause) in &mut self.born {
+                    if scroll && unmapped.contains(src) {
+                        *cause = CellCause::Scrolled;
+                    } else if paste {
+                        *cause = CellCause::Pasted;
+                    }
+                }
+            }
+
+            fn apply(&mut self, mv: &Move) {
+                let (cols, rows) = (self.cols, self.rows);
+                if !matches!(
+                    mv,
+                    Move::Split { .. }
+                        | Move::Gutter { .. }
+                        | Move::Edit { .. }
+                        | Move::CursorLine { .. }
+                        | Move::Recolour { .. }
+                        | Move::IdLoss { .. }
+                        | Move::Idle
+                ) {
+                    self.sep = None;
+                }
+                match *mv {
+                    Move::Output { lines, len } => {
+                        let by = lines.min(rows) as i32;
+                        self.shift((0, rows - 1), by, u64::MAX, len, CellCause::Written);
+                        self.cursor = (rows - 1, len.min(cols - 1));
+                    }
+                    Move::Region {
+                        top,
+                        bottom,
+                        by,
+                        len,
+                        keep,
+                    } => {
+                        let (a, b) = (top % rows, bottom % rows);
+                        let (top, bottom) = (a.min(b), a.max(b));
+                        let span = (bottom - top) as i32;
+                        let by = by.clamp(-span, span);
+                        if by != 0 {
+                            self.shift((top, bottom), by, keep, len, CellCause::Written);
+                        }
+                    }
+                    Move::IdLoss { mask } => {
+                        for row in (0..rows).filter(|r| mask >> (r % 64) & 1 == 1) {
+                            self.ids[row] = self.id();
+                        }
+                    }
+                    Move::Edit { row, col, count } => {
+                        let (row, col) = (row % rows, col % cols);
+                        let end = (col + count).min(cols);
+                        let mut c = col;
+                        while c < end {
+                            c += self.put(row * cols + c, end, CellCause::Written);
+                        }
+                    }
+                    Move::Gutter { width } => {
+                        for row in 0..rows {
+                            let mut col = 0;
+                            while col < width.min(cols) {
+                                col += self.put(row * cols + col, width, CellCause::Written);
+                            }
+                        }
+                    }
+                    Move::CursorLine { row, from, to } => {
+                        if self.cursorline.is_some() {
+                            self.restore_cursorline();
+                            return;
+                        }
+                        let row = row % rows;
+                        let (a, b) = (from % cols, to % cols);
+                        for c in a.min(b)..=a.max(b) {
+                            let cell = self.cells[row * cols + c];
+                            let lit = if cell.src == 0 {
+                                self.source(32, CellCause::Written)
+                            } else {
+                                cell
+                            };
+                            self.cells[row * cols + c] = MCell {
+                                scheme: false,
+                                ..lit
+                            };
+                        }
+                        self.cursorline = Some(row);
+                    }
+                    Move::Recolour { row, from, to, how } => {
+                        let row = row % rows;
+                        let (a, b) = (from % cols, to % cols);
+                        for c in a.min(b)..=a.max(b) {
+                            let cell = &mut self.cells[row * cols + c];
+                            if mkind(cell) != Kind::Text {
+                                continue;
+                            }
+                            if how & 1 != 0 {
+                                cell.text = if cell.text == PLAIN { GREY } else { PLAIN };
+                            }
+                            if how & 2 != 0 {
+                                cell.scheme = !cell.scheme;
+                            }
+                            if how & 4 != 0 || how == 0 {
+                                cell.hidden = !cell.hidden;
+                            }
+                        }
+                    }
+                    Move::Fill { sep } => {
+                        let sep = (cols >= 33).then(|| sep.clamp(16, cols - 17));
+                        let sep_key = if self.fresh {
+                            self.key(0).0 & !KEY_WIDE
+                        } else {
+                            SEP
+                        };
+                        for row in 0..rows {
+                            let line = self.line(cols, CellCause::Written, row);
+                            self.set_row(row, &line);
+                            if let Some(s) = sep {
+                                let cell = self.source(sep_key, CellCause::Written);
+                                self.cells[row * cols + s] = cell;
+                            }
+                        }
+                        self.sep = sep;
+                    }
+                    Move::Split { left } => {
+                        let Some(sep) = self.sep else {
+                            return;
+                        };
+                        let side = if left { 0..sep } else { sep + 1..cols };
+                        let old = self.cells.clone();
+                        for row in 0..rows {
+                            if row + 1 < rows {
+                                for c in side.clone() {
+                                    self.cells[row * cols + c] = old[(row + 1) * cols + c];
+                                }
+                                continue;
+                            }
+                            let mut c = side.start;
+                            while c < side.end {
+                                c += self.put(row * cols + c, side.end, CellCause::Written);
+                            }
+                        }
+                    }
+                    Move::UserScroll { by, len, known } => {
+                        self.shift((0, rows - 1), by, u64::MAX, len, CellCause::Scrolled);
+                        self.scroll = Some(known.then_some(by));
+                        let row = (self.cursor.0 as i64 - i64::from(by)).clamp(0, rows as i64 - 1);
+                        self.cursor.0 = row as usize;
+                    }
+                    Move::Typed { count } => {
+                        let start = self.cursor.0 * cols + self.cursor.1;
+                        let last = cols * rows - 1;
+                        let mut cell = start;
+                        while cell - start < count && cell < last {
+                            let (row, col) = (cell / cols, cell % cols);
+                            let row_end = if row == last / cols {
+                                last % cols
+                            } else {
+                                cols
+                            };
+                            let end = row_end.min(col + count - (cell - start));
+                            cell += self.put(cell, end, CellCause::Typed);
+                        }
+                        self.cursor = (cell / cols, cell % cols);
+                        self.typed = true;
+                    }
+                    Move::Pasted {
+                        row,
+                        rows: count,
+                        len,
+                    } => {
+                        let first = row % rows;
+                        for r in first..(first + count).min(rows) {
+                            let line = self.line(len, CellCause::Pasted, r);
+                            self.set_row(r, &line);
+                            self.prov[r] = None;
+                        }
+                        self.paste = true;
+                    }
+                    Move::AltScreen => {
+                        match self.saved.take() {
+                            None => {
+                                self.saved = Some((self.cells.clone(), self.ids.clone()));
+                                for row in 0..rows {
+                                    let line = self.line(cols / 2, CellCause::Swap, row);
+                                    self.set_row(row, &line);
+                                }
+                                // The library repeats the primary screen's first ids.
+                                self.ids = (1..=rows as u64).collect();
+                            }
+                            Some((cells, ids)) => {
+                                self.cells = cells;
+                                self.ids = ids;
+                                self.renew(CellCause::Swap);
+                            }
+                        }
+                        self.alt = !self.alt;
+                    }
+                    Move::Resize {
+                        cols: new_cols,
+                        rows: new_rows,
+                    } => {
+                        if (new_cols, new_rows) == (cols, rows) || self.saved.is_some() {
+                            return;
+                        }
+                        let mut cells = vec![BLANK; new_cols * new_rows];
+                        for row in 0..rows.min(new_rows) {
+                            for c in 0..cols.min(new_cols) {
+                                cells[row * new_cols + c] = self.cells[row * cols + c];
+                            }
+                        }
+                        self.cells = cells;
+                        (self.cols, self.rows) = (new_cols, new_rows);
+                        self.ids.truncate(new_rows);
+                        while self.ids.len() < new_rows {
+                            let id = self.id();
+                            self.ids.push(id);
+                        }
+                        self.cursor = (
+                            self.cursor.0.min(new_rows - 1),
+                            self.cursor.1.min(new_cols - 1),
+                        );
+                        self.fix_wide();
+                        self.renew(CellCause::Swap);
+                    }
+                    Move::Idle => {}
+                }
+            }
+        }
+
+        /// One frame as the checks see it.
+        pub(super) struct Step<'a> {
+            pub(super) model: &'a Model,
+            pub(super) pane: &'a Pane,
+            pub(super) ages: &'a FrameAges,
+            pub(super) now_ms: u32,
+            /// A reveal frame (first frame, resize, screen switch): nothing carries.
+            pub(super) reveal: bool,
+            pub(super) old_texels: &'a [u8],
+            pub(super) old_keys: &'a [u32],
+            /// The previous frame's row ids.
+            pub(super) old_ids: &'a [[u64; 2]],
+            /// The user scrolled this frame: that move's shift when known.
+            pub(super) scroll: Option<Option<i32>>,
+            pub(super) truth: &'a HashMap<u64, (u32, Option<CellCause>)>,
+        }
+
+        /// A starting grid (size, line lengths) and frames of moves with the ms before each.
+        #[derive(Debug, Clone)]
+        pub(super) struct Trace {
+            cols: usize,
+            rows: usize,
+            lens: Vec<usize>,
+            frames: Vec<(Vec<Move>, u8)>,
+        }
+
+        fn one_move() -> impl Strategy<Value = Move> {
+            let shift = prop_oneof![-3i32..=-1, 1i32..=3];
+            let span = (0usize..60, 0usize..120, 0usize..120);
+            prop_oneof![
+                3 => (1usize..=3, 0usize..=120).prop_map(|(lines, len)| Move::Output { lines, len }),
+                3 => (0usize..60, 0usize..60, shift.clone(), 0usize..=120, prop_oneof![
+                        Just(0u64), Just(u64::MAX), any::<u64>()
+                    ])
+                    .prop_map(|(top, bottom, by, len, keep)| Move::Region { top, bottom, by, len, keep }),
+                1 => any::<u64>().prop_map(|mask| Move::IdLoss { mask }),
+                2 => (0usize..60, 0usize..120, 1usize..8)
+                    .prop_map(|(row, col, count)| Move::Edit { row, col, count }),
+                1 => (1usize..=3).prop_map(|width| Move::Gutter { width }),
+                1 => span.clone().prop_map(|(row, from, to)| Move::CursorLine { row, from, to }),
+                1 => (span, 0u8..8).prop_map(|((row, from, to), how)| Move::Recolour { row, from, to, how }),
+                1 => (0usize..120).prop_map(|sep| Move::Fill { sep }),
+                2 => any::<bool>().prop_map(|left| Move::Split { left }),
+                2 => (shift, 0usize..=120, any::<bool>())
+                    .prop_map(|(by, len, known)| Move::UserScroll { by, len, known }),
+                2 => (1usize..=5).prop_map(|count| Move::Typed { count }),
+                1 => (0usize..60, 1usize..4, 0usize..=120)
+                    .prop_map(|(row, rows, len)| Move::Pasted { row, rows, len }),
+                1 => Just(Move::AltScreen),
+                1 => (1usize..=120, 1usize..=60).prop_map(|(cols, rows)| Move::Resize { cols, rows }),
+                1 => Just(Move::Idle),
+            ]
+        }
+
+        /// Grids of 1–60 rows × 1–120 columns (narrower than a chunk a third of the time),
+        /// up to 11 frames of one to three moves.
+        pub(super) fn trace() -> impl Strategy<Value = Trace> {
+            let cols = prop_oneof![1 => 1usize..CHUNK, 2 => CHUNK..=120];
+            (cols, 1usize..=60).prop_flat_map(|(cols, rows)| {
+                let frame = prop_oneof![
+                    2 => prop::collection::vec(one_move(), 1..=1),
+                    1 => prop::collection::vec(one_move(), 2..=3),
+                ];
+                (
+                    prop::collection::vec(0usize..=120, rows),
+                    prop::collection::vec((frame, 1u8..40), 1..12),
+                )
+                    .prop_map(move |(lens, frames)| Trace {
+                        cols,
+                        rows,
+                        lens,
+                        frames,
+                    })
+            })
+        }
+
+        /// Plays `trace` (fresh or repeated text) through a pane; `check` runs after every frame.
+        pub(super) fn run(
+            trace: &Trace,
+            fresh: bool,
+            mut check: impl FnMut(&Step<'_>) -> Result<(), TestCaseError>,
+        ) -> Result<(), TestCaseError> {
+            let mut model = Model::new(trace.cols, trace.rows, fresh, &trace.lens);
+            let mut pane = Pane::default();
+            let mut truth = HashMap::new();
+            let mut ms = 1_000i64;
+            frame(&mut model, &mut pane, &mut truth, ms, true, &mut check)?;
+            for (moves, gap) in &trace.frames {
+                let cursorline = matches!(moves.first(), Some(Move::CursorLine { .. }));
+                if !cursorline && model.cursorline.is_some() {
+                    model.restore_cursorline();
+                    ms += 1;
+                    frame(&mut model, &mut pane, &mut truth, ms, false, &mut check)?;
+                }
+                model.frame(moves);
+                ms += i64::from(*gap);
+                frame(&mut model, &mut pane, &mut truth, ms, false, &mut check)?;
+            }
+            Ok(())
+        }
+
+        fn frame(
+            model: &mut Model,
+            pane: &mut Pane,
+            truth: &mut HashMap<u64, (u32, Option<CellCause>)>,
+            ms: i64,
+            first: bool,
+            check: &mut impl FnMut(&Step<'_>) -> Result<(), TestCaseError>,
+        ) -> Result<(), TestCaseError> {
+            let old_texels = pane.texels.clone();
+            let old_keys = pane.keys.clone();
+            let old_ids = pane.last_ids.clone();
+            let scroll = model.scroll;
+            let same_size = pane
+                .shown
+                .as_ref()
+                .is_some_and(|s| (s.cols, s.rows) == (model.cols, model.rows));
+            let reveal = first || !same_size || pane.alt != model.alt;
+            pane.cursor = Some(model.cursor);
+            pane.alt = model.alt;
+            pane.key_ms = model.typed.then_some(ms);
+            pane.paste = model.paste;
+            if let Some(delta) = model.scroll {
+                pane.scroll = Some(delta);
+            }
+            let ages = pane.show(&model.screen(), &model.ids, ms);
+            let now_ms = at_ms(ms);
+            for (src, cause) in model.born.drain(..) {
+                truth.insert(
+                    src,
+                    if first {
+                        (0, None)
+                    } else {
+                        (now_ms, Some(cause))
+                    },
+                );
+            }
+            check(&Step {
+                model,
+                pane,
+                ages: &ages,
+                now_ms,
+                reveal,
+                old_texels: &old_texels,
+                old_keys: &old_keys,
+                old_ids: &old_ids,
+                scroll,
+                truth,
+            })
+        }
+
+        /// (a): every cell with a source shows that source's birth and cause.
+        pub(super) fn matches_truth(step: &Step<'_>) -> Result<(), TestCaseError> {
+            let model = step.model;
+            for row in 0..model.rows {
+                for col in 0..model.cols {
+                    let cell = model.cell(row, col);
+                    if cell.src == 0 {
+                        continue;
+                    }
+                    let expected = step.truth.get(&cell.src).copied();
+                    prop_assert!(expected.is_some(), "source {} has no truth", cell.src);
+                    prop_assert_eq!(
+                        Some(step.pane.at(row, col)),
+                        expected,
+                        "cell ({}, {}), key {:#x}",
+                        row,
+                        col,
+                        cell.key
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        /// Whether new cell (`row`, `col`) is equal under `delta` to its old cell: the same
+        /// key, and not a blank old cell under a non-blank new one.
+        fn equal_under(step: &Step<'_>, row: usize, col: usize, delta: i32) -> bool {
+            let (cols, rows) = (step.model.cols, step.model.rows);
+            let old = row as i64 + i64::from(delta);
+            if !(0..rows as i64).contains(&old) {
+                return false;
+            }
+            let (new, src) = (row * cols + col, old as usize * cols + col);
+            let key = step.pane.keys[new];
+            let new_kind = kind(key, word(&step.pane.texels, new, 2));
+            let old_kind = kind(step.old_keys[src], word(step.old_texels, src, 2));
+            key == step.old_keys[src] && !(new_kind == Kind::Text && old_kind == Kind::Blank)
+        }
+
+        /// The qualifying run under `delta` through (`row`, `col`): its length, when it has
+        /// ≥ `SPAN_MIN` cells, each equal under `delta` or blank in both frames, holding
+        /// ≥ `RUN_EQUAL_MIN` equal non-blank cells.
+        fn run_through(step: &Step<'_>, row: usize, col: usize, delta: i32) -> Option<usize> {
+            let (cols, rows) = (step.model.cols, step.model.rows);
+            let old = row as i64 + i64::from(delta);
+            if !(0..rows as i64).contains(&old) {
+                return None;
+            }
+            let kinds = |c: usize| {
+                let (new, src) = (row * cols + c, old as usize * cols + c);
+                (
+                    kind(step.pane.keys[new], word(&step.pane.texels, new, 2)),
+                    kind(step.old_keys[src], word(step.old_texels, src, 2)),
+                )
+            };
+            let in_run = |c: usize| {
+                equal_under(step, row, c, delta) || kinds(c) == (Kind::Blank, Kind::Blank)
+            };
+            if !in_run(col) {
+                return None;
+            }
+            let start = (0..col)
+                .rev()
+                .take_while(|&c| in_run(c))
+                .last()
+                .unwrap_or(col);
+            let end = (col..cols).take_while(|&c| in_run(c)).last().unwrap_or(col) + 1;
+            let equal = (start..end)
+                .filter(|&c| kinds(c).0 == Kind::Text && equal_under(step, row, c, delta))
+                .count();
+            (end - start >= SPAN_MIN && equal >= RUN_EQUAL_MIN).then_some(end - start)
+        }
+
+        /// The old cells text cell (`row`, `col`) may carry from, recomputed from its row's
+        /// recorded shift (fast-path d₀ or d*) and the frame's candidates: the cell under the
+        /// shift when equal there, else (searched rows) the cell under every other candidate
+        /// whose qualifying run through it is longest; empty when nothing maps it.
+        fn allowed_sources(step: &Step<'_>, row: usize, col: usize) -> Vec<usize> {
+            let (cols, age) = (step.model.cols, &step.pane.age);
+            let align = age.rows[row];
+            let at = |delta: i32| (row as i64 + i64::from(delta)) as usize * cols + col;
+            if let Some(shift) = align.shift.filter(|&s| equal_under(step, row, col, s)) {
+                return vec![at(shift)];
+            }
+            if align.fast {
+                return Vec::new();
+            }
+            let runs: Vec<(usize, i32)> = (age.candidates.iter())
+                .filter(|&&d| Some(d) != align.shift && equal_under(step, row, col, d))
+                .filter_map(|&d| run_through(step, row, col, d).map(|len| (len, d)))
+                .collect();
+            let longest = runs.iter().map(|r| r.0).max().unwrap_or(0);
+            (runs.iter())
+                .filter(|r| r.0 == longest)
+                .map(|r| at(r.1))
+                .collect()
+        }
+
+        /// (b): every rewritten text cell carries from exactly the old cell its row's shift
+        /// or a qualifying run maps it to, with that cell's birth and cause (a recoloured
+        /// cell on the typed path may be born now as typed); a cell nothing maps is born now.
+        pub(super) fn carries_from_the_mapped_cell(step: &Step<'_>) -> Result<(), TestCaseError> {
+            if step.reveal {
+                return Ok(());
+            }
+            let (cols, rows) = (step.model.cols, step.model.rows);
+            let (texels, keys, age) = (&step.pane.texels, &step.pane.keys, &step.pane.age);
+            for (cell, &key) in keys.iter().enumerate().take(cols * rows) {
+                let (row, col) = (cell / cols, cell % cols);
+                let back = word(texels, cell, 2);
+                if !age.rows[row].rewritten || kind(key, back) != Kind::Text {
+                    continue;
+                }
+                let allowed = allowed_sources(step, row, col);
+                let used = age.sources.as_ref().expect("sources tracked")[cell];
+                prop_assert!(
+                    used.map_or(allowed.is_empty(), |src| allowed.contains(&src)),
+                    "cell ({}, {}) carried from {:?}, allowed {:?}",
+                    row,
+                    col,
+                    used,
+                    allowed
+                );
+                let stamp = (word(texels, cell, 3), stored_cause(back));
+                match used {
+                    Some(src) => {
+                        let old = (
+                            word(step.old_texels, src, 3),
+                            stored_cause(word(step.old_texels, src, 2)),
+                        );
+                        let recoloured = word(step.old_texels, src, 1) != word(texels, cell, 1);
+                        let typed = (step.now_ms, CellCause::Typed.index() as u32);
+                        prop_assert!(
+                            stamp == old || (recoloured && stamp == typed),
+                            "cell ({}, {}): {:?}, its source {} holds {:?}",
+                            row,
+                            col,
+                            stamp,
+                            src,
+                            old
+                        );
+                    }
+                    None => prop_assert_eq!(stamp.0, step.now_ms, "cell ({}, {})", row, col),
+                }
+            }
+            Ok(())
+        }
+
+        /// (d): the fast-path decision, the candidates C and every row's shift (d₀ or d*)
+        /// match a brute-force reading of the alignment rules over this frame's old and new
+        /// cells, ids and scroll. Shares no code with the alignment: only which rows the grid
+        /// rewrote is read from the bookkeeping.
+        pub(super) fn alignment_matches_the_oracle(step: &Step<'_>) -> Result<(), TestCaseError> {
+            if step.reveal {
+                return Ok(());
+            }
+            let (cols, rows, age) = (step.model.cols, step.model.rows, &step.pane.age);
+            // 0 blank, 1 spacer, 2 text, read straight from key and texel word 2.
+            let class = |keys: &[u32], texels: &[u8], cell: usize| {
+                let b = &texels[cell * TEXEL + 8..cell * TEXEL + 12];
+                let scheme = u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) & (16 << 24) != 0;
+                match keys[cell] {
+                    KEY_SPACER | KEY_SPACER_HEAD => 1,
+                    0 | 32 if scheme => 0,
+                    _ => 2,
+                }
+            };
+            let new = |cell: usize| {
+                (
+                    step.pane.keys[cell],
+                    class(&step.pane.keys, &step.pane.texels, cell),
+                )
+            };
+            let old = |cell: usize| {
+                (
+                    step.old_keys[cell],
+                    class(step.old_keys, step.old_texels, cell),
+                )
+            };
+            let at = |r: usize, d: i32| {
+                usize::try_from(r as i64 + i64::from(d))
+                    .ok()
+                    .filter(|&o| o < rows)
+            };
+            // (non-blank N, keys differing, carried text) of new row r over old row r + d.
+            let score = |r: usize, d: i32| {
+                let (mut n, mut differ, mut carried) = (0usize, 0usize, 0usize);
+                for c in 0..cols {
+                    let (nk, nc) = new(r * cols + c);
+                    let (ok, oc) = at(r, d).map_or((u32::MAX, 0), |o| old(o * cols + c));
+                    if nc == 1 || (nc == 0 && oc != 2) {
+                        continue;
+                    }
+                    n += 1;
+                    differ += usize::from(nk != ok);
+                    carried += usize::from(nc == 2 && nk == ok && oc != 0);
+                }
+                (n, differ, carried)
+            };
+            let rewritten: Vec<bool> = (0..rows).map(|r| age.rows[r].rewritten).collect();
+            let mut votes: HashMap<i32, u32> = HashMap::new();
+            let (mut d0, mut fast) = (vec![(0, false); rows], vec![false; rows]);
+            for r in (0..rows).filter(|&r| rewritten[r]) {
+                let id = step.model.ids[r];
+                let held: Vec<usize> = (0..rows)
+                    .filter(|&o| id != 0 && step.old_ids.get(o) == Some(&[id, 1]))
+                    .collect();
+                d0[r] = match held.as_slice() {
+                    _ if id != 0 && step.old_ids.get(r) == Some(&[id, 1]) => (0, true),
+                    [o] => (*o as i32 - r as i32, true),
+                    _ => (0, false),
+                };
+                if d0[r].1 {
+                    *votes.entry(d0[r].0).or_default() += 1;
+                }
+                let (n, differ, _) = score(r, d0[r].0);
+                let limit = if d0[r].1 {
+                    SEARCH_MIN
+                } else {
+                    SEARCH_MIN.min(n.div_ceil(2))
+                };
+                fast[r] = differ == 0 || differ < limit;
+            }
+            let searched: Vec<usize> = (0..rows).filter(|&r| rewritten[r] && !fast[r]).collect();
+            let chunk = |keys: &dyn Fn(usize) -> (u32, u8), r: usize, j: usize| {
+                let cells: Vec<(u32, u8)> =
+                    (0..CHUNK).map(|i| keys(r * cols + j * CHUNK + i)).collect();
+                (cells.iter().filter(|c| c.1 == 2).count() >= CHUNK_NON_BLANK_MIN)
+                    .then(|| cells.iter().map(|c| c.0).collect::<Vec<u32>>())
+            };
+            for &r in &searched {
+                for j in 0..cols / CHUNK {
+                    let Some(mine) = chunk(&new, r, j) else {
+                        continue;
+                    };
+                    let holders: Vec<usize> = (0..rows)
+                        .filter(|&o| chunk(&old, o, j).as_ref() == Some(&mine))
+                        .collect();
+                    if let [o] = holders.as_slice() {
+                        *votes.entry(*o as i32 - r as i32).or_default() += 1;
+                    }
+                }
+            }
+            let mut ranked: Vec<(i32, u32)> = votes
+                .iter()
+                .filter(|(&d, _)| d != 0)
+                .map(|(&d, &v)| (d, v))
+                .collect();
+            ranked.sort_by_key(|&(d, v)| (Reverse(v), d.abs(), d));
+            let mut expected: Vec<i32> = ranked.iter().take(VOTED).map(|&(d, _)| d).collect();
+            expected.push(0);
+            if let Some(Some(delta)) = step.scroll {
+                if !expected.contains(&delta) {
+                    expected.push(delta);
+                }
+            }
+            if searched.is_empty() {
+                expected.clear();
+            }
+            prop_assert_eq!(&age.candidates, &expected, "candidates");
+            let mut shift: Vec<Option<i32>> = vec![Some(0); rows];
+            for r in (0..rows).filter(|&r| rewritten[r]) {
+                shift[r] = if fast[r] {
+                    Some(d0[r].0)
+                } else {
+                    let above = (0..r).rev().find_map(|a| shift[a]);
+                    let votes_for = |d: i32| votes.get(&d).copied().unwrap_or(0);
+                    (expected.iter().copied())
+                        .filter(|&d| at(r, d).is_some())
+                        .map(|d| (d, score(r, d)))
+                        .filter(|&(_, (n, _, carried))| n > 0 && carried >= n.div_ceil(2))
+                        .min_by_key(|&(d, (_, _, carried))| {
+                            (
+                                Reverse(carried),
+                                above != Some(d),
+                                d != d0[r].0,
+                                Reverse(votes_for(d)),
+                                d.abs(),
+                                d,
+                            )
+                        })
+                        .map(|(d, _)| d)
+                };
+                prop_assert_eq!(age.rows[r].fast, fast[r], "row {} fast path", r);
+                prop_assert_eq!(age.rows[r].shift, shift[r], "row {} shift", r);
+            }
+            Ok(())
+        }
+
+        /// (c): a birth older than this frame names an old text cell with the same key, birth
+        /// and cause — never one carried across different characters or out of a blank.
+        pub(super) fn never_across_characters(step: &Step<'_>) -> Result<(), TestCaseError> {
+            if step.reveal {
+                return Ok(());
+            }
+            let cells = step.model.cols * step.model.rows;
+            let mut old = HashSet::new();
+            for cell in 0..cells {
+                let back = word(step.old_texels, cell, 2);
+                if kind(step.old_keys[cell], back) == Kind::Text {
+                    old.insert((
+                        step.old_keys[cell],
+                        word(step.old_texels, cell, 3),
+                        stored_cause(back),
+                    ));
+                }
+            }
+            for cell in 0..cells {
+                let (key, back) = (step.pane.keys[cell], word(&step.pane.texels, cell, 2));
+                let birth = word(&step.pane.texels, cell, 3);
+                if kind(key, back) != Kind::Text || birth == 0 || birth == step.now_ms {
+                    continue;
+                }
+                prop_assert!(
+                    old.contains(&(key, birth, stored_cause(back))),
+                    "cell {}: key {:#x}, birth {} matches no old text cell",
+                    cell,
+                    key,
+                    birth
+                );
+            }
+            Ok(())
+        }
+
+        /// Birth 0 ⇒ stored cause bits 0; stored bits ≤ 4; blank cells have birth 0.
+        pub(super) fn stored_bits_are_consistent(step: &Step<'_>) -> Result<(), TestCaseError> {
+            for cell in 0..step.model.cols * step.model.rows {
+                let back = word(&step.pane.texels, cell, 2);
+                let (birth, stored) = (word(&step.pane.texels, cell, 3), stored_cause(back));
+                prop_assert!(stored <= 4, "cell {}: stored cause {}", cell, stored);
+                if birth == 0 {
+                    prop_assert_eq!(stored, 0, "cell {}", cell);
+                }
+                if kind(step.pane.keys[cell], back) == Kind::Blank {
+                    prop_assert_eq!(birth, 0, "blank cell {}", cell);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// (a) On the domain, with fresh text: every non-blank cell whose true source was on
+        /// screen with an unchanged key keeps that source's birth and cause, and every fresh
+        /// character is born now with the generator's cause.
+        #[test]
+        fn cell_ages_match_the_ground_truth_with_fresh_text(trace in truth::trace()) {
+            truth::run(&trace, true, truth::matches_truth)?;
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// (b) Repeated text and colliding ids make equal keys at wrong positions; fresh text
+        /// checks the same mapping on the domain.
+        #[test]
+        fn carries_come_from_exactly_the_mapped_cell(
+            trace in truth::trace(),
+            fresh in proptest::bool::ANY,
+        ) {
+            truth::run(&trace, fresh, truth::carries_from_the_mapped_cell)?;
+        }
+
+        /// (d) Repeated text: equal chunks and lines at many shifts test the vote counts,
+        /// candidate ranking, tie order and fast-path limits against the oracle.
+        #[test]
+        fn alignment_decisions_match_a_brute_force_oracle(trace in truth::trace()) {
+            truth::run(&trace, false, truth::alignment_matches_the_oracle)?;
+        }
+
+        /// (c) Both text domains.
+        #[test]
+        fn no_birth_is_carried_across_different_characters(
+            trace in truth::trace(),
+            fresh in proptest::bool::ANY,
+        ) {
+            truth::run(&trace, fresh, truth::never_across_characters)?;
+        }
+
+        /// Birth 0 ⇒ stored bits 0 (written stores 0 with a birth), bits ≤ 4, blanks unborn.
+        #[test]
+        fn stored_cause_bits_are_zero_exactly_for_unknown_cells(
+            trace in truth::trace(),
+            fresh in proptest::bool::ANY,
+        ) {
+            truth::run(&trace, fresh, truth::stored_bits_are_consistent)?;
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(64))]
+
+        /// Every frame of every trace stays within the cost bounds.
+        #[test]
+        fn alignment_work_stays_within_the_cost_bounds(
+            trace in truth::trace(),
+            fresh in proptest::bool::ANY,
+        ) {
+            truth::run(&trace, fresh, |step| {
+                let cells = step.model.cols * step.model.rows;
+                proptest::prop_assert!(step.ages.work.within_bounds(cells), "{:?}", step.ages.work);
+                Ok(())
+            })?;
         }
     }
 
