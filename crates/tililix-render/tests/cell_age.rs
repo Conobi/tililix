@@ -9,9 +9,10 @@ mod golden_common;
 #[path = "gl_runner/shaded.rs"]
 mod shaded;
 
-use fixture::{refresh, Fixture};
-use shaded::{at, inline, library_with, steps};
+use fixture::{near, opaque, px, refresh, Fixture};
+use shaded::{at, inline, library_with, steps, Chain};
 use tililix_render::testing::apis_under_test;
+use tililix_render::types::{CauseSet, CellCause, StackStep};
 use tililix_vt::snapshot::Snapshot;
 
 /// The text picture as it is: reads nothing of the grid.
@@ -113,6 +114,112 @@ fn a_shaded_frame_reports_gpu_time_with_reused_pictures() {
         assert!(
             times[1..].iter().all(Option::is_some),
             "{api:?}: every later frame reports the one before: {times:?}"
+        );
+    }
+}
+
+/// White over the whole pane when cell (0, 0)'s character has a known age, black otherwise.
+const KNOWN_AGE: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    return tililixCellAge(ivec2(0)) >= 0.0 ? vec4(1.0) : vec4(0.0, 0.0, 0.0, 1.0);
+}
+";
+
+/// Reads the grid, no age.
+const GRID_ONLY: &str = "#pragma tililix
+vec4 front(vec2 fragCoord, vec4 picture) {
+    return picture + vec4(float(tililixCell(ivec2(0)).codepoint) * 0.0);
+}
+";
+
+/// One shaded frame of `chain` at `ms`: its births and the pixel at cell (0, 0)'s centre.
+fn aged_frame(
+    fx: &mut Fixture,
+    snap: &Snapshot,
+    chain: &Chain,
+    steps: &[StackStep],
+    ms: u64,
+) -> (CauseSet, [u8; 4]) {
+    let mut p = fx.params(snap);
+    p.shader = at(chain, ms, ms);
+    let frame = fx
+        .try_render_shaded(snap, &p, steps)
+        .expect("shaded frame renders");
+    let img = fx.read(&frame);
+    let births = frame.births;
+    fx.reclaim(frame);
+    (births, px(&img, fx.center(&p, 0, 0)))
+}
+
+const WHITE: [u8; 3] = [255, 255, 255];
+const BLACK: [u8; 3] = [0, 0, 0];
+
+#[test]
+fn births_reach_the_rendered_frame_only_from_an_age_shader() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(2, 8);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"a");
+        let (lib, chain) = library_with(&fx, &[inline(KNOWN_AGE)]);
+        let ages = steps(&lib, &chain).expect("ready");
+        let (births, pixel) = aged_frame(&mut fx, &snap, &chain, &ages, 1_000);
+        assert!(births.is_empty(), "{api:?}: the first frame knows no age");
+        assert!(near(pixel, opaque(BLACK), 2), "{api:?}: unknown: {pixel:?}");
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hb");
+        let (births, pixel) = aged_frame(&mut fx, &snap, &chain, &ages, 1_016);
+        assert!(births.contains(CellCause::Written), "{api:?}: {births:?}");
+        assert!(
+            near(pixel, opaque(WHITE), 2),
+            "{api:?}: 'b' was born: {pixel:?}"
+        );
+        let (grid_lib, grid_chain) = library_with(&fx, &[inline(GRID_ONLY)]);
+        let grid = steps(&grid_lib, &grid_chain).expect("ready");
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hc");
+        let (births, _) = aged_frame(&mut fx, &snap, &grid_chain, &grid, 1_032);
+        assert!(births.is_empty(), "{api:?}: a grid shader without ages");
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hd");
+        let p = fx.params(&snap);
+        let frame = fx.render(&snap, &p);
+        assert!(frame.births.is_empty(), "{api:?}: unshaded");
+        fx.reclaim(frame);
+    }
+}
+
+#[test]
+fn hiding_or_losing_the_context_restarts_ages_unknown() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(2, 8);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"a");
+        let (lib, chain) = library_with(&fx, &[inline(KNOWN_AGE)]);
+        let ages = steps(&lib, &chain).expect("ready");
+        let pixel_at =
+            |fx: &mut Fixture, snap: &Snapshot, ms| aged_frame(fx, snap, &chain, &ages, ms).1;
+        assert!(
+            near(pixel_at(&mut fx, &snap, 1_000), opaque(BLACK), 2),
+            "{api:?}"
+        );
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hb");
+        assert!(
+            near(pixel_at(&mut fx, &snap, 1_016), opaque(WHITE), 2),
+            "{api:?}: born"
+        );
+        fx.hide(None);
+        assert!(
+            near(pixel_at(&mut fx, &snap, 1_032), opaque(BLACK), 2),
+            "{api:?}: shown again, ages start unknown"
+        );
+        refresh(&mut term, &mut snap, b"\x1b[1;1Hc");
+        assert!(
+            near(pixel_at(&mut fx, &snap, 1_048), opaque(WHITE), 2),
+            "{api:?}: born"
+        );
+        fx.context_lost();
+        assert!(
+            near(pixel_at(&mut fx, &snap, 1_064), opaque(BLACK), 2),
+            "{api:?}: after a context loss, ages start unknown"
         );
     }
 }

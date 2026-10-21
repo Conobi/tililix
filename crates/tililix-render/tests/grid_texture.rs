@@ -9,6 +9,7 @@ mod golden_common;
 use fixture::{refresh, Fixture};
 use tililix_render::frame::grid::{GridProbe, GRID_TEXEL_BYTES};
 use tililix_render::testing::apis_under_test;
+use tililix_render::types::{AgeInputs, CellCause};
 use tililix_vt::snapshot::Snapshot;
 
 const ROWS: usize = 4;
@@ -82,5 +83,67 @@ fn texels_read_back_as_packed_with_row_zero_on_top() {
             "{api:?}"
         );
         grid.delete(fx.gl());
+    }
+}
+
+/// Ages ride in word 3 and the cause bits: an aged grid sends exactly what a plain one sends,
+/// and its texture holds the births.
+#[test]
+fn aged_grids_send_the_same_bytes_and_read_back_their_births() {
+    for api in apis_under_test() {
+        let fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(ROWS, COLS);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"a\r\nb");
+        let p = fx.params(&snap);
+        let (mut plain, mut aged) = (GridProbe::new(), GridProbe::new());
+        let both = |plain: &mut GridProbe, aged: &mut GridProbe, snap: &Snapshot, ms: i64| {
+            aged.set_age(Some((ms * 1_000, AgeInputs::default())));
+            (
+                plain.sync(fx.gl(), snap, &p).expect("sync"),
+                aged.sync(fx.gl(), snap, &p).expect("sync"),
+            )
+        };
+        let all = ROWS as u64 * ROW;
+        assert_eq!(
+            both(&mut plain, &mut aged, &snap, 1_000),
+            (all, all),
+            "{api:?}: first"
+        );
+        assert_eq!(
+            both(&mut plain, &mut aged, &snap, 1_016),
+            (0, 0),
+            "{api:?}: still"
+        );
+        refresh(&mut term, &mut snap, b"x");
+        assert_eq!(
+            both(&mut plain, &mut aged, &snap, 1_032),
+            (ROW, ROW),
+            "{api:?}: typing"
+        );
+        refresh(&mut term, &mut snap, b"\r\ne");
+        let (sent_plain, sent_aged) = both(&mut plain, &mut aged, &snap, 1_048);
+        assert_eq!(sent_aged, sent_plain, "{api:?}: a new line");
+        let t = aged.texels(fx.gl()).expect("read back");
+        let written = CellCause::Written as u32 - 1;
+        assert_eq!(
+            (t[COLS + 1][3], t[COLS + 1][2] >> 29),
+            (1_032, written),
+            "{api:?}: x"
+        );
+        assert_eq!(
+            (t[2 * COLS][3], t[2 * COLS][2] >> 29),
+            (1_048, written),
+            "{api:?}: e"
+        );
+        assert_eq!(t[0][3], 0, "{api:?}: 'a' predates the ages");
+        assert!(aged.take_births().contains(CellCause::Written), "{api:?}");
+        let t = plain.texels(fx.gl()).expect("read back");
+        assert!(
+            t.iter().all(|t| t[3] == 0 && t[2] >> 29 == 0),
+            "{api:?}: ages off"
+        );
+        plain.delete(fx.gl());
+        aged.delete(fx.gl());
     }
 }

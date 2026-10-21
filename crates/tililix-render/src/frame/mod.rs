@@ -32,7 +32,7 @@ use crate::gl::Gl;
 use crate::shader::inputs::{pane_block, FrameFacts, TypedCells};
 use crate::shader::library::StackProgram;
 use crate::shader::stack::{self, Drawn, PaneStack, Shape, StackError, TililixInputs};
-use crate::shader::tililix::TililixFunction;
+use crate::shader::tililix::{TililixFunction, TililixLayout};
 use crate::shader::uniforms::{
     CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_SIZE,
 };
@@ -731,6 +731,8 @@ impl Renderer {
         }
         self.stack.retain_slots(gl, frame.steps);
         let (fence, paint) = self.draw_stack(gl, fonts, frame, target, &mut stats)?;
+        // Empty unless a grid with ages on synced this frame or one that failed to draw.
+        let births = self.cell_grid.take_births();
         self.pool.hold(target);
         self.hidden = None;
         self.close_stats(fonts, &mut stats, paint);
@@ -740,7 +742,7 @@ impl Renderer {
             fence,
             stats,
             mode: self.mode,
-            births: CauseSet::default(),
+            births,
         })
     }
 
@@ -821,12 +823,13 @@ impl Renderer {
         Ok((FenceHandle::from_raw(fence), paint))
     }
 
-    /// A stack frame with a Tililix step, in its order: `TililixPane` packed from the pane's
-    /// inputs and this frame's facts, `Globals` and `TililixPane` written once, the move
-    /// targets made, the buffers, the letter shifts, the pictures painted with the shift, the
-    /// warps over them, the moved-cursor fix-up, then the layer phases. Returns the pictures'
-    /// paint counters and the stack's draws (shift and warp passes count as shader passes,
-    /// the fix-up only as draw calls).
+    /// A stack frame with a Tililix step, in its order: the cell grid synced (cell ages
+    /// included), `TililixPane` packed from the pane's inputs, this frame's facts and the
+    /// typed list, `Globals` and `TililixPane` written once, the move targets made, the
+    /// buffers, the letter shifts, the pictures painted with the shift, the warps over them,
+    /// the moved-cursor fix-up, then the layer phases. Returns the pictures' paint counters
+    /// and the stack's draws (shift and warp passes count as shader passes, the fix-up only as
+    /// draw calls).
     #[allow(clippy::too_many_arguments)]
     fn draw_tililix(
         &mut self,
@@ -848,9 +851,10 @@ impl Renderer {
         let pane_px = self.stack.size_px();
         let diagnose = self.stack.diagnose();
         let base = premultiplied_linear(palette.clear());
-        let facts = self.frame_facts(frame, uniforms, &metrics, pane_px);
+        let mut facts = self.frame_facts(frame, uniforms, &metrics, pane_px);
+        let grid = self.sync_grid(gl, snapshot, palette, steps, shader, stats)?;
+        facts.typed = self.cell_grid.typed_cells();
         let pane = pane_block(&shader.inputs, &facts, shader.now_us);
-        let grid = self.sync_grid(gl, snapshot, palette, steps, stats)?;
         let inputs = TililixInputs {
             globals,
             pane: &pane,
@@ -907,7 +911,8 @@ impl Renderer {
     }
 
     /// Uploads the cell grid's changed rows when a step of `steps` reads it (its layout says
-    /// `uses_grid`); the grid's texture then. None otherwise, the grid freed (the stack binds a
+    /// `uses_grid`), keeping cell ages exactly while a step's layout says `uses_age`; the
+    /// grid's texture then. None otherwise, the grid and its ages freed (the stack binds a
     /// blank one).
     fn sync_grid(
         &mut self,
@@ -915,16 +920,22 @@ impl Renderer {
         snapshot: &Snapshot,
         palette: &FramePalette,
         steps: &[StackStep],
+        shader: &ShaderFrame,
         stats: &mut FrameStats,
     ) -> Result<Option<glow::NativeTexture>, GlError> {
-        let wanted = steps.iter().any(|step| {
-            matches!(&step.program, StackProgram::Tililix(program) if program.layout().uses_grid)
-        });
-        if !wanted {
+        let any_step = |wants: fn(&TililixLayout) -> bool| {
+            steps.iter().any(|step| {
+                matches!(&step.program, StackProgram::Tililix(program) if wants(program.layout()))
+            })
+        };
+        if !any_step(|layout| layout.uses_grid) {
             // Kept only while read: a stack that stops reading it frees it at once.
             std::mem::take(&mut self.cell_grid).delete(gl);
             return Ok(None);
         }
+        let ages = any_step(|layout| layout.uses_age);
+        self.cell_grid
+            .set_age(ages.then(|| grid::age_clock(shader.now_us, &shader.age)));
         let view = GridView::new(palette);
         stats.grid_upload_bytes += self.cell_grid.sync(gl, snapshot, &view)?;
         Ok(self.cell_grid.texture())
