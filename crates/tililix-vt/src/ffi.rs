@@ -358,6 +358,8 @@ pub const GHOSTTY_RENDER_STATE_OPTION_DIRTY: i32 = 0;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY: i32 = 1;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_RAW: i32 = 2;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_CELLS: i32 = 3;
+/// `GhosttyRenderStateRowSelection`: the row's selected columns; `GHOSTTY_NO_VALUE` when none.
+pub const GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION: i32 = 4;
 /// `GhosttyRenderStateRowId` (two `uint64_t`): the row's identity across updates.
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_ID: i32 = 7;
 
@@ -1340,6 +1342,21 @@ extern "C" {
         out: *mut GhosttyPointCoordinate,
     ) -> GhosttyResult;
 
+    pub(crate) fn ghostty_terminal_selection_equal(
+        terminal: GhosttyTerminal,
+        a: *const GhosttySelection,
+        b: *const GhosttySelection,
+        out_equal: *mut bool,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_selection_format_alloc(
+        terminal: GhosttyTerminal,
+        allocator: *const GhosttyAllocator,
+        options: GhosttyTerminalSelectionFormatOptions,
+        out_ptr: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> GhosttyResult;
+
     pub(crate) fn ghostty_terminal_scroll_viewport(
         terminal: GhosttyTerminal,
         behavior: GhosttyTerminalScrollViewport,
@@ -1373,6 +1390,19 @@ extern "C" {
     pub(crate) fn ghostty_grid_ref_row(
         grid_ref: *const GhosttyGridRef,
         out_row: *mut GhosttyRow,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_grid_ref_track(
+        terminal: GhosttyTerminal,
+        point: GhosttyPoint,
+        out_ref: *mut GhosttyTrackedGridRef,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_tracked_grid_ref_free(tracked: GhosttyTrackedGridRef);
+
+    pub(crate) fn ghostty_tracked_grid_ref_snapshot(
+        tracked: GhosttyTrackedGridRef,
+        out_ref: *mut GhosttyGridRef,
     ) -> GhosttyResult;
 
     // Cell/row data
@@ -2818,6 +2848,26 @@ impl RenderStateHandles {
         }
     }
 
+    /// The current row's selected columns `(start, end)`, inclusive; `None` when none of its
+    /// cells is selected, or on error.
+    pub(crate) fn row_selection(&self) -> Option<(u16, u16)> {
+        let mut sel = GhosttyRenderStateRowSelection {
+            size: std::mem::size_of::<GhosttyRenderStateRowSelection>(),
+            start_x: 0,
+            end_x: 0,
+        };
+        // SAFETY: `rows` is live and on a row; ROW_DATA_SELECTION writes one sized
+        // `GhosttyRenderStateRowSelection`.
+        let rc = unsafe {
+            ghostty_render_state_row_get(
+                self.rows,
+                GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
+                &mut sel as *mut GhosttyRenderStateRowSelection as *mut c_void,
+            )
+        };
+        (rc == GHOSTTY_SUCCESS).then_some((sel.start_x, sel.end_x))
+    }
+
     /// Soft-wrap flag of the current row; an error reads as not wrapped.
     pub(crate) fn row_wrap(&self) -> bool {
         render_row_wrap(self.rows).unwrap_or_else(|(step, rc)| {
@@ -3771,11 +3821,131 @@ pub(crate) fn grid_ref_row_wraps(grid_ref: &GhosttyGridRef) -> bool {
     }
 }
 
+/// `GhosttyFormatterFormat`: plain text, no styling.
+pub const GHOSTTY_FORMATTER_FORMAT_PLAIN: i32 = 0;
+
+/// Options of `ghostty_terminal_selection_format_alloc`, passed by value.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct GhosttyTerminalSelectionFormatOptions {
+    pub size: usize,
+    pub emit: i32,
+    pub unwrap: bool,
+    pub trim: bool,
+    /// Null: the terminal's active selection.
+    pub selection: *const GhosttySelection,
+}
+
+/// Whether two selections hold the same pins (libghostty's equality); false on error. Both
+/// must be valid for a live `terminal`'s active screen, unchanged since.
+pub(crate) fn terminal_selection_equal(
+    terminal: GhosttyTerminal,
+    a: &GhosttySelection,
+    b: &GhosttySelection,
+) -> bool {
+    let mut equal = false;
+    // SAFETY: `terminal` is live and both selections are valid for its active screen (caller
+    // contract); `equal` is a writable out value.
+    let rc = unsafe { ghostty_terminal_selection_equal(terminal, a, b, &mut equal) };
+    rc == GHOSTTY_SUCCESS && equal
+}
+
+/// A live `terminal`'s active selection as Ghostty copies it: plain text, soft-wrapped rows
+/// joined, trailing blanks trimmed, any length. `None` with no selection or on error.
+pub(crate) fn terminal_selection_text(terminal: GhosttyTerminal) -> Option<Vec<u8>> {
+    let options = GhosttyTerminalSelectionFormatOptions {
+        size: std::mem::size_of::<GhosttyTerminalSelectionFormatOptions>(),
+        emit: GHOSTTY_FORMATTER_FORMAT_PLAIN,
+        unwrap: true,
+        trim: true,
+        selection: std::ptr::null(),
+    };
+    let (mut ptr, mut len) = (std::ptr::null_mut::<u8>(), 0usize);
+    // SAFETY: `terminal` is live; a null allocator selects the default one; `ptr` and `len` are
+    // writable out values.
+    let rc = unsafe {
+        ghostty_terminal_selection_format_alloc(
+            terminal,
+            std::ptr::null(),
+            options,
+            &mut ptr,
+            &mut len,
+        )
+    };
+    if rc != GHOSTTY_SUCCESS || ptr.is_null() {
+        return (rc == GHOSTTY_SUCCESS).then(Vec::new);
+    }
+    // SAFETY: on success the library returned `len` initialised bytes at `ptr`, ours until the
+    // free below.
+    let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+    // SAFETY: `ptr`/`len` came from the default allocator above and are freed once.
+    unsafe { ghostty_free(std::ptr::null(), ptr, len) };
+    Some(bytes)
+}
+
+/// Opaque tracked grid reference.
+#[repr(C)]
+pub struct GhosttyTrackedGridRefOpaque {
+    _private: [u8; 0],
+}
+/// Tracked grid reference pointer; owned, freed with `ghostty_tracked_grid_ref_free`,
+/// which may run before or after its terminal is freed.
+pub type GhosttyTrackedGridRef = *mut GhosttyTrackedGridRefOpaque;
+
+/// An owned tracked grid ref, freed on drop. Freeing changes its terminal (unless that is
+/// already freed), so it lives only inside the `Terminal` it tracks.
+pub(crate) struct TrackedRef(std::ptr::NonNull<GhosttyTrackedGridRefOpaque>);
+
+impl TrackedRef {
+    /// Tracks SCREEN point `(x, y)` of a live `terminal`'s active screen; `None` when the point
+    /// is outside it or allocation fails.
+    pub(crate) fn new(terminal: GhosttyTerminal, x: u16, y: u32) -> Option<Self> {
+        let point = GhosttyPoint {
+            tag: GHOSTTY_POINT_TAG_SCREEN,
+            value: GhosttyPointValue {
+                coordinate: GhosttyPointCoordinate { x, y },
+            },
+        };
+        let mut raw: GhosttyTrackedGridRef = std::ptr::null_mut();
+        // SAFETY: `terminal` is live (caller contract); `raw` is a writable out pointer the
+        // library sets to null on failure.
+        let rc = unsafe { ghostty_terminal_grid_ref_track(terminal, point, &mut raw) };
+        std::ptr::NonNull::new(raw)
+            .filter(|_| rc == GHOSTTY_SUCCESS)
+            .map(Self)
+    }
+
+    /// An untracked ref to the cell followed now, valid until the terminal next changes; `None`
+    /// once that cell was discarded or its screen reinitialised.
+    pub(crate) fn snapshot(&self) -> Option<GhosttyGridRef> {
+        let mut out = GhosttyGridRef::init_sized();
+        // SAFETY: `self.0` is live until drop; `out` is a sized, writable out value.
+        let rc = unsafe { ghostty_tracked_grid_ref_snapshot(self.0.as_ptr(), &mut out) };
+        (rc == GHOSTTY_SUCCESS).then_some(out)
+    }
+}
+
+impl Drop for TrackedRef {
+    fn drop(&mut self) {
+        // SAFETY: made by `ghostty_terminal_grid_ref_track` and freed once; libghostty allows
+        // this before or after its terminal is freed.
+        unsafe { ghostty_tracked_grid_ref_free(self.0.as_ptr()) }
+    }
+}
+
+/// A render-state row's selected columns, inclusive. Sized struct.
+#[repr(C)]
+pub struct GhosttyRenderStateRowSelection {
+    pub size: usize,
+    pub start_x: u16,
+    pub end_x: u16,
+}
+
 // == thread safety ==
 
-// SAFETY: a `Terminal` exclusively owns its libghostty handles and callback
-// userdata, so moving it to another thread moves all access with it. It
-// stays `!Sync`: libghostty-vt calls on one handle must not overlap.
+// SAFETY: a `Terminal` exclusively owns its libghostty handles, callback userdata and anchor
+// tracked refs, so moving it to another thread moves all access with it. It stays `!Sync`:
+// libghostty-vt calls on one handle must not overlap.
 unsafe impl Send for crate::Terminal {}
 
 #[cfg(test)]

@@ -106,7 +106,7 @@ pub struct SnapshotColors {
     pub palette: [Rgb; 256],
 }
 
-/// Scrollback-absolute `(row, col)` ends, in reading order.
+/// Viewport `(row, col)` ends of the visible selection, in reading order, both inclusive.
 pub type SelectionSpan = ((usize, usize), (usize, usize));
 
 /// Terminal state read with the terminal locked, at the last begin: the modes the renderer
@@ -178,7 +178,7 @@ pub struct Snapshot {
     row_generations: Vec<u64>,
     /// Per viewport row, libghostty's row id as of the last refresh; `[0, 0]` = blanked or unread.
     row_ids: Vec<[u64; 2]>,
-    /// The widget's selection, set after each refresh; never touched by a copy.
+    /// The visible selection, read from the render state by each copy.
     selection: Option<SelectionSpan>,
     /// Phase 2 recorded a change (viewport, modes, Kitty) the row copy cannot see.
     begin_changed: bool,
@@ -297,40 +297,18 @@ impl Snapshot {
             .map(|(row, _)| row)
     }
 
-    /// Sets the widget's selection in scrollback-absolute `(row, col)` ends.
-    /// Called on the main thread after a refresh, outside every lock; it does
-    /// not bump the generation.
+    /// Replaces the visible selection until the next copy reads the terminal's again.
+    ///
+    /// Public only for renderer and widget tests and goldens.
+    #[doc(hidden)]
     pub fn set_selection(&mut self, selection: Option<SelectionSpan>) {
-        self.selection = selection.map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
+        self.selection = selection;
     }
 
-    /// The selection in absolute rows, in reading order.
-    pub fn selection(&self) -> Option<SelectionSpan> {
-        self.selection
-    }
-
-    /// The selection clipped to the copied viewport, in viewport rows.
+    /// The selection as the copied rows show it: the first selected row's start to the last
+    /// one's end, exact because selections are linear.
     pub fn visible_selection(&self) -> Option<SelectionSpan> {
-        let ((sr, sc), (er, ec)) = self.selection?;
-        let rows = self.rows();
-        if rows == 0 {
-            return None;
-        }
-        let vp = usize::try_from(self.viewport.offset).ok()?;
-        let vp_end = vp + rows;
-        if er < vp || sr >= vp_end {
-            return None;
-        }
-        let vis_sc = if sr < vp { 0 } else { sc };
-        let vis_ec = if er >= vp_end {
-            self.cols().saturating_sub(1)
-        } else {
-            ec
-        };
-        Some((
-            (sr.saturating_sub(vp), vis_sc),
-            (er.saturating_sub(vp).min(rows - 1), vis_ec),
-        ))
+        self.selection
     }
 
     /// Phase 2: records the viewport read with the terminal locked.
@@ -631,7 +609,7 @@ impl RenderInner {
         } else {
             RowCopy::IdsOnly
         };
-        snap.rows_copied = self.copy_rows(
+        (snap.rows_copied, snap.selection) = self.copy_rows(
             &mut snap.screen,
             &colors,
             mode,
@@ -655,10 +633,10 @@ impl RenderInner {
         true
     }
 
-    /// Rewrites the captured rows `mode` selects, sets `stamps[row] = stamp` for each, and
-    /// returns how many it rewrote. Every captured row's id is read, even when nothing is
-    /// dirty: a region scroll renews the ids of rows it leaves clean, including every visible
-    /// row of a viewport scrolled into history. Rows the render state did not provide get id
+    /// Rewrites the captured rows `mode` selects, sets `stamps[row] = stamp` for each, and returns
+    /// how many it rewrote and the visible selection. Every captured row's id and selected columns
+    /// are read, even when nothing is dirty: a region scroll renews the ids of rows it leaves
+    /// clean, and a clean row keeps its selection. Rows the render state did not provide get id
     /// `[0, 0]`; unless `IdsOnly`, they are also blanked, stamped and counted.
     fn copy_rows(
         &mut self,
@@ -668,9 +646,9 @@ impl RenderInner {
         stamps: &mut [u64],
         ids: &mut [[u64; 2]],
         stamp: u64,
-    ) -> usize {
+    ) -> (usize, Option<SelectionSpan>) {
         let (rows, cols) = (screen.rows(), screen.cols());
-        let (mut row, mut copied) = (0, 0);
+        let (mut row, mut copied, mut selection) = (0, 0, None);
         if self.handles.load_rows() {
             while row < rows && self.handles.next_row() {
                 let rewrite = match mode {
@@ -684,18 +662,22 @@ impl RenderInner {
                     copied += 1;
                 }
                 ids[row] = self.handles.row_id();
+                if let Some((start, end)) = self.handles.row_selection() {
+                    let first = selection.map_or((row, usize::from(start)), |(first, _)| first);
+                    selection = Some((first, (row, usize::from(end))));
+                }
                 row += 1;
             }
         }
         ids[row..rows].fill([0, 0]);
         if mode == RowCopy::IdsOnly {
-            return copied;
+            return (copied, selection);
         }
         for blank in row..rows {
             blank_row(screen, blank, cols);
         }
         stamps[row..rows].fill(stamp);
-        copied + (rows - row)
+        (copied + (rows - row), selection)
     }
 
     /// Rewrites one row from the current row iterator position, padding to `cols`.
@@ -2248,16 +2230,61 @@ mod tests {
     }
 
     #[test]
-    fn selection_is_clipped_to_the_viewport() {
-        let mut term = Terminal::new(3, 10, 100).expect("terminal");
+    fn the_span_is_the_visible_part_of_the_terminal_selection() {
+        let (mut term, render, mut snap) = live(3, 10);
         term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
-        term.scroll_viewport_delta(-1);
-        let mut snap = term.snapshot();
+        refresh(&mut term, &render, &mut snap);
         assert_eq!(snap.visible_selection(), None);
-        snap.set_selection(Some(((2, 4), (0, 1))));
-        assert_eq!(snap.selection(), Some(((0, 1), (2, 4))), "normalised");
-        assert_eq!(snap.visible_selection(), Some(((0, 0), (1, 4))));
-        snap.set_selection(Some(((0, 0), (0, 5))));
-        assert_eq!(snap.visible_selection(), None);
+        term.set_selection(term.grid_ref(1, 1).zip(term.grid_ref(2, 0)));
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.visible_selection(), Some(((1, 1), (2, 0))));
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.rows_copied, 0, "premise: nothing dirty");
+        assert_eq!(
+            snap.visible_selection(),
+            Some(((1, 1), (2, 0))),
+            "clean rows"
+        );
+        term.feed(b"\x1b[1;5Hx");
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.visible_selection(),
+            Some(((1, 1), (2, 0))),
+            "a partial copy"
+        );
+        term.scroll_viewport_delta(-2);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.visible_selection(), None, "below the viewport");
+        term.scroll_viewport_delta(1);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.visible_selection(),
+            Some(((2, 1), (2, 9))),
+            "its first row shows"
+        );
+    }
+
+    #[test]
+    fn a_selection_change_is_one_new_generation() {
+        let (mut term, render, mut snap) = live(3, 10);
+        let seen = snap.generation();
+        term.set_selection(term.grid_ref(0, 0).zip(term.grid_ref(0, 3)));
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.generation(), seen + 1);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.generation(),
+            seen + 1,
+            "nothing more until the next change"
+        );
+    }
+
+    #[test]
+    fn a_set_span_lasts_until_the_next_copy() {
+        let (mut term, render, mut snap) = live(3, 10);
+        snap.set_selection(Some(((0, 1), (2, 4))));
+        assert_eq!(snap.visible_selection(), Some(((0, 1), (2, 4))));
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(snap.visible_selection(), None, "the terminal has none");
     }
 }

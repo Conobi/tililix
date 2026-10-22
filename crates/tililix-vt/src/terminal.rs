@@ -115,6 +115,9 @@ pub struct Terminal {
     /// Whether the embedder's pane has the keyboard, as last told through
     /// [`Terminal::set_focused`]; what a DECSET 1004 report says.
     focused: bool,
+    /// The selection anchor's tracked cells. Fields drop after `Drop::drop`, so they are freed
+    /// after the handle, which libghostty allows.
+    pub(crate) selection_anchor: std::cell::RefCell<Option<[crate::selection::TrackedPoint; 2]>>,
 }
 
 impl Terminal {
@@ -161,6 +164,7 @@ impl Terminal {
             scrollback_lines: max_scrollback,
             pwd: None,
             focused: false,
+            selection_anchor: std::cell::RefCell::new(None),
         };
         // libghostty starts with a 0x0 px terminal; Kitty image placements
         // sized in rows/cols would then be 0 px. Sync the default cell size
