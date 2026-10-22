@@ -395,6 +395,12 @@ impl super::TerminalWidget {
         self.snapshot().visible_selection()
     }
 
+    /// Whether the auto-scroll timer is installed.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn selection_scroll_running_for_test(&self) -> bool {
+        self.sel.selection_scroll_source.borrow().is_some()
+    }
+
     /// Stop the selection auto-scroll timer if running.
     pub(super) fn stop_selection_scroll(&self) {
         if let Some(id) = self.sel.selection_scroll_source.borrow_mut().take() {
@@ -407,7 +413,8 @@ impl super::TerminalWidget {
     ///
     /// Fixed 30ms interval, scroll amount = distance_rows per tick.
     /// Only restarts when direction changes; distance is read live
-    /// from `selection_scroll_state` each tick.
+    /// from `selection_scroll_state` each tick. A tick that stops the timer (drag over, terminal
+    /// gone) clears the stored id first: removing a finished source makes glib panic.
     pub(super) fn start_selection_scroll(&self, direction: isize, distance_rows: usize) {
         let distance_rows = distance_rows.max(1);
         let prev = self.sel.selection_scroll_state.get();
@@ -430,21 +437,21 @@ impl super::TerminalWidget {
                 return glib::ControlFlow::Break;
             };
             let imp = widget.imp();
-            if !imp.sel.is_selecting.get() {
-                return glib::ControlFlow::Break;
-            }
-
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
-            let Some(moved) = imp.with_terminal(LockSite::Selection, |t| {
-                let moved = super::age_inputs::measured_scroll(t, |t| {
-                    t.scroll_viewport_delta(scroll_amount)
-                });
-                // The edge row comes from the live terminal, in the same lock section.
-                let cell = edge(t, dir);
-                imp.extend_in(t, cell);
-                moved
-            }) else {
+            let moved = imp.sel.is_selecting.get().then(|| {
+                imp.with_terminal(LockSite::Selection, |t| {
+                    let moved = super::age_inputs::measured_scroll(t, |t| {
+                        t.scroll_viewport_delta(scroll_amount)
+                    });
+                    // The edge row comes from the live terminal, in the same lock section.
+                    imp.extend_in(t, edge(t, dir));
+                    moved
+                })
+            });
+            let Some(moved) = moved.flatten() else {
+                imp.sel.selection_scroll_source.take();
+                imp.sel.selection_scroll_state.set((0, 0));
                 return glib::ControlFlow::Break;
             };
             imp.note_viewport_move(moved);

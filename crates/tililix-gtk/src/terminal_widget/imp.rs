@@ -405,6 +405,12 @@ impl TerminalWidget {
         shared.with_terminal(site, f)
     }
 
+    /// Drops the pane's terminal as closing the pane does: `with_terminal` returns `None` from now.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn drop_terminal_for_test(&self) {
+        self.shared.borrow_mut().take();
+    }
+
     /// [`Self::with_terminal`] that gives up after `budget` (`TimedOut`);
     /// `Refused` once the terminal is gone or when nested. Same rules for `f`.
     pub(super) fn try_with_terminal_for<T>(

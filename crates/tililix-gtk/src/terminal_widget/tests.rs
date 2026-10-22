@@ -5002,4 +5002,34 @@ mod selection_tests {
             written(&recorder)
         );
     }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh losing_the_terminal_mid_auto_scroll_stops_it_cleanly"]
+    fn losing_the_terminal_mid_auto_scroll_stops_it_cleanly() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
+        term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        let (x, y) = cell_point(&term, 0, 0);
+        let (_, bottom) = term
+            .imp()
+            .hit_geometry()
+            .expect("geometry")
+            .grid_span_logical();
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x, bottom + 200.0, HELD);
+        assert!(term.imp().selection_scroll_running_for_test());
+        term.imp().drop_terminal_for_test();
+        assert!(
+            pump_until(Duration::from_secs(5), || !term
+                .imp()
+                .selection_scroll_running_for_test()),
+            "the stopped timer kept its id"
+        );
+        term.imp()
+            .on_release(gdk4::BUTTON_PRIMARY, x, bottom + 200.0, NONE);
+    }
 }
