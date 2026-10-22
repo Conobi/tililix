@@ -39,6 +39,8 @@ pub mod kitty_graphics;
 pub mod log_bridge;
 pub mod paste;
 pub mod screen;
+#[cfg(test)]
+mod selection_canaries;
 pub mod snapshot;
 pub mod terminal;
 
