@@ -3,9 +3,9 @@
 
 use std::ops::RangeInclusive;
 
-/// Characters that belong to a word besides alphanumerics: VTE's and Tilix's default
-/// `word_char_exceptions`.
-const WORD_PUNCTUATION: &str = "-#%&+,./=?@\\_~·";
+/// Characters that belong to a word besides alphanumerics: Tilix's default
+/// `select-by-word-chars`, so a URL or path is one word and `=` or `@` split one.
+const WORD_PUNCTUATION: &str = "-,./?%&#:_";
 
 /// Whether `c` belongs to a word: alphanumeric (accented letters and CJK ideographs included)
 /// or in [`WORD_PUNCTUATION`]; quotes, brackets, spaces and empty cells (`'\0'`) end words.
@@ -64,9 +64,26 @@ mod tests {
         let line = chars("ls -la ~/src/a.rs|grep x");
         assert_eq!(word_bounds(&line, 1), 0..=1);
         assert_eq!(word_bounds(&line, 4), 3..=5);
-        assert_eq!(word_bounds(&line, 10), 7..=16);
+        assert_eq!(
+            word_bounds(&line, 10),
+            8..=16,
+            "a tilde is not a word character"
+        );
         assert_eq!(word_bounds(&line, 17), 17..=17, "a pipe is its own cell");
         assert_eq!(word_bounds(&line, 2), 2..=2, "a space alone");
+    }
+
+    #[test]
+    fn a_url_is_one_word_and_equals_and_at_split_words() {
+        let line = chars("see https://host/x?a=1&b#c now");
+        assert_eq!(word_bounds(&line, 8), 4..=19, "up to the `=`");
+        let line = chars("https://host/x");
+        assert_eq!(word_bounds(&line, 3), 0..=13);
+        let line = chars("a=b user@host");
+        assert_eq!(word_bounds(&line, 0), 0..=0);
+        assert_eq!(word_bounds(&line, 2), 2..=2);
+        assert_eq!(word_bounds(&line, 4), 4..=7);
+        assert_eq!(word_bounds(&line, 10), 9..=12);
     }
 
     #[test]
