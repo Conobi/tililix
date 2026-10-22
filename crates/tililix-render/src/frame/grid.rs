@@ -2,12 +2,15 @@
 //! texel y 0, packed from the snapshot (after the terminal lock is released) and sent row by
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
-use tililix_vt::snapshot::{SelectionSpan, Snapshot};
+use tililix_vt::snapshot::{SearchRun, SelectionSpan, Snapshot};
 use tililix_vt::{Cell, CellFlags, Underline};
 
 use super::age::{self, AgeClock, AgeCursor, CellAge, TypedList};
 use super::colors::FramePalette;
 use super::overlay::selected_cols;
+#[cfg(feature = "test-egl")]
+use super::search::sorted_runs;
+use super::search::{mark_changed_rows, row_marks, runs_in_row, Mark};
 use crate::gl::targets::check_size;
 use crate::gl::Gl;
 use crate::shader::inputs::TypedCells;
@@ -30,8 +33,8 @@ const FLAG_MORE: u32 = 8;
 const FLAG_SCHEME_BACKGROUND: u32 = 16;
 
 /// Frame-wide inputs of the grid: the colour roles (tinted default background, the scheme
-/// colour the pond test compares with, DECSCNM), redaction and focus effects. A change of any
-/// of them resends every row.
+/// colour the pond test compares with, DECSCNM), the search highlight colours, redaction and
+/// focus effects. A change of any of them resends every row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct GridView {
     palette: FramePalette,
@@ -47,11 +50,19 @@ impl GridView {
 /// One cell's texel `[code point, text rgb | style << 24, background rgb | flags << 24, 0]` and
 /// its key (`age::cell_key`, taken before concealment or redaction).
 /// Colours are taken before dimming and focus effects; the background is the one shown under
-/// a running Tililix shader (a scheme-coloured cell reads as the tinted default role).
+/// a running Tililix shader (a scheme-coloured cell reads as the tinted default role). A
+/// highlighted cell carries the highlight's fg and bg and no scheme mark, so a pond never
+/// hides its box; there is no highlight flag bit.
 /// Concealed and redacted cells keep their colours but lose their character and their `more`
 /// mark; concealed cells also lose underline and strikethrough, which they never draw.
 /// Word 3 and bits 29–31 of word 2 are always 0: they belong to the cell-age stamp.
-fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> ([u32; 4], u32) {
+fn pack_cell(
+    cell: &Cell,
+    view: &GridView,
+    selected: bool,
+    cursor: bool,
+    highlight: Mark,
+) -> ([u32; 4], u32) {
     let palette = &view.palette;
     let hidden = cell.attrs.invisible || palette.redacted();
     let spacer = cell.flags.contains(CellFlags::WIDE_CHAR_SPACER);
@@ -70,16 +81,24 @@ fn pack_cell(cell: &Cell, view: &GridView, selected: bool, cursor: bool) -> ([u3
             STYLE_UNDERLINE,
         )
         | bit(a.strikethrough && !a.invisible, STYLE_STRIKETHROUGH);
+    let (text, background, scheme) = match highlight.colours(&palette.search()) {
+        Some((fg, bg)) => (fg, bg, false),
+        None => (
+            palette.text_color(cell),
+            palette.plain_bg(cell, true),
+            palette.is_scheme_background(cell),
+        ),
+    };
     let flags = bit(selected, FLAG_SELECTED)
         | bit(cursor, FLAG_CURSOR)
         | bit(spacer, FLAG_WIDE_SECOND_HALF)
         | bit(more, FLAG_MORE)
-        | bit(palette.is_scheme_background(cell), FLAG_SCHEME_BACKGROUND);
+        | bit(scheme, FLAG_SCHEME_BACKGROUND);
     (
         [
             code,
-            word(palette.text_color(cell)) | style << 24,
-            word(palette.plain_bg(cell, true)) | flags << 24,
+            word(text) | style << 24,
+            word(background) | flags << 24,
             0,
         ],
         age::cell_key(cell),
@@ -121,6 +140,8 @@ pub(crate) struct CellGrid {
     synced: Option<Synced>,
     /// Rows the last repack rewrote.
     dirty: Vec<bool>,
+    /// Highlight runs of the last repack (`sorted_runs` order).
+    runs: Vec<SearchRun>,
     /// Cell ages while a running step uses them: births in word 3, causes in word 2 bits
     /// 29–31. None: both stay 0.
     age: Option<CellAge>,
@@ -128,6 +149,10 @@ pub(crate) struct CellGrid {
     clock: Option<AgeClock>,
     /// Each cell's key, row 0 first: `cols × rows` while ages are on, empty while off.
     keys: Vec<u32>,
+    /// `texels` as packed without search highlights, stamps included: what `age` reads and
+    /// stamps, so a highlight never moves a birth (it recolours cells and drops the scheme
+    /// mark that tells blanks from text). Same size as `texels` while ages are on, else empty.
+    plain: Vec<u8>,
     /// Causes the last repacks stamped, until `take_births`.
     births: CauseSet,
     /// The youngest typed cells after the last repack; empty while ages are off.
@@ -139,13 +164,13 @@ pub(crate) struct CellGrid {
 
 impl CellGrid {
     /// Repacks into `texels` the rows changed since the last repack and marks them in `dirty`:
-    /// rows the snapshot rewrote, rows whose selected columns changed, the old and new cursor
-    /// rows; every row after `forget`, on a size or view change, or for a snapshot older than
-    /// the last one. The cursor mark follows the snapshot's cursor cell whatever its
+    /// rows the snapshot rewrote, rows whose selected columns or search highlights changed,
+    /// the old and new cursor rows; every row after `forget`, on a size or view change, or for
+    /// a snapshot older than the last one. The cursor mark follows the snapshot's cursor cell whatever its
     /// visibility or blink phase. With ages on, the age state adds the rows it forces (reveal
     /// and sweep frames), sees each rewritten row before and after it is packed, then stamps
     /// births and causes into the rewritten rows. Returns whether the size changed.
-    fn repack(&mut self, snapshot: &Snapshot, view: &GridView) -> bool {
+    fn repack(&mut self, snapshot: &Snapshot, view: &GridView, runs: &[SearchRun]) -> bool {
         let (rows, cols) = (snapshot.rows(), snapshot.cols());
         let now = Synced {
             generation: snapshot.generation(),
@@ -181,6 +206,7 @@ impl CellGrid {
                     }
                 }
             }
+            mark_changed_rows(&self.runs, runs, &mut self.dirty);
         }
         if resized {
             self.texels = vec![0; rows * cols * GRID_TEXEL_BYTES];
@@ -188,6 +214,7 @@ impl CellGrid {
         }
         if self.age.is_some() && self.keys.len() != rows * cols {
             self.keys = vec![0; rows * cols];
+            self.plain = vec![0; rows * cols * GRID_TEXEL_BYTES];
         }
         // The age state's calling protocol: begin; per dirty row, top to bottom, save the old
         // row, pack it (keys included), align it; then stamp and end.
@@ -197,17 +224,19 @@ impl CellGrid {
                 continue;
             }
             if let (true, Some(age)) = (ageing, self.age.as_mut()) {
-                age.save_old_row(row, &self.texels, &self.keys);
+                age.save_old_row(row, &self.plain, &self.keys);
             }
-            self.pack_row(snapshot, view, &now, row);
+            self.pack_row(snapshot, view, &now, runs_in_row(runs, row), row);
             if let (true, Some(age)) = (ageing, self.age.as_mut()) {
-                age.align_row(row, &self.texels, &self.keys);
+                age.align_row(row, &self.plain, &self.keys);
             }
         }
         if ageing {
             self.end_ages();
         }
         self.synced = Some(now);
+        self.runs.clear();
+        self.runs.extend_from_slice(runs);
         resized
     }
 
@@ -244,14 +273,22 @@ impl CellGrid {
         true
     }
 
-    /// Stamps the rewritten rows and keeps what the frame reports: its causes, added to those
-    /// not yet taken (a frame that failed to draw still owes its births), and the typed list
-    /// `TililixPane` carries.
+    /// Stamps the rewritten rows, copies their stamps to `texels`, and keeps what the frame
+    /// reports: its causes, added to those not yet taken (a frame that failed to draw still
+    /// owes its births), and the typed list `TililixPane` carries.
     fn end_ages(&mut self) {
         let Some(age) = self.age.as_mut() else {
             return;
         };
-        age.stamp(&mut self.texels, &self.keys);
+        age.stamp(&mut self.plain, &self.keys);
+        let cols = self.size.0;
+        let shown = self.texels.as_chunks_mut::<GRID_TEXEL_BYTES>().0;
+        let plain = self.plain.as_chunks::<GRID_TEXEL_BYTES>().0;
+        for (cell, (out, texel)) in shown.iter_mut().zip(plain).enumerate() {
+            if self.dirty.get(cell / cols) == Some(&true) {
+                copy_stamp(out, texel);
+            }
+        }
         let ages = age.end();
         self.births = self.births.union(ages.births);
         self.typed = typed_cells(&ages.typed);
@@ -272,18 +309,20 @@ impl CellGrid {
     }
 
     /// Repacks changed rows and uploads them; returns bytes uploaded. Pre: context current.
-    /// The first sync, and the first after `forget` or a size change, sends every row; after a
-    /// failed upload the next sync sends every row again.
+    /// `highlights` are the frame's `sorted_runs`. The first sync, and the first after
+    /// `forget` or a size change, sends every row; after a failed upload the next sync sends
+    /// every row again.
     pub(crate) fn sync(
         &mut self,
         gl: &Gl,
         snapshot: &Snapshot,
         view: &GridView,
+        highlights: &[SearchRun],
     ) -> Result<u64, GlError> {
         if self.texture.is_none() {
             self.synced = None;
         }
-        let resized = self.repack(snapshot, view);
+        let resized = self.repack(snapshot, view, highlights);
         let sent = self.upload(gl, resized);
         if sent.is_err() {
             self.synced = None;
@@ -376,6 +415,7 @@ impl CellGrid {
         self.age = None;
         self.clock = None;
         self.keys = Vec::new();
+        self.plain = Vec::new();
         self.births = CauseSet::default();
         self.typed = TypedCells::default();
     }
@@ -387,31 +427,61 @@ impl CellGrid {
         }
     }
 
-    /// Packs viewport row `row` of `snapshot` into `texels`, and its keys into `keys` while
-    /// ages are on.
-    fn pack_row(&mut self, snapshot: &Snapshot, view: &GridView, now: &Synced, row: usize) {
+    /// Packs viewport row `row` of `snapshot` into `texels`, and while ages are on its keys
+    /// into `keys` and its un-highlighted texels into `plain`; `runs` are that row's highlights.
+    fn pack_row(
+        &mut self,
+        snapshot: &Snapshot,
+        view: &GridView,
+        now: &Synced,
+        runs: &[SearchRun],
+        row: usize,
+    ) {
         let (cols, rows) = self.size;
         let picked = now
             .selection
             .and_then(|s| selected_cols(s, rows, cols, row));
+        let mut marks = Vec::new();
+        row_marks(runs, cols, &mut marks);
         for (col, cell) in snapshot.screen().row(row).iter().enumerate().take(cols) {
             let selected = picked.is_some_and(|(first, last)| (first..=last).contains(&col));
-            let (texel, key) = pack_cell(cell, view, selected, now.cursor == Some((row, col)));
+            let mark = marks.get(col).copied().unwrap_or_default();
+            let cursor = now.cursor == Some((row, col));
+            let (texel, key) = pack_cell(cell, view, selected, cursor, mark);
             let at = row * cols + col;
-            if let Some(out) = self
-                .texels
-                .get_mut(at * GRID_TEXEL_BYTES..(at + 1) * GRID_TEXEL_BYTES)
-            {
-                for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
-                    *bytes = word.to_ne_bytes();
-                }
+            let bytes = at * GRID_TEXEL_BYTES..(at + 1) * GRID_TEXEL_BYTES;
+            if let Some(out) = self.texels.get_mut(bytes.clone()) {
+                write_texel(out, texel);
             }
-            // Empty while ages are off: nothing to keep.
+            // Both empty while ages are off: nothing to keep.
             if let Some(slot) = self.keys.get_mut(at) {
                 *slot = key;
             }
+            if let Some(out) = self.plain.get_mut(bytes) {
+                let plain = match mark {
+                    Mark::None => texel,
+                    _ => pack_cell(cell, view, selected, cursor, Mark::None).0,
+                };
+                write_texel(out, plain);
+            }
         }
     }
+}
+
+/// Writes the four words of `texel` into `out` (`GRID_TEXEL_BYTES` bytes), native-endian.
+fn write_texel(out: &mut [u8], texel: [u32; 4]) {
+    for (bytes, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(texel) {
+        *bytes = word.to_ne_bytes();
+    }
+}
+
+/// Copies `from`'s age stamp (word 3, word 2 bits 29–31) into `to`.
+fn copy_stamp(to: &mut [u8; GRID_TEXEL_BYTES], from: &[u8; GRID_TEXEL_BYTES]) {
+    let mask = (((1u32 << age::CAUSE_BITS) - 1) << age::CAUSE_SHIFT).to_ne_bytes();
+    for i in 0..4 {
+        to[8 + i] = to[8 + i] & !mask[i] | from[8 + i] & mask[i];
+    }
+    to[12..].copy_from_slice(&from[12..]);
 }
 
 /// Marks `row` when it exists.
@@ -473,7 +543,12 @@ impl GridProbe {
         params: &FrameParams,
     ) -> Result<u64, GlError> {
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
-        self.grid.sync(gl, snapshot, &GridView::new(&palette))
+        self.grid.sync(
+            gl,
+            snapshot,
+            &GridView::new(&palette),
+            &sorted_runs(snapshot),
+        )
     }
 
     /// Keeps cell ages with the clock of a frame at `now_us` seen by gtk as `inputs` (None:
@@ -523,6 +598,8 @@ impl GridProbe {
 mod tests {
     use super::*;
     use crate::frame::colors::tests::params;
+    use crate::frame::search::{sorted_runs, tests::highlight, Mark};
+    use crate::types::SearchColors;
     use crate::types::{AgeInputs, CauseSet, CellCause, FrameParams, UnfocusedEffects};
     use tililix_vt::Terminal;
 
@@ -573,7 +650,7 @@ mod tests {
         snap.screen()
             .row(0)
             .iter()
-            .map(|c| pack_cell(c, &view, false, false).0)
+            .map(|c| pack_cell(c, &view, false, false, Mark::None).0)
             .collect()
     }
 
@@ -647,12 +724,12 @@ mod tests {
         let v = view(&snap, &params());
         let cell = snap.screen().cell(0, 0);
         assert_eq!(
-            pack_cell(cell, &v, true, false).0[2] >> 24,
+            pack_cell(cell, &v, true, false, Mark::None).0[2] >> 24,
             1 | 16,
             "selected"
         );
         assert_eq!(
-            pack_cell(cell, &v, false, true).0[2] >> 24,
+            pack_cell(cell, &v, false, true, Mark::None).0[2] >> 24,
             2 | 16,
             "cursor"
         );
@@ -701,7 +778,7 @@ mod tests {
         );
         assert!(!snap.kitty().placements.is_empty(), "image over 'b'");
         let v = view(&snap, &params());
-        let b = pack_cell(snap.screen().cell(0, 1), &v, false, false).0;
+        let b = pack_cell(snap.screen().cell(0, 1), &v, false, false, Mark::None).0;
         assert_eq!(b[0], u32::from('b'));
     }
 
@@ -759,9 +836,12 @@ mod tests {
         let v = view(&snap, &params());
         let row = snap.screen().row(0);
         let both = (FLAG_SELECTED | FLAG_SCHEME_BACKGROUND) << 24;
-        assert_eq!(pack_cell(&row[0], &v, true, false).0[2], word(TINT) | both);
         assert_eq!(
-            pack_cell(&row[1], &v, true, false).0[2],
+            pack_cell(&row[0], &v, true, false, Mark::None).0[2],
+            word(TINT) | both
+        );
+        assert_eq!(
+            pack_cell(&row[1], &v, true, false, Mark::None).0[2],
             word([10, 11, 13]) | FLAG_SELECTED << 24,
             "one shade off"
         );
@@ -790,21 +870,21 @@ mod tests {
         let mut snap = Snapshot::new();
         refresh(&mut term, &mut snap, bytes);
         let mut grid = CellGrid::default();
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         (term, snap, grid)
     }
 
     /// Feeds `bytes`, refreshes and repacks with `params()`; whether the size changed.
     fn step(term: &mut Terminal, snap: &mut Snapshot, grid: &mut CellGrid, bytes: &[u8]) -> bool {
         refresh(term, snap, bytes);
-        grid.repack(snap, &view(snap, &params()))
+        grid.repack(snap, &view(snap, &params()), &sorted_runs(snap))
     }
 
     #[test]
     fn grid_pack_marks_selection_and_cursor_from_the_snapshot() {
         let (_term, mut snap, mut grid) = synced(b"ab");
         snap.set_selection(Some(((0, 0), (0, 0))));
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         assert_eq!(texel(&grid, 0, 0)[0], u32::from('a'));
         assert_eq!(
             texel(&grid, 0, 0)[2] >> 24,
@@ -850,13 +930,13 @@ mod tests {
         let (_term, mut snap, mut grid) = synced(b"ab");
         let v = view(&snap, &params());
         snap.set_selection(Some(((1, 0), (1, 2))));
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert_eq!(dirty(&grid), [1]);
         snap.set_selection(Some(((2, 0), (2, 2))));
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert_eq!(dirty(&grid), [1, 2]);
         snap.set_selection(None);
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert_eq!(dirty(&grid), [2]);
     }
 
@@ -869,7 +949,7 @@ mod tests {
             transparency: 0.0,
             desaturation: 0.5,
         };
-        assert!(!grid.repack(&snap, &view(&snap, &p)));
+        assert!(!grid.repack(&snap, &view(&snap, &p), &sorted_runs(&snap)));
         assert_eq!(dirty(&grid), [0, 1, 2, 3]);
     }
 
@@ -901,26 +981,30 @@ mod tests {
         let (_term, snap, mut grid) = synced(b"ab");
         let v = view(&snap, &params());
         grid.set_age(None);
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert!(dirty(&grid).is_empty(), "still off: nothing");
         grid.set_age(clock(1_000));
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert_eq!(dirty(&grid), [0, 1, 2, 3], "on");
         grid.set_age(clock(1_016));
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert!(dirty(&grid).is_empty(), "still on: nothing");
         grid.set_age(None);
-        grid.repack(&snap, &v);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
         assert_eq!(dirty(&grid), [0, 1, 2, 3], "off");
     }
 
     #[test]
     fn keys_fill_while_ages_are_on_and_free_when_off() {
         let (_term, snap, mut grid) = synced("é\x1b[8mS".as_bytes());
-        assert!(grid.keys.is_empty(), "off: no keys");
+        assert!(
+            grid.keys.is_empty() && grid.plain.is_empty(),
+            "off: no keys"
+        );
         grid.set_age(clock(1_000));
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         assert_eq!(grid.keys.len(), 4 * 6);
+        assert_eq!(grid.plain, grid.texels, "no highlight: the same texels");
         let screen = snap.screen();
         for col in 0..6 {
             assert_eq!(
@@ -932,12 +1016,15 @@ mod tests {
         assert_ne!(grid.keys[1], 0, "the concealed S keeps its key");
         assert_eq!(texel(&grid, 0, 1)[0], 0, "while its texel hides it");
         grid.set_age(None);
-        assert!(grid.keys.is_empty() && grid.age.is_none(), "off: freed");
+        assert!(
+            grid.keys.is_empty() && grid.plain.is_empty() && grid.age.is_none(),
+            "off: freed"
+        );
         grid.set_age(clock(2_000));
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         grid.forget();
         assert!(
-            grid.keys.is_empty() && grid.age.is_none(),
+            grid.keys.is_empty() && grid.plain.is_empty() && grid.age.is_none(),
             "forget drops the state"
         );
     }
@@ -964,7 +1051,7 @@ mod tests {
     ) {
         refresh(term, snap, bytes);
         grid.set_age(Some(age_clock(ms * 1_000, &inputs)));
-        grid.repack(snap, &view(snap, &params()));
+        grid.repack(snap, &view(snap, &params()), &sorted_runs(snap));
     }
 
     /// The set of `causes`.
@@ -1177,6 +1264,92 @@ mod tests {
         assert_eq!(grid.take_births(), causes(&[]), "taken");
     }
 
+    /// `aged` with search matches `lit` (absolute spans; none = no highlight) set on the
+    /// refreshed snapshot.
+    fn aged_lit(
+        (term, snap, grid): (&mut Terminal, &mut Snapshot, &mut CellGrid),
+        ms: i64,
+        inputs: AgeInputs,
+        bytes: &[u8],
+        lit: &[SelectionSpan],
+    ) {
+        refresh(term, snap, bytes);
+        highlight(snap, lit, None);
+        grid.set_age(Some(age_clock(ms * 1_000, &inputs)));
+        grid.repack(snap, &view(snap, &params()), &sorted_runs(snap));
+    }
+
+    #[test]
+    fn highlights_coming_and_going_leave_births_and_causes_unchanged() {
+        let w = CellCause::Written as u32;
+        let (mut term, mut snap, mut grid) = (terminal(3, 8), Snapshot::new(), CellGrid::default());
+        let none = AgeInputs::default();
+        aged_lit((&mut term, &mut snap, &mut grid), 10, none, b"", &[]);
+        // The cursor goes back onto the "f": the typed path covers it on the next frames.
+        aged_lit(
+            (&mut term, &mut snap, &mut grid),
+            20,
+            none,
+            b"foo\x1b[1G",
+            &[],
+        );
+        let born: Vec<_> = (0..3).map(|col| age_at(&grid, 0, col)).collect();
+        assert_eq!(born, [(20, w); 3]);
+        assert_eq!(grid.take_births(), causes(&[CellCause::Written]));
+        let typing = AgeInputs {
+            typed_key_us: Some(25_000),
+            ..none
+        };
+        let foo = [((0, 0), (0, 2))];
+        aged_lit((&mut term, &mut snap, &mut grid), 30, typing, b"", &foo);
+        assert_eq!(dirty(&grid), [0], "the highlight rewrote the row");
+        let lit: Vec<_> = (0..3).map(|col| age_at(&grid, 0, col)).collect();
+        assert_eq!(lit, born, "highlighted");
+        aged_lit((&mut term, &mut snap, &mut grid), 40, typing, b"", &[]);
+        assert_eq!(dirty(&grid), [0]);
+        let plain: Vec<_> = (0..3).map(|col| age_at(&grid, 0, col)).collect();
+        assert_eq!(plain, born, "highlight gone");
+        assert_eq!(grid.take_births(), causes(&[]));
+    }
+
+    #[test]
+    fn highlighted_blanks_stay_unborn() {
+        let (mut term, mut snap, mut grid) = (terminal(3, 8), Snapshot::new(), CellGrid::default());
+        let none = AgeInputs::default();
+        aged_lit((&mut term, &mut snap, &mut grid), 10, none, b"a   b", &[]);
+        let spaces = [((0, 1), (0, 3))];
+        aged_lit((&mut term, &mut snap, &mut grid), 20, none, b"", &spaces);
+        assert_eq!(dirty(&grid), [0]);
+        assert_ne!(
+            texel(&grid, 0, 2)[2] >> 24 & FLAG_SCHEME_BACKGROUND,
+            FLAG_SCHEME_BACKGROUND,
+            "the highlighted blank shows no scheme mark"
+        );
+        for col in 1..4 {
+            assert_eq!(age_at(&grid, 0, col), (0, 0), "col {col}");
+        }
+        assert_eq!(grid.take_births(), causes(&[]));
+    }
+
+    #[test]
+    fn new_text_under_a_highlight_is_born() {
+        let w = CellCause::Written as u32;
+        let (mut term, mut snap, mut grid) = (terminal(3, 8), Snapshot::new(), CellGrid::default());
+        let none = AgeInputs::default();
+        let first = [((0, 0), (0, 2))];
+        aged_lit((&mut term, &mut snap, &mut grid), 10, none, b"foo", &first);
+        aged_lit(
+            (&mut term, &mut snap, &mut grid),
+            20,
+            none,
+            b"\x1b[1Gbar",
+            &first,
+        );
+        let born: Vec<_> = (0..3).map(|col| age_at(&grid, 0, col)).collect();
+        assert_eq!(born, [(20, w); 3]);
+        assert_eq!(grid.take_births(), causes(&[CellCause::Written]));
+    }
+
     #[test]
     fn ages_off_leave_word_three_and_cause_bits_zero() {
         let (mut term, mut snap, mut grid) = synced(b"ab\x1b[1;31mc");
@@ -1191,7 +1364,7 @@ mod tests {
         step(&mut term, &mut snap, &mut grid, b"\r\nde");
         assert!(no_ages(&grid), "never on");
         grid.set_age(clock(1_000));
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         grid.set_age(clock(1_016));
         step(&mut term, &mut snap, &mut grid, b"f");
         assert_eq!(
@@ -1200,7 +1373,7 @@ mod tests {
             "born while on"
         );
         grid.set_age(None);
-        grid.repack(&snap, &view(&snap, &params()));
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
         assert!(no_ages(&grid), "switched off");
         assert!(grid.take_births().is_empty(), "nothing to report while off");
         assert_eq!(grid.typed_cells().count, 0);
@@ -1218,9 +1391,9 @@ mod tests {
     ) -> (Vec<usize>, Vec<usize>) {
         refresh(term, snap, bytes);
         let v = view(snap, &params());
-        plain.repack(snap, &v);
+        plain.repack(snap, &v, &sorted_runs(snap));
         aged.set_age(clock(ms));
-        aged.repack(snap, &v);
+        aged.repack(snap, &v, &sorted_runs(snap));
         (dirty(plain), dirty(aged))
     }
 
@@ -1607,7 +1780,7 @@ mod tests {
                         scroll_delta: None,
                     };
                     grid.set_age(Some(age_clock(now_us, &inputs)));
-                    grid.repack(&snap, &view(&snap, &params()));
+                    grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
                     let swap = index > 0 && sh.in_alt != was_alt;
                     was_alt = sh.in_alt;
                     let before: HashSet<u32> = start.iter().flatten().copied().collect();
@@ -1699,10 +1872,10 @@ mod tests {
                 for which in order {
                     let start = std::time::Instant::now();
                     if which == 0 {
-                        plain.repack(&snap, &v);
+                        plain.repack(&snap, &v, &sorted_runs(&snap));
                     } else {
                         aged.set_age(Some(age_clock(now_us, &inputs)));
-                        aged.repack(&snap, &v);
+                        aged.repack(&snap, &v, &sorted_runs(&snap));
                     }
                     if f >= 100 {
                         times[which].push(start.elapsed().as_nanos());
@@ -1731,5 +1904,72 @@ mod tests {
                 aged.work
             );
         }
+    }
+
+    #[test]
+    fn grid_pack_highlight_takes_the_highlight_colours_without_a_scheme_mark() {
+        let mut snap = Snapshot::new();
+        refresh(&mut terminal(1, 2), &mut snap, b"x");
+        let v = view(&snap, &params());
+        let cell = snap.screen().cell(0, 0);
+        let c = SearchColors::default();
+        assert_eq!(
+            pack_cell(cell, &v, false, false, Mark::Match).0,
+            [u32::from('x'), word(c.match_fg), word(c.match_bg), 0]
+        );
+        assert_eq!(
+            pack_cell(cell, &v, true, false, Mark::Selected).0,
+            [
+                u32::from('x'),
+                word(c.selected_fg),
+                word(c.selected_bg) | FLAG_SELECTED << 24,
+                0
+            ]
+        );
+        assert_eq!(
+            pack_cell(cell, &v, false, false, Mark::None).0[2] >> 24,
+            FLAG_SCHEME_BACKGROUND,
+            "no highlight"
+        );
+    }
+
+    #[test]
+    fn grid_pack_reads_the_highlights_from_the_snapshot() {
+        let mut term = terminal(2, 6);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"foo\r\nfoo");
+        highlight(&mut snap, &[((1, 0), (1, 2))], None);
+        let mut grid = CellGrid::default();
+        grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
+        let c = SearchColors::default();
+        assert_eq!(texel(&grid, 1, 2)[2] & 0xFF_FFFF, word(c.match_bg));
+        assert_eq!(
+            texel(&grid, 0, 2)[2] & 0xFF_FFFF,
+            word(TINT),
+            "row 0 is plain"
+        );
+        assert_eq!(
+            texel(&grid, 1, 3)[2] & 0xFF_FFFF,
+            word(TINT),
+            "past the match"
+        );
+    }
+
+    #[test]
+    fn grid_dirty_highlights_mark_rows_entering_and_leaving() {
+        let (_term, mut snap, mut grid) = synced(b"ab");
+        let v = view(&snap, &params());
+        highlight(&mut snap, &[((1, 0), (1, 2))], None);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
+        assert_eq!(dirty(&grid), [1]);
+        highlight(&mut snap, &[((1, 0), (1, 2))], None);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
+        assert!(dirty(&grid).is_empty(), "same highlights");
+        highlight(&mut snap, &[((2, 0), (2, 2))], Some(((2, 0), (2, 2))));
+        grid.repack(&snap, &v, &sorted_runs(&snap));
+        assert_eq!(dirty(&grid), [1, 2]);
+        highlight(&mut snap, &[], None);
+        grid.repack(&snap, &v, &sorted_runs(&snap));
+        assert_eq!(dirty(&grid), [2]);
     }
 }

@@ -7,8 +7,8 @@ mod font_common;
 mod golden_common;
 
 use fixture::{
-    assert_frame_golden, luma, near, opaque, premul, px, refresh, Fixture, BACKGROUND, FOREGROUND,
-    KITTY_LAYERS,
+    assert_frame_golden, highlight, luma, near, opaque, premul, px, refresh, Fixture, BACKGROUND,
+    FOREGROUND, KITTY_LAYERS, MATCH_BG, SELECTED_BG,
 };
 use golden_common::Image;
 use tililix_render::testing::apis_under_test;
@@ -817,4 +817,203 @@ fn a_two_row_link_is_underlined_on_both_rows() {
             );
         }
     }
+}
+
+/// Two matches of "foo", the second the current one: black on soft yellow, black on peach.
+#[test]
+fn search_matches_and_selected_match_colours() {
+    let scene = Scene {
+        name: "search_matches_and_selected_match_colours",
+        family: "Fira Code",
+        rows: 1,
+        cols: 12,
+        bytes: b"foo bar foo",
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| {
+            highlight(
+                s,
+                &[((0, 0), (0, 2)), ((0, 8), (0, 10))],
+                Some(((0, 8), (0, 10))),
+            )
+        },
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 0)), opaque(MATCH_BG), 2),
+                "match box"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 8)), opaque(SELECTED_BG), 2),
+                "current match box"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 4)), opaque(BACKGROUND), 2),
+                "'bar' has no box"
+            );
+            assert!(
+                fx.in_cell(p, img, 0, 0, |c| luma(c) < 60) > 0,
+                "black 'f' on the match"
+            );
+            assert!(
+                fx.in_cell(p, img, 0, 8, |c| luma(c) < 60) > 0,
+                "black 'f' on the current match"
+            );
+        },
+    );
+}
+
+/// The user's selection draws over both kinds of box.
+#[test]
+fn search_match_under_user_selection() {
+    let scene = Scene {
+        name: "search_match_under_user_selection",
+        family: "Fira Code",
+        rows: 1,
+        cols: 12,
+        bytes: b"foo bar foo",
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| {
+            highlight(
+                s,
+                &[((0, 0), (0, 2)), ((0, 8), (0, 10))],
+                Some(((0, 8), (0, 10))),
+            );
+            s.set_selection(Some(((0, 1), (0, 9))));
+        },
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 0)), opaque(MATCH_BG), 2),
+                "unselected part of the match"
+            );
+            assert!(
+                px(img, fx.corner(p, 0, 1))[2] > MATCH_BG[2] + 20,
+                "selection tint over the match box"
+            );
+            assert!(
+                px(img, fx.corner(p, 0, 9))[2] > SELECTED_BG[2] + 20,
+                "selection tint over the current match box"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 10)), opaque(SELECTED_BG), 2),
+                "unselected part of the current match"
+            );
+        },
+    );
+}
+
+/// A match across a soft wrap is boxed on both rows it covers.
+#[test]
+fn search_match_across_a_soft_wrap() {
+    let scene = Scene {
+        name: "search_match_across_a_soft_wrap",
+        family: "Fira Code",
+        rows: 2,
+        cols: 6,
+        bytes: b"abcdefghij",
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| highlight(s, &[((0, 4), (1, 1))], Some(((0, 4), (1, 1)))),
+        |fx, p, img| {
+            for (row, col) in [(0, 4), (0, 5), (1, 0), (1, 1)] {
+                assert!(
+                    near(px(img, fx.corner(p, row, col)), opaque(SELECTED_BG), 2),
+                    "box on ({row}, {col})"
+                );
+            }
+            for (row, col) in [(0, 3), (1, 2)] {
+                assert!(
+                    near(px(img, fx.corner(p, row, col)), opaque(BACKGROUND), 2),
+                    "no box on ({row}, {col})"
+                );
+            }
+        },
+    );
+}
+
+/// A match ending on an emoji's first half covers its spacer; a current match on an emoji
+/// keeps the emoji's colours.
+#[test]
+fn search_match_on_wide_char_and_emoji() {
+    let scene = Scene {
+        name: "search_match_on_wide_char_and_emoji",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: "😀😀 a".as_bytes(),
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| {
+            highlight(
+                s,
+                &[((0, 0), (0, 0)), ((0, 2), (0, 3))],
+                Some(((0, 2), (0, 3))),
+            )
+        },
+        |fx, p, img| {
+            assert!(
+                fx.in_cell(p, img, 0, 1, |c| near(c, opaque(MATCH_BG), 2)) > 0,
+                "the box covers the spacer half"
+            );
+            assert!(
+                fx.in_cell(p, img, 0, 3, |c| near(c, opaque(SELECTED_BG), 2)) > 0,
+                "current match box on the second emoji"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 4)), opaque(BACKGROUND), 2),
+                "the blank after has no box"
+            );
+            let emoji_ink = |c: [u8; 4]| {
+                let (hi, lo) = (
+                    c.iter().take(3).max().copied().unwrap_or(0),
+                    c.iter().take(3).min().copied().unwrap_or(0),
+                );
+                hi - lo > 80 && !near(c, opaque(MATCH_BG), 30)
+            };
+            assert!(
+                fx.in_cell(p, img, 0, 0, emoji_ink) + fx.in_cell(p, img, 0, 1, emoji_ink) > 20,
+                "the emoji keeps its colours"
+            );
+        },
+    );
+}
+
+/// A match whose edge falls inside a ligature: the box covers only the match's cells, and the
+/// ligature, anchored inside the match, is drawn in the match fg.
+#[test]
+fn search_match_edge_inside_a_ligature() {
+    let scene = Scene {
+        name: "search_match_edge_inside_a_ligature",
+        family: "Fira Code",
+        rows: 1,
+        cols: 6,
+        bytes: b"a==>b",
+        kitty: false,
+    };
+    run(
+        scene,
+        |s, _| highlight(s, &[((0, 2), (0, 4))], None),
+        |fx, p, img| {
+            assert!(
+                near(px(img, fx.corner(p, 0, 1)), opaque(BACKGROUND), 2),
+                "no box before the match"
+            );
+            assert!(
+                near(px(img, fx.corner(p, 0, 4)), opaque(MATCH_BG), 2),
+                "box on 'b'"
+            );
+            assert!(
+                fx.in_cell(p, img, 0, 2, |c| luma(c) < 60) > 0,
+                "black ligature ink over the box"
+            );
+        },
+    );
 }

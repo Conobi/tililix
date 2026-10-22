@@ -13,11 +13,13 @@ mod paste;
 mod pointer;
 mod pty_io;
 mod scroll;
+mod search;
 mod selection;
 mod visibility;
 
 #[cfg(test)]
 pub(super) use links::WALK_CAP;
+pub(crate) use search::SearchUi;
 
 use draw::FrameState;
 use focus::FocusState;
@@ -89,6 +91,8 @@ pub struct TerminalWidget {
     pub(super) clip: clipboard::ClipboardState,
     /// Cell-age inputs: the last typed key, the paste window, viewport moves.
     pub(super) age: age_inputs::AgeInputState,
+    /// The find card's state and the pane's search worker.
+    pub(super) search: search::SearchState,
     /// Input encoder for translating GDK key/mouse events to VT sequences.
     input: RefCell<Option<GhosttyInput>>,
     /// Set by a primary press that only moved the focus here, so its
@@ -169,6 +173,7 @@ impl Default for TerminalWidget {
             ime: ime::ImState::default(),
             clip: clipboard::ClipboardState::default(),
             age: age_inputs::AgeInputState::default(),
+            search: search::SearchState::default(),
             input: RefCell::new(None),
             suppress_primary_release: Cell::new(false),
             swallowed_presses: Cell::new(0),
@@ -351,6 +356,14 @@ impl ObjectImpl for TerminalWidget {
         self.stop_cursor_blink();
         self.forget_shader();
 
+        // The worker clears its anchor under the terminal lock, so it stops
+        // while the terminal is still there, and outside any borrow.
+        if let Some(Err(e)) = self
+            .worker_for_dispose()
+            .map(tililix_term::search::Worker::stop)
+        {
+            log::error!("{e}");
+        }
         self.stop_pty_io();
 
         // Drop VT state.

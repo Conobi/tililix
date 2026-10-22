@@ -164,11 +164,22 @@ pub(crate) fn xdotool(args: &[&str]) {
 #[cfg(test)]
 pub(crate) fn point_at(widget: &impl gtk4::prelude::IsA<gtk4::Widget>) {
     use gtk4::prelude::*;
+    point_at_xy(
+        widget,
+        f64::from(widget.width()) / 2.0,
+        f64::from(widget.height()) / 2.0,
+    );
+}
+
+/// Moves the pointer over point (`x`, `y`) of `widget`, as [`point_at`] does
+/// for its centre.
+#[cfg(test)]
+pub(crate) fn point_at_xy(widget: &impl gtk4::prelude::IsA<gtk4::Widget>, x: f64, y: f64) {
+    use gtk4::prelude::*;
     let native = widget.native().expect("a native");
-    let centre =
-        gtk4::graphene::Point::new(widget.width() as f32 / 2.0, widget.height() as f32 / 2.0);
+    let point = gtk4::graphene::Point::new(x as f32, y as f32);
     let in_native = widget
-        .compute_point(&native, &centre)
+        .compute_point(&native, &point)
         .expect("the widget is inside its window");
     let (dx, dy) = native.surface_transform();
     let (px, py) = native

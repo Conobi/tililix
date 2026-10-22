@@ -10,7 +10,8 @@ use tililix_render::frame::{FrameRenderer, Renderer};
 use tililix_render::gl::GlApi;
 use tililix_render::testing::{Driver, EglHarness};
 use tililix_render::types::{
-    CursorStyle, FontRenderOptions, FontSpec, FrameParams, SrgbAlpha, UnfocusedEffects,
+    CursorStyle, FontRenderOptions, FontSpec, FrameParams, SearchColors, SrgbAlpha,
+    UnfocusedEffects,
 };
 use tililix_vt::Terminal;
 
@@ -55,6 +56,7 @@ fn frames(c: &mut Criterion) {
         ligatures: true,
         feature_set,
         preedit: None,
+        search_colors: SearchColors::default(),
         shader: None,
     };
     let mut renderer = Renderer::new();

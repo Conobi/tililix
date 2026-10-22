@@ -1,6 +1,7 @@
 //! The terminal lock: nested acquisitions refused on either thread, the
 //! demand counter, the inside flag, fair hand-over and a two-thread stress run.
 
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -185,4 +186,101 @@ fn ui_lock_waits_reach_the_bench_recorder() {
     let s = shared();
     s.with_terminal(LockSite::Draw, |_| ());
     assert!(SEEN.lock().expect("seen").contains(&LockSite::Draw));
+}
+
+/// Runs `body` on its own thread and fails the test if it has not returned
+/// within ten seconds, so a deadlock fails instead of hanging the run.
+fn within_time_limit<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done_tx, done_rx) = mpsc::channel();
+    let runner = thread::spawn(move || {
+        let _ = done_tx.send(body());
+    });
+    match done_rx.recv_timeout(Duration::from_secs(10)) {
+        Ok(out) => out,
+        Err(mpsc::RecvTimeoutError::Timeout) => panic!("deadlock: the test did not finish in 10 s"),
+        Err(mpsc::RecvTimeoutError::Disconnected) => match runner.join() {
+            Err(panic) => std::panic::resume_unwind(panic),
+            Ok(()) => unreachable!("the body returned without sending"),
+        },
+    }
+}
+
+/// Yields until `cond` holds; panics after five seconds.
+fn yield_until(what: &str, cond: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !cond() {
+        assert!(Instant::now() < deadline, "timed out waiting until {what}");
+        thread::yield_now();
+    }
+}
+
+/// The parse thread's wait is visible while it lasts, and only then.
+#[test]
+fn lock_as_feeder_counts_itself_while_it_waits() {
+    within_time_limit(|| {
+        let s = shared();
+        assert!(!s.feeder_waiting());
+        let guard = s.lock().expect("lock");
+        let feeder = Arc::clone(&s);
+        let thread = thread::spawn(move || feeder.lock_as_feeder().is_some());
+        // Raised before the feeder calls lock(), and the lock is held here.
+        yield_until("the feeder waits", || s.feeder_waiting());
+        drop(guard);
+        assert!(thread.join().expect("feeder"), "the feeder got the lock");
+        assert!(
+            !s.feeder_waiting(),
+            "the count drops once the feeder holds the lock"
+        );
+    });
+}
+
+/// A draw that starts waiting while the worker holds the lock makes the
+/// worker's guard report contention.
+#[test]
+fn a_worker_guard_is_contended_while_the_draw_waits() {
+    within_time_limit(|| {
+        let s = shared();
+        let guard = s.lock_as_worker().expect("lock");
+        assert!(!guard.contended());
+        assert_eq!(s.demand(), 0, "the worker raises no demand");
+        let draw = Arc::clone(&s);
+        let waiter = thread::spawn(move || draw.with_terminal(LockSite::Draw, |_| ()).is_some());
+        yield_until("the draw waits", || guard.contended());
+        guard.release();
+        assert!(waiter.join().expect("draw"));
+    });
+}
+
+#[test]
+fn a_worker_guard_is_contended_while_the_parse_thread_waits() {
+    within_time_limit(|| {
+        let s = shared();
+        let guard = s.lock_as_worker().expect("lock");
+        let feeder = Arc::clone(&s);
+        let waiter = thread::spawn(move || feeder.lock_as_feeder().map(|g| g.release()).is_some());
+        yield_until("the feeder waits", || guard.contended());
+        assert!(s.feeder_waiting());
+        guard.release();
+        assert!(waiter.join().expect("feeder"));
+    });
+}
+
+#[test]
+fn a_nested_worker_lock_is_refused() {
+    let s = shared();
+    let worker = Arc::clone(&s);
+    let result = thread::spawn(move || {
+        let _held = worker.lock_as_worker().expect("lock");
+        worker.lock_as_worker().is_none()
+    })
+    .join();
+    if cfg!(debug_assertions) {
+        assert_eq!(
+            panic_message(result).as_deref(),
+            Some("nested terminal lock on this thread")
+        );
+    } else {
+        assert_eq!(result.ok(), Some(true));
+    }
+    assert!(s.lock().is_some(), "the lock is still usable");
 }

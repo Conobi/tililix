@@ -30,6 +30,7 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use glib::Object;
 use gtk4::prelude::WidgetExt;
 use std::sync::atomic::{AtomicU64, Ordering};
+use tililix_core::search::matches::Nav;
 
 /// Sets what the next `TerminalWidget::new()` spawns, and the pane number
 /// exported to it as `TILILIX_PANE` (`None` exports none).
@@ -174,6 +175,13 @@ impl TerminalWidget {
                 self.zoom_reset();
                 true
             }
+            // The find key: with the card open, it selects the query.
+            "terminal.find" => {
+                self.open_find_with(true);
+                true
+            }
+            "terminal.find-next" => self.find_nav(Nav::Next),
+            "terminal.find-previous" => self.find_nav(Nav::Previous),
             _ => self.activate_action(action, None).is_ok(),
         }
     }
@@ -201,6 +209,9 @@ impl TerminalWidget {
         if let Some(surface) = self.imp().surface.borrow().as_ref() {
             surface.set_top_inset(logical_px);
         }
+        // The find card sits below the strip.
+        self.imp().search.top_inset.set(logical_px);
+        self.imp().update_card_insets();
     }
 
     /// Whether splitting a `pane`-sized (logical px) slot of this terminal
@@ -216,6 +227,70 @@ impl TerminalWidget {
         inset: i32,
     ) -> bool {
         self.imp().split_fits(pane, direction, handle, inset)
+    }
+
+    /// Opens this pane's find card, or focuses its entry when it is open
+    /// ("Find…" in the menu: never selects the query).
+    pub(crate) fn open_find(&self) {
+        self.open_find_with(false);
+    }
+
+    /// Opens the card from a LOW-priority idle: a closing popover menu queues
+    /// a focus grab back to the terminal on a default-priority idle, which
+    /// must run first. `select` selects the query of an open card.
+    fn open_find_with(&self, select: bool) {
+        let weak = glib::prelude::ObjectExt::downgrade(self);
+        glib::idle_add_local_full(glib::Priority::LOW, move || {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().show_find(select);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
+    /// Closes the card (no-op when closed). The card's own Escape and close
+    /// button close it in the app; tests close it here.
+    #[cfg(test)]
+    pub(crate) fn close_find(&self) {
+        self.imp().close_find();
+    }
+
+    /// One step through the matches; `false` when the card is closed or
+    /// the query empty, so the key goes to the program.
+    pub(crate) fn find_nav(&self, nav: Nav) -> bool {
+        self.imp().find_nav(nav)
+    }
+
+    /// Builds the card and marks strip for a new wrapper.
+    pub(crate) fn build_search_ui(&self) -> imp::SearchUi {
+        self.imp().build_search_ui()
+    }
+
+    /// Gives this pane the keyboard: its card's entry when the keys belong
+    /// there (a relayout or a reconcile then hands them back to the query),
+    /// else the terminal.
+    pub(crate) fn grab_keyboard_focus(&self) {
+        let search = &self.imp().search;
+        let card = search.card.borrow().clone();
+        match card {
+            Some(card) if search.open.get() && search.card_wants_keys.get() => {
+                card.focus_entry(false)
+            }
+            _ => {
+                self.grab_focus();
+            }
+        }
+    }
+
+    /// A deliberate focus move away from this pane's card: its next grab
+    /// gives the keys to the terminal.
+    pub(crate) fn release_card_keys(&self) {
+        self.imp().release_card_keys();
+    }
+
+    /// The pane's find card has the keys.
+    pub(crate) fn search_card_focused(&self) -> bool {
+        self.imp().search.card_focused.get()
     }
 
     /// This pane's key in its window's pacer.
@@ -293,6 +368,91 @@ impl TerminalWidget {
     #[cfg(test)]
     pub(crate) fn pane_number(&self) -> Option<u32> {
         self.imp().pane_number.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn find_card_for_test(&self) -> Option<crate::find_card::FindCard> {
+        self.imp().search.card.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn user_scroll_epoch_for_test(&self) -> u64 {
+        self.imp().search.user_scroll_epoch.get()
+    }
+
+    /// The strip's tick rows in px, as its draw function computes them.
+    #[cfg(test)]
+    pub(crate) fn search_marks_for_test(&self) -> Vec<u32> {
+        let imp = self.imp();
+        let height = imp.search.marks.borrow().as_ref().map_or(0, |m| m.height());
+        let (rows, total) = imp.search.mark_rows.borrow().clone();
+        tililix_core::search::mark_buckets(&rows, total, height.max(0) as u32)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_open_for_test(&self) -> bool {
+        self.imp().search.open.get()
+    }
+
+    /// The latest post answers the newest needle and is complete.
+    #[cfg(test)]
+    pub(crate) fn search_complete_for_test(&self) -> bool {
+        let s = &self.imp().search;
+        s.latest
+            .borrow()
+            .as_ref()
+            .is_some_and(|u| u.generation == s.generation.get() && u.matches.complete())
+            && s.pending.get().is_none()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_counter_for_test(&self) -> String {
+        self.find_card_for_test()
+            .map(|c| c.counter.text().into())
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_worker_running_for_test(&self) -> bool {
+        self.imp().search.worker.borrow().is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_applied_for_test(&self) -> u64 {
+        self.imp().search.applied.get()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn search_pokes_for_test(&self) -> u64 {
+        self.imp().search.pokes.get()
+    }
+
+    /// The epoch of the latest post's copy.
+    #[cfg(test)]
+    pub(crate) fn search_epoch_for_test(&self) -> Option<u32> {
+        self.imp()
+            .search
+            .latest
+            .borrow()
+            .as_ref()
+            .map(|u| u.matches.epoch())
+    }
+
+    /// Puts `set` in the slot as the worker would, then applies it.
+    #[cfg(test)]
+    pub(crate) fn inject_search_update_for_test(
+        &self,
+        set: tililix_core::search::matches::MatchSet,
+    ) {
+        let s = &self.imp().search;
+        let _ = s.slot.put(tililix_term::search::SearchUpdate {
+            generation: s.generation.get(),
+            matches: std::sync::Arc::new(set),
+            screen: tililix_vt::snapshot::ScreenKey::Primary,
+            restarted: None,
+            stats: tililix_term::search::WorkerStats::default(),
+        });
+        self.imp().apply_search_update();
     }
 }
 

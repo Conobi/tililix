@@ -440,7 +440,7 @@ pub fn enable_kitty_graphics(
     use std::os::unix::ffi::OsStrExt;
     let temp_dir = std::env::temp_dir();
     ffi::terminal_enable_kitty_graphics(
-        terminal.raw_handle(),
+        terminal.raw_handle_mut(),
         storage_limit_bytes,
         temp_dir.as_os_str().as_bytes(),
     )

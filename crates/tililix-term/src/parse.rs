@@ -249,7 +249,7 @@ impl Feeder<'_> {
             if shutdown.load(Ordering::Acquire) {
                 return Flow::Shutdown;
             }
-            let Some(mut term) = shared.lock() else {
+            let Some(mut term) = shared.lock_as_feeder() else {
                 log::error!(
                     "parse thread {}: the terminal lock was refused",
                     config.pane

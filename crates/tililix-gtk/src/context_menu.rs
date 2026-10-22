@@ -260,7 +260,7 @@ pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl 
 
 /// Builds a terminal-area right-click popover menu: dot menu header +
 /// native menu items (Open Link and Copy Link Address when `link`, Copy,
-/// Paste, Split, Profile submenu, Close).
+/// Paste, Find…, Split, Profile submenu, Close).
 ///
 /// Uses `PopoverMenu` with a `gio::Menu` model so menu items render with
 /// native GTK styling; the action items are [`MenuRow`](crate::menu_row::MenuRow)s
@@ -293,6 +293,7 @@ pub fn build_terminal_popover(
     let clipboard = gio::Menu::new();
     clipboard.append_item(&menu_row("Copy", "terminal.copy"));
     clipboard.append_item(&menu_row("Paste", "terminal.paste"));
+    clipboard.append_item(&menu_row("Find…", "terminal.find"));
     menu.append_section(None, &clipboard);
 
     let splits = gio::Menu::new();
@@ -450,6 +451,7 @@ mod tests {
         let terminal_group = gio::SimpleActionGroup::new();
         add(&terminal_group, "terminal", "copy");
         add(&terminal_group, "terminal", "paste");
+        add(&terminal_group, "terminal", "find");
         add(&terminal_group, "terminal", "close");
         add(&terminal_group, "terminal", "open-link");
         add(&terminal_group, "terminal", "copy-link");
@@ -537,7 +539,14 @@ mod tests {
         window.set_child(Some(&anchor));
 
         let names = vec!["Dark".to_string(), "Light".to_string()];
-        for label in ["Copy", "Paste", "Split Right", "Split Down", "Close Pane"] {
+        for label in [
+            "Copy",
+            "Paste",
+            "Find…",
+            "Split Right",
+            "Split Down",
+            "Close Pane",
+        ] {
             let popover = build_terminal_popover(
                 &anchor,
                 &test_profile(),
@@ -561,6 +570,7 @@ mod tests {
             vec![
                 "terminal.copy",
                 "terminal.paste",
+                "terminal.find",
                 "pane.split-right",
                 "pane.split-down",
                 "terminal.close",

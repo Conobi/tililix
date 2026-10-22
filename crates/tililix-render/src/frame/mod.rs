@@ -14,11 +14,12 @@ mod overlay;
 mod pool;
 mod preedit;
 mod rows;
+mod search;
 
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use tililix_vt::snapshot::{CursorShape, Snapshot, SnapshotColors};
+use tililix_vt::snapshot::{CursorShape, SearchRun, Snapshot, SnapshotColors};
 use tililix_vt::{PlacementLayer, PlacementRenderInfo};
 
 use crate::font::registry::GridHandle;
@@ -152,6 +153,10 @@ struct Scratch {
     inked: Vec<Option<(i64, i64)>>,
     /// Shaping input of one row; empty between frames (its cells borrow the snapshot).
     cells_in: Vec<CellInput<'static>>,
+    /// Search highlight of each cell of the row being assembled.
+    marks: Vec<search::Mark>,
+    /// Search boxes of the frame being assembled, appended after every row background.
+    search_bg: Vec<BgInstance>,
 }
 
 impl Scratch {
@@ -165,7 +170,9 @@ impl Scratch {
             + self.preedit.capacity() * size_of::<GlyphInstance>()
             + self.dirty.capacity()
             + self.inked.capacity() * size_of::<Option<(i64, i64)>>()
-            + self.cells_in.capacity() * size_of::<CellInput<'static>>()) as u64
+            + self.cells_in.capacity() * size_of::<CellInput<'static>>()
+            + self.marks.capacity() * size_of::<search::Mark>()
+            + self.search_bg.capacity() * size_of::<BgInstance>()) as u64
     }
 }
 
@@ -186,6 +193,8 @@ struct Inputs<'a> {
     params: &'a FrameParams,
     /// Scheme-coloured cells draw no background (`FramePalette::cell`).
     pond: bool,
+    /// The snapshot's `search::sorted_runs`, read once per frame.
+    highlights: &'a [SearchRun],
 }
 
 /// One shaded frame's borrowed inputs.
@@ -196,6 +205,8 @@ struct StackFrame<'a> {
     params: &'a FrameParams,
     shader: &'a ShaderFrame,
     steps: &'a [StackStep],
+    /// The snapshot's `search::sorted_runs`, read once per frame.
+    highlights: &'a [SearchRun],
 }
 
 /// Inputs shared by every row built in one frame.
@@ -309,6 +320,7 @@ impl Renderer {
             snapshot: snap,
             params,
             pond,
+            ..
         } = *inputs;
         let (rows, cols) = (snap.rows(), snap.cols());
         let cursor = snap
@@ -484,15 +496,18 @@ impl Renderer {
         }
     }
 
-    /// Concatenates the rows' instances (selected glyphs get the selection blended into their
-    /// `bg`), then appends selection, URL underline, the preedit overlay, and the cursor
-    /// quads (block cursor: then its cell's glyphs in the cell's background, over the cursor
-    /// colour); no cursor quad while the preedit overlay drew anything. Glyph-buffer ranges
-    /// in draw order.
+    /// Concatenates the rows' instances, then the search boxes after every row background
+    /// (one per stretch of equal highlight). Glyphs in highlighted cells take the highlight
+    /// colours, then selected glyphs get the selection blended into their `bg`. Then it
+    /// appends selection, URL underline, the preedit overlay and the cursor quads (block
+    /// cursor: then its cell's glyphs in the cell's background, over the cursor colour). No
+    /// cursor quad is drawn while the preedit overlay drew anything. Returns glyph-buffer
+    /// ranges in draw order.
     fn assemble(
         &mut self,
         snap: &Snapshot,
         params: &FrameParams,
+        highlights: &[SearchRun],
         metrics: &CellMetrics,
         palette: &FramePalette,
         pond: bool,
@@ -500,18 +515,33 @@ impl Renderer {
         let (rows, cols) = (snap.rows(), snap.cols());
         let selected = snap.visible_selection();
         let selection_color = colors::straight(params.selection_color);
+        let search_colors = palette.search();
         let Scratch {
             bg,
             glyphs,
             preedit: preedit_quads,
+            marks,
+            search_bg,
             ..
         } = &mut self.scratch;
         bg.clear();
         glyphs.clear();
+        search_bg.clear();
         for (row, state) in self.rows.iter().enumerate() {
             bg.extend_from_slice(&state.bg);
             let start = glyphs.len();
             glyphs.extend_from_slice(&state.glyphs);
+            let row_runs = search::runs_in_row(highlights, row);
+            if !row_runs.is_empty() {
+                search::row_marks(row_runs, cols, marks);
+                search::row_backgrounds(row, marks, &search_colors, search_bg);
+                search::recolour(
+                    &mut glyphs[start..],
+                    &state.glyph_cells,
+                    marks,
+                    &search_colors,
+                );
+            }
             if let Some(span) = selected {
                 overlay::select_under(
                     &mut glyphs[start..],
@@ -524,6 +554,7 @@ impl Renderer {
                 );
             }
         }
+        bg.extend_from_slice(search_bg);
         let text = 0..idx(glyphs.len());
         if let Some(span) = selected {
             overlay::selection(span, rows, cols, metrics, selection_color, glyphs);
@@ -580,9 +611,9 @@ impl Renderer {
         }
     }
 
-    /// Kitty below-bg, backgrounds, Kitty below-text, glyphs, Kitty above-text, selection,
-    /// URL, preedit, cursor: everything after the clear. Backgrounds go before every glyph so
-    /// ligature ink may spill into neighbour cells. Images are cropped to the grid so none
+    /// Kitty below-bg, backgrounds (search boxes last), Kitty below-text, glyphs, Kitty
+    /// above-text, selection, URL, preedit, cursor: everything after the clear. Backgrounds go
+    /// before every glyph so ligature ink may spill into neighbour cells. Images are cropped to the grid so none
     /// paints over the inset strip or the slivers.
     fn paint_layers(
         &self,
@@ -674,6 +705,7 @@ impl Renderer {
             snapshot,
             params,
             pond,
+            highlights,
         } = *inputs;
         let metrics = fonts.metrics(grid);
         stats.rows_in_frame = idx(snapshot.rows());
@@ -687,7 +719,7 @@ impl Renderer {
             stats.upload_atlas_bytes += gl.sync_atlas(grid.id(), &fonts.atlas(grid, format))?;
             fonts.mark_synced(grid, format);
         }
-        let ranges = self.assemble(snapshot, params, &metrics, palette, pond);
+        let ranges = self.assemble(snapshot, params, highlights, &metrics, palette, pond);
         self.preedit = ranges.preedit.clone();
         stats.upload_instance_bytes += upload(gl, &mut self.bg_buf, &self.scratch.bg)?;
         stats.upload_instance_bytes += upload(gl, &mut self.glyph_buf, &self.scratch.glyphs)?;
@@ -772,6 +804,7 @@ impl Renderer {
             params,
             shader,
             steps,
+            ..
         } = *frame;
         let tililix = steps
             .iter()
@@ -852,7 +885,7 @@ impl Renderer {
         let diagnose = self.stack.diagnose();
         let base = premultiplied_linear(palette.clear());
         let mut facts = self.frame_facts(frame, uniforms, &metrics, pane_px);
-        let grid = self.sync_grid(gl, snapshot, palette, steps, shader, stats)?;
+        let grid = self.sync_grid(gl, frame, palette, stats)?;
         facts.typed = self.cell_grid.typed_cells();
         let pane = pane_block(&shader.inputs, &facts, shader.now_us);
         let inputs = TililixInputs {
@@ -910,19 +943,24 @@ impl Renderer {
         ))
     }
 
-    /// Uploads the cell grid's changed rows when a step of `steps` reads it (its layout says
-    /// `uses_grid`), keeping cell ages exactly while a step's layout says `uses_age`; the
-    /// grid's texture then. None otherwise, the grid and its ages freed (the stack binds a
-    /// blank one).
+    /// Uploads the cell grid's changed rows when a step of the frame's stack reads it (its
+    /// layout says `uses_grid`), keeping cell ages exactly while a step's layout says
+    /// `uses_age`; the grid's texture then. None otherwise, the grid and its ages freed (the
+    /// stack binds a blank one).
     fn sync_grid(
         &mut self,
         gl: &Gl,
-        snapshot: &Snapshot,
+        frame: &StackFrame<'_>,
         palette: &FramePalette,
-        steps: &[StackStep],
-        shader: &ShaderFrame,
         stats: &mut FrameStats,
     ) -> Result<Option<glow::NativeTexture>, GlError> {
+        let StackFrame {
+            snapshot,
+            shader,
+            steps,
+            highlights,
+            ..
+        } = *frame;
         let any_step = |wants: fn(&TililixLayout) -> bool| {
             steps.iter().any(|step| {
                 matches!(&step.program, StackProgram::Tililix(program) if wants(program.layout()))
@@ -937,7 +975,7 @@ impl Renderer {
         self.cell_grid
             .set_age(ages.then(|| grid::age_clock(shader.now_us, &shader.age)));
         let view = GridView::new(palette);
-        stats.grid_upload_bytes += self.cell_grid.sync(gl, snapshot, &view)?;
+        stats.grid_upload_bytes += self.cell_grid.sync(gl, snapshot, &view, highlights)?;
         Ok(self.cell_grid.texture())
     }
 
@@ -1003,10 +1041,12 @@ impl Renderer {
             snapshot,
             params,
             steps,
+            highlights,
             ..
         } = *frame;
         let key = |fonts: &FontSystem| {
-            FrameKey::unshaded(snapshot, params, fonts.epoch(grid), grid.id(), metrics)
+            let epoch = fonts.epoch(grid);
+            FrameKey::unshaded(snapshot, params, highlights, epoch, grid.id(), metrics)
         };
         stats.rows_in_frame = idx(snapshot.rows());
         if !moving(steps) && self.stack.pictures_hold(key(fonts), tililix) {
@@ -1017,6 +1057,7 @@ impl Renderer {
             snapshot,
             params,
             pond: tililix,
+            highlights,
         };
         let ranges = self.prepare(gl, fonts, &inputs, palette, stats)?;
         let uniforms = FrameUniforms {
@@ -1118,11 +1159,13 @@ impl Renderer {
         fonts.begin_frame();
         let metrics = fonts.metrics(grid);
         let palette = FramePalette::new(snapshot.colors(), snapshot.modes().reverse_video, params);
+        let highlights = search::sorted_runs(snapshot);
         let inputs = Inputs {
             grid,
             snapshot,
             params,
             pond: false,
+            highlights: &highlights,
         };
         let ranges = self.prepare(gl, fonts, &inputs, &palette, &mut stats)?;
         let uniforms = FrameUniforms {
@@ -1314,12 +1357,14 @@ impl FrameRenderer for Renderer {
         if gl.composite_program().is_err() {
             return self.render(gl, fonts, grid, snapshot, params);
         }
+        let highlights = search::sorted_runs(snapshot);
         let frame = StackFrame {
             grid,
             snapshot,
             params,
             shader,
             steps: stack,
+            highlights: &highlights,
         };
         match self.render_stack(gl, fonts, &frame) {
             Ok(rendered) => {

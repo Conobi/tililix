@@ -38,6 +38,7 @@ pub mod input;
 pub mod kitty_graphics;
 pub mod log_bridge;
 pub mod paste;
+pub mod reader;
 pub mod screen;
 pub mod selection;
 #[cfg(test)]
@@ -71,6 +72,18 @@ pub enum VtError {
     /// Rows and columns must each be in `1..=u16::MAX`.
     #[error("terminal size {rows}x{cols} is outside 1..=65535")]
     InvalidSize { rows: usize, cols: usize },
+
+    /// A read named rows outside the active screen's `total` rows.
+    #[error("rows {start}..{end} are outside the screen's {total} rows")]
+    RowsOutOfRange { start: u64, end: u64, total: u64 },
+
+    /// A libghostty-vt read (formatter, grid ref, tracked row) failed.
+    #[error("{0} failed with code {1}")]
+    ReadFailed(&'static str, i32),
+
+    /// A read's text broke the formatter's pinned contract (no return code).
+    #[error("unexpected row text: {0}")]
+    UnexpectedText(&'static str),
 }
 
 /// `text` printed as an OSC 8 link to `uri` (ST-terminated), for tests.
@@ -580,7 +593,7 @@ mod tests {
         while fed < total {
             term.feed(scrollback_lines(kind, fed, chunk).as_bytes());
             fed += chunk;
-            let kept = term.scrollback_rows();
+            let kept = term.scrollback_rows() as usize;
             let cols = term.cols();
             let ceiling = lines + crate::terminal::scrollback_page_margin(cols);
             let written = fed.saturating_sub(term.rows());
@@ -647,7 +660,7 @@ mod tests {
                 let fill = lines + 3 * page_rows_estimate(from);
                 term.feed(scrollback_lines(kind, 0, fill).as_bytes());
                 term.resize(24, to).expect("valid size");
-                let kept = term.scrollback_rows();
+                let kept = term.scrollback_rows() as usize;
                 assert!(kept >= lines, "{kind} {from}->{to} cols: kept {kept}");
             }
         }

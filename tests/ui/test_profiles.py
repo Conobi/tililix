@@ -286,9 +286,10 @@ def test_profile_submenu_switches_only_the_clicked_pane(profile_app):
     """The terminal popover's Profile radio retags exactly one pane.
 
     The items carry no accessible name under GTK4, so they are addressed by
-    position: the terminal popover holds six items — Copy, Paste, Split Right,
-    Split Down, the Profile submenu, Close Pane — and the submenu page holds
-    its own header plus one item per profile, sorted (`default`, `work`).
+    position: the terminal popover holds seven items — Copy, Paste, Find…,
+    Split Right, Split Down, the Profile submenu, Close Pane — and the submenu
+    page holds its own header plus one item per profile, sorted (`default`,
+    `work`).
     """
     app, atspi, _ = profile_app
     app.send_keys(KEYBINDS["pane.split-right"])
@@ -297,8 +298,8 @@ def test_profile_submenu_switches_only_the_clicked_pane(profile_app):
 
     target = atspi.focused_terminal_pane() or atspi.showing_terminal_panes()[0]
     atspi.click_node(target, button=3)
-    atspi.wait_for(lambda: len(_showing_menu_items(atspi)) == 6, msg="the terminal menu")
-    atspi.do_action(_showing_menu_items(atspi)[4])
+    atspi.wait_for(lambda: len(_showing_menu_items(atspi)) == 7, msg="the terminal menu")
+    atspi.do_action(_showing_menu_items(atspi)[5])
     atspi.wait_for(lambda: len(_showing_menu_items(atspi)) == 3, msg="the Profile submenu")
     atspi.click_node(_showing_menu_items(atspi)[2])
     app.send_keys("Escape")

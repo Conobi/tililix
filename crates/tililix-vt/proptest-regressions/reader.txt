@@ -1,0 +1,11 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 778183f4c82d35e9f876701f0b5a46be955515ff24b51ebde824bb104caa4e17 # shrinks to cols = 3, pieces = ["a ", " a"], start = 0
+cc 934ccfe6dc12f94c0981f12700a1b383963311cd5beb0c0af1f9c32e21a5f6f0 # shrinks to cols = 7, pieces = ["\r\n", "\u{1b}[41m  \u{1b}[0m", "aaa ", " aa  a ", "中", "\r\n", "\u{1b}[A", "e\u{301}", "a"], start = 0
+cc 84dcefce3e85c24d9e36681731ca7d3a9007761952a94a7266ce4ca94ebf7ca0 # shrinks to cols = 7, pieces = ["\r\n", "aaaaaa", "\u{1b}[41m  \u{1b}[0m", "\r\n", "\r\n", " "], start = 0, double = true
+cc 88b2c1bd3b5dce989071fb60c3f50210e144e65096bbdbf02024a9eb3d8329d5 # shrinks to cols = 8, pieces = ["a", "\r\n", "中", "aaaa ", "\u{1b}[1K", "中", "\r\n", "a"], start = 0, double = true
+cc 316071cccf7d0dd2a3b2a761ec682fcf041172b672dc107a12e9f0d606a384bb # shrinks to cols = 3, pieces = ["\u{1b}[31mred\u{1b}[0m", " ", "aa", "a", "\u{1b}[31mred\u{1b}[0m", "\u{1b}[1K"], start = 0, double = false

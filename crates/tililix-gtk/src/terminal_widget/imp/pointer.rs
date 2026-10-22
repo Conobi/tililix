@@ -125,7 +125,8 @@ impl super::TerminalWidget {
     /// reports the wheel to a program tracking the mouse, or on the alternate
     /// screen (which has no scrollback) sends cursor keys, so pagers scroll,
     /// and drops the selection. Over the inset strip a tracking program gets
-    /// nothing.
+    /// nothing. A viewport scroll is a user scroll: bumps the search's
+    /// user-scroll epoch.
     pub(in crate::terminal_widget) fn on_wheel(
         &self,
         dy: f64,
@@ -183,6 +184,7 @@ impl super::TerminalWidget {
             // events sent to the program leave its hold alone.
             Some(ScrollOutcome::Scrolled(moved)) => {
                 self.note_viewport_move(moved);
+                self.note_user_scroll();
                 self.end_hold_for_interaction();
                 self.obj().note_shader_event(ShaderEvent::Scroll);
             }
@@ -456,6 +458,15 @@ impl super::TerminalWidget {
                 .current_event()
                 .map(|ev| ev.modifier_state())
                 .unwrap_or(gdk4::ModifierType::empty());
+            // A click on a terminal is a deliberate move: the keys leave the
+            // find card of the pane that had them, and of this one.
+            widget.release_card_keys();
+            let tab = widget
+                .ancestor(crate::tab::TabWidget::static_type())
+                .and_downcast::<crate::tab::TabWidget>();
+            if let Some(focused) = tab.and_then(|t| t.terminal_for(t.focused_pane())) {
+                focused.release_card_keys();
+            }
             widget
                 .imp()
                 .on_press(gesture.current_button(), n_press, x, y, modifier);

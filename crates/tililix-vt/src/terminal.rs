@@ -99,6 +99,9 @@ pub struct Terminal {
     /// A Rust-side change libghostty's dirty tracking does not see (resize,
     /// reset, viewport scroll); the next snapshot copies every row.
     pub(crate) force_full: bool,
+    /// The search's tracked row, owned here so it is freed exactly once
+    /// (cleared, or dropped with the terminal).
+    pub(crate) anchor: Option<crate::reader::Anchor>,
     /// Reused by every snapshot's Kitty copy; created on first use.
     pub(crate) kitty_iter: Option<PlacementIterator>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
@@ -153,10 +156,11 @@ impl Terminal {
             log::warn!("libghostty-vt refused the OSC 5522 write limit; it stays at 64 MiB");
         }
 
-        let terminal = Terminal {
+        let mut terminal = Terminal {
             handle,
             render,
             force_full: false,
+            anchor: None,
             kitty_iter: None,
             callback_state,
             rows,
@@ -178,7 +182,7 @@ impl Terminal {
     /// libghostty derives its pixel dimensions (used to size Kitty image
     /// placements) from these values. With an unchanged grid this does not
     /// reflow, but it re-sends an in-band size report when mode 2048 is on.
-    fn ghostty_resize(&self, cols: u16, rows: u16) {
+    fn ghostty_resize(&mut self, cols: u16, rows: u16) {
         ffi::terminal_resize(
             self.handle,
             cols,
@@ -302,8 +306,16 @@ impl Terminal {
         self.force_full = true;
     }
 
-    /// The raw handle, for this crate's `ffi` wrappers only.
+    /// The raw handle for `ffi` wrappers that only read the terminal.
+    /// Grid refs held across a call (`ffi::ScreenRows`) rely on no mutation
+    /// happening through `&self`, so a mutating call takes
+    /// [`Terminal::raw_handle_mut`] instead.
     pub(crate) fn raw_handle(&self) -> ffi::GhosttyTerminal {
+        self.handle
+    }
+
+    /// The raw handle for `ffi` wrappers that change the terminal.
+    pub(crate) fn raw_handle_mut(&mut self) -> ffi::GhosttyTerminal {
         self.handle
     }
 
@@ -412,9 +424,33 @@ impl Terminal {
         self.force_full = true;
     }
 
-    /// Returns the number of scrollback rows currently stored.
-    pub fn scrollback_rows(&self) -> usize {
-        ffi::terminal_scrollback_rows(self.handle)
+    /// Scrolls so SCREEN row `row` (the scrollbar offset's row space) becomes
+    /// the first viewport row; libghostty clamps it to the top of the active
+    /// area. Forces the next snapshot to copy every row, since libghostty does
+    /// not mark this scroll dirty.
+    pub fn scroll_viewport_to_row(&mut self, row: u64) {
+        let sv = ffi::GhosttyTerminalScrollViewport {
+            tag: ffi::GHOSTTY_SCROLL_VIEWPORT_ROW,
+            value: ffi::GhosttyTerminalScrollViewportValue {
+                row: usize::try_from(row).unwrap_or(usize::MAX),
+            },
+        };
+        ffi::terminal_scroll_viewport(self.handle, sv);
+        self.force_full = true;
+    }
+
+    /// The screen libghostty shows now.
+    pub fn active_screen(&self) -> crate::snapshot::ScreenKey {
+        if ffi::terminal_alternate_screen(self.handle) {
+            crate::snapshot::ScreenKey::Alternate
+        } else {
+            crate::snapshot::ScreenKey::Primary
+        }
+    }
+
+    /// Scrollback rows the active screen stores (SCREEN rows `0..n` are history).
+    pub fn scrollback_rows(&self) -> u64 {
+        ffi::terminal_scrollback_rows(self.handle) as u64
     }
 
     /// Check if focus reporting mode (DECSET 1004) is active.
@@ -830,5 +866,16 @@ mod tests {
         let mut t = on_alternate_screen();
         t.feed(b"\x1b[?1000h");
         assert_eq!(t.alternate_scroll_keys(3), None);
+    }
+
+    #[test]
+    fn active_screen_follows_the_alternate_screen() {
+        use crate::snapshot::ScreenKey;
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        assert_eq!(t.active_screen(), ScreenKey::Primary);
+        t.feed(b"\x1b[?1049h");
+        assert_eq!(t.active_screen(), ScreenKey::Alternate);
+        t.feed(b"\x1b[?1049l");
+        assert_eq!(t.active_screen(), ScreenKey::Primary);
     }
 }

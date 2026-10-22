@@ -20,7 +20,7 @@ use tililix_render::gl::GlApi;
 use tililix_render::testing::{Driver, EglHarness};
 use tililix_render::types::{
     CellMetrics, CursorStyle, FeatureSetId, FontRenderOptions, FontSpec, FrameParams, FrameStats,
-    GlError, HintStyle, SrgbAlpha, UnfocusedEffects,
+    GlError, HintStyle, SearchColors, SrgbAlpha, UnfocusedEffects,
 };
 use tililix_vt::snapshot::Snapshot;
 
@@ -174,6 +174,7 @@ impl GlRunner {
             ligatures: true,
             feature_set: self.feature_set,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader: None,
         }
     }

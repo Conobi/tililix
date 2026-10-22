@@ -12,8 +12,8 @@ use tililix_core::bench::LockSite;
 use tililix_core::preedit::{PreeditInput, PreeditStyle};
 use tililix_core::{PaneBackground, ShaderAnimation};
 use tililix_render::types::{
-    CauseSet, FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, ShaderFrame,
-    SrgbAlpha, StackEntry, UnfocusedEffects,
+    CauseSet, FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, SearchColors,
+    ShaderFrame, SrgbAlpha, StackEntry, UnfocusedEffects,
 };
 use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
@@ -143,6 +143,9 @@ pub(in crate::terminal_widget) struct FrameInputs {
     pub(in crate::terminal_widget) feature_set: FeatureSetId,
     pub(in crate::terminal_widget) ligatures: bool,
     pub(in crate::terminal_widget) focused: bool,
+    /// The pane's find card has the keys: the pane looks focused, the
+    /// cursor is hollow and does not blink.
+    pub(in crate::terminal_widget) card_focused: bool,
     /// False during the off half of a blinking cursor.
     pub(in crate::terminal_widget) blink_on: bool,
     /// RGBA in `0..=1`, as `set_selection_color` stores it.
@@ -168,7 +171,10 @@ pub(in crate::terminal_widget) fn frame_params(
     inputs: &FrameInputs,
 ) -> FrameParams {
     use tililix_render::types::CursorStyle;
-    let focused = inputs.focused;
+    // The keys are in the terminal (cursor shape, blink) or in its card (the
+    // pane still looks focused: no fade).
+    let keys_here = inputs.focused;
+    let focused = keys_here || inputs.card_focused;
     let cursor = snap.cursor();
     let background = inputs.background.unwrap_or_else(|| {
         let bg = snap.colors().background;
@@ -193,8 +199,8 @@ pub(in crate::terminal_widget) fn frame_params(
         top_inset_px: inputs.geometry.top_inset_px,
         focused,
         cursor_visible: cursor
-            .is_some_and(|c| c.visible && (!focused || !c.blinking || inputs.blink_on)),
-        cursor_style: if focused {
+            .is_some_and(|c| c.visible && (!keys_here || !c.blinking || inputs.blink_on)),
+        cursor_style: if keys_here {
             cursor.map_or(CursorStyle::Block, |c| frame_cursor_style(c.shape))
         } else {
             CursorStyle::Hollow
@@ -215,6 +221,7 @@ pub(in crate::terminal_widget) fn frame_params(
             .preedit
             .as_ref()
             .and_then(|input| preedit_overlay(input, snap)),
+        search_colors: SearchColors::default(),
         shader: inputs.shader.clone(),
     }
 }
@@ -465,6 +472,7 @@ impl super::TerminalWidget {
             feature_set: font.feature_set,
             ligatures: font.ligatures,
             focused: self.focus.has_focus.get(),
+            card_focused: self.search.card_focused.get(),
             blink_on: self.focus.cursor_blink_visible.get(),
             selection: self.selection_color.get(),
             hovered_url: self
@@ -876,6 +884,13 @@ impl super::TerminalWidget {
         #[cfg(feature = "bench")]
         if let (LockSite::Draw, Some(held)) = (site, held.get()) {
             crate::bench::record_draw_hold(held);
+        }
+        // Built from the latest results and this snapshot's own origin, so
+        // they hold for it by construction; a held frame (mode 2026) keeps
+        // those it was built with.
+        if refresh != Refresh::Held {
+            let highlights = self.search_highlights_for(&snap);
+            snap.set_search(highlights);
         }
         let background =
             matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
@@ -1386,6 +1401,7 @@ mod frame_params_tests {
             feature_set: FeatureSetId(7),
             ligatures: true,
             focused: true,
+            card_focused: false,
             blink_on: true,
             selection: (0.4, 0.6, 1.0, 0.3),
             hovered_url: vec![(1, 2, 5)],
@@ -1395,6 +1411,37 @@ mod frame_params_tests {
             shader: None,
             preedit: None,
         }
+    }
+
+    #[test]
+    fn card_focus_keeps_the_focused_look_with_a_hollow_cursor() {
+        let mut i = inputs();
+        i.focused = false;
+        i.card_focused = true;
+        let p = frame_params(&snapshot_after(b"\x1b[1 q"), &i);
+        assert!(p.focused, "the pane keeps its focused look");
+        assert_eq!(p.unfocused.transparency, 0.0);
+        assert_eq!(p.unfocused.desaturation, 0.0);
+        assert_eq!(
+            p.cursor_style,
+            CursorStyle::Hollow,
+            "the keys are in the card"
+        );
+        i.blink_on = false;
+        assert!(
+            frame_params(&snapshot_after(b"\x1b[1 q"), &i).cursor_visible,
+            "no blink"
+        );
+    }
+
+    #[test]
+    fn frames_carry_ghostty_s_search_colours() {
+        let p = frame_params(&snapshot_after(b""), &inputs());
+        assert_eq!(
+            p.search_colors,
+            tililix_render::types::SearchColors::default()
+        );
+        assert_eq!(p.search_colors.selected_bg, [0xF2, 0xA5, 0x7E]);
     }
 
     #[test]

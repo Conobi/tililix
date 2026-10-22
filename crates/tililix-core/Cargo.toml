@@ -22,6 +22,7 @@ url = "2.5.8"
 # The terminal's width table (same requirement as tililix-vt), for IME preedit cells.
 unicode-width = "0.2"
 log = { workspace = true }
+memchr = "2.8"
 env_filter = { workspace = true }
 jiff = { workspace = true }
 clap = { workspace = true }

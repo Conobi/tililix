@@ -28,6 +28,7 @@ mod dnd;
 mod event_sound;
 #[allow(unsafe_code)]
 mod ffi;
+mod find_card;
 mod gl_context;
 pub mod input;
 mod kbd;

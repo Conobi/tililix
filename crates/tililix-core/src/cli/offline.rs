@@ -195,7 +195,7 @@ fn list_keys(config: &Config, json: bool, paint: Paint) -> String {
         .map(|(combo, bound)| {
             let meta = registry.get(bound.action.as_str());
             (
-                meta.map_or(3, |m| section_rank(m.section)),
+                meta.map_or(4, |m| section_rank(m.section)),
                 meta.map_or(u16::MAX, |m| m.display_order),
                 bound.action.clone(),
                 combo.to_config_str(),
@@ -237,14 +237,28 @@ fn list_keys(config: &Config, json: bool, paint: Paint) -> String {
 fn section_rank(section: ActionSection) -> usize {
     match section {
         ActionSection::Terminal => 0,
-        ActionSection::Pane => 1,
-        ActionSection::Tab => 2,
+        ActionSection::Search => 1,
+        ActionSection::Pane => 2,
+        ActionSection::Tab => 3,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_list_search_after_terminal_and_before_pane() {
+        let out = list(&Config::default(), ListWhat::Keys, false, Paint::PLAIN).expect("offline");
+        let line = |action: &str| {
+            out.lines()
+                .position(|l| l.split_whitespace().nth(1) == Some(action))
+                .unwrap_or_else(|| panic!("{action} listed:\n{out}"))
+        };
+        assert!(line("terminal.insert-emoji") < line("terminal.find"));
+        assert!(line("terminal.find") < line("terminal.find-next"));
+        assert!(line("terminal.find-previous") < line("pane.split-right"));
+    }
 
     const PATH: &str = "~/.config/tililix/config.toml";
 

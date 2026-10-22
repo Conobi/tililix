@@ -2255,14 +2255,16 @@ impl Drop for PacerTickGuard {
 
 impl Window {
     /// Routes `pane`'s output through this window's pacer; on `Deferred`
-    /// remembers the pane (weak) and installs the one slow tick.
+    /// remembers the pane (weak) and installs the one slow tick. A pane whose
+    /// find card has the keys counts as focused here: its output draws at once.
     pub(crate) fn route_output(&self, pane: &TerminalWidget) -> Route {
         let imp = self.imp();
         let key = pane.pane_key();
-        let route = imp
-            .pacer
-            .borrow_mut()
-            .on_output(key, pane.is_focused_pane(), pacer_now());
+        let route = imp.pacer.borrow_mut().on_output(
+            key,
+            pane.is_focused_pane() || pane.search_card_focused(),
+            pacer_now(),
+        );
         if route == Route::Deferred {
             imp.paced_panes.borrow_mut().insert(key, pane.downgrade());
             self.ensure_pacer_tick();

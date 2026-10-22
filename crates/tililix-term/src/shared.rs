@@ -19,6 +19,12 @@ use crate::events::{EventBatch, PendingEvents};
 /// snapshot and its next attempt blocks. Tunable.
 pub const DRAW_LOCK_BUDGET: Duration = Duration::from_micros(500);
 
+// A worker turn and a draw share the terminal: the worker keeps the lock no
+// longer than a draw may wait for it, so a draw waits about one read slice.
+const _: () = assert!(
+    tililix_core::search::schedule::WORKER_TURN_BUDGET.as_nanos() == DRAW_LOCK_BUDGET.as_nanos()
+);
+
 /// Outcome of a bounded acquisition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TryLock<T> {
@@ -38,6 +44,9 @@ pub enum TryLock<T> {
 pub struct TerminalShared {
     terminal: Mutex<Terminal>,
     demand: AtomicU32,
+    /// Parse threads waiting in [`TerminalShared::lock_as_feeder`]; a worker
+    /// turn that sees one ends and backs off.
+    feeder_waiting: AtomicU32,
     /// Set by the parse thread, cleared by the main thread's wake callback;
     /// one posted wake per false→true flip.
     wake_pending: AtomicBool,
@@ -60,6 +69,7 @@ impl TerminalShared {
         Arc::new(Self {
             terminal: Mutex::new(terminal),
             demand: AtomicU32::new(0),
+            feeder_waiting: AtomicU32::new(0),
             wake_pending: AtomicBool::new(false),
             events: Mutex::new(PendingEvents::default()),
             fed: AtomicU64::new(0),
@@ -167,6 +177,27 @@ impl TerminalShared {
         self.demand.load(Ordering::Acquire)
     }
 
+    /// Parse thread: [`TerminalShared::lock`], with `feeder_waiting` raised
+    /// while it waits (lowered once the guard is returned).
+    pub fn lock_as_feeder(&self) -> Option<TermGuard<'_>> {
+        let _waiting = Demand::raise(&self.feeder_waiting);
+        self.lock()
+    }
+
+    /// True while a parse thread waits for the terminal; the search worker
+    /// reads it under the lock to end its turn.
+    pub fn feeder_waiting(&self) -> bool {
+        self.feeder_waiting.load(Ordering::Acquire) > 0
+    }
+
+    /// The search worker: [`TerminalShared::lock`] with no demand raised, so
+    /// the parse thread's release stays plain unless a draw waits. Nested
+    /// calls are refused like `lock`. Release with [`TermGuard::release`]:
+    /// fair only under demand, so a waiting draw goes first.
+    pub fn lock_as_worker(&self) -> Option<TermGuard<'_>> {
+        self.lock()
+    }
+
     /// Parse thread: merges events (never with the terminal lock held). A `PwdReported`
     /// first moves the directory path, then sets the flag.
     ///
@@ -231,8 +262,8 @@ impl TerminalShared {
     }
 }
 
-/// Keeps `demand` raised for its lifetime, so an early return or a panic in
-/// the caller's closure never leaves it raised.
+/// Keeps a waiter count (`demand`, `feeder_waiting`) raised for its lifetime,
+/// so an early return or a panic in the caller never leaves it raised.
 struct Demand<'a>(&'a AtomicU32);
 
 impl<'a> Demand<'a> {
@@ -342,6 +373,12 @@ impl TerminalShared {
 }
 
 impl TermGuard<'_> {
+    /// Someone waits for the terminal: a UI-thread caller (demand) or a parse
+    /// thread. The worker ends its turn at the next slice boundary.
+    pub fn contended(&self) -> bool {
+        self.shared.demand() > 0 || self.shared.feeder_waiting()
+    }
+
     /// Counts one feed of `bytes` bytes; call after each `feed` under this same guard.
     pub fn note_fed(&self, bytes: usize) {
         self.shared.fed.fetch_add(1, Ordering::AcqRel);
@@ -398,6 +435,14 @@ fn record_wait(site: LockSite, waited: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worker_turn_budget_is_the_draw_lock_budget() {
+        assert_eq!(
+            tililix_core::search::schedule::WORKER_TURN_BUDGET,
+            DRAW_LOCK_BUDGET
+        );
+    }
 
     /// `release` must hand over fairly exactly when the UI thread has announced demand.
     #[test]

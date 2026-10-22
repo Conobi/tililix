@@ -165,11 +165,14 @@ impl super::TerminalWidget {
 
     /// Makes `colors` the VT engine's defaults; the renderer reads the
     /// effective ones (a program's, where it set some) back from the snapshot.
+    /// The find card follows them too.
     pub(crate) fn apply_color_config(&self, colors: &tililix_core::ColorConfig) {
         // Kept so a context tint can be derived from the untinted background
         // without the caller having to re-resolve this pane's profile.
         *self.imp().base_colors.borrow_mut() = Some(colors.clone());
         self.write_colors(colors);
+        // The find card wears this pane's scheme.
+        self.imp().update_card_style();
     }
 
     /// The background the pane's tint is mixed over: its scheme's, or the one

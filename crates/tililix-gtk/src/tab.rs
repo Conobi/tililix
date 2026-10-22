@@ -473,6 +473,33 @@ mod imp {
                 terminal_group.add_action(&action);
             }
 
+            // The find card of the focused pane. A key press opens or steps
+            // the pane that received it (`TerminalWidget::try_perform_action`).
+            let action_find = gio::SimpleAction::new("find", None);
+            let w = widget.downgrade();
+            action_find.connect_activate(move |_, _| {
+                if let Some(tw) = w.upgrade().and_then(|s| s.terminal_for(s.focused_pane())) {
+                    tw.open_find();
+                }
+            });
+            terminal_group.add_action(&action_find);
+            for (name, nav) in [
+                ("find-next", tililix_core::search::matches::Nav::Next),
+                (
+                    "find-previous",
+                    tililix_core::search::matches::Nav::Previous,
+                ),
+            ] {
+                let action = gio::SimpleAction::new(name, None);
+                let w = widget.downgrade();
+                action.connect_activate(move |_, _| {
+                    if let Some(tw) = w.upgrade().and_then(|s| s.terminal_for(s.focused_pane())) {
+                        tw.find_nav(nav);
+                    }
+                });
+                terminal_group.add_action(&action);
+            }
+
             // Opened from an idle, after any focus grab already queued (a
             // popover closing queues one back to the terminal), so that grab
             // cannot take the focus from the chooser's search entry. `busy`
@@ -1330,6 +1357,14 @@ impl TabWidget {
         let Some(tid) = self.tab_id() else {
             return;
         };
+        // A pane focus action is a deliberate move: the pane it leaves gets
+        // the keys back in its terminal, not its card, when focus returns.
+        let left = self.focused_pane();
+        if left != target {
+            if let Some(terminal) = self.terminal_for(left) {
+                terminal.release_card_keys();
+            }
+        }
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
         let result = app.workspace().borrow_mut().focus_pane(tid, target);
         match result {
@@ -2242,6 +2277,23 @@ impl TabWidget {
         });
 
         overlay.add_controller(drop_target);
+
+        // -- Find card and scrollbar marks (state lives on the terminal) --
+        // Added last, so the card sits above every other overlay. Its focus
+        // moves the model's focus here, as a click on the terminal does.
+        let search_ui = terminal.build_search_ui();
+        overlay.add_overlay(&search_ui.marks);
+        overlay.add_overlay(&search_ui.card.root);
+        overlay.set_clip_overlay(&search_ui.card.root, true);
+        let card = search_ui.card.clone();
+        overlay
+            .connect_get_child_position(move |overlay, child| card.child_position(overlay, child));
+        let weak_tab = self.downgrade();
+        search_ui.card.focus.connect_enter(move |_| {
+            if let Some(tab) = weak_tab.upgrade() {
+                tab.on_terminal_focus_in(pane_id);
+            }
+        });
 
         imp.wrappers.borrow_mut().insert(pane_id, overlay.clone());
         imp.header_labels

@@ -6,10 +6,10 @@ mod fixture;
 mod font_common;
 mod golden_common;
 
-use fixture::{refresh, Fixture};
+use fixture::{highlight, refresh, Fixture};
 use tililix_render::frame::grid::{GridProbe, GRID_TEXEL_BYTES};
 use tililix_render::testing::apis_under_test;
-use tililix_render::types::{AgeInputs, CellCause};
+use tililix_render::types::{AgeInputs, CellCause, SearchColors};
 use tililix_vt::snapshot::Snapshot;
 
 const ROWS: usize = 4;
@@ -145,5 +145,39 @@ fn aged_grids_send_the_same_bytes_and_read_back_their_births() {
         );
         plain.delete(fx.gl());
         aged.delete(fx.gl());
+    }
+}
+
+#[test]
+fn changing_highlights_repacks_only_changed_rows() {
+    for api in apis_under_test() {
+        let fx = Fixture::new(api, "Fira Code", 12.0);
+        let mut term = fx.terminal(ROWS, COLS);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"foo\r\nfoo\r\nbar");
+        let p = fx.params(&snap);
+        let mut grid = GridProbe::new();
+        grid.sync(fx.gl(), &snap, &p).expect("sync");
+        let mut sync = |snap: &Snapshot| grid.sync(fx.gl(), snap, &p).expect("sync");
+        highlight(&mut snap, &[((0, 0), (0, 2))], None);
+        assert_eq!(sync(&snap), ROW, "{api:?}: a match appears");
+        let both = [((0, 0), (0, 2)), ((1, 0), (1, 2))];
+        highlight(&mut snap, &both, Some(((1, 0), (1, 2))));
+        assert_eq!(sync(&snap), ROW, "{api:?}: a current match joins");
+        highlight(&mut snap, &both, Some(((0, 0), (0, 2))));
+        assert_eq!(sync(&snap), 2 * ROW, "{api:?}: the current match moves");
+        assert_eq!(sync(&snap), 0, "{api:?}: unchanged");
+        let t = grid.texels(fx.gl()).expect("read back");
+        let c = SearchColors::default();
+        let word = |[r, g, b]: [u8; 3]| u32::from(r) | u32::from(g) << 8 | u32::from(b) << 16;
+        assert_eq!(t[0][2] & 0xFF_FFFF, word(c.selected_bg), "{api:?}");
+        assert_eq!(t[COLS][2] & 0xFF_FFFF, word(c.match_bg), "{api:?}");
+        highlight(&mut snap, &[], None);
+        assert_eq!(
+            grid.sync(fx.gl(), &snap, &p).expect("sync"),
+            2 * ROW,
+            "{api:?}: cleared"
+        );
+        grid.delete(fx.gl());
     }
 }

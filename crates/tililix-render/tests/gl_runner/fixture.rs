@@ -10,9 +10,10 @@ use tililix_render::gl::{Gl, GlApi};
 use tililix_render::testing::{Driver, EglHarness};
 use tililix_render::types::{
     CellMetrics, CursorStyle, FeatureSetId, FontRenderOptions, FontSpec, FrameParams, FrameStats,
-    HintStyle, RenderError, RenderedFrame, SrgbAlpha, StackStep, TargetId, UnfocusedEffects,
+    HintStyle, RenderError, RenderedFrame, SearchColors, SrgbAlpha, StackStep, TargetId,
+    UnfocusedEffects,
 };
-use tililix_vt::snapshot::Snapshot;
+use tililix_vt::snapshot::{SearchHighlights, SelectionSpan, Snapshot, SpanBasis};
 use tililix_vt::Terminal;
 
 use crate::font_common;
@@ -27,6 +28,25 @@ pub const SELECTION: SrgbAlpha = SrgbAlpha {
     rgb: [0x66, 0x99, 0xff],
     alpha: 0.3,
 };
+
+/// `SearchColors::default()` match box.
+pub const MATCH_BG: [u8; 3] = [0xFF, 0xE0, 0x82];
+/// `SearchColors::default()` current-match box.
+pub const SELECTED_BG: [u8; 3] = [0xF2, 0xA5, 0x7E];
+
+/// Sets search highlights in scrollback-absolute spans on `snap`'s own, fresh basis.
+pub fn highlight(snap: &mut Snapshot, matches: &[SelectionSpan], selected: Option<SelectionSpan>) {
+    let basis = SpanBasis {
+        total: snap.viewport().total,
+        origin: snap.origin(),
+        screen: snap.screen_key(),
+    };
+    snap.set_search(SearchHighlights {
+        matches: matches.to_vec(),
+        selected,
+        basis,
+    });
+}
 
 /// Three 1×1 Kitty images: red below the backgrounds over columns 0–1, green below the text
 /// in column 3, blue above the text in column 6. The cursor does not move (`C=1`).
@@ -128,6 +148,7 @@ impl Fixture {
             ligatures: true,
             feature_set: self.feature_set,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader: None,
         }
     }

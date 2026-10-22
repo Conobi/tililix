@@ -5,7 +5,7 @@ use tililix_vt::snapshot::{Rgb, SnapshotColors};
 use tililix_vt::{Cell, CellFlags, Color};
 
 use super::apply_unfocused_effects;
-use crate::types::{FrameParams, SrgbAlpha, UnfocusedEffects};
+use crate::types::{FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects};
 
 /// One cell's colours, straight sRGB plus an alpha byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +36,8 @@ pub(super) struct FramePalette {
     cursor: [u8; 3],
     effects: UnfocusedEffects,
     redacted: bool,
+    /// Search highlight colours, as given (no effects).
+    search: SearchColors,
 }
 
 impl FramePalette {
@@ -65,6 +67,7 @@ impl FramePalette {
             cursor: colors.cursor.map_or(default_fg, rgb),
             effects,
             redacted: apply_unfocused_effects([0.0; 3], 1.0, effects).2,
+            search: params.search_colors,
         }
     }
 
@@ -162,6 +165,11 @@ impl FramePalette {
         self.redacted
     }
 
+    /// Search highlight colours; they ignore the unfocused effects.
+    pub(super) fn search(&self) -> SearchColors {
+        self.search
+    }
+
     /// Zero when focused.
     pub(super) fn effects(&self) -> UnfocusedEffects {
         self.effects
@@ -200,7 +208,9 @@ fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::types::{CursorStyle, FeatureSetId, FrameParams, SrgbAlpha, UnfocusedEffects};
+    use crate::types::{
+        CursorStyle, FeatureSetId, FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects,
+    };
     use tililix_vt::snapshot::Rgb;
     use tililix_vt::{CellAttributes, CellFlags};
 
@@ -241,6 +251,7 @@ pub(super) mod tests {
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader: None,
         }
     }

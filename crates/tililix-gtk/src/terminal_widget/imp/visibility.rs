@@ -60,7 +60,8 @@ impl super::TerminalWidget {
     /// Moves the toplevel handlers to the current root window: the old
     /// window's pacer forgets the pane and its handlers are disconnected (DnD,
     /// tear-off), then `notify::suspended` and `notify::is-active` are
-    /// connected and the pane resampled and redrawn.
+    /// connected and the pane resampled and redrawn; an open search is poked
+    /// in its new window.
     fn rewire_toplevel(&self) {
         if let Some((old, ids)) = self.vis.toplevel.take() {
             if let Some(old) = old.upgrade() {
@@ -91,6 +92,9 @@ impl super::TerminalWidget {
             ];
             *self.vis.toplevel.borrow_mut() = Some((window.downgrade(), ids));
         }
+        // A moved pane's worker may have missed output while the pane was
+        // between windows.
+        self.search_poke();
         self.refresh_visibility();
         // Output the old window still held back draws here.
         if self.is_visible() {
@@ -109,7 +113,8 @@ impl super::TerminalWidget {
 
     /// Resamples, then acts on the edges: hide → free the snapshot and the
     /// surface's GL targets, leave the window's pacer; reveal → render visible
-    /// again and draw (a full copy, a full rebuild); focus gain → leave the
+    /// again, draw (a full copy, a full rebuild) and poke the search worker;
+    /// focus gain → leave the
     /// pacer and draw now; focus loss → end its echo wait; either focus edge
     /// → tell the program (DECSET 1004); blink edges → start/stop the timer.
     pub(super) fn refresh_visibility(&self) {
@@ -124,6 +129,8 @@ impl super::TerminalWidget {
         if change.revealed {
             self.set_surface_visible(true);
             self.queue_draw();
+            // A hidden pane's worker missed its output pokes.
+            self.search_poke();
         }
         if next.focused() && !prev.focused() {
             // It has the keyboard: drawn at once, never paced.

@@ -4,7 +4,7 @@
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
-use tililix_vt::snapshot::{SelectionSpan, Snapshot};
+use tililix_vt::snapshot::{SearchRun, SelectionSpan, Snapshot};
 
 use crate::shader::inputs::PaneInputs;
 use crate::shader::library::{ShaderId, StackProgram};
@@ -406,6 +406,27 @@ pub struct PreeditOverlay {
     pub caret_col: Option<u16>,
 }
 
+/// Search highlight colours, opaque sRGB. The defaults are Ghostty's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SearchColors {
+    pub match_bg: [u8; 3],
+    pub match_fg: [u8; 3],
+    pub selected_bg: [u8; 3],
+    pub selected_fg: [u8; 3],
+}
+
+impl Default for SearchColors {
+    /// Matches black on soft yellow, the current match black on peach.
+    fn default() -> Self {
+        Self {
+            match_bg: [0xFF, 0xE0, 0x82],
+            match_fg: [0x00, 0x00, 0x00],
+            selected_bg: [0xF2, 0xA5, 0x7E],
+            selected_fg: [0x00, 0x00, 0x00],
+        }
+    }
+}
+
 /// Widget-owned half of a frame; the snapshot is the other half. Plain data, Send + 'static.
 /// DECSCNM, the viewport top and the selection are NOT params: they come from the snapshot.
 #[derive(Debug, Clone, PartialEq)]
@@ -433,6 +454,9 @@ pub struct FrameParams {
     /// The IME composition at the cursor. While Some, the cursor is not drawn, but the
     /// shader cursor uniforms and `cursor_drawn` still report it.
     pub preedit: Option<PreeditOverlay>,
+    /// Colours of the snapshot's search highlights. Like the selection colour, they ignore
+    /// the unfocused effects.
+    pub search_colors: SearchColors,
     /// Some only while the pane's chain is ready; None renders unshaded.
     pub shader: Option<ShaderFrame>,
 }
@@ -468,6 +492,7 @@ impl FrameParams {
             ligatures,
             feature_set,
             preedit,
+            search_colors,
             shader: _,
         } = self;
         let mut h = std::hash::DefaultHasher::new();
@@ -485,6 +510,7 @@ impl FrameParams {
         ligatures.hash(&mut h);
         feature_set.hash(&mut h);
         preedit.hash(&mut h);
+        search_colors.hash(&mut h);
         shader.map(|s| (&s.stack, s.anim_seq)).hash(&mut h);
         h.finish()
     }
@@ -496,11 +522,21 @@ fn hash_colour(colour: &SrgbAlpha, h: &mut impl Hasher) {
     colour.alpha.to_bits().hash(h);
 }
 
+/// Hash of the highlight runs a frame draws, deterministic within one build.
+fn search_hash(runs: &[SearchRun]) -> u64 {
+    let mut h = std::hash::DefaultHasher::new();
+    runs.hash(&mut h);
+    h.finish()
+}
+
 /// Everything that decides a frame's pixels. Equal key → reuse the last texture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FrameKey {
     pub generation: u64,
     pub selection: Option<SelectionSpan>,
+    /// Hash of `snapshot.visible_search()`: highlights, like the selection, do not bump the
+    /// generation.
+    pub search: u64,
     pub params: u64,
     pub atlas_epoch: u32,
     pub grid: GridId,
@@ -508,7 +544,8 @@ pub struct FrameKey {
 }
 
 impl FrameKey {
-    /// The selection is read separately because setting it does not bump the generation.
+    /// The selection and the search highlights are read separately because setting them does
+    /// not bump the generation.
     pub fn new(
         snapshot: &Snapshot,
         params: &FrameParams,
@@ -519,6 +556,7 @@ impl FrameKey {
         Self {
             generation: snapshot.generation(),
             selection: snapshot.visible_selection(),
+            search: search_hash(&snapshot.visible_search()),
             params: params.key_hash(),
             atlas_epoch,
             grid,
@@ -526,10 +564,12 @@ impl FrameKey {
         }
     }
 
-    /// `new` for `params` with its shader half left out.
+    /// `new` for `params` with its shader half left out, keyed on the frame's own
+    /// `highlights` (not comparable with a `new` key: the runs are sorted).
     pub(crate) fn unshaded(
         snapshot: &Snapshot,
         params: &FrameParams,
+        highlights: &[SearchRun],
         atlas_epoch: u32,
         grid: GridId,
         metrics: CellMetrics,
@@ -537,6 +577,7 @@ impl FrameKey {
         Self {
             generation: snapshot.generation(),
             selection: snapshot.visible_selection(),
+            search: search_hash(highlights),
             params: params.unshaded_key_hash(),
             atlas_epoch,
             grid,
@@ -874,6 +915,7 @@ const _: () = {
     send_static::<StackEntry>();
     send_static::<StackStep>();
     send_static::<PreeditOverlay>();
+    send_static::<SearchColors>();
     send_static::<FrameParams>();
     send_static::<FrameKey>();
     send_static::<TargetId>();
@@ -917,6 +959,7 @@ mod tests {
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader,
         }
     }

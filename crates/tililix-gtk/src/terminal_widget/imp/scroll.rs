@@ -8,7 +8,8 @@ use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
     /// Snaps the viewport to the bottom and drops the selection and its anchor, as any key
-    /// that reaches the shell does; one lock section.
+    /// that reaches the shell does; one lock section. A user scroll: bumps the search's
+    /// user-scroll epoch.
     pub(crate) fn on_typing(&self) {
         let typed = self.with_terminal(LockSite::Key, |t| {
             let moved = super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_bottom());
@@ -21,6 +22,7 @@ impl super::TerminalWidget {
             }
         }
         self.sync_adjustment_from_terminal();
+        self.note_user_scroll();
     }
 
     /// Syncs the scroll adjustment from the terminal's scrollbar state (takes
@@ -104,14 +106,19 @@ impl super::TerminalWidget {
         );
         if let Some(weak) = self.scrollbar_widget.borrow().as_ref() {
             if let Some(scrollbar) = weak.upgrade() {
-                scrollbar.set_visible(total > visible_len);
+                let shown = total > visible_len;
+                if scrollbar.get_visible() != shown {
+                    scrollbar.set_visible(shown);
+                    self.update_card_insets();
+                }
             }
         }
     }
 
     /// Connects the scroll adjustment's `value-changed` signal to scroll
     /// the terminal viewport when the user interacts with the scrollbar;
-    /// a scroll that moves it ends a synchronized-output hold.
+    /// a scroll that moves it ends a synchronized-output hold and is a user
+    /// scroll: bumps the search's user-scroll epoch.
     pub(super) fn setup_scroll_adjustment(&self) {
         let weak_widget = self.obj().downgrade();
         self.scroll_adjustment.connect_value_changed(move |adj| {
@@ -137,6 +144,7 @@ impl super::TerminalWidget {
             if let Some(moved) = moved {
                 imp.note_viewport_move(moved);
                 // A user scroll, like the wheel: show live content.
+                imp.note_user_scroll();
                 imp.end_hold_for_interaction();
                 imp.sync_adjustment_from_terminal();
                 imp.queue_draw();

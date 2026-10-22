@@ -705,7 +705,8 @@ pub(crate) mod test_support {
     use tililix_render::gl::Gl;
     use tililix_render::types::{
         CauseSet, CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats,
-        PaneMemory, PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+        PaneMemory, PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha, TargetId,
+        UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
 
@@ -987,6 +988,7 @@ pub(crate) mod test_support {
             ligatures: true,
             feature_set: font.feature_set,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader: None,
         }
     }

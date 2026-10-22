@@ -410,6 +410,7 @@ fn window_of_tab(app: &Application, tid: TabId) -> Option<WindowId> {
 /// which hands focus to some other widget. Only a grab on the current focus
 /// widget cancels that pending move (and it is otherwise a no-op), so skipping
 /// it would strand the keyboard focus whenever this idle beats the frame.
+/// A pane whose find card has the keys gets them back in the card's entry.
 pub(crate) fn queue_focus_grab(app: &Application, tid: TabId, pane: PaneId) {
     if !tab_is_active(app, tid) {
         log::debug!("focus grab for {tid:?}/{pane} skipped: not the active tab");
@@ -432,7 +433,7 @@ pub(crate) fn queue_focus_grab(app: &Application, tid: TabId, pane: PaneId) {
         let Some(terminal) = tab.terminal_for(pane) else {
             return;
         };
-        terminal.grab_focus();
+        terminal.grab_keyboard_focus();
     });
 }
 

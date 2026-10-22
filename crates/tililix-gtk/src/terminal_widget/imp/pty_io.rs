@@ -45,12 +45,15 @@ impl PaneIo {
 /// below input, above resize and redraw. Holds only a weak reference.
 struct GlibWake {
     ctx: glib::MainContext,
-    widget: glib::SendWeakRef<crate::terminal_widget::TerminalWidget>,
+    /// An `Arc`, cloned on the parse thread: cloning the weak ref itself
+    /// takes a strong ref for a moment, whose release could run `dispose`
+    /// off the main thread.
+    widget: Arc<glib::SendWeakRef<crate::terminal_widget::TerminalWidget>>,
 }
 
 impl tililix_term::wake::WakeSink for GlibWake {
     fn wake(&self) {
-        let widget = self.widget.clone();
+        let widget = Arc::clone(&self.widget);
         post_wake(&self.ctx, move || {
             if let Some(widget) = widget.upgrade() {
                 widget.imp().on_wake();
@@ -62,7 +65,7 @@ impl tililix_term::wake::WakeSink for GlibWake {
 /// Runs `f` once from `ctx`'s loop at `G_PRIORITY_HIGH_IDLE`, never inline:
 /// `MainContext::invoke` would run it on the calling (parse) thread whenever
 /// no loop owns `ctx`, and `f` touches main-thread-only objects.
-fn post_wake(ctx: &glib::MainContext, f: impl FnOnce() + Send + 'static) {
+pub(super) fn post_wake(ctx: &glib::MainContext, f: impl FnOnce() + Send + 'static) {
     let mut f = Some(f);
     let source = glib::idle_source_new(None, glib::Priority::HIGH_IDLE, move || {
         if let Some(f) = f.take() {
@@ -126,7 +129,7 @@ impl super::TerminalWidget {
             .expect("the terminal exists before the PTY starts");
         let wake = Arc::new(GlibWake {
             ctx: glib::MainContext::default(),
-            widget: glib::SendWeakRef::from(self.obj().downgrade()),
+            widget: Arc::new(glib::SendWeakRef::from(self.obj().downgrade())),
         });
         #[cfg(feature = "bench")]
         let tap = self
@@ -269,8 +272,9 @@ impl super::TerminalWidget {
     /// hold's deadline timer instead. Takes no terminal lock
     /// (under a flood each take waits behind a parse slice, and re-posted wakes
     /// would starve the paint); the draw's snapshot moves the scrollbar and
-    /// pointer shape. `shell-exited` comes after this wake's other
-    /// events, and nothing runs after it (its handler may close the pane).
+    /// pointer shape. Pokes an open search's worker. `shell-exited` comes
+    /// after this wake's other events, and nothing runs after it (its
+    /// handler may close the pane).
     /// Does nothing once `dispose` has stopped the parse thread.
     pub(super) fn on_wake(&self) {
         use tililix_term::events::AppliedEvent;
@@ -327,6 +331,8 @@ impl super::TerminalWidget {
                 }
             }
         }
+        // The worker reads the new rows (visible panes only; a reveal pokes).
+        self.search_poke();
         // A frame already in flight usually copied this output: draw only for newer feeds.
         if !self.is_visible() || !shared.has_unpainted_output(self.frame.painted_fed.get()) {
             return;

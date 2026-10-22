@@ -73,7 +73,7 @@ fn feed_past_first_page(term: &mut Terminal) {
         let now = term.scrollback_rows();
         match page_rows {
             None if now < before => page_rows = Some(before + 1 - now),
-            Some(rows) if bottom_row(term) as usize >= rows => return,
+            Some(rows) if u64::from(bottom_row(term)) >= rows => return,
             _ => {}
         }
         before = now;
@@ -96,7 +96,7 @@ fn full_history_terminal(cols: usize) -> Terminal {
     let mut term = Terminal::new(ROWS, cols, SCROLLBACK).expect("terminal");
     let line = [b"X".repeat(cols), b"\r\n".to_vec()].concat();
     let limit = SCROLLBACK + crate::terminal::scrollback_page_margin(cols);
-    while term.scrollback_rows() < limit {
+    while term.scrollback_rows() < limit as u64 {
         term.feed(&line);
     }
     term

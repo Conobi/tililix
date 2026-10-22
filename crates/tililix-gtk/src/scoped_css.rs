@@ -73,6 +73,12 @@ impl ScopedStyle {
         &self.class
     }
 
+    /// The rules last written.
+    #[cfg(test)]
+    pub(crate) fn css(&self) -> String {
+        self.written.borrow().clone()
+    }
+
     /// Replaces this style's rules with `css`, which must only select through
     /// [`Self::class`]. Empty removes them.
     pub(crate) fn set(&self, css: String) {

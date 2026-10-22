@@ -2171,6 +2171,7 @@ dependencies = [
  "hct-cam16",
  "jiff",
  "log",
+ "memchr",
  "proptest",
  "regex",
  "serde",

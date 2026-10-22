@@ -229,8 +229,6 @@ pub const GHOSTTY_TERMINAL_DATA_CURSOR_X: i32 = 3;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: i32 = 4;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP: i32 = 5;
 pub const GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN: i32 = 6;
-/// `GhosttyTerminalScreen` value of `GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN` for the alternate screen.
-pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: i32 = 1;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE: i32 = 7;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBAR: i32 = 9;
 pub const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: i32 = 11;
@@ -414,6 +412,8 @@ pub const GHOSTTY_POINT_TAG_ACTIVE: i32 = 0;
 pub const GHOSTTY_POINT_TAG_VIEWPORT: i32 = 1;
 /// Full screen including scrollback: row 0 is the oldest scrollback row.
 pub const GHOSTTY_POINT_TAG_SCREEN: i32 = 2;
+/// Scrollback history only (before the active area).
+pub const GHOSTTY_POINT_TAG_HISTORY: i32 = 3;
 
 // ---------------------------------------------------------------------------
 // Grid reference
@@ -587,6 +587,8 @@ pub const GHOSTTY_SCROLL_VIEWPORT_TOP: i32 = 0;
 pub const GHOSTTY_SCROLL_VIEWPORT_BOTTOM: i32 = 1;
 /// Scroll by a delta amount.
 pub const GHOSTTY_SCROLL_VIEWPORT_DELTA: i32 = 2;
+/// Scroll so a screen row is the viewport's first (fourth implicit enumerator).
+pub const GHOSTTY_SCROLL_VIEWPORT_ROW: i32 = 3;
 
 /// Scroll viewport value union.
 #[repr(C)]
@@ -594,6 +596,9 @@ pub const GHOSTTY_SCROLL_VIEWPORT_DELTA: i32 = 2;
 pub union GhosttyTerminalScrollViewportValue {
     /// Scroll delta (negative = up, positive = down).
     pub delta: isize,
+    /// Screen row to show first (`GHOSTTY_SCROLL_VIEWPORT_ROW`), in the row
+    /// space of the scrollbar's `offset`.
+    pub row: usize,
     /// Padding for ABI compatibility.
     pub _padding: [u64; 2],
 }
@@ -1404,6 +1409,34 @@ extern "C" {
         tracked: GhosttyTrackedGridRef,
         out_ref: *mut GhosttyGridRef,
     ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_tracked_grid_ref_has_value(tracked: GhosttyTrackedGridRef) -> bool;
+
+    pub(crate) fn ghostty_tracked_grid_ref_point(
+        tracked: GhosttyTrackedGridRef,
+        tag: i32,
+        out_point: *mut GhosttyPointCoordinate,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_tracked_grid_ref_set(
+        tracked: GhosttyTrackedGridRef,
+        terminal: GhosttyTerminal,
+        point: GhosttyPoint,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_formatter_terminal_new(
+        allocator: *const c_void,
+        formatter: *mut GhosttyFormatter,
+        terminal: GhosttyTerminal,
+        options: GhosttyFormatterTerminalOptions,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_formatter_format(
+        formatter: GhosttyFormatter,
+        writer: GhosttyWriter,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_formatter_free(formatter: GhosttyFormatter);
 
     // Cell/row data
     pub(crate) fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void)
@@ -3882,6 +3915,20 @@ pub(crate) fn terminal_selection_text(terminal: GhosttyTerminal) -> Option<Vec<u
     unsafe { ghostty_free(std::ptr::null(), ptr, len) };
     Some(bytes)
 }
+// == scrollback reader ==
+
+/// `GhosttyTerminalScreen`: the primary screen.
+pub const GHOSTTY_TERMINAL_SCREEN_PRIMARY: i32 = 0;
+/// `GhosttyTerminalScreen`: the alternate screen.
+pub const GHOSTTY_TERMINAL_SCREEN_ALTERNATE: i32 = 1;
+
+/// Opaque formatter handle.
+#[repr(C)]
+pub struct GhosttyFormatterOpaque {
+    _private: [u8; 0],
+}
+/// Formatter handle pointer; it borrows its terminal and must not outlive it.
+pub type GhosttyFormatter = *mut GhosttyFormatterOpaque;
 
 /// Opaque tracked grid reference.
 #[repr(C)]
@@ -3941,11 +3988,323 @@ pub struct GhosttyRenderStateRowSelection {
     pub end_x: u16,
 }
 
+/// Screen state only the styled formats emit; all off for plain text.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GhosttyFormatterScreenExtra {
+    pub size: usize,
+    pub cursor: bool,
+    pub style: bool,
+    pub hyperlink: bool,
+    pub protection: bool,
+    pub kitty_keyboard: bool,
+    pub charsets: bool,
+}
+
+/// Terminal state only the styled formats emit; all off for plain text.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GhosttyFormatterTerminalExtra {
+    pub size: usize,
+    pub palette: bool,
+    pub modes: bool,
+    pub scrolling_region: bool,
+    pub tabstops: bool,
+    pub pwd: bool,
+    pub keyboard: bool,
+    pub screen: GhosttyFormatterScreenExtra,
+}
+
+/// Options for `ghostty_formatter_terminal_new`, passed by value.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct GhosttyFormatterTerminalOptions {
+    pub size: usize,
+    pub emit: i32,
+    pub unwrap: bool,
+    pub trim: bool,
+    pub extra: GhosttyFormatterTerminalExtra,
+    /// Restricts the output; must stay valid until the last format call.
+    pub selection: *const GhosttySelection,
+}
+
+impl GhosttyFormatterTerminalOptions {
+    /// Plain text with `unwrap` off, every extra off and no selection; all
+    /// `size` fields set.
+    pub fn plain(trim: bool) -> Self {
+        Self {
+            size: std::mem::size_of::<Self>(),
+            emit: GHOSTTY_FORMATTER_FORMAT_PLAIN,
+            unwrap: false,
+            trim,
+            extra: GhosttyFormatterTerminalExtra {
+                size: std::mem::size_of::<GhosttyFormatterTerminalExtra>(),
+                palette: false,
+                modes: false,
+                scrolling_region: false,
+                tabstops: false,
+                pwd: false,
+                keyboard: false,
+                screen: GhosttyFormatterScreenExtra {
+                    size: std::mem::size_of::<GhosttyFormatterScreenExtra>(),
+                    cursor: false,
+                    style: false,
+                    hyperlink: false,
+                    protection: false,
+                    kitty_keyboard: false,
+                    charsets: false,
+                },
+            },
+            selection: std::ptr::null(),
+        }
+    }
+}
+
+/// `GhosttyWriterFn`: must accept all `len` bytes (true) or fail; must not
+/// call into the formatter or its terminal.
+pub type GhosttyWriterFn =
+    unsafe extern "C" fn(userdata: *mut c_void, data: *const u8, len: usize) -> bool;
+
+/// A byte destination and its context, passed by value.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttyWriter {
+    pub write: GhosttyWriterFn,
+    pub userdata: *mut c_void,
+}
+
+/// The writer callback of [`ScreenRows::format`]: appends every byte to the
+/// `Vec<u8>` behind `userdata`.
+unsafe extern "C" fn append_to_vec(userdata: *mut c_void, data: *const u8, len: usize) -> bool {
+    // SAFETY: `userdata` is the `&mut Vec<u8>` that `ScreenRows::format`
+    // lends for the duration of one format call, with no other borrow alive;
+    // the library passes `len` (> 0) readable bytes at `data`.
+    let (out, bytes) = unsafe {
+        (
+            &mut *(userdata as *mut Vec<u8>),
+            std::slice::from_raw_parts(data, len),
+        )
+    };
+    out.extend_from_slice(bytes);
+    true
+}
+
+/// An untracked grid ref to SCREEN point `(x, y)` of a live `terminal`; valid
+/// only until the terminal next changes, so it never leaves this module.
+fn screen_grid_ref(
+    terminal: GhosttyTerminal,
+    x: u16,
+    y: u32,
+) -> Result<GhosttyGridRef, GhosttyResult> {
+    let mut grid_ref = GhosttyGridRef::init_sized();
+    // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized,
+    // writable out value.
+    let rc = unsafe { ghostty_terminal_grid_ref(terminal, screen_point(x, y), &mut grid_ref) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(grid_ref)
+    } else {
+        Err(rc)
+    }
+}
+
+/// How [`ScreenRows::format`] lays rows out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RowLayout {
+    /// Join soft-wrapped rows (no `\n` after a row whose `WRAP` is set).
+    pub unwrap: bool,
+    /// Drop trailing spaces of each output line.
+    pub trim: bool,
+}
+
+/// SCREEN rows `y0..=y1` (full width) of a `Terminal`'s active screen,
+/// ready to format several times with the same two grid refs. The refs stay
+/// valid while the borrow lasts, because every call that changes the
+/// terminal takes it by `&mut`; they never leave this value.
+pub(crate) struct ScreenRows<'t> {
+    terminal: &'t crate::Terminal,
+    selection: GhosttySelection,
+}
+
+impl<'t> ScreenRows<'t> {
+    /// Resolves the two endpoints: two SCREEN lookups, each a page-list walk.
+    pub(crate) fn new(
+        terminal: &'t crate::Terminal,
+        y0: u32,
+        y1: u32,
+    ) -> Result<Self, (&'static str, GhosttyResult)> {
+        let handle = terminal.raw_handle();
+        let cols = u16::try_from(terminal.cols()).unwrap_or(u16::MAX);
+        let start = screen_grid_ref(handle, 0, y0).map_err(|rc| ("grid_ref(start)", rc))?;
+        let end = screen_grid_ref(handle, cols.saturating_sub(1), y1)
+            .map_err(|rc| ("grid_ref(end)", rc))?;
+        Ok(Self {
+            terminal,
+            selection: GhosttySelection {
+                start,
+                end,
+                ..GhosttySelection::init_sized()
+            },
+        })
+    }
+
+    /// Appends the rows to `out` as plain text (every extra off, `layout` as
+    /// given). The formatter lives only inside this call. On error `out` may
+    /// hold a partial prefix.
+    pub(crate) fn format(
+        &self,
+        layout: RowLayout,
+        out: &mut Vec<u8>,
+    ) -> Result<(), (&'static str, GhosttyResult)> {
+        let terminal = self.terminal.raw_handle();
+        let mut options = GhosttyFormatterTerminalOptions::plain(layout.trim);
+        options.unwrap = layout.unwrap;
+        options.selection = &self.selection;
+        let mut formatter: GhosttyFormatter = std::ptr::null_mut();
+        // SAFETY: `terminal` is live and unchanged since the grid refs were
+        // made (`self` borrows the `Terminal`, whose mutators take `&mut`);
+        // `options` and the `selection` it points at outlive the formatter,
+        // which is freed below in this same call; `formatter` is a writable
+        // out pointer.
+        let rc = unsafe {
+            ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, terminal, options)
+        };
+        if rc != GHOSTTY_SUCCESS {
+            return Err(("formatter_terminal_new", rc));
+        }
+        let writer = GhosttyWriter {
+            write: append_to_vec,
+            userdata: out as *mut Vec<u8> as *mut c_void,
+        };
+        // SAFETY: `formatter` was created just above for this unchanged
+        // terminal; the writer's userdata is `out`, exclusively borrowed for
+        // this call, and `append_to_vec` calls no libghostty function.
+        let rc = unsafe { ghostty_formatter_format(formatter, writer) };
+        // SAFETY: created above and freed exactly once.
+        unsafe { ghostty_formatter_free(formatter) };
+        if rc == GHOSTTY_SUCCESS {
+            Ok(())
+        } else {
+            Err(("formatter_format", rc))
+        }
+    }
+}
+
+/// Whether SCREEN row `y` of a live `terminal` continues on the next row
+/// (`GHOSTTY_ROW_DATA_WRAP`), read through an untracked grid ref that lives
+/// only inside this call.
+pub(crate) fn screen_row_wrapped(
+    terminal: GhosttyTerminal,
+    y: u32,
+) -> Result<bool, (&'static str, GhosttyResult)> {
+    #[cfg(test)]
+    WRAP_READS.with(|n| n.set(n.get() + 1));
+    let grid_ref = screen_grid_ref(terminal, 0, y).map_err(|rc| ("grid_ref(row)", rc))?;
+    let mut row: GhosttyRow = 0;
+    // SAFETY: `grid_ref` was resolved just above and the terminal has not
+    // changed; `row` is a writable out value.
+    let rc = unsafe { ghostty_grid_ref_row(&grid_ref, &mut row) };
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("grid_ref_row", rc));
+    }
+    let mut wrap = false;
+    // SAFETY: `row` is a value just read from the library; DATA_WRAP writes
+    // one `bool`.
+    let rc = unsafe {
+        ghostty_row_get(
+            row,
+            GHOSTTY_ROW_DATA_WRAP,
+            &mut wrap as *mut bool as *mut c_void,
+        )
+    };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(wrap)
+    } else {
+        Err(("row_get(WRAP)", rc))
+    }
+}
+
+/// Rows of a live `terminal`'s active screen, scrollback included.
+pub(crate) fn terminal_total_rows(terminal: GhosttyTerminal) -> usize {
+    terminal_get_value::<usize>(terminal, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS)
+}
+
+/// A new tracked ref on SCREEN row `y` (column 0) of a live `terminal`'s
+/// active screen. The caller owns it and frees it with [`tracked_ref_free`].
+pub(crate) fn tracked_ref_new(
+    terminal: GhosttyTerminal,
+    y: u32,
+) -> Result<GhosttyTrackedGridRef, GhosttyResult> {
+    let mut tracked: GhosttyTrackedGridRef = std::ptr::null_mut();
+    // SAFETY: `terminal` is live (caller contract); `tracked` is a writable
+    // out pointer the library sets to NULL on failure.
+    let rc = unsafe { ghostty_terminal_grid_ref_track(terminal, screen_point(0, y), &mut tracked) };
+    if rc == GHOSTTY_SUCCESS && !tracked.is_null() {
+        Ok(tracked)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Moves `tracked` (live, made for this live `terminal`) to SCREEN row `y`
+/// of the active screen; on failure it keeps its old position.
+pub(crate) fn tracked_ref_set(
+    tracked: GhosttyTrackedGridRef,
+    terminal: GhosttyTerminal,
+    y: u32,
+) -> GhosttyResult {
+    // SAFETY: both handles are live and belong together (caller contract).
+    unsafe { ghostty_tracked_grid_ref_set(tracked, terminal, screen_point(0, y)) }
+}
+
+/// The SCREEN row a live `tracked` ref names now, resolved against the
+/// screen that owns it; `None` when its row was discarded.
+pub(crate) fn tracked_ref_screen_y(tracked: GhosttyTrackedGridRef) -> Option<u32> {
+    let mut at = GhosttyPointCoordinate { x: 0, y: 0 };
+    // SAFETY: `tracked` is live (caller contract); `at` is a writable out value.
+    let rc = unsafe { ghostty_tracked_grid_ref_point(tracked, GHOSTTY_POINT_TAG_SCREEN, &mut at) };
+    (rc == GHOSTTY_SUCCESS).then_some(at.y)
+}
+
+/// Whether a live `tracked` ref still has a meaningful value.
+pub(crate) fn tracked_ref_has_value(tracked: GhosttyTrackedGridRef) -> bool {
+    // SAFETY: `tracked` is live (caller contract).
+    unsafe { ghostty_tracked_grid_ref_has_value(tracked) }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Frees on this thread, so tests can prove a tracked ref is freed once.
+    pub(crate) static TRACKED_FREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// `WRAP` bits read through a grid ref on this thread.
+    pub(crate) static WRAP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Frees a tracked ref made by [`tracked_ref_new`]; call exactly once per ref.
+/// Allowed before or after its terminal is freed.
+pub(crate) fn tracked_ref_free(tracked: GhosttyTrackedGridRef) {
+    #[cfg(test)]
+    TRACKED_FREES.with(|n| n.set(n.get() + 1));
+    // SAFETY: `tracked` came from `tracked_ref_new` and is freed once
+    // (caller contract); libghostty allows this after the terminal is gone.
+    unsafe { ghostty_tracked_grid_ref_free(tracked) }
+}
+
+/// SCREEN point `(x, y)`.
+fn screen_point(x: u16, y: u32) -> GhosttyPoint {
+    GhosttyPoint {
+        tag: GHOSTTY_POINT_TAG_SCREEN,
+        value: GhosttyPointValue {
+            coordinate: GhosttyPointCoordinate { x, y },
+        },
+    }
+}
+
 // == thread safety ==
 
-// SAFETY: a `Terminal` exclusively owns its libghostty handles, callback userdata and anchor
-// tracked refs, so moving it to another thread moves all access with it. It stays `!Sync`:
-// libghostty-vt calls on one handle must not overlap.
+// SAFETY: a `Terminal` exclusively owns its libghostty handles, its callback
+// userdata, its anchor tracked refs and its tracked row, so moving it to another
+// thread moves all access with it. It stays `!Sync`: libghostty-vt calls on one
+// handle (the tracked refs included) must not overlap, which the terminal lock ensures.
 unsafe impl Send for crate::Terminal {}
 
 #[cfg(test)]
@@ -4195,5 +4554,164 @@ mod tests {
         };
         assert_eq!((unknown.palette_index(), unknown.rgb()), (None, None));
         assert_eq!(GHOSTTY_MODE_REVERSE_COLORS, 5);
+    }
+
+    /// The value of `name = N,` in a C header, if it has an explicit one.
+    fn header_value(header: &str, name: &str) -> Option<i32> {
+        header.lines().find_map(|line| {
+            let (lhs, rhs) = line.trim().split_once('=')?;
+            if lhs.trim() != name {
+                return None;
+            }
+            rhs.trim().trim_end_matches(',').trim().parse().ok()
+        })
+    }
+
+    /// The implicit value of enumerator `name`: its position in its
+    /// `typedef enum GHOSTTY_ENUM_TYPED {` block, which has no explicit values
+    /// before it.
+    fn enum_position(header: &str, name: &str) -> Option<usize> {
+        let at = header.find(&format!("{name},"))?;
+        let open = header[..at].rfind("typedef enum")?;
+        Some(
+            header[open..at]
+                .lines()
+                .map(str::trim)
+                .filter(|l| l.starts_with("GHOSTTY_") && l.ends_with(',') && !l.contains('='))
+                .count(),
+        )
+    }
+
+    /// `text` without its `/* … */` comments, every run of whitespace
+    /// collapsed to one space: declarations compare without doc wording.
+    fn squash(text: &str) -> String {
+        let mut code = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(open) = rest.find("/*") {
+            code.push_str(&rest[..open]);
+            code.push(' ');
+            rest = rest[open..]
+                .find("*/")
+                .map_or("", |close| &rest[open + close + 2..]);
+        }
+        code.push_str(rest);
+        code.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    const FORMATTER_H: &str = include_str!("../ghostty/include/ghostty/vt/formatter.h");
+    const IO_H: &str = include_str!("../ghostty/include/ghostty/vt/io.h");
+    const TYPES_H: &str = include_str!("../ghostty/include/ghostty/vt/types.h");
+    const POINT_H: &str = include_str!("../ghostty/include/ghostty/vt/point.h");
+    const TERMINAL_H: &str = include_str!("../ghostty/include/ghostty/vt/terminal.h");
+    const SELECTION_H: &str = include_str!("../ghostty/include/ghostty/vt/selection.h");
+    const GRID_REF_H: &str = include_str!("../ghostty/include/ghostty/vt/grid_ref.h");
+    const TRACKED_H: &str = include_str!("../ghostty/include/ghostty/vt/grid_ref_tracked.h");
+
+    #[test]
+    fn formatter_constants_and_struct_sizes_match_the_c_headers() {
+        assert_eq!(
+            enum_position(TYPES_H, "GHOSTTY_FORMATTER_FORMAT_PLAIN"),
+            Some(GHOSTTY_FORMATTER_FORMAT_PLAIN as usize)
+        );
+        // Field order and types as declared; the Rust structs mirror them.
+        let formatter = squash(FORMATTER_H);
+        for fields in [
+            "typedef struct { size_t size; bool cursor; bool style; bool hyperlink; bool protection; bool kitty_keyboard; bool charsets; } GhosttyFormatterScreenExtra;",
+            "typedef struct { size_t size; bool palette; bool modes; bool scrolling_region; bool tabstops; bool pwd; bool keyboard; GhosttyFormatterScreenExtra screen; } GhosttyFormatterTerminalExtra;",
+            "typedef struct { size_t size; GhosttyFormatterFormat emit; bool unwrap; bool trim; GhosttyFormatterTerminalExtra extra; const GhosttySelection *selection; } GhosttyFormatterTerminalOptions;",
+        ] {
+            assert!(formatter.contains(fields), "formatter.h: {fields}");
+        }
+        assert!(squash(IO_H)
+            .contains("typedef struct { GhosttyWriterFn write; void* userdata; } GhosttyWriter;"));
+        assert!(squash(SELECTION_H).contains("typedef struct { size_t size; GhosttyGridRef start; GhosttyGridRef end; bool rectangle; } GhosttySelection;"));
+        assert!(squash(GRID_REF_H).contains(
+            "typedef struct { size_t size; void *node; uint16_t x; uint16_t y; } GhosttyGridRef;"
+        ));
+        for (header, call) in [
+            (FORMATTER_H, "GHOSTTY_API GhosttyResult ghostty_formatter_terminal_new( const GhosttyAllocator* allocator, GhosttyFormatter* formatter, GhosttyTerminal terminal, GhosttyFormatterTerminalOptions options);"),
+            (FORMATTER_H, "GHOSTTY_API GhosttyResult ghostty_formatter_format( GhosttyFormatter formatter, GhosttyWriter writer);"),
+            (FORMATTER_H, "GHOSTTY_API void ghostty_formatter_free(GhosttyFormatter formatter);"),
+            (GRID_REF_H, "GHOSTTY_API GhosttyResult ghostty_grid_ref_row(const GhosttyGridRef *ref, GhosttyRow *out_row);"),
+        ] {
+            assert!(squash(header).contains(call), "{call}");
+        }
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<GhosttyFormatterScreenExtra>(), 16);
+        assert_eq!(offset_of!(GhosttyFormatterScreenExtra, charsets), 13);
+        assert_eq!(size_of::<GhosttyFormatterTerminalExtra>(), 32);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalExtra, keyboard), 13);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalExtra, screen), 16);
+        assert_eq!(size_of::<GhosttyFormatterTerminalOptions>(), 56);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, emit), 8);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, unwrap), 12);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, trim), 13);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, extra), 16);
+        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, selection), 48);
+        assert_eq!(size_of::<GhosttyWriter>(), 16);
+        assert_eq!(size_of::<GhosttySelection>(), 64);
+        assert_eq!(offset_of!(GhosttySelection, end), 32);
+        assert_eq!(offset_of!(GhosttySelection, rectangle), 56);
+        assert_eq!(GhosttySelection::init_sized().size, 64);
+        assert_eq!(size_of::<GhosttyTerminalScrollViewportValue>(), 16);
+        let options = GhosttyFormatterTerminalOptions::plain(false);
+        assert_eq!(
+            (options.size, options.extra.size, options.extra.screen.size),
+            (56, 32, 16)
+        );
+        assert!(options.selection.is_null() && !options.unwrap && !options.trim);
+    }
+
+    #[test]
+    fn tracked_grid_ref_constants_match_the_c_headers() {
+        assert_eq!(
+            header_value(POINT_H, "GHOSTTY_POINT_TAG_SCREEN"),
+            Some(GHOSTTY_POINT_TAG_SCREEN)
+        );
+        assert_eq!(
+            header_value(POINT_H, "GHOSTTY_POINT_TAG_HISTORY"),
+            Some(GHOSTTY_POINT_TAG_HISTORY)
+        );
+        assert_eq!(
+            header_value(TERMINAL_H, "GHOSTTY_TERMINAL_SCREEN_PRIMARY"),
+            Some(GHOSTTY_TERMINAL_SCREEN_PRIMARY)
+        );
+        assert_eq!(
+            header_value(TERMINAL_H, "GHOSTTY_TERMINAL_SCREEN_ALTERNATE"),
+            Some(GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
+        );
+        assert_eq!(
+            enum_position(TERMINAL_H, "GHOSTTY_SCROLL_VIEWPORT_ROW"),
+            Some(GHOSTTY_SCROLL_VIEWPORT_ROW as usize)
+        );
+        for (name, value) in [
+            (
+                "GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN",
+                GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
+            ),
+            (
+                "GHOSTTY_TERMINAL_DATA_TOTAL_ROWS",
+                GHOSTTY_TERMINAL_DATA_TOTAL_ROWS,
+            ),
+            (
+                "GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS",
+                GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
+            ),
+        ] {
+            assert_eq!(header_value(TERMINAL_H, name), Some(value), "{name}");
+        }
+        assert_eq!(
+            header_value(TYPES_H, "GHOSTTY_NO_VALUE"),
+            Some(GHOSTTY_NO_VALUE)
+        );
+        for (header, call) in [
+            (TERMINAL_H, "GHOSTTY_API GhosttyResult ghostty_terminal_grid_ref_track( GhosttyTerminal terminal, GhosttyPoint point, GhosttyTrackedGridRef *out_ref);"),
+            (TRACKED_H, "GHOSTTY_API void ghostty_tracked_grid_ref_free(GhosttyTrackedGridRef ref);"),
+            (TRACKED_H, "GHOSTTY_API bool ghostty_tracked_grid_ref_has_value( GhosttyTrackedGridRef ref);"),
+            (TRACKED_H, "GHOSTTY_API GhosttyResult ghostty_tracked_grid_ref_point( GhosttyTrackedGridRef ref, GhosttyPointTag tag, GhosttyPointCoordinate *out_point);"),
+            (TRACKED_H, "GHOSTTY_API GhosttyResult ghostty_tracked_grid_ref_set( GhosttyTrackedGridRef ref, GhosttyTerminal terminal, GhosttyPoint point);"),
+        ] {
+            assert!(squash(header).contains(call), "{call}");
+        }
     }
 }

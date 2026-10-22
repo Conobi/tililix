@@ -557,6 +557,27 @@ impl KeybindTable {
             "terminal.insert-emoji",
             consumed,
         );
+        // Find (Ghostty and Tilix: Ctrl+Shift+F). Next/previous fall through to
+        // the program unless this pane's card is open with a query
+        // (`TerminalWidget::try_perform_action`).
+        table.bind(
+            KeyCombo {
+                key: Key::Char('f'),
+                mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+            },
+            "terminal.find",
+            consumed,
+        );
+        for (ch, action) in [('g', "terminal.find-next"), ('h', "terminal.find-previous")] {
+            table.bind(
+                KeyCombo {
+                    key: Key::Char(ch),
+                    mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
+                },
+                action,
+                performable,
+            );
+        }
         // -- Pane (split / focus / resize) and tab maximize -------------------
         table.bind(
             KeyCombo {
@@ -811,11 +832,15 @@ impl Default for KeybindTable {
 
 /// Returns the canonical [`ConsumptionMode`] for a known action name.
 ///
-/// `terminal.copy` is `Performable` (falls through when no selection exists).
-/// All other actions -- including unknown names from user config -- are `Consumed`.
+/// `terminal.copy` (no selection), `terminal.find-next` and
+/// `terminal.find-previous` (no open card with a query) are `Performable`:
+/// they fall through to the program when they cannot run. Every other action
+/// -- including unknown names from user config -- is `Consumed`.
 pub fn canonical_mode(action: &str) -> ConsumptionMode {
     match action {
-        "terminal.copy" => ConsumptionMode::Performable,
+        "terminal.copy" | "terminal.find-next" | "terminal.find-previous" => {
+            ConsumptionMode::Performable
+        }
         _ => ConsumptionMode::Consumed,
     }
 }
@@ -829,6 +854,8 @@ pub fn canonical_mode(action: &str) -> ConsumptionMode {
 pub enum ActionSection {
     /// Per-pane terminal actions (copy, paste, close, font zoom, emoji).
     Terminal,
+    /// The pane's find card: open it, next and previous match.
+    Search,
     /// Pane layout actions (split, focus, resize).
     Pane,
     /// Tab management (create, close, switch, overview, maximize, rename).
@@ -840,6 +867,7 @@ impl ActionSection {
     pub fn label(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",
+            Self::Search => "Search",
             Self::Pane => "Pane",
             Self::Tab => "Tab",
         }
@@ -905,6 +933,22 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
             ActionMeta {
                 label,
                 section: t,
+                display_order,
+            },
+        );
+    }
+
+    let search = ActionSection::Search;
+    for (action, label, display_order) in [
+        ("terminal.find", "Find", 0),
+        ("terminal.find-next", "Find Next", 1),
+        ("terminal.find-previous", "Find Previous", 2),
+    ] {
+        m.insert(
+            action,
+            ActionMeta {
+                label,
+                section: search,
                 display_order,
             },
         );
@@ -1230,13 +1274,74 @@ mod tests {
     fn lookup_returns_none_for_unbound() {
         let table = KeybindTable::defaults();
         let combo = KeyCombo {
-            key: Key::Char('h'),
+            key: Key::Char('k'),
             mods: KeyModifiers::CTRL | KeyModifiers::SHIFT,
         };
         assert!(
             table.lookup(&combo).is_none(),
-            "Ctrl+Shift+H should not be bound by default"
+            "Ctrl+Shift+K should not be bound by default"
         );
+    }
+
+    #[test]
+    fn find_shortcuts_are_bound_with_their_modes() {
+        let table = KeybindTable::defaults();
+        for (spelled, action, mode) in [
+            ("ctrl+shift+f", "terminal.find", ConsumptionMode::Consumed),
+            (
+                "ctrl+shift+g",
+                "terminal.find-next",
+                ConsumptionMode::Performable,
+            ),
+            (
+                "ctrl+shift+h",
+                "terminal.find-previous",
+                ConsumptionMode::Performable,
+            ),
+        ] {
+            let bound = table.lookup(&combo(spelled)).expect(spelled);
+            assert_eq!(bound.action, action, "{spelled}");
+            assert_eq!(bound.mode, mode, "{spelled}");
+        }
+    }
+
+    #[test]
+    fn find_next_and_previous_are_performable_when_rebound() {
+        assert_eq!(
+            canonical_mode("terminal.find-next"),
+            ConsumptionMode::Performable
+        );
+        assert_eq!(
+            canonical_mode("terminal.find-previous"),
+            ConsumptionMode::Performable
+        );
+        assert_eq!(canonical_mode("terminal.find"), ConsumptionMode::Consumed);
+        let mut table = KeybindTable::defaults();
+        table.rebuild_with_overrides(&overrides(&[("ctrl+alt+n", "terminal.find-next")]));
+        assert_eq!(
+            table.lookup(&combo("ctrl+alt+n")).expect("bound").mode,
+            ConsumptionMode::Performable
+        );
+    }
+
+    #[test]
+    fn the_search_section_holds_exactly_the_three_find_actions() {
+        let registry = action_registry();
+        let mut search: Vec<(&str, &str, u16)> = registry
+            .iter()
+            .filter(|(_, m)| m.section == ActionSection::Search)
+            .map(|(a, m)| (*a, m.label, m.display_order))
+            .collect();
+        search.sort_by_key(|(_, _, order)| *order);
+        assert_eq!(
+            search,
+            [
+                ("terminal.find", "Find", 0),
+                ("terminal.find-next", "Find Next", 1),
+                ("terminal.find-previous", "Find Previous", 2),
+            ]
+        );
+        assert_eq!(ActionSection::Search.label(), "Search");
     }
 
     #[test]

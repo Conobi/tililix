@@ -6,7 +6,7 @@ mod fixture;
 mod font_common;
 mod golden_common;
 
-use fixture::{refresh, Fixture, KITTY_LAYERS};
+use fixture::{highlight, refresh, Fixture, KITTY_LAYERS};
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
@@ -243,5 +243,25 @@ fn gpu_time_arrives_one_frame_late() {
             second.gpu_time_ns.is_some(),
             "{api:?}: the first frame's time after its readback"
         );
+    }
+}
+
+/// Boxes ride in the background draw and the recolour in the text draw: highlights add no
+/// draw call, and changing them rebuilds and reshapes no row.
+#[test]
+fn highlights_add_no_draw_call_and_rebuild_no_row() {
+    for api in apis_under_test() {
+        let (mut fx, _term, mut snap) =
+            setup(api, 4, 20, b"\x1b[48;2;200;30;40mx\x1b[0m foo bar foo");
+        let p = fx.params(&snap);
+        let plain = fx.frame(&snap, &p);
+        highlight(
+            &mut snap,
+            &[((0, 2), (0, 4)), ((0, 10), (0, 12))],
+            Some(((0, 10), (0, 12))),
+        );
+        let lit = fx.frame(&snap, &p);
+        assert_eq!(lit.draw_calls, plain.draw_calls, "{api:?}");
+        assert_eq!((lit.rows_rebuilt, lit.shape_misses), (0, 0), "{api:?}");
     }
 }

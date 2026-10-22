@@ -15,9 +15,29 @@ pub fn reset_thread_nice() -> std::io::Result<()> {
     crate::ffi::set_thread_nice(0)
 }
 
+/// CPU time the calling thread has used (a vDSO clock, cheap to read): what
+/// the search worker records per lock turn.
+pub fn thread_cpu_time() -> std::time::Duration {
+    crate::ffi::thread_cpu_time()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thread_cpu_time_grows_with_work_on_this_thread_only() {
+        let before = thread_cpu_time();
+        let mut x = 0u64;
+        for i in 0..20_000_000u64 {
+            x = x.wrapping_mul(31).wrapping_add(i);
+        }
+        std::hint::black_box(x);
+        let spent = thread_cpu_time() - before;
+        assert!(spent > std::time::Duration::ZERO);
+        let other = std::thread::spawn(thread_cpu_time).join().expect("thread");
+        assert!(other < spent, "a fresh thread has used less CPU");
+    }
 
     /// The calling thread's nice: field 19 of /proc/thread-self/stat.
     fn own_nice() -> i32 {

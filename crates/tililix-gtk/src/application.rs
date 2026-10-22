@@ -430,22 +430,33 @@ pub(crate) fn scheme_ui_text(
     tililix_core::ui_text::UiSurfaces,
     tililix_core::ui_text::UiText,
 ) {
+    ui_text_for(scheme.foreground, scheme.background)
+}
+
+/// [`scheme_ui_text`] for a scheme's `foreground` and `background` alone.
+pub(crate) fn ui_text_for(
+    foreground: tililix_core::HexColor,
+    background: tililix_core::HexColor,
+) -> (
+    tililix_core::ui_text::UiSurfaces,
+    tililix_core::ui_text::UiText,
+) {
     let hex = |c: tililix_core::HexColor| (c.r, c.g, c.b);
-    let surfaces = tililix_core::ui_text::ui_surfaces(hex(scheme.background));
-    let text = tililix_core::ui_text::ui_text(hex(scheme.foreground), &surfaces.all());
+    let surfaces = tililix_core::ui_text::ui_surfaces(hex(background));
+    let text = tililix_core::ui_text::ui_text(hex(foreground), &surfaces.all());
     (surfaces, text)
 }
 
 /// A CSS percentage, as libadwaita writes `--dim-opacity` (`color-mix()`
 /// reads it too, and only takes a percentage).
-fn percent(opacity: f64) -> String {
+pub(crate) fn percent(opacity: f64) -> String {
     format!("{}%", (opacity * 100.0).round())
 }
 
 /// `selector`'s `--dim-opacity` under `prefers-contrast: more`, where
 /// libadwaita raises its own to 90 %: the derived opacity would otherwise
 /// override that.
-fn high_contrast_dim(selector: &str, dim_opacity: f64) -> String {
+pub(crate) fn high_contrast_dim(selector: &str, dim_opacity: f64) -> String {
     format!(
         "@media (prefers-contrast: more) {{ {selector} {{ --dim-opacity: {}; }} }}",
         percent(dim_opacity.max(HIGH_CONTRAST_DIM_OPACITY))
@@ -812,53 +823,7 @@ mod imp {
                     ((bg_b * 255.0) as u8).saturating_sub(40),
                 )
             };
-            let win = crate::window::TILILIX_WINDOW_CLASS;
-            let status_css = crate::pane_status::STATUS_CSS;
-            let handle = crate::tab::SPLIT_HANDLE;
-            pane_css.load_from_string(&format!(
-                "window.{win} paned > separator {{ \
-                     background-color: {separator_color}; \
-                     min-width: {handle}px; \
-                     min-height: {handle}px; \
-                 }} \
-                 .pane-header {{ \
-                     background: rgba(255,255,255,0.06); \
-                     padding: 4px 8px; \
-                     font-size: 0.9em; \
-                     min-height: 26px; \
-                 }} \
-                 .pane-header button {{ \
-                     min-width: 20px; \
-                     min-height: 20px; \
-                     padding: 2px; \
-                     -gtk-icon-size: 14px; \
-                 }} \
-                 .terminal-scrollbar {{ \
-                     opacity: 0.3; \
-                 }} \
-                 .terminal-scrollbar:hover {{ \
-                     opacity: 0.7; \
-                 }} \
-                 .terminal-scrollbar range trough {{ \
-                     min-width: 6px; \
-                 }} \
-                 .terminal-scrollbar range slider {{ \
-                     min-width: 4px; \
-                 }} \
-                 button.circular.context-dot {{ \
-                     min-width: 12px; \
-                     min-height: 12px; \
-                     padding: 4px; \
-                     margin: 0; \
-                 }} \
-                 button.circular.context-picker {{ \
-                     min-width: 16px; \
-                     min-height: 16px; \
-                     padding: 2px; \
-                     margin: 0; \
-                 }} \
-                 {status_css}"
-            ));
+            pane_css.load_from_string(&super::pane_chrome_css(&separator_color));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &pane_css,
@@ -2211,6 +2176,64 @@ mod fontconfig_refresh {
             );
         }
     }
+}
+
+/// The pane chrome stylesheet (separators, header, scrollbar, dots, status
+/// pills, find card) for a background of `separator_color`.
+fn pane_chrome_css(separator_color: &str) -> String {
+    let win = crate::window::TILILIX_WINDOW_CLASS;
+    let status_css = crate::pane_status::STATUS_CSS;
+    let find_css = crate::find_card::FIND_CARD_CSS;
+    let handle = crate::tab::SPLIT_HANDLE;
+    format!(
+        "window.{win} paned > separator {{ \
+                     background-color: {separator_color}; \
+                     min-width: {handle}px; \
+                     min-height: {handle}px; \
+                 }} \
+                 .pane-header {{ \
+                     background: rgba(255,255,255,0.06); \
+                     padding: 4px 8px; \
+                     font-size: 0.9em; \
+                     min-height: 26px; \
+                 }} \
+                 .pane-header button {{ \
+                     min-width: 20px; \
+                     min-height: 20px; \
+                     padding: 2px; \
+                     -gtk-icon-size: 14px; \
+                 }} \
+                 .terminal-scrollbar {{ \
+                     opacity: 0.3; \
+                 }} \
+                 .terminal-scrollbar:hover {{ \
+                     opacity: 0.7; \
+                 }} \
+                 .terminal-scrollbar range trough {{ \
+                     min-width: 6px; \
+                 }} \
+                 .terminal-scrollbar range slider {{ \
+                     min-width: 4px; \
+                 }} \
+                 button.circular.context-dot {{ \
+                     min-width: 12px; \
+                     min-height: 12px; \
+                     padding: 4px; \
+                     margin: 0; \
+                 }} \
+                 button.circular.context-picker {{ \
+                     min-width: 16px; \
+                     min-height: 16px; \
+                     padding: 2px; \
+                     margin: 0; \
+                 }} \
+                 {status_css} {find_css}"
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn pane_chrome_css_for_test() -> String {
+    pane_chrome_css("rgb(0,0,0)")
 }
 
 #[cfg(test)]

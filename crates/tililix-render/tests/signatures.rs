@@ -23,7 +23,8 @@ fn types_signatures() {
         FeatureInfo, FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId,
         FontRenderOptions, FontSpec, FontStats, FontStyle, FrameKey, FrameParams, FrameStats,
         GlError, GlyphBitmap, GlyphEntry, GlyphFlags, GlyphKey, GridId, HintStyle, PaneMemory,
-        PresentMode, RenderError, RenderedFrame, SrgbAlpha, TargetId, UnfocusedEffects,
+        PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha, TargetId,
+        UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
     use tililix_vt::CellFlags;
@@ -153,6 +154,7 @@ fn types_signatures() {
         ligatures: true,
         feature_set: FeatureSetId::DEFAULT,
         preedit: None,
+        search_colors: SearchColors::default(),
         shader: None,
     };
     let _ = RenderedFrame {

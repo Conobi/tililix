@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 
+mod search;
+
 /// A widget running `cat`, which prints nothing that could disturb the
 /// selection under test.
 fn quiet_widget() -> TerminalWidget {
@@ -541,7 +543,7 @@ mod visibility_tests {
     }
 
     /// Adds a second tab, brings `first` back to the front; returns the new tab.
-    fn background_tab(app: &Application, wid: WindowId, first: TabId) -> TabId {
+    pub(super) fn background_tab(app: &Application, wid: WindowId, first: TabId) -> TabId {
         let created = app
             .workspace()
             .borrow_mut()
@@ -554,7 +556,7 @@ mod visibility_tests {
         bg
     }
 
-    fn activate(app: &Application, wid: WindowId, tid: TabId) {
+    pub(super) fn activate(app: &Application, wid: WindowId, tid: TabId) {
         let summary = app
             .workspace()
             .borrow_mut()

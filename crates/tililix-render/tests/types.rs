@@ -152,9 +152,9 @@ mod metrics {
 mod frame_types {
     use tililix_render::types::{
         AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, FrameParams,
-        FrameStats, GridId, SrgbAlpha, UnfocusedEffects,
+        FrameStats, GridId, SearchColors, SrgbAlpha, UnfocusedEffects,
     };
-    use tililix_vt::snapshot::Snapshot;
+    use tililix_vt::snapshot::{SearchHighlights, Snapshot, SpanBasis};
     use tililix_vt::Terminal;
 
     fn metrics() -> CellMetrics {
@@ -190,6 +190,7 @@ mod frame_types {
             ligatures: true,
             feature_set: FeatureSetId::DEFAULT,
             preedit: None,
+            search_colors: SearchColors::default(),
             shader: None,
         }
     }
@@ -406,5 +407,92 @@ mod frame_types {
             FrameKey::new(&snap, &unfocused, 0, GridId(1), metrics()),
             now
         );
+    }
+
+    /// Every search colour moves the params hash.
+    #[test]
+    fn frame_params_hash_includes_search_colours() {
+        let base = params();
+        let c = SearchColors::default();
+        let variants = [
+            SearchColors {
+                match_bg: [0xFF, 0xE0, 0x83],
+                ..c
+            },
+            SearchColors {
+                match_fg: [1, 0, 0],
+                ..c
+            },
+            SearchColors {
+                selected_bg: [0xF2, 0xA5, 0x7F],
+                ..c
+            },
+            SearchColors {
+                selected_fg: [0, 1, 0],
+                ..c
+            },
+        ];
+        for search_colors in variants {
+            let p = FrameParams {
+                search_colors,
+                ..base.clone()
+            };
+            assert_ne!(p.key_hash(), base.key_hash(), "{search_colors:?}");
+        }
+    }
+
+    #[test]
+    fn search_colours_default_to_ghosttys() {
+        assert_eq!(
+            SearchColors::default(),
+            SearchColors {
+                match_bg: [0xFF, 0xE0, 0x82],
+                match_fg: [0x00, 0x00, 0x00],
+                selected_bg: [0xF2, 0xA5, 0x7E],
+                selected_fg: [0x00, 0x00, 0x00],
+            }
+        );
+    }
+
+    /// Highlights do not bump the generation, so the key reads them itself; a stale basis
+    /// draws nothing and keys as no highlight.
+    #[test]
+    fn frame_key_changes_with_highlights() {
+        let mut term = Terminal::new(4, 12, 0).expect("terminal");
+        term.feed(b"foo bar foo");
+        let mut snap = term.snapshot();
+        let p = params();
+        let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
+        let none = key(&snap);
+        let basis = SpanBasis {
+            total: snap.viewport().total,
+            origin: snap.origin(),
+            screen: snap.screen_key(),
+        };
+        let matches = vec![((0, 0), (0, 2)), ((0, 8), (0, 10))];
+        snap.set_search(SearchHighlights {
+            matches: matches.clone(),
+            selected: None,
+            basis,
+        });
+        let two = key(&snap);
+        assert_eq!(two.generation, none.generation);
+        assert_ne!(two.search, none.search);
+        assert_ne!(two, none);
+        snap.set_search(SearchHighlights {
+            matches: matches.clone(),
+            selected: Some(((0, 8), (0, 10))),
+            basis,
+        });
+        assert_ne!(key(&snap), two, "selecting a match");
+        snap.set_search(SearchHighlights {
+            matches,
+            selected: None,
+            basis: SpanBasis {
+                total: basis.total + 1,
+                ..basis
+            },
+        });
+        assert_eq!(key(&snap), none, "a stale basis draws nothing");
     }
 }

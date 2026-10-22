@@ -498,3 +498,20 @@ mod writer_tests {
         assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
     }
 }
+
+/// CPU time of the calling thread. `CLOCK_THREAD_CPUTIME_ID` cannot fail on
+/// Linux; if it ever did, zero is returned rather than a wall-clock substitute.
+pub(crate) fn thread_cpu_time() -> std::time::Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    if rc != 0 {
+        return std::time::Duration::ZERO;
+    }
+    let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
+    let nanos = u32::try_from(ts.tv_nsec).unwrap_or(0);
+    std::time::Duration::new(secs, nanos)
+}

@@ -59,7 +59,7 @@ impl crate::Terminal {
     /// (no callback, so it is safe with the render guard held) and clears `held`.
     pub fn end_render_hold(&mut self) {
         if !crate::ffi::terminal_set_mode(
-            self.raw_handle(),
+            self.raw_handle_mut(),
             crate::ffi::GHOSTTY_MODE_SYNC_OUTPUT,
             false,
         ) {
@@ -88,8 +88,8 @@ mod tests {
 
     #[test]
     fn the_mode_setter_round_trips_synchronized_output() {
-        let term = Terminal::new(5, 20, 100).expect("terminal");
-        let h = term.raw_handle();
+        let mut term = Terminal::new(5, 20, 100).expect("terminal");
+        let h = term.raw_handle_mut();
         assert_eq!(
             ffi::terminal_mode(h, ffi::GHOSTTY_MODE_SYNC_OUTPUT),
             Some(false)
@@ -196,7 +196,7 @@ mod tests {
         );
         // Setting the mode through OPT_MODE begins no hold either.
         assert!(ffi::terminal_set_mode(
-            t.raw_handle(),
+            t.raw_handle_mut(),
             ffi::GHOSTTY_MODE_SYNC_OUTPUT,
             true
         ));
@@ -204,7 +204,7 @@ mod tests {
             !t.hold_state().held(),
             "OPT_MODE must not invoke the callback"
         );
-        ffi::terminal_set_mode(t.raw_handle(), ffi::GHOSTTY_MODE_SYNC_OUTPUT, false);
+        ffi::terminal_set_mode(t.raw_handle_mut(), ffi::GHOSTTY_MODE_SYNC_OUTPUT, false);
         t.feed(b"\x1b[?2026h");
         assert!(
             t.hold_state().held(),

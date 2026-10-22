@@ -419,7 +419,8 @@ impl super::TerminalWidget {
 
     /// Start or update the selection auto-scroll timer.
     ///
-    /// Fixed 30ms interval, scroll amount = distance_rows per tick.
+    /// Fixed 30ms interval, scroll amount = distance_rows per tick; each tick
+    /// is a user scroll: bumps the search's user-scroll epoch.
     /// Only restarts when direction changes; distance is read live
     /// from `selection_scroll_state` each tick. A tick that stops the timer (drag over, terminal
     /// gone) clears the stored id first: removing a finished source makes glib panic.
@@ -464,6 +465,7 @@ impl super::TerminalWidget {
             };
             imp.note_viewport_move(moved);
             imp.sync_adjustment_from_terminal();
+            imp.note_user_scroll();
             imp.queue_draw();
             glib::ControlFlow::Continue
         });

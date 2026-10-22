@@ -217,7 +217,7 @@ impl super::TerminalWidget {
     /// device px. A no-op when the grid did not change; a refused terminal
     /// resize is retried at the next geometry change. The snapshot is copied
     /// in the same terminal lock hold, so a draw whose try-lock then times out
-    /// still shows the new grid.
+    /// still shows the new grid. Pokes the search worker.
     pub(in crate::terminal_widget) fn resize_grid(&self) {
         let Some(metrics) = self.cell_metrics() else {
             return;
@@ -263,6 +263,8 @@ impl super::TerminalWidget {
         }
         self.frame.grid.set(Some(grid));
         self.note_grid(grid.cols, grid.rows);
+        // The search worker sees the new grid and starts a new copy.
+        self.search_poke();
         self.sync_adjustment_from_terminal();
         self.queue_draw();
     }
