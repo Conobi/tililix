@@ -1370,6 +1370,11 @@ extern "C" {
         out_len: *mut usize,
     ) -> GhosttyResult;
 
+    pub(crate) fn ghostty_grid_ref_row(
+        grid_ref: *const GhosttyGridRef,
+        out_row: *mut GhosttyRow,
+    ) -> GhosttyResult;
+
     // Cell/row data
     pub(crate) fn ghostty_cell_get(cell: GhosttyCell, data: i32, out: *mut c_void)
         -> GhosttyResult;
@@ -3719,6 +3724,51 @@ pub(crate) fn terminal_selection(terminal: GhosttyTerminal) -> Option<GhosttySel
         )
     };
     (rc == GHOSTTY_SUCCESS).then_some(selection)
+}
+
+/// The base codepoint (0 when empty or a wide character's second half) and the
+/// `GHOSTTY_CELL_WIDE_*` kind of the cell `grid_ref` names; `(0, NARROW)` on error.
+/// `grid_ref` must be valid: its terminal unchanged since it was made.
+pub(crate) fn grid_ref_cell(grid_ref: &GhosttyGridRef) -> (u32, i32) {
+    let mut cell: GhosttyCell = 0;
+    // SAFETY: `grid_ref` is valid (caller contract); `cell` is a writable out value.
+    if unsafe { ghostty_grid_ref_cell(grid_ref, &mut cell) } != GHOSTTY_SUCCESS {
+        return (0, GHOSTTY_CELL_WIDE_NARROW);
+    }
+    let (mut codepoint, mut wide) = (0u32, GHOSTTY_CELL_WIDE_NARROW);
+    // SAFETY: `cell` was just read from the library; CODEPOINT writes one `uint32_t`, WIDE one
+    // `int`; on error each keeps its default.
+    unsafe {
+        ghostty_cell_get(
+            cell,
+            GHOSTTY_CELL_DATA_CODEPOINT,
+            &mut codepoint as *mut u32 as *mut c_void,
+        );
+        ghostty_cell_get(
+            cell,
+            GHOSTTY_CELL_DATA_WIDE,
+            &mut wide as *mut i32 as *mut c_void,
+        );
+    }
+    (codepoint, wide)
+}
+
+/// Whether the row of the cell `grid_ref` names soft-wraps onto the next one; false on error.
+/// `grid_ref` must be valid: its terminal unchanged since it was made.
+pub(crate) fn grid_ref_row_wraps(grid_ref: &GhosttyGridRef) -> bool {
+    let mut row: GhosttyRow = 0;
+    let mut wrap = false;
+    // SAFETY: `grid_ref` is valid (caller contract); `row` is a writable out value, then a value
+    // just read from the library, and DATA_WRAP writes one `bool`.
+    unsafe {
+        ghostty_grid_ref_row(grid_ref, &mut row) == GHOSTTY_SUCCESS
+            && ghostty_row_get(
+                row,
+                GHOSTTY_ROW_DATA_WRAP,
+                &mut wrap as *mut bool as *mut c_void,
+            ) == GHOSTTY_SUCCESS
+            && wrap
+    }
 }
 
 // == thread safety ==
