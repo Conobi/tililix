@@ -4817,4 +4817,33 @@ mod selection_tests {
         assert!(!term.imp().has_selection(), "jitter selected");
         assert_eq!(primary_text(&term).as_deref(), Some("before"));
     }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh release_after_a_drag_or_a_double_click_sets_primary"]
+    fn release_after_a_drag_or_a_double_click_sets_primary() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"jitter here");
+        let g = term.imp().hit_geometry().expect("geometry");
+        let cell_width = f64::from(g.cell_px.0) / g.scale;
+        let (x, y) = cell_point(&term, 0, 2);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x + cell_width * 0.6, y, NONE);
+        term.imp()
+            .on_release(gdk4::BUTTON_PRIMARY, x + cell_width * 0.6, y, NONE);
+        assert_eq!(primary_text(&term).as_deref(), Some("tt"), "a drag");
+        let (x, y) = cell_point(&term, 0, 8);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 2, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_PRIMARY, x, y, NONE);
+        assert_eq!(
+            primary_text(&term).as_deref(),
+            Some("here"),
+            "a double-click"
+        );
+        assert!(
+            term.imp().has_selection(),
+            "setting PRIMARY keeps the selection"
+        );
+    }
 }

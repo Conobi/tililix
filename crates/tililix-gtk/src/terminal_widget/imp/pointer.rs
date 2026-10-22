@@ -351,11 +351,11 @@ impl super::TerminalWidget {
         self.begin_selection(cell, n_press, shift);
     }
 
-    /// A button release, as the click gesture reports it: swallowed after a
-    /// primary press that only focused the pane or was kept on a link, else
-    /// reported to a program tracking the mouse (unless its press was
-    /// swallowed). It ends a selection drag and its auto-scroll; it never
-    /// clears the selection.
+    /// A button release, as the click gesture reports it: swallowed after a primary press that
+    /// only focused the pane or was kept on a link, else reported to a program tracking the
+    /// mouse (unless its press was swallowed). A primary release ends a selection drag and its
+    /// auto-scroll and puts a non-empty selection on PRIMARY (no toast); other buttons leave a
+    /// drag alone. It never clears the selection.
     pub(in crate::terminal_widget) fn on_release(
         &self,
         gdk_button: u32,
@@ -368,8 +368,13 @@ impl super::TerminalWidget {
             return;
         }
         self.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Release, x, y, modifier);
-        self.sel.is_selecting.set(false);
+        if gdk_button != gdk4::BUTTON_PRIMARY || !self.sel.is_selecting.replace(false) {
+            return;
+        }
         self.stop_selection_scroll();
+        if let Some(text) = self.selection_text() {
+            self.obj().primary_clipboard().set_text(&text);
+        }
     }
 
     /// Swallows `gdk_button`'s next release under mouse tracking, so the
