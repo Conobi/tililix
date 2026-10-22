@@ -5,7 +5,7 @@ use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
-    /// Paste text from the system clipboard into the PTY.
+    /// Pastes the text of `clipboard` (the clipboard, or PRIMARY for a middle click) into the PTY.
     ///
     /// Sanitizes dangerous control bytes via libghostty-vt and respects
     /// bracketed paste mode (DECSET 2004). A paste that
@@ -13,8 +13,11 @@ impl super::TerminalWidget {
     /// outside bracketed paste, asks first (unless the tab silenced that warning); otherwise one that
     /// is unsafe to send as is gets the generic confirmation. Every write goes through
     /// `send_paste_bytes`, which opens the paste window for cell ages.
-    pub(crate) fn paste_from_clipboard(&self, widget: &crate::terminal_widget::TerminalWidget) {
-        let clipboard = widget.clipboard();
+    pub(crate) fn paste_from_clipboard(
+        &self,
+        widget: &crate::terminal_widget::TerminalWidget,
+        clipboard: &gdk4::Clipboard,
+    ) {
         let weak: glib::SendWeakRef<crate::terminal_widget::TerminalWidget> =
             glib::SendWeakRef::from(widget.downgrade());
         clipboard.read_text_async(gio::Cancellable::NONE, move |result| {

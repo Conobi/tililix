@@ -158,7 +158,7 @@ impl TerminalWidget {
                 }
             }
             "terminal.paste" => {
-                self.imp().paste_from_clipboard(self);
+                self.imp().paste_from_clipboard(self, &self.clipboard());
                 true
             }
             // This pane, not the tab's focused one the group action targets.

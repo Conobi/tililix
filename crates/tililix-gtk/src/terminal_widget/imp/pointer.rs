@@ -273,7 +273,8 @@ impl super::TerminalWidget {
     /// refreshes) and a secondary one shows the context menu. Otherwise a
     /// click on an unfocused pane focuses it first, as Ghostty does, and that
     /// primary click goes no further; then a tracking program gets the press,
-    /// or a right-click shows the menu, or a primary press selects.
+    /// or a right-click shows the menu, or a primary press selects. A middle click on a focused
+    /// pane that no program tracks pastes PRIMARY.
     pub(in crate::terminal_widget) fn on_press(
         &self,
         gdk_button: u32,
@@ -287,6 +288,7 @@ impl super::TerminalWidget {
         let primary = gdk_button == gdk4::BUTTON_PRIMARY;
         let secondary = gdk_button == gdk4::BUTTON_SECONDARY;
         let ctrl = modifier.contains(gdk4::ModifierType::CONTROL_MASK);
+        let focused = widget.has_focus();
         let link = if secondary || (primary && ctrl) {
             self.link_at_press(x, y)
         } else {
@@ -298,7 +300,7 @@ impl super::TerminalWidget {
         // Every press decides the swallow afresh: a cancelled sequence (grab
         // broken) ends without `released`, and its stale flag must not eat
         // the release of the next, legitimate click.
-        let focusing_primary = primary && !kept && !widget.has_focus();
+        let focusing_primary = primary && !kept && !focused;
         self.suppress_primary_release
             .set(focusing_primary || (primary && kept));
         if !widget.has_focus() {
@@ -333,6 +335,17 @@ impl super::TerminalWidget {
             return;
         }
 
+        // Middle click on a focused pane pastes PRIMARY, unless GTK's setting is off or a
+        // selection drag is under way; on an unfocused one it only focused the pane.
+        if gdk_button == gdk4::BUTTON_MIDDLE {
+            if focused
+                && !self.sel.is_selecting.get()
+                && widget.settings().is_gtk_enable_primary_paste()
+            {
+                self.paste_from_clipboard(&widget, &widget.primary_clipboard());
+            }
+            return;
+        }
         if !primary {
             return;
         }

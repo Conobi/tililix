@@ -228,7 +228,7 @@ fn every_paste_path_marks_its_echo_pasted() {
     );
     assert!(
         pasted("sudo true\n", &|| {
-            term.imp().paste_from_clipboard(&term);
+            term.imp().paste_from_clipboard(&term, &term.clipboard());
             assert!(
                 pump_until(Duration::from_secs(2), || window.visible_dialog().is_some()),
                 "a risky paste asks first"

@@ -422,7 +422,7 @@ mod imp {
                     let focused = s.imp().model.borrow().focused();
                     let tw = s.imp().terminals.borrow().get(&focused).cloned();
                     if let Some(tw) = tw {
-                        tw.imp().paste_from_clipboard(&tw);
+                        tw.imp().paste_from_clipboard(&tw, &tw.clipboard());
                     }
                 }
             });

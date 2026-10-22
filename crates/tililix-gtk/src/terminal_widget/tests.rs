@@ -4747,11 +4747,13 @@ mod link_open_tests {
 
 mod selection_tests {
     use super::link_tests::cell_point;
-    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
     use super::*;
     use gtk4::prelude::*;
 
     const NONE: gdk4::ModifierType = gdk4::ModifierType::empty();
+    /// The modifier state of a motion with the primary button held.
+    const HELD: gdk4::ModifierType = gdk4::ModifierType::BUTTON1_MASK;
 
     /// PRIMARY's text as another application would read it.
     fn primary_text(term: &TerminalWidget) -> Option<String> {
@@ -4760,6 +4762,21 @@ mod selection_tests {
             .ok()
             .flatten()
             .map(|text| text.to_string())
+    }
+
+    /// Records everything written to `term`'s PTY from now on.
+    fn record_writes(term: &TerminalWidget) -> Arc<ThreadRecorder> {
+        let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
+        term.pty_writer().set_observer(Some(recorder.clone()));
+        recorder
+    }
+
+    fn written(recorder: &ThreadRecorder) -> Vec<u8> {
+        let entries = recorder.0.lock().expect("recorder");
+        entries
+            .iter()
+            .flat_map(|(_, bytes)| bytes.clone())
+            .collect()
     }
 
     #[test]
@@ -4844,6 +4861,145 @@ mod selection_tests {
         assert!(
             term.imp().has_selection(),
             "setting PRIMARY keeps the selection"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_middle_click_pastes_primary_unless_primary_paste_is_off"]
+    fn a_middle_click_pastes_primary_unless_primary_paste_is_off() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        assert!(term.has_focus(), "precondition: the pane has the keyboard");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        let (x, y) = cell_point(&term, 0, 0);
+        term.imp().on_press(gdk4::BUTTON_MIDDLE, 1, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_MIDDLE, x, y, NONE);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder)
+                == b"from-primary"),
+            "{:?}",
+            written(&recorder)
+        );
+        term.settings().set_gtk_enable_primary_paste(false);
+        term.imp().on_press(gdk4::BUTTON_MIDDLE, 1, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_MIDDLE, x, y, NONE);
+        term.settings().set_gtk_enable_primary_paste(true);
+        term.primary_clipboard().set_text("MARK");
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder)
+                == b"from-primaryMARK"),
+            "pasted with primary paste off: {:?}",
+            written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unfocused_middle_click_does_not_paste"]
+    fn an_unfocused_middle_click_does_not_paste() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        split(&app, tid, first);
+        let term = terminal(&app, tid, first);
+        pump(200);
+        assert!(!term.has_focus(), "precondition: the split took the focus");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        let (x, y) = cell_point(&term, 0, 0);
+        term.imp().on_press(gdk4::BUTTON_MIDDLE, 1, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_MIDDLE, x, y, NONE);
+        assert!(term.has_focus(), "the click focused the pane");
+        term.primary_clipboard().set_text("MARK");
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder) == b"MARK"),
+            "an unfocused middle click pasted: {:?}",
+            written(&recorder)
+        );
+    }
+
+    /// Middle-clicks the pane's first cell.
+    fn middle_click(term: &TerminalWidget) {
+        let (x, y) = cell_point(term, 0, 0);
+        term.imp().on_press(gdk4::BUTTON_MIDDLE, 1, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_MIDDLE, x, y, NONE);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_middle_click_pastes_primary_bracketed_when_asked"]
+    fn a_middle_click_pastes_primary_bracketed_when_asked() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"\x1b[?2004h");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder)
+                == b"\x1b[200~from-primary\x1b[201~"),
+            "{:?}",
+            written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_multi_line_primary_paste_asks_first"]
+    fn a_multi_line_primary_paste_asks_first() {
+        use libadwaita::prelude::{AdwApplicationWindowExt, AdwDialogExt};
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let window = term
+            .root()
+            .and_downcast::<crate::window::Window>()
+            .expect("a window");
+        let recorder = record_writes(&term);
+        let text = "echo one\necho two\n";
+        term.primary_clipboard().set_text(text);
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || window.visible_dialog().is_some()),
+            "a multi-line paste asks first"
+        );
+        assert!(written(&recorder).is_empty(), "pasted before the answer");
+        let dialog = window
+            .visible_dialog()
+            .and_downcast::<libadwaita::AlertDialog>()
+            .expect("the paste confirmation");
+        dialog.emit_by_name::<()>("response", &[&"paste"]);
+        dialog.force_close();
+        let expected = tililix_vt::paste::encode(text, false);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder) == expected),
+            "{:?}",
+            written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_middle_click_during_a_drag_is_ignored"]
+    fn a_middle_click_during_a_drag_is_ignored() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"dragged text");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        let (x, y) = cell_point(&term, 0, 0);
+        let (x2, y2) = cell_point(&term, 0, 6);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x2, y2, HELD);
+        middle_click(&term);
+        term.imp().on_release(gdk4::BUTTON_PRIMARY, x2, y2, NONE);
+        assert_eq!(primary_text(&term).as_deref(), Some("dragged"));
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder) == b"dragged"),
+            "the middle click during the drag pasted: {:?}",
+            written(&recorder)
         );
     }
 }
