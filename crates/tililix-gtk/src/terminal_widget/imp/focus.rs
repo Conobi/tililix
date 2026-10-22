@@ -112,12 +112,6 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
-            // A key held while the focus moves away (Enter on a command
-            // that focuses another pane) is released elsewhere.
-            let action = imp.key_repeat.borrow_mut().on_focus_lost();
-            if matches!(action, tililix_core::RepeatAction::CancelTimer) {
-                imp.cancel_repeat_timer();
-            }
             imp.ime_focus_out();
             imp.on_focus_change(false);
         });

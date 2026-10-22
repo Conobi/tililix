@@ -14,11 +14,11 @@ import pytest
 from helpers.app import TililixApp
 from helpers.atspi import AtSpiHelper
 
-# The fallback repeat timer fires 500 ms after a press, then every 33 ms.
-FALLBACK_REPEAT_DELAY = 0.5
-# How long a single keypress must stay a single byte: past the delay plus
-# several ticks, so a timer that survived the release has written by then.
-OBSERVATION_WINDOW = FALLBACK_REPEAT_DELAY + 0.3
+# A typical key repeat delay is 500 ms.
+REPEAT_DELAY = 0.5
+# How long a single keypress must stay a single byte: past a repeat delay
+# plus several ticks, so any repeat that outlived the release has written.
+OBSERVATION_WINDOW = REPEAT_DELAY + 0.3
 
 RECORDER = """\
 #!/bin/sh
@@ -62,10 +62,10 @@ def repeat_app(tmp_path):
 
 
 def test_single_keypress_no_runaway_repeat(repeat_app):
-    """A single keypress must not trigger runaway fallback repeat.
+    """A single keypress must not trigger runaway repeat.
 
-    If the key release fails to cancel the fallback timer, extra bytes
-    reach the PTY once its delay has passed. The byte is first awaited,
+    A repeat that outlives the key release writes extra bytes to the PTY
+    once its delay has passed. The byte is first awaited,
     then the recording must stay unchanged through the observation window:
     proving that nothing more arrives needs that window to elapse.
     """
@@ -78,5 +78,5 @@ def test_single_keypress_no_runaway_repeat(repeat_app):
     logged = record.read_bytes()
     assert logged == b"a", (
         f"Expected b'a' from a single keypress, got {logged!r}. "
-        f"Fallback repeat timer likely fired after key release."
+        f"A key repeat likely fired after key release."
     )

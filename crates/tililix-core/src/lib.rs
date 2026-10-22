@@ -33,7 +33,6 @@ pub mod config;
 pub mod context;
 pub mod font_zoom;
 pub mod ids;
-pub mod key_repeat;
 pub mod keybinds;
 pub mod link;
 pub mod list;
@@ -71,7 +70,6 @@ pub use context::{
 };
 pub use font_zoom::FontZoom;
 pub use ids::{IdSource, TabId, WindowId};
-pub use key_repeat::{KeyRepeatState, RepeatAction};
 pub use keybinds::{
     action_registry, canonical_mode, ActionMeta, ActionSection, BoundAction, ConsumptionMode,
     DisplayPart, Key, KeyCombo, KeyModifiers, KeybindTable, NamedKey,

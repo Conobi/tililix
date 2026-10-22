@@ -1,11 +1,11 @@
 //! Keyboard input: the input method first, then keybindings, then key
-//! encoding, plus the fallback key repeat timer.
+//! encoding. Key repeat is left to GTK and the display server.
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 
-/// Keys that only modify others: never typing, never repeated.
+/// Keys that only modify others: never typing.
 fn is_modifier_key(keyval: gdk4::Key) -> bool {
     matches!(
         keyval,
@@ -25,47 +25,6 @@ fn is_modifier_key(keyval: gdk4::Key) -> bool {
 }
 
 impl super::TerminalWidget {
-    /// Start the fallback key repeat timer with the given bytes.
-    ///
-    /// GTK4's Wayland backend has a bug where a key release for key A
-    /// cancels the repeat timer for key B if B was pressed before A's
-    /// release arrived. This fallback timer re-sends the given bytes
-    /// if GTK's repeat doesn't fire.
-    fn start_key_repeat(&self, bytes: Vec<u8>) {
-        self.cancel_repeat_timer();
-
-        let weak = self.obj().downgrade();
-        let delay = std::time::Duration::from_millis(500);
-        let repeat_bytes = bytes;
-        let source_id = glib::timeout_add_local_once(delay, move || {
-            let Some(widget) = weak.upgrade() else {
-                return;
-            };
-            let imp = widget.imp();
-
-            let bytes_for_tick = repeat_bytes;
-            let weak_inner = widget.downgrade();
-            let rate = std::time::Duration::from_millis(33);
-            let source_id = glib::timeout_add_local(rate, move || {
-                let Some(widget) = weak_inner.upgrade() else {
-                    return glib::ControlFlow::Break;
-                };
-                let imp = widget.imp();
-                imp.send_typed_bytes(bytes_for_tick.clone());
-                glib::ControlFlow::Continue
-            });
-            *imp.repeat_source.borrow_mut() = Some(source_id);
-        });
-        *self.repeat_source.borrow_mut() = Some(source_id);
-    }
-
-    /// Cancel the GLib fallback repeat timer source, if running.
-    pub(super) fn cancel_repeat_timer(&self) {
-        if let Some(source_id) = self.repeat_source.borrow_mut().take() {
-            source_id.remove();
-        }
-    }
-
     /// Attaches the key controller. A press goes through the input method,
     /// then the keybind resolver, then the encoder; a release through the
     /// input method and the encoder (Kitty keyboard protocol).
@@ -164,33 +123,16 @@ impl super::TerminalWidget {
                 return glib::Propagation::Stop;
             };
 
-            let is_gtk_repeat = matches!(
-                imp.key_repeat.borrow().on_gtk_repeat(keycode),
-                tililix_core::RepeatAction::CancelTimer
-            );
-            if is_gtk_repeat {
-                imp.cancel_repeat_timer();
-            }
-
-            if let Some(ref bytes) = bytes {
+            if let Some(bytes) = bytes {
                 #[cfg(feature = "bench")]
                 if let [b'a'..=b'z'] = bytes.as_slice() {
                     imp.bench.borrow_mut().expect_echo();
                 }
                 // A modifier alone (Kitty reports it) changes no cell the user typed.
                 if is_modifier {
-                    imp.send_pty_bytes(bytes.clone());
+                    imp.send_pty_bytes(bytes);
                 } else {
-                    imp.send_typed_bytes(bytes.clone());
-                }
-
-                // Only the key's own bytes repeat, never a commit's text.
-                let own_text = super::ime::key_owns_text(&commit, keyval);
-                if !is_gtk_repeat && !is_modifier && own_text {
-                    let action = imp.key_repeat.borrow_mut().arm(keycode, bytes.clone());
-                    if let tililix_core::RepeatAction::Arm { bytes: arm_bytes } = action {
-                        imp.start_key_repeat(arm_bytes);
-                    }
+                    imp.send_typed_bytes(bytes);
                 }
             } else {
                 // The key encodes to nothing; text the IM committed is not.
@@ -207,15 +149,6 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
-
-            // Only cancel repeat for the key that was actually released.
-            // A release for a DIFFERENT key must NOT cancel the repeat —
-            // GTK4 Wayland has a bug where a stale release cancels the
-            // repeat timer for a subsequently pressed key.
-            let action = imp.key_repeat.borrow_mut().on_release(keycode);
-            if matches!(action, tililix_core::RepeatAction::CancelTimer) {
-                imp.cancel_repeat_timer();
-            }
 
             // A release the input method owns (inside a composition) is not
             // reported; text it committed on a release is not dropped.

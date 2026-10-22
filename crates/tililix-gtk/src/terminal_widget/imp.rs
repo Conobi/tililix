@@ -107,10 +107,6 @@ pub struct TerminalWidget {
     /// scroll handler when mouse tracking is active (the encoder needs
     /// the pointer position to report cell coordinates).
     last_mouse_pos: Cell<(f64, f64)>,
-    /// Pure state machine for the fallback key repeat lifecycle.
-    key_repeat: RefCell<tililix_core::KeyRepeatState>,
-    /// Source ID for the fallback key repeat timer.
-    repeat_source: RefCell<Option<glib::SourceId>>,
     /// The font the pane's profile asks for; applied at the surface's scale.
     pub(super) font_request: RefCell<super::appearance::FontRequest>,
     /// This pane's zoom over the profile's size; every pane starts at 100%.
@@ -179,8 +175,6 @@ impl Default for TerminalWidget {
             selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
             last_mouse_pos: Cell::new((0.0, 0.0)),
-            key_repeat: RefCell::new(tililix_core::KeyRepeatState::new()),
-            repeat_source: RefCell::new(None),
             font_request: RefCell::new(super::appearance::FontRequest::default()),
             font_zoom: Cell::new(tililix_core::FontZoom::DEFAULT),
             size_hint: RefCell::new(tililix_core::SizeHintTracker::default()),
@@ -354,9 +348,7 @@ impl ObjectImpl for TerminalWidget {
     fn dispose(&self) {
         // A closing pane's dialogs go with it, before anything they could act on.
         self.close_clipboard_dialogs();
-        // Stop blink and fallback key repeat timers.
         self.stop_cursor_blink();
-        self.cancel_repeat_timer();
         self.forget_shader();
 
         self.stop_pty_io();

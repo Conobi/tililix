@@ -38,8 +38,8 @@ pub(super) fn commit_joins_key(in_key: Option<InKey>) -> bool {
     in_key == Some(InKey::NotComposing)
 }
 
-/// Whether a key's bytes are its own and may be repeated by the fallback
-/// timer: no commit, or a commit that is just the key's character.
+/// Whether the input method's commit is just the key's own text: none, or
+/// the key's character. Other text (a flushed dead key) is typed apart.
 pub(super) fn key_owns_text(commit: &str, keyval: gdk4::Key) -> bool {
     commit.is_empty()
         || keyval
@@ -111,12 +111,11 @@ impl super::TerminalWidget {
         });
     }
 
-    /// A composition starts: the key's commit buffer is void, the fallback
-    /// repeat stops, and the view snaps to the bottom like typing does.
+    /// A composition starts: the key's commit buffer is void, and the view
+    /// snaps to the bottom like typing does.
     fn on_preedit_start(&self) {
         self.ime.composing.set(true);
         self.ime.commit.borrow_mut().clear();
-        self.cancel_repeat_timer();
         self.on_typing();
     }
 
@@ -479,9 +478,8 @@ mod tests {
         assert!(!commit_joins_key(None));
     }
 
-    /// The fallback repeat repeats the key's own character, never a commit.
     #[test]
-    fn only_the_key_s_own_text_repeats() {
+    fn only_the_key_s_own_character_is_its_text() {
         assert!(key_owns_text("", gdk4::Key::Return));
         assert!(key_owns_text("a", gdk4::Key::a));
         assert!(key_owns_text("A", gdk4::Key::A));

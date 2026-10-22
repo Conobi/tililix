@@ -405,8 +405,8 @@ def test_split_of_a_maximized_pane_restores_the_layout(app):
 def test_enter_that_moves_focus_does_not_repeat_in_the_origin_pane(app, tmp_path):
     """Enter on a focus-moving verb must not leave the origin pane repeating Enter.
 
-    The key press arms the origin pane's fallback repeat; the verb moves the
-    focus before the key is released, so the release reaches the new pane.
+    The verb moves the focus before the key is released, so the release
+    reaches the new pane, never the origin one.
     The origin pane then runs `cat`, which records any Enter it still gets.
     """
     keeper = _keeper(_panes(app))
@@ -415,7 +415,7 @@ def test_enter_that_moves_focus_does_not_repeat_in_the_origin_pane(app, tmp_path
     out = tmp_path / "origin.out"
     out.write_text("")
     app.type_text(f"{shlex.quote(app.binary)} split right >/dev/null; cat > {shlex.quote(str(out))}")
-    # No server-side auto-repeat: only the pane's own fallback may repeat.
+    # No server-side auto-repeat: any repeat would be the app's own.
     subprocess.run(["xset", "r", "off"], check=True, timeout=5)
     subprocess.run(["xdotool", "keydown", "Return"], check=True, timeout=5)
     try:
