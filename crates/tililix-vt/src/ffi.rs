@@ -238,6 +238,8 @@ pub const GHOSTTY_TERMINAL_DATA_TITLE: i32 = 12;
 pub const GHOSTTY_TERMINAL_DATA_PWD: i32 = 13;
 pub const GHOSTTY_TERMINAL_DATA_TOTAL_ROWS: i32 = 14;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS: i32 = 15;
+/// The active screen's selection (`GhosttySelection`); `GHOSTTY_NO_VALUE` without one.
+pub const GHOSTTY_TERMINAL_DATA_SELECTION: i32 = 31;
 pub const GHOSTTY_TERMINAL_DATA_WIDTH_PX: i32 = 16;
 pub const GHOSTTY_TERMINAL_DATA_HEIGHT_PX: i32 = 17;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES: i32 = 34;
@@ -284,6 +286,9 @@ pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
 /// Clipboard read callback (`GhosttyTerminalClipboardReadFn`); installing it
 /// also makes DECRQM `?5522` report the mode.
 pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ: i32 = 38;
+/// Sets the active screen's selection (`const GhosttySelection*`, copied into
+/// tracked pins during the call; NULL clears).
+pub const GHOSTTY_TERMINAL_OPT_SELECTION: i32 = 21;
 
 // `GhosttyClipboardLocation`.
 pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: i32 = 0;
@@ -405,6 +410,8 @@ pub struct GhosttyPoint {
 pub const GHOSTTY_POINT_TAG_ACTIVE: i32 = 0;
 /// Viewport coordinate system.
 pub const GHOSTTY_POINT_TAG_VIEWPORT: i32 = 1;
+/// Full screen including scrollback: row 0 is the oldest scrollback row.
+pub const GHOSTTY_POINT_TAG_SCREEN: i32 = 2;
 
 // ---------------------------------------------------------------------------
 // Grid reference
@@ -432,6 +439,31 @@ impl GhosttyGridRef {
         let mut s: Self = unsafe { std::mem::zeroed() };
         s.size = std::mem::size_of::<Self>();
         s
+    }
+}
+
+/// A linear range between two untracked grid refs (inclusive), valid only
+/// until the next terminal change.
+///
+/// Sized struct: `size` must be set to `size_of::<Self>()`.
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct GhosttySelection {
+    pub size: usize,
+    pub start: GhosttyGridRef,
+    pub end: GhosttyGridRef,
+    pub rectangle: bool,
+}
+
+impl GhosttySelection {
+    /// Zeroed, with every `size` field set.
+    pub fn init_sized() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>(),
+            start: GhosttyGridRef::init_sized(),
+            end: GhosttyGridRef::init_sized(),
+            rectangle: false,
+        }
     }
 }
 
@@ -1299,6 +1331,13 @@ extern "C" {
         terminal: GhosttyTerminal,
         point: GhosttyPoint,
         out_ref: *mut GhosttyGridRef,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_point_from_grid_ref(
+        terminal: GhosttyTerminal,
+        grid_ref: *const GhosttyGridRef,
+        tag: i32,
+        out: *mut GhosttyPointCoordinate,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_terminal_scroll_viewport(
@@ -3609,6 +3648,79 @@ pub(crate) unsafe extern "C" fn decode_png_trampoline(
     crate::kitty_graphics::decode_png_into(allocator, png_bytes, out)
 }
 
+// == selection ==
+
+/// An untracked grid ref for `(x, y)` in `tag` coordinates
+/// (`GHOSTTY_POINT_TAG_*`) of a live `terminal`'s active screen; `None` off
+/// the grid. Valid only until the terminal next changes.
+pub(crate) fn terminal_grid_ref(
+    terminal: GhosttyTerminal,
+    tag: i32,
+    x: u16,
+    y: u32,
+) -> Option<GhosttyGridRef> {
+    let point = GhosttyPoint {
+        tag,
+        value: GhosttyPointValue {
+            coordinate: GhosttyPointCoordinate { x, y },
+        },
+    };
+    let mut grid_ref = GhosttyGridRef::init_sized();
+    // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized
+    // struct the library writes on success only.
+    let rc = unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) };
+    (rc == GHOSTTY_SUCCESS).then_some(grid_ref)
+}
+
+/// Where `grid_ref` sits in `tag` coordinates; `None` outside them (a history
+/// row has no ACTIVE point). `grid_ref` must come from this live `terminal`
+/// with no terminal change since.
+pub(crate) fn terminal_point_from_grid_ref(
+    terminal: GhosttyTerminal,
+    grid_ref: &GhosttyGridRef,
+    tag: i32,
+) -> Option<GhosttyPointCoordinate> {
+    let mut at = GhosttyPointCoordinate { x: 0, y: 0 };
+    // SAFETY: `terminal` is live and `grid_ref` still valid for it (caller
+    // contract); `at` is a writable out value.
+    let rc = unsafe { ghostty_terminal_point_from_grid_ref(terminal, grid_ref, tag, &mut at) };
+    (rc == GHOSTTY_SUCCESS).then_some(at)
+}
+
+/// Installs `selection` on a live `terminal`'s active screen, or clears it
+/// with `None`; false when refused. libghostty copies the ends into tracked
+/// pins, so `selection` need not outlive the call.
+pub(crate) fn terminal_set_selection(
+    terminal: GhosttyTerminal,
+    selection: Option<&GhosttySelection>,
+) -> bool {
+    let ptr = selection.map_or(std::ptr::null(), |s| {
+        s as *const GhosttySelection as *const c_void
+    });
+    // SAFETY: `terminal` is live (caller contract); OPT_SELECTION reads one
+    // `GhosttySelection` through `ptr` during the call, or clears on NULL.
+    unsafe {
+        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, ptr) == GHOSTTY_SUCCESS
+    }
+}
+
+/// An untracked copy of a live `terminal`'s active-screen selection, ends in
+/// the order they were installed; `None` without one. Valid only until the
+/// terminal next changes.
+pub(crate) fn terminal_selection(terminal: GhosttyTerminal) -> Option<GhosttySelection> {
+    let mut selection = GhosttySelection::init_sized();
+    // SAFETY: `terminal` is live (caller contract); DATA_SELECTION writes one
+    // `GhosttySelection` into the sized struct on success.
+    let rc = unsafe {
+        ghostty_terminal_get(
+            terminal,
+            GHOSTTY_TERMINAL_DATA_SELECTION,
+            &mut selection as *mut GhosttySelection as *mut c_void,
+        )
+    };
+    (rc == GHOSTTY_SUCCESS).then_some(selection)
+}
+
 // == thread safety ==
 
 // SAFETY: a `Terminal` exclusively owns its libghostty handles and callback
@@ -3627,6 +3739,41 @@ mod tests {
         assert!(GhosttyBuffer::new_zeroed(std::ptr::null(), 0).is_none());
         let mut buf = GhosttyBuffer::new_zeroed(std::ptr::null(), 4096).expect("allocation");
         assert!(buf.as_mut_slice().iter().all(|&b| b == 0));
+    }
+
+    /// A selection set from SCREEN grid refs reads back at the same cells in
+    /// the order it was given, and `None` clears it. A layout drift in
+    /// `GhosttySelection` would move the end or the rectangle flag.
+    #[test]
+    fn ffi_selection_round_trips_through_screen_points() {
+        let term = crate::Terminal::new(4, 10, 100).expect("terminal");
+        let handle = term.raw_handle();
+        assert!(terminal_selection(handle).is_none());
+
+        let at = |x, y| {
+            terminal_grid_ref(handle, GHOSTTY_POINT_TAG_SCREEN, x, y).expect("cell on the grid")
+        };
+        let selection = GhosttySelection {
+            start: at(7, 3),
+            end: at(2, 1),
+            ..GhosttySelection::init_sized()
+        };
+        assert!(terminal_set_selection(handle, Some(&selection)));
+
+        let got = terminal_selection(handle).expect("selection installed");
+        let point = |r: &GhosttyGridRef| {
+            terminal_point_from_grid_ref(handle, r, GHOSTTY_POINT_TAG_SCREEN).map(|c| (c.x, c.y))
+        };
+        assert_eq!(point(&got.start), Some((7, 3)));
+        assert_eq!(point(&got.end), Some((2, 1)));
+        assert!(!got.rectangle);
+
+        assert!(
+            terminal_grid_ref(handle, GHOSTTY_POINT_TAG_SCREEN, 10, 0).is_none(),
+            "column past the grid"
+        );
+        assert!(terminal_set_selection(handle, None));
+        assert!(terminal_selection(handle).is_none());
     }
 
     /// `ghostty_terminal_new` takes cols and rows by value, and scrollback
