@@ -45,6 +45,7 @@ pub mod paned_model;
 pub mod paste_risk;
 pub mod preedit;
 pub mod profile;
+pub mod selection;
 pub mod shader_chain;
 pub mod shader_inputs;
 pub mod shader_loads;
