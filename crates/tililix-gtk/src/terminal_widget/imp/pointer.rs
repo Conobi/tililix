@@ -19,8 +19,8 @@ enum ScrollOutcome {
     Scrolled(i64),
     /// The program tracks the mouse: write these bytes to the PTY.
     Write(Vec<u8>),
-    /// Alternate scroll turned the wheel into these cursor keys: write them
-    /// and drop the selection, as Ghostty does.
+    /// Alternate scroll turned the wheel into these cursor keys: write them. The selection was
+    /// dropped under the lock, as Ghostty does.
     CursorKeys(Vec<u8>),
     /// The program tracks the mouse but the pointer is over the inset strip,
     /// which maps to no cell: report nothing and stop the event.
@@ -135,6 +135,10 @@ impl super::TerminalWidget {
         let outcome = self.with_terminal(LockSite::Key, |t| {
             let lines = (dy * SCROLL_LINES) as isize;
             if let Some(keys) = t.alternate_scroll_keys(lines) {
+                // Ghostty clears only when keys go out, not for a zero-line turn.
+                if !keys.is_empty() {
+                    super::selection::clear_in(t);
+                }
                 return ScrollOutcome::CursorKeys(keys);
             }
             if !t.is_mouse_tracking() {
@@ -172,12 +176,8 @@ impl super::TerminalWidget {
         match outcome {
             None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
             Some(ScrollOutcome::Write(bytes)) => self.send_pty_bytes(bytes),
-            // Ghostty clears only when keys go out, not for a zero-line turn.
             Some(ScrollOutcome::CursorKeys(keys)) if keys.is_empty() => {}
-            Some(ScrollOutcome::CursorKeys(keys)) => {
-                self.clear_selection();
-                self.send_pty_bytes(keys);
-            }
+            Some(ScrollOutcome::CursorKeys(keys)) => self.send_pty_bytes(keys),
             // The user moved the viewport: show them live content. Wheel
             // events sent to the program leave its hold alone.
             Some(ScrollOutcome::Scrolled(moved)) => {
@@ -221,7 +221,6 @@ impl super::TerminalWidget {
             return;
         };
         let (top, bottom) = geometry.grid_span_logical();
-        let cell_height = geometry.cell_height_logical();
         let direction = if y < top {
             Some((-1, top - y))
         } else if y > bottom {
@@ -231,24 +230,22 @@ impl super::TerminalWidget {
         };
         match direction {
             Some((direction, past)) => {
-                let distance = (past / cell_height).max(1.0) as usize;
+                let distance = (past / geometry.cell_height_logical()).max(1.0) as usize;
                 self.start_selection_scroll(direction, distance);
                 // Also extend the selection to the edge at once.
-                let granularity = self.sel.selection_granularity.get();
-                let vp = self.viewport_offset();
-                let (rows, cols) = self
-                    .with_terminal(LockSite::Selection, |t| (t.rows(), t.cols()))
-                    .unwrap_or((0, 0));
-                self.extend_selection_to_edge(direction, granularity, vp, rows, cols);
-                self.queue_draw();
+                self.with_terminal(LockSite::Selection, |t| {
+                    let cell = super::selection::edge(t, direction);
+                    self.extend_in(t, cell);
+                });
             }
             None => {
                 self.stop_selection_scroll();
-                if let Some((row, col)) = self.pixel_to_grid(x, y) {
-                    self.extend_selection_to(row, col);
+                if let Some(cell) = geometry.cell_at(x, y) {
+                    self.with_terminal(LockSite::Selection, |t| self.extend_in(t, cell));
                 }
             }
         }
+        self.queue_draw();
     }
 
     /// The pointer left the pane: no link is hovered any more.
@@ -331,7 +328,7 @@ impl super::TerminalWidget {
             return;
         }
 
-        let Some(pos) = self.pixel_to_grid(x, y) else {
+        let Some(cell) = self.hit_geometry().and_then(|g| g.cell_at(x, y)) else {
             return;
         };
 
@@ -341,7 +338,7 @@ impl super::TerminalWidget {
         }
 
         let shift = modifier.contains(gdk4::ModifierType::SHIFT_MASK);
-        self.begin_selection(pos, n_press, shift);
+        self.begin_selection(cell, n_press, shift);
     }
 
     /// A button release, as the click gesture reports it: swallowed after a

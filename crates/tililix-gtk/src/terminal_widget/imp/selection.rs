@@ -1,28 +1,24 @@
-//! Mouse selection (char, word, line; drag auto-scroll), copy to the
-//! clipboard, and the hovered link with the regex URLs of a row (the OSC 8
-//! lookup and the hover flow are in `links`).
+//! Mouse selection (char, word, line; drag auto-scroll) written into the terminal, which owns
+//! it; copy to the clipboard and PRIMARY; and the hovered link with the regex URLs of a row (the
+//! OSC 8 lookup and the hover flow are in `links`).
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use tililix_core::bench::LockSite;
+use tililix_core::selection::{hull, line_bounds, word_bounds};
+use tililix_vt::selection::GridRef;
 use tililix_vt::snapshot::{Snapshot, Viewport};
-use tililix_vt::Screen;
+use tililix_vt::{Screen, Terminal};
 
 use crate::url_detector;
 
-/// The selection (absolute `(row, col)` ends), its drag auto-scroll, and the
-/// URL under the pointer.
+/// The selection gesture, its drag auto-scroll, and the URL under the pointer. The selection
+/// and its anchor live in the terminal.
 pub(in crate::terminal_widget) struct SelectionState {
-    /// Grid position where the current drag selection began.
-    pub(in crate::terminal_widget) selection_start: RefCell<Option<GridPos>>,
-    /// Grid position where the current drag selection ends.
-    pub(in crate::terminal_widget) selection_end: RefCell<Option<GridPos>>,
-    /// Anchor range a double/triple-click drag extends from.
-    pub(in crate::terminal_widget) selection_anchor: RefCell<Option<SelectionRange>>,
     /// Granularity set at press time (char, word, or line).
     pub(in crate::terminal_widget) selection_granularity: Cell<SelectionGranularity>,
-    /// True while the primary button is held and a selection drag is active.
+    /// True while the primary button is held after a press that selects.
     pub(in crate::terminal_widget) is_selecting: Cell<bool>,
     /// Timer that auto-scrolls while a drag is past the top or bottom edge.
     pub(in crate::terminal_widget) selection_scroll_source: RefCell<Option<glib::SourceId>>,
@@ -54,9 +50,6 @@ pub(in crate::terminal_widget) struct SelectionState {
 impl Default for SelectionState {
     fn default() -> Self {
         Self {
-            selection_start: RefCell::new(None),
-            selection_end: RefCell::new(None),
-            selection_anchor: RefCell::new(None),
             selection_granularity: Cell::new(SelectionGranularity::Char),
             is_selecting: Cell::new(false),
             selection_scroll_source: RefCell::new(None),
@@ -73,12 +66,6 @@ impl Default for SelectionState {
     }
 }
 
-/// A grid position as `(row, col)`.
-pub(in crate::terminal_widget) type GridPos = (usize, usize);
-
-/// A selection range as `(start, end)` grid positions.
-pub(in crate::terminal_widget) type SelectionRange = (GridPos, GridPos);
-
 /// Granularity of the active selection drag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::terminal_widget) enum SelectionGranularity {
@@ -87,74 +74,54 @@ pub(in crate::terminal_widget) enum SelectionGranularity {
     Line,
 }
 
-/// Test whether a character is a "word" character for double-click selection.
-///
-/// Matches VTE/Tilix behavior: alphanumeric characters plus the default
-/// `word_char_exceptions` set (`-#%&+,./=?@\_~·`) are word characters.
-/// Everything else (whitespace, brackets, quotes, pipe, etc.) is a
-/// word boundary.
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || "-#%&+,./=?@\\_~·".contains(c)
+/// Viewport `cell` clamped onto `t`'s grid.
+fn clamp(t: &Terminal, (row, col): (usize, usize)) -> (usize, usize) {
+    (
+        row.min(t.rows().saturating_sub(1)),
+        col.min(t.cols().saturating_sub(1)),
+    )
 }
 
-/// Word bounds at absolute `(abs_row, col)` in `snap`: a run of
-/// [`is_word_char`] cells, or the single cell when it is not one. `None` when
-/// the row is outside the copied viewport.
-fn word_bounds(snap: &Snapshot, abs_row: usize, col: usize) -> Option<SelectionRange> {
-    let row = snap.to_viewport_row(abs_row)?;
-    let cells = snap.screen().row(row);
-    let last = cells.len().checked_sub(1)?;
-    let col = col.min(last);
-    let word = |c: usize| is_word_char(cells[c].c);
-    if !word(col) {
-        return Some(((abs_row, col), (abs_row, col)));
+/// The cells a press or drag at viewport `cell` covers at `granularity`: the cell, its word, or
+/// its logical line. A press on a blank cell takes the line for its word, as Tilix does.
+fn bounds_at(
+    t: &Terminal,
+    cell: (usize, usize),
+    granularity: SelectionGranularity,
+    press: bool,
+) -> Option<(GridRef<'_>, GridRef<'_>)> {
+    let (row, col) = clamp(t, cell);
+    if granularity == SelectionGranularity::Char {
+        let at = t.grid_ref(row, col)?;
+        return Some((at, at));
     }
-    let mut start = col;
-    while start > 0 && word(start - 1) {
-        start -= 1;
-    }
-    let mut end = col;
-    while end < last && word(end + 1) {
-        end += 1;
-    }
-    Some(((abs_row, start), (abs_row, end)))
+    let line = t.logical_line_at(row, col)?;
+    let (chars, i) = (line.chars(), line.clicked());
+    let range = if granularity == SelectionGranularity::Line
+        || (press && matches!(chars.get(i), Some('\0' | ' ')))
+    {
+        line_bounds(chars)
+    } else {
+        word_bounds(chars, i)
+    };
+    Some((line.grid_ref(*range.start())?, line.grid_ref(*range.end())?))
 }
 
-/// The text under an absolute selection in `snap`, clamped to its viewport
-/// (copy never reaches beyond the visible screen). Rows join with `\n`
-/// unless soft-wrapped; trailing blanks of each row are trimmed.
-fn selection_text(snap: &Snapshot, a: GridPos, b: GridPos) -> String {
-    let ((abs_sr, sc), (abs_er, ec)) = if a <= b { (a, b) } else { (b, a) };
-    let (rows, cols) = (snap.rows(), snap.cols());
-    if rows == 0 || cols == 0 {
-        return String::new();
+/// The viewport cell an auto-scroll in `direction` extends to: the top-left or bottom-right corner.
+pub(super) fn edge(t: &Terminal, direction: isize) -> (usize, usize) {
+    if direction < 0 {
+        (0, 0)
+    } else {
+        (t.rows().saturating_sub(1), t.cols().saturating_sub(1))
     }
-    let vp = snap.viewport().offset as usize;
-    let start_row = abs_sr.saturating_sub(vp).min(rows - 1);
-    let end_row = abs_er.saturating_sub(vp).min(rows - 1);
-    let (start_col, end_col) = (sc.min(cols - 1), ec.min(cols - 1));
-    let screen = snap.screen();
-    let mut result = String::new();
-    for row in start_row..=end_row {
-        let (from, to) = if start_row == end_row {
-            (start_col, end_col)
-        } else if row == start_row {
-            (start_col, cols - 1)
-        } else if row == end_row {
-            (0, end_col)
-        } else {
-            (0, cols - 1)
-        };
-        for col in from..=to {
-            screen.cell(row, col).write_grapheme(&mut result);
-        }
-        let trimmed = result.trim_end().len();
-        result.truncate(trimmed);
-        if row < end_row && !screen.is_row_wrapped(row) {
-            result.push('\n');
-        }
-    }
-    result
+}
+
+/// Drops the selection and its anchor; true when there was a selection.
+pub(super) fn clear_in(t: &Terminal) -> bool {
+    let had = t.has_selection();
+    t.set_selection(None);
+    t.set_anchor(None);
+    had
 }
 
 /// The regex URL covering viewport cell `(row, col)` of `snap`, if any.
@@ -175,14 +142,6 @@ pub(super) fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredU
             viewport: snap.viewport(),
         })
     })
-}
-
-/// Whether absolute `(abs_row, col)` holds no character, so a double-click
-/// there selects the line. Cells outside the copied viewport count as blank.
-fn is_blank_at(snap: &Snapshot, abs_row: usize, col: usize) -> bool {
-    snap.to_viewport_row(abs_row)
-        .and_then(|row| snap.screen().row(row).get(col))
-        .is_none_or(|cell| cell.c == '\0' || cell.c == ' ')
 }
 
 /// Where a hovered link comes from.
@@ -319,11 +278,6 @@ impl HitGeometry {
 }
 
 impl super::TerminalWidget {
-    /// Scrollback-absolute row at the top of the drawn frame (0 before the first refresh).
-    pub(in crate::terminal_widget) fn viewport_offset(&self) -> usize {
-        self.snapshot().viewport().offset as usize
-    }
-
     /// The grid's placement for hit-testing; `None` before the surface has a
     /// font and a scale.
     pub(in crate::terminal_widget) fn hit_geometry(&self) -> Option<HitGeometry> {
@@ -337,169 +291,97 @@ impl super::TerminalWidget {
         })
     }
 
-    /// Logical surface point → absolute `(row, col)` on the drawn frame,
-    /// clamped to its grid; `None` in the inset strip, before a font, or
-    /// before the first refresh.
-    pub(in crate::terminal_widget) fn pixel_to_grid(&self, x: f64, y: f64) -> Option<GridPos> {
-        let (row, col) = self.hit_geometry()?.cell_at(x, y)?;
-        let snap = self.snapshot();
-        let (rows, cols) = (snap.rows(), snap.cols());
-        if rows == 0 || cols == 0 {
-            return None;
-        }
-        Some((
-            snap.viewport().offset as usize + row.min(rows - 1),
-            col.min(cols - 1),
-        ))
-    }
-
-    /// Word bounds at absolute `(row, col)` on the drawn frame.
-    fn word_bounds_at(&self, abs_row: usize, col: usize) -> Option<SelectionRange> {
-        word_bounds(&self.snapshot(), abs_row, col)
-    }
-
-    /// Selects the word at the absolute position, or the whole line when the
-    /// cell is blank (Tilix/VTE behaviour).
-    fn select_word(&self, abs_row: usize, col: usize) {
-        if is_blank_at(&self.snapshot(), abs_row, col) {
-            self.select_line(abs_row);
-            return;
-        }
-        let Some((start, end)) = self.word_bounds_at(abs_row, col) else {
-            return;
-        };
-        *self.sel.selection_start.borrow_mut() = Some(start);
-        *self.sel.selection_end.borrow_mut() = Some(end);
-        *self.sel.selection_anchor.borrow_mut() = Some((start, end));
-        self.queue_draw();
-    }
-
-    /// Selects the entire row and stores the anchor for line-wise drag extension.
-    fn select_line(&self, abs_row: usize) {
-        let last_col = self.snapshot().cols().saturating_sub(1);
-        let (start, end) = ((abs_row, 0), (abs_row, last_col));
-        *self.sel.selection_start.borrow_mut() = Some(start);
-        *self.sel.selection_end.borrow_mut() = Some(end);
-        *self.sel.selection_anchor.borrow_mut() = Some((start, end));
-        self.queue_draw();
-    }
-
-    /// Extend multi-click selection to the pointer position.
-    ///
-    /// For double-click-drag, extends word-by-word from the anchor.
-    /// For triple-click-drag, extends line-by-line from the anchor.
-    fn extend_multiclick_selection(&self, row: usize, col: usize, click_count: i32) {
-        let Some((anchor_start, anchor_end)) = *self.sel.selection_anchor.borrow() else {
-            return;
-        };
-
-        let (cur_start, cur_end) = if click_count >= 3 {
-            // Line-wise: full line at the current row.
-            let last_col = self.snapshot().cols().saturating_sub(1);
-            ((row, 0), (row, last_col))
-        } else {
-            // Word-wise: word boundaries at the current position.
-            let Some(bounds) = self.word_bounds_at(row, col) else {
-                return;
-            };
-            bounds
-        };
-
-        // Union the anchor range with the current range.
-        let sel_start = anchor_start.min(cur_start);
-        let sel_end = anchor_end.max(cur_end);
-
-        *self.sel.selection_start.borrow_mut() = Some(sel_start);
-        *self.sel.selection_end.borrow_mut() = Some(sel_end);
-        self.queue_draw();
-    }
-
-    /// Starts or extends a selection for a primary-button press at `pos`
-    /// (absolute `(row, col)`), `n_press` being GTK's click count.
-    ///
-    /// Shift+press with an anchor keeps that anchor and the current
-    /// granularity and moves the free end to `pos`, as in Tilix and
-    /// Ghostty; a drag that follows keeps extending. GTK may count a
-    /// quick Shift+click after a double-click as a triple-click, so
-    /// `n_press` is ignored in that case.
-    ///
-    /// A synchronized-output hold is ended first, then the snapshot is
-    /// refreshed, so word and line bounds come from the live frame.
-    pub(crate) fn begin_selection(&self, pos: (usize, usize), n_press: i32, shift: bool) {
+    /// Starts a selection at viewport `cell` for a primary press with GTK's click count
+    /// `n_press` (char, word, line). With Shift and a valid anchor it moves the free end there at
+    /// the current granularity whatever the count (GTK may count a quick Shift+click after a
+    /// double-click as a third press); without one, Shift+press is a plain press. A
+    /// synchronized-output hold is ended first; the terminal is locked once.
+    pub(crate) fn begin_selection(&self, cell: (usize, usize), n_press: i32, shift: bool) {
         self.end_hold_for_interaction();
-        self.refresh_snapshot_blocking();
         self.sel.is_selecting.set(true);
-        if shift && self.sel.selection_start.borrow().is_some() {
-            self.extend_selection_to(pos.0, pos.1);
+        self.with_terminal(LockSite::Selection, |t| {
+            if shift && t.anchor().is_some() {
+                self.extend_in(t, cell);
+                return;
+            }
+            let granularity = match n_press {
+                1 => SelectionGranularity::Char,
+                2 => SelectionGranularity::Word,
+                _ => SelectionGranularity::Line,
+            };
+            self.sel.selection_granularity.set(granularity);
+            self.press_in(t, cell);
+        });
+        self.queue_draw();
+    }
+
+    /// A fresh press at viewport `cell` at the current granularity: the anchor goes there, and
+    /// a word or line is selected; a char press selects nothing yet.
+    fn press_in(&self, t: &Terminal, cell: (usize, usize)) {
+        let granularity = self.sel.selection_granularity.get();
+        let ends = bounds_at(t, cell, granularity, true);
+        t.set_anchor(ends);
+        t.set_selection(ends.filter(|_| granularity != SelectionGranularity::Char));
+    }
+
+    /// Moves the selection's free end to viewport `cell`: from the anchor's cell for a char
+    /// drag, the union of the anchor and the word or line under `cell` otherwise. An anchor
+    /// gone (pruned, other screen) makes it a fresh press.
+    pub(super) fn extend_in(&self, t: &Terminal, cell: (usize, usize)) {
+        let granularity = self.sel.selection_granularity.get();
+        let Some(((a0, a1), (b0, b1))) = t.anchor().zip(bounds_at(t, cell, granularity, false))
+        else {
+            self.press_in(t, cell);
             return;
-        }
-        match n_press {
-            1 => {
-                self.clear_selection();
-                *self.sel.selection_start.borrow_mut() = Some(pos);
-                self.sel
-                    .selection_granularity
-                    .set(SelectionGranularity::Char);
-            }
-            2 => {
-                self.select_word(pos.0, pos.1);
-                self.sel
-                    .selection_granularity
-                    .set(SelectionGranularity::Word);
-            }
-            _ => {
-                self.select_line(pos.0);
-                self.sel
-                    .selection_granularity
-                    .set(SelectionGranularity::Line);
-            }
-        }
+        };
+        t.set_selection(Some(if granularity == SelectionGranularity::Char {
+            (a0, b0)
+        } else {
+            hull((a0, a1), (b0, b1))
+        }));
     }
 
-    /// Moves the selection's free end to `(row, col)`, snapped to the
-    /// current granularity.
-    pub(super) fn extend_selection_to(&self, row: usize, col: usize) {
-        match self.sel.selection_granularity.get() {
-            SelectionGranularity::Char => {
-                *self.sel.selection_end.borrow_mut() = Some((row, col));
-                self.queue_draw();
-            }
-            SelectionGranularity::Word => self.extend_multiclick_selection(row, col, 2),
-            SelectionGranularity::Line => self.extend_multiclick_selection(row, col, 3),
-        }
-    }
-
-    /// Whether any text is currently selected.
+    /// Whether the terminal has a selection.
     pub(crate) fn has_selection(&self) -> bool {
-        self.sel.selection_start.borrow().is_some() && self.sel.selection_end.borrow().is_some()
+        self.with_terminal(LockSite::Selection, |t| t.has_selection())
+            .unwrap_or(false)
     }
 
-    /// Selects from `start` to `end` (absolute `(row, col)`), as a mouse
-    /// drag would.
+    /// The selection's text as copy formats it, read under the lock; `None` without a selection
+    /// or when it is only blanks.
+    pub(in crate::terminal_widget) fn selection_text(&self) -> Option<String> {
+        self.with_terminal(LockSite::Selection, |t| t.selection_text())
+            .flatten()
+    }
+
+    /// Copies the terminal's selection, history included; the clipboard is set after the lock is
+    /// released. The selection is kept, as in Ghostty's default (`selection-clear-on-copy =
+    /// false`). A non-empty copy emits `copied`, which shows the copy toast; programs' clipboard
+    /// writes emit it from their own path.
+    pub(crate) fn copy_selection_to_clipboard(
+        &self,
+        widget: &crate::terminal_widget::TerminalWidget,
+    ) {
+        if let Some(text) = self.selection_text() {
+            widget.clipboard().set_text(&text);
+            log::debug!("copied {} bytes to clipboard", text.len());
+            widget.emit_by_name::<()>("copied", &[]);
+        }
+    }
+
+    /// Selects viewport cells `start` to `end`, as a drag would.
     #[cfg(test)]
     pub(crate) fn set_selection(&self, start: (usize, usize), end: (usize, usize)) {
-        *self.sel.selection_start.borrow_mut() = Some(start);
-        *self.sel.selection_end.borrow_mut() = Some(end);
+        self.with_terminal(LockSite::Other, |t| {
+            t.set_selection(t.grid_ref(start.0, start.1).zip(t.grid_ref(end.0, end.1)));
+        });
     }
 
-    /// The selection as `(start, end)`, in press order.
+    /// The selection's span on a frame refreshed now, in viewport rows.
     #[cfg(test)]
-    pub(crate) fn selection(&self) -> Option<SelectionRange> {
-        Some((
-            (*self.sel.selection_start.borrow())?,
-            (*self.sel.selection_end.borrow())?,
-        ))
-    }
-
-    /// Clear the active selection and request a redraw.
-    pub(super) fn clear_selection(&self) {
-        let had_selection = self.sel.selection_start.borrow().is_some();
-        *self.sel.selection_start.borrow_mut() = None;
-        *self.sel.selection_end.borrow_mut() = None;
-        *self.sel.selection_anchor.borrow_mut() = None;
-        if had_selection {
-            self.queue_draw();
-        }
+    pub(crate) fn selection(&self) -> Option<tililix_vt::snapshot::SelectionSpan> {
+        self.refresh_snapshot_blocking();
+        self.snapshot().visible_selection()
     }
 
     /// Stop the selection auto-scroll timer if running.
@@ -532,7 +414,6 @@ impl super::TerminalWidget {
             .set((direction, distance_rows));
 
         let weak = self.obj().downgrade();
-        let granularity = self.sel.selection_granularity.get();
         let source_id = glib::timeout_add_local(std::time::Duration::from_millis(30), move || {
             let Some(widget) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
@@ -545,72 +426,22 @@ impl super::TerminalWidget {
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
             let Some(moved) = imp.with_terminal(LockSite::Selection, |t| {
-                super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_delta(scroll_amount))
+                let moved = super::age_inputs::measured_scroll(t, |t| {
+                    t.scroll_viewport_delta(scroll_amount)
+                });
+                // The edge row comes from the live terminal, in the same lock section.
+                let cell = edge(t, dir);
+                imp.extend_in(t, cell);
+                moved
             }) else {
                 return glib::ControlFlow::Break;
             };
             imp.note_viewport_move(moved);
             imp.sync_adjustment_from_terminal();
-            // Extend against the rows the next frame will show.
-            imp.refresh_snapshot_blocking();
-            let (vp, rows, cols) = {
-                let snap = imp.snapshot();
-                (snap.viewport().offset as usize, snap.rows(), snap.cols())
-            };
-            imp.extend_selection_to_edge(dir, granularity, vp, rows, cols);
             imp.queue_draw();
             glib::ControlFlow::Continue
         });
         *self.sel.selection_scroll_source.borrow_mut() = Some(source_id);
-    }
-
-    /// Extend the selection to the viewport edge in the given direction.
-    pub(super) fn extend_selection_to_edge(
-        &self,
-        direction: isize,
-        granularity: SelectionGranularity,
-        vp: usize,
-        rows: usize,
-        cols: usize,
-    ) {
-        let (edge_row, edge_col) = if direction < 0 {
-            (vp, 0)
-        } else {
-            (vp + rows.saturating_sub(1), cols.saturating_sub(1))
-        };
-        match granularity {
-            SelectionGranularity::Char => {
-                *self.sel.selection_end.borrow_mut() = Some((edge_row, edge_col));
-            }
-            SelectionGranularity::Word => {
-                self.extend_multiclick_selection(edge_row, edge_col, 2);
-            }
-            SelectionGranularity::Line => {
-                self.extend_multiclick_selection(edge_row, edge_col, 3);
-            }
-        }
-    }
-    /// Copies the text the drawn frame shows under the selection (the
-    /// snapshot, not the live terminal), clamped to its viewport. The
-    /// selection is kept, as in Ghostty's default (`selection-clear-on-copy = false`).
-    /// A non-empty copy emits `copied`, which shows the copy toast; programs'
-    /// clipboard writes emit it from their own path.
-    pub(crate) fn copy_selection_to_clipboard(
-        &self,
-        widget: &crate::terminal_widget::TerminalWidget,
-    ) {
-        let (Some(start), Some(end)) = (
-            *self.sel.selection_start.borrow(),
-            *self.sel.selection_end.borrow(),
-        ) else {
-            return;
-        };
-        let text = selection_text(&self.snapshot(), start, end);
-        if !text.is_empty() {
-            widget.clipboard().set_text(&text);
-            log::debug!("copied {} bytes to clipboard", text.len());
-            widget.emit_by_name::<()>("copied", &[]);
-        }
     }
 }
 
@@ -686,70 +517,6 @@ mod tests {
         assert_eq!(fractional.cell_rect_logical(0, 1), (7, 0, 8, 16));
     }
 
-    /// 3 rows over 5 numbered lines, scrolled up one row: rows l1, l2, l3.
-    fn scrolled() -> Snapshot {
-        let mut term = Terminal::new(3, 10, 100).expect("terminal");
-        term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
-        term.scroll_viewport_delta(-1);
-        let snap = term.snapshot();
-        assert_eq!(snap.viewport().offset, 1, "test premise");
-        snap
-    }
-
-    #[test]
-    fn word_bounds_use_the_snapshot_viewport() {
-        let snap = scrolled();
-        assert_eq!(word_bounds(&snap, 1, 0), Some(((1, 0), (1, 1))));
-        assert_eq!(word_bounds(&snap, 3, 1), Some(((3, 0), (3, 1))));
-        assert_eq!(word_bounds(&snap, 0, 0), None, "row above the viewport");
-        assert_eq!(word_bounds(&snap, 4, 0), None, "row below the viewport");
-    }
-
-    #[test]
-    fn word_bounds_stop_at_non_word_cells() {
-        let mut term = Terminal::new(2, 20, 0).expect("terminal");
-        term.feed(b"alpha beta");
-        let snap = term.snapshot();
-        assert_eq!(word_bounds(&snap, 0, 1), Some(((0, 0), (0, 4))));
-        assert_eq!(
-            word_bounds(&snap, 0, 5),
-            Some(((0, 5), (0, 5))),
-            "a space alone"
-        );
-        assert_eq!(
-            word_bounds(&snap, 0, 99),
-            Some(((0, 19), (0, 19))),
-            "col clamped"
-        );
-    }
-
-    #[test]
-    fn blank_cells_and_rows_outside_the_viewport() {
-        let snap = scrolled();
-        assert!(!is_blank_at(&snap, 1, 0));
-        assert!(is_blank_at(&snap, 1, 5));
-        assert!(is_blank_at(&snap, 0, 0), "outside counts as blank");
-    }
-
-    #[test]
-    fn selection_text_uses_the_snapshot_viewport() {
-        let snap = scrolled();
-        assert_eq!(selection_text(&snap, (1, 0), (2, 1)), "l1\nl2");
-        assert_eq!(
-            selection_text(&snap, (2, 1), (1, 0)),
-            "l1\nl2",
-            "reversed drag"
-        );
-    }
-
-    #[test]
-    fn soft_wrapped_rows_join_without_a_newline() {
-        let mut term = Terminal::new(3, 5, 0).expect("terminal");
-        term.feed(b"abcdefg");
-        let snap = term.snapshot();
-        assert_eq!(selection_text(&snap, (0, 0), (1, 4)), "abcdefg");
-    }
-
     #[test]
     fn url_under_a_viewport_cell() {
         let mut term = Terminal::new(2, 40, 0).expect("terminal");
@@ -771,11 +538,6 @@ mod tests {
         assert_eq!(url.url, "https://exa", "nothing hidden reaches the URL");
         assert_eq!(url.spans, [(0, 4, 15)]);
         assert!(url_at(&snap, 0, 18).is_none(), "no URL under hidden text");
-        assert_eq!(
-            selection_text(&snap, (0, 0), (0, 59)),
-            "see https://example.evil/x now",
-            "copying keeps the real characters"
-        );
     }
 
     #[test]
@@ -814,11 +576,6 @@ mod tests {
         for col in 0..19 {
             assert!(url_at(&snap, 0, col).is_none(), "col {col}");
         }
-    }
-
-    #[test]
-    fn selection_text_of_an_empty_snapshot_is_empty() {
-        assert_eq!(selection_text(&Snapshot::new(), (0, 0), (3, 3)), "");
     }
 
     /// A URL running into an OSC 8 link is cut where the link starts; the

@@ -137,8 +137,8 @@ fn no_terminal_path_nests_the_lock() {
     widget.process_output(&output);
     widget.sync_scroll_adjustment();
     widget.scroll_adjustment().set_value(10.0);
-    widget.imp().begin_selection((150, 3), 2, false);
-    widget.imp().begin_selection((151, 0), 3, true);
+    widget.imp().begin_selection((3, 3), 2, false);
+    widget.imp().begin_selection((4, 0), 3, true);
     assert!(widget.try_perform_action("terminal.copy"));
     widget.imp().on_typing();
     widget.apply_cursor_config(tililix_core::CursorStyle::Bar, false);
@@ -178,20 +178,30 @@ fn drawing_refreshes_the_snapshot() {
     assert_eq!(text, "drawn");
 }
 
-/// Selection on a scrolled viewport maps absolute rows through the
-/// snapshot's own viewport offset.
+/// A press reads the live viewport, not the drawn frame's: the snapshot here is a scroll behind.
 #[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh selection_follows_the_snapshot_viewport"]
-fn selection_follows_the_snapshot_viewport() {
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_press_reads_the_live_viewport"]
+fn a_press_reads_the_live_viewport() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
     let lines: String = (0..40).map(|i| format!("w{i:02}\r\n")).collect();
-    widget.imp().with_terminal(LockSite::Other, |t| {
-        t.feed(lines.as_bytes());
-        t.scroll_viewport_delta(-10);
-    });
+    let rows = widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| {
+            t.feed(lines.as_bytes());
+            t.rows()
+        })
+        .expect("terminal");
+    assert!(rows <= 38, "premise: viewport row 7 shows a numbered line");
+    widget.imp().refresh_snapshot_blocking();
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-10));
     widget.imp().begin_selection((7, 1), 2, false);
-    assert_eq!(widget.imp().selection(), Some(((7, 0), (7, 2))));
+    assert_eq!(
+        widget.imp().selection_text(),
+        Some(format!("w{:02}", 38 - rows))
+    );
 }
 
 /// Records the thread that saw each fully written entry.
@@ -1038,17 +1048,9 @@ mod visibility_tests {
         assert!(geometry.top_inset_px > 0, "a split reserves the header");
         let (top, _) = geometry.grid_span_logical();
         let cell = geometry.cell_height_logical();
-        let offset = term.imp().viewport_offset();
-        assert_eq!(
-            term.imp().pixel_to_grid(2.0, top - 1.0),
-            None,
-            "header strip"
-        );
-        assert_eq!(term.imp().pixel_to_grid(2.0, top + 0.5), Some((offset, 0)));
-        assert_eq!(
-            term.imp().pixel_to_grid(2.0, top + cell * 1.5),
-            Some((offset + 1, 0))
-        );
+        assert_eq!(geometry.cell_at(2.0, top - 1.0), None, "header strip");
+        assert_eq!(geometry.cell_at(2.0, top + 0.5), Some((0, 0)));
+        assert_eq!(geometry.cell_at(2.0, top + cell * 1.5), Some((1, 0)));
     }
 
     /// A new pane's first frame already carries its profile: the pushed pane
@@ -4740,5 +4742,51 @@ mod link_open_tests {
             take_launched(),
             [Launched::XdgOpen("https://www.a.example/".into())]
         );
+    }
+}
+
+mod selection_tests {
+    use super::link_tests::cell_point;
+    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::*;
+    use gtk4::prelude::*;
+
+    const NONE: gdk4::ModifierType = gdk4::ModifierType::empty();
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_drag_from_history_to_the_screen_copies_every_row"]
+    fn a_drag_from_history_to_the_screen_copies_every_row() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        assert!(term.has_focus(), "precondition: the pane has the keyboard");
+        let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
+        term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        let (x, y) = cell_point(&term, 0, 0);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        let (_, bottom) = term
+            .imp()
+            .hit_geometry()
+            .expect("geometry")
+            .grid_span_logical();
+        term.imp().on_motion(x, bottom + 200.0, NONE);
+        let at_bottom = || {
+            term.imp()
+                .with_terminal(LockSite::Other, |t| {
+                    let (total, offset, len) = t.scrollbar_state();
+                    offset + len >= total
+                })
+                .unwrap_or(false)
+        };
+        assert!(
+            pump_until(Duration::from_secs(20), at_bottom),
+            "auto-scroll stalled"
+        );
+        term.imp()
+            .on_release(gdk4::BUTTON_PRIMARY, x, bottom + 200.0, NONE);
+        let copied = term.imp().selection_text().expect("a selection");
+        assert_eq!(copied.trim_end(), lines.join("\n"));
     }
 }

@@ -805,8 +805,7 @@ impl super::TerminalWidget {
 
     /// Brings the snapshot up to date for a frame: the render mutex is taken inside the
     /// terminal lock and kept after it is released, so rows are copied while the terminal is
-    /// free. Then, with no lock held, it stores the widget's selection for the renderer. Main
-    /// thread.
+    /// free. Main thread.
     ///
     /// The lock is taken as the pane's `DrawLockPolicy` says: a try-lock of `DRAW_LOCK_BUDGET`,
     /// or a blocking one after a skip or without a usable kept snapshot. On a timeout the kept
@@ -822,8 +821,9 @@ impl super::TerminalWidget {
         self.refresh_in(mode, LockSite::Draw)
     }
 
-    /// `refresh_snapshot` with a blocking lock whatever the policy: user interaction (starting
-    /// or auto-extending a selection) needs the live frame, as key and pointer paths do.
+    /// `refresh_snapshot` with a blocking lock whatever the policy, for tests that need the
+    /// live frame.
+    #[cfg(test)]
     pub(in crate::terminal_widget) fn refresh_snapshot_blocking(&self) -> Refresh {
         self.refresh_in(LockMode::Block, LockSite::Selection)
     }
@@ -877,12 +877,6 @@ impl super::TerminalWidget {
         if let (LockSite::Draw, Some(held)) = (site, held.get()) {
             crate::bench::record_draw_hold(held);
         }
-        snap.set_selection(
-            self.sel
-                .selection_start
-                .borrow()
-                .zip(*self.sel.selection_end.borrow()),
-        );
         let background =
             matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
         drop(snap);

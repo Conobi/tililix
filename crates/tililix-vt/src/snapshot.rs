@@ -237,13 +237,6 @@ impl Snapshot {
         self.viewport
     }
 
-    /// Scrollback-absolute row → viewport row, `None` outside the viewport copied.
-    pub fn to_viewport_row(&self, abs_row: usize) -> Option<usize> {
-        let offset = usize::try_from(self.viewport.offset).ok()?;
-        let row = abs_row.checked_sub(offset)?;
-        (row < self.rows()).then_some(row)
-    }
-
     /// `None` when the cursor is not in the viewport (scrolled into history).
     pub fn cursor(&self) -> Option<CursorSnapshot> {
         self.cursor
@@ -913,22 +906,6 @@ mod tests {
         assert_eq!(snap.viewport(), Viewport::default());
         assert_eq!(snap.modes(), SnapshotModes::default());
         assert!(snap.kitty().placements.is_empty() && snap.kitty().images.is_empty());
-    }
-
-    /// Absolute rows map into the copied viewport only.
-    #[test]
-    fn viewport_row_mapping() {
-        let mut snap = Snapshot::new();
-        snap.screen = Screen::new(3, 4);
-        snap.viewport = Viewport {
-            total: 10,
-            offset: 5,
-            len: 3,
-        };
-        assert_eq!(snap.to_viewport_row(4), None);
-        assert_eq!(snap.to_viewport_row(5), Some(0));
-        assert_eq!(snap.to_viewport_row(7), Some(2));
-        assert_eq!(snap.to_viewport_row(8), None);
     }
 
     #[test]

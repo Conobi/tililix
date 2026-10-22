@@ -7,16 +7,20 @@ use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 
 impl super::TerminalWidget {
-    /// Snaps the viewport to the bottom and drops the selection, as any
-    /// key that reaches the shell does.
+    /// Snaps the viewport to the bottom and drops the selection and its anchor, as any key
+    /// that reaches the shell does; one lock section.
     pub(crate) fn on_typing(&self) {
-        if let Some(moved) = self.with_terminal(LockSite::Key, |t| {
-            super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_bottom())
-        }) {
+        let typed = self.with_terminal(LockSite::Key, |t| {
+            let moved = super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_bottom());
+            (moved, super::selection::clear_in(t))
+        });
+        if let Some((moved, cleared)) = typed {
             self.note_viewport_move(moved);
+            if cleared {
+                self.queue_draw();
+            }
         }
         self.sync_adjustment_from_terminal();
-        self.clear_selection();
     }
 
     /// Syncs the scroll adjustment from the terminal's scrollbar state (takes
