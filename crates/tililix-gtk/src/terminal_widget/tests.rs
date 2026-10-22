@@ -4797,7 +4797,7 @@ mod selection_tests {
             .hit_geometry()
             .expect("geometry")
             .grid_span_logical();
-        term.imp().on_motion(x, bottom + 200.0, NONE);
+        term.imp().on_motion(x, bottom + 200.0, HELD);
         let at_bottom = || {
             term.imp()
                 .with_terminal(LockSite::Other, |t| {
@@ -4828,7 +4828,7 @@ mod selection_tests {
         let half = f64::from(g.cell_px.0) / g.scale / 2.0;
         let (x, y) = cell_point(&term, 0, 2);
         term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
-        term.imp().on_motion(x + half * 0.8, y, NONE);
+        term.imp().on_motion(x + half * 0.8, y, HELD);
         term.imp()
             .on_release(gdk4::BUTTON_PRIMARY, x + half * 0.8, y, NONE);
         assert!(!term.imp().has_selection(), "jitter selected");
@@ -4846,7 +4846,7 @@ mod selection_tests {
         let cell_width = f64::from(g.cell_px.0) / g.scale;
         let (x, y) = cell_point(&term, 0, 2);
         term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
-        term.imp().on_motion(x + cell_width * 0.6, y, NONE);
+        term.imp().on_motion(x + cell_width * 0.6, y, HELD);
         term.imp()
             .on_release(gdk4::BUTTON_PRIMARY, x + cell_width * 0.6, y, NONE);
         assert_eq!(primary_text(&term).as_deref(), Some("tt"), "a drag");
@@ -5000,6 +5000,83 @@ mod selection_tests {
             pump_until(Duration::from_secs(5), || written(&recorder) == b"dragged"),
             "the middle click during the drag pasted: {:?}",
             written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_cancelled_drag_ends_the_selection_gesture"]
+    fn a_cancelled_drag_ends_the_selection_gesture() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"one two three");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        let (x, y) = cell_point(&term, 0, 0);
+        let (x2, y2) = cell_point(&term, 0, 2);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x2, y2, HELD);
+        term.imp().on_cancel();
+        let (x3, y3) = cell_point(&term, 0, 10);
+        term.imp().on_motion(x3, y3, HELD);
+        assert_eq!(
+            term.imp().selection_text().as_deref(),
+            Some("one"),
+            "a motion after the cancel moved the selection"
+        );
+        middle_click(&term);
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder)
+                == b"from-primary"),
+            "{:?}",
+            written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_cancelled_drag_stops_the_auto_scroll"]
+    fn a_cancelled_drag_stops_the_auto_scroll() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
+        term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        let (x, y) = cell_point(&term, 0, 0);
+        let (_, bottom) = term
+            .imp()
+            .hit_geometry()
+            .expect("geometry")
+            .grid_span_logical();
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x, bottom + 200.0, HELD);
+        assert!(term.imp().selection_scroll_running_for_test());
+        term.imp().on_cancel();
+        assert!(
+            !term.imp().selection_scroll_running_for_test(),
+            "the cancel left the auto-scroll running"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_motion_without_the_button_ends_a_drag"]
+    fn a_motion_without_the_button_ends_a_drag() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"one two three");
+        let (x, y) = cell_point(&term, 0, 0);
+        let (x2, y2) = cell_point(&term, 0, 2);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x2, y2, HELD);
+        let (x3, y3) = cell_point(&term, 0, 10);
+        term.imp().on_motion(x3, y3, NONE);
+        term.imp().on_motion(x3, y3, HELD);
+        assert_eq!(
+            term.imp().selection_text().as_deref(),
+            Some("one"),
+            "a missed release left the drag running"
         );
     }
 

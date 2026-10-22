@@ -395,6 +395,14 @@ impl super::TerminalWidget {
         self.snapshot().visible_selection()
     }
 
+    /// Ends a selection drag without a release (cancelled sequence, missed release): motion no
+    /// longer extends, auto-scroll stops, and a middle click pastes again. PRIMARY is left as is.
+    pub(super) fn end_selection_drag(&self) {
+        self.sel.is_selecting.set(false);
+        self.sel.extending.set(false);
+        self.stop_selection_scroll();
+    }
+
     /// Whether the auto-scroll timer is installed.
     #[cfg(test)]
     pub(in crate::terminal_widget) fn selection_scroll_running_for_test(&self) -> bool {

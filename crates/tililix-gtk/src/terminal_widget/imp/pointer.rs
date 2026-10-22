@@ -199,7 +199,8 @@ impl super::TerminalWidget {
     /// tracks the mouse (a Ctrl+click opens only the hovered link), its pill
     /// showing at once while Ctrl is held; then the motion is reported to a tracking program, or
     /// extends a selection drag (a char press only once past half a cell or into another row),
-    /// auto-scrolling above or below the grid (the inset strip counts as above).
+    /// auto-scrolling above or below the grid (the inset strip counts as above). A drag motion
+    /// without the primary button held ends the drag instead.
     pub(in crate::terminal_widget) fn on_motion(
         &self,
         x: f64,
@@ -215,6 +216,11 @@ impl super::TerminalWidget {
             self.on_ctrl_press();
         }
         if self.forward_mouse_motion(x, y, modifier) || !self.sel.is_selecting.get() {
+            return;
+        }
+        if !modifier.contains(gdk4::ModifierType::BUTTON1_MASK) {
+            // The release never came (grab lost): the drag is over.
+            self.end_selection_drag();
             return;
         }
         let Some(geometry) = self.hit_geometry() else {
@@ -390,6 +396,13 @@ impl super::TerminalWidget {
         }
     }
 
+    /// A cancelled sequence (grab broken) ends without `released`: the shader mouse must not
+    /// stay held, and a selection drag ends without setting PRIMARY.
+    pub(in crate::terminal_widget) fn on_cancel(&self) {
+        self.obj().note_pointer_cancel();
+        self.end_selection_drag();
+    }
+
     /// Swallows `gdk_button`'s next release under mouse tracking, so the
     /// program never sees half of a click Tililix kept.
     fn swallow_release(&self, gdk_button: u32) {
@@ -462,11 +475,10 @@ impl super::TerminalWidget {
                 .imp()
                 .on_release(gesture.current_button(), x, y, modifier);
         });
-        // A cancelled sequence ends without `released`: the shader mouse must not stay held.
         let weak_widget = widget.downgrade();
         click_gesture.connect_cancel(move |_, _| {
             if let Some(widget) = weak_widget.upgrade() {
-                widget.note_pointer_cancel();
+                widget.imp().on_cancel();
             }
         });
         widget.add_controller(click_gesture);
