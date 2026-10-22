@@ -4753,6 +4753,15 @@ mod selection_tests {
 
     const NONE: gdk4::ModifierType = gdk4::ModifierType::empty();
 
+    /// PRIMARY's text as another application would read it.
+    fn primary_text(term: &TerminalWidget) -> Option<String> {
+        glib::MainContext::default()
+            .block_on(term.primary_clipboard().read_text_future())
+            .ok()
+            .flatten()
+            .map(|text| text.to_string())
+    }
+
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_drag_from_history_to_the_screen_copies_every_row"]
     fn a_drag_from_history_to_the_screen_copies_every_row() {
@@ -4788,5 +4797,24 @@ mod selection_tests {
             .on_release(gdk4::BUTTON_PRIMARY, x, bottom + 200.0, NONE);
         let copied = term.imp().selection_text().expect("a selection");
         assert_eq!(copied.trim_end(), lines.join("\n"));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_jitter_inside_the_press_cell_selects_nothing"]
+    fn a_jitter_inside_the_press_cell_selects_nothing() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        pump(200);
+        term.process_output(b"jitter here");
+        term.primary_clipboard().set_text("before");
+        let g = term.imp().hit_geometry().expect("geometry");
+        let half = f64::from(g.cell_px.0) / g.scale / 2.0;
+        let (x, y) = cell_point(&term, 0, 2);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
+        term.imp().on_motion(x + half * 0.8, y, NONE);
+        term.imp()
+            .on_release(gdk4::BUTTON_PRIMARY, x + half * 0.8, y, NONE);
+        assert!(!term.imp().has_selection(), "jitter selected");
+        assert_eq!(primary_text(&term).as_deref(), Some("before"));
     }
 }

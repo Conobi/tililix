@@ -20,6 +20,11 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) selection_granularity: Cell<SelectionGranularity>,
     /// True while the primary button is held after a press that selects.
     pub(in crate::terminal_widget) is_selecting: Cell<bool>,
+    /// Motion moves the selection's free end; false after a char press until the drag
+    /// threshold is passed.
+    pub(in crate::terminal_widget) extending: Cell<bool>,
+    /// Logical x and viewport row of the last selecting press, for the drag threshold.
+    pub(in crate::terminal_widget) press_at: Cell<(f64, usize)>,
     /// Timer that auto-scrolls while a drag is past the top or bottom edge.
     pub(in crate::terminal_widget) selection_scroll_source: RefCell<Option<glib::SourceId>>,
     /// Cached (direction, distance_rows); the timer restarts only on a change.
@@ -52,6 +57,8 @@ impl Default for SelectionState {
         Self {
             selection_granularity: Cell::new(SelectionGranularity::Char),
             is_selecting: Cell::new(false),
+            extending: Cell::new(false),
+            press_at: Cell::new((0.0, 0)),
             selection_scroll_source: RefCell::new(None),
             selection_scroll_state: Cell::new((0, 0)),
             hovered_url: RefCell::new(None),
@@ -301,6 +308,7 @@ impl super::TerminalWidget {
         self.sel.is_selecting.set(true);
         self.with_terminal(LockSite::Selection, |t| {
             if shift && t.anchor().is_some() {
+                self.sel.extending.set(true);
                 self.extend_in(t, cell);
                 return;
             }
@@ -310,6 +318,9 @@ impl super::TerminalWidget {
                 _ => SelectionGranularity::Line,
             };
             self.sel.selection_granularity.set(granularity);
+            self.sel
+                .extending
+                .set(granularity != SelectionGranularity::Char);
             self.press_in(t, cell);
         });
         self.queue_draw();

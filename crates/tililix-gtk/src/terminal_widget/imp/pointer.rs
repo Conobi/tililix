@@ -5,6 +5,7 @@
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
+use tililix_core::selection::drag_started;
 
 use crate::shader_inputs::ShaderEvent;
 
@@ -196,10 +197,9 @@ impl super::TerminalWidget {
     /// A pointer motion to logical `(x, y)`, as the motion controller reports
     /// it. The hovered link follows the pointer whether or not the program
     /// tracks the mouse (a Ctrl+click opens only the hovered link), its pill
-    /// showing at once while Ctrl is held; then the
-    /// motion is reported to a tracking program, or extends a selection drag,
-    /// auto-scrolling above or below the grid (the inset strip counts as
-    /// above).
+    /// showing at once while Ctrl is held; then the motion is reported to a tracking program, or
+    /// extends a selection drag (a char press only once past half a cell or into another row),
+    /// auto-scrolling above or below the grid (the inset strip counts as above).
     pub(in crate::terminal_widget) fn on_motion(
         &self,
         x: f64,
@@ -220,6 +220,15 @@ impl super::TerminalWidget {
         let Some(geometry) = self.hit_geometry() else {
             return;
         };
+        if !self.sel.extending.get() {
+            let (press_x, press_row) = self.sel.press_at.get();
+            let other_row = geometry.cell_at(x, y).map(|cell| cell.0) != Some(press_row);
+            let cell_width = f64::from(geometry.cell_px.0) / geometry.scale;
+            if !drag_started(x - press_x, other_row, cell_width) {
+                return;
+            }
+            self.sel.extending.set(true);
+        }
         let (top, bottom) = geometry.grid_span_logical();
         let direction = if y < top {
             Some((-1, top - y))
@@ -338,6 +347,7 @@ impl super::TerminalWidget {
         }
 
         let shift = modifier.contains(gdk4::ModifierType::SHIFT_MASK);
+        self.sel.press_at.set((x, cell.0));
         self.begin_selection(cell, n_press, shift);
     }
 
