@@ -6851,13 +6851,14 @@ mod tests {
         );
         assert_eq!(widgets.bell_tooltip().as_deref(), Some("Bell"));
 
-        // A second bell during the hold extends it.
-        pump_to(first, 300);
+        // A second bell during the hold extends it: checked after the first
+        // bell's hold (spread + hold = 400 ms) and well inside the second's.
+        pump_to(first, 350);
         let second = std::time::Instant::now();
         let (spread, _, _) = flash.tint_now().expect("still flashing");
         assert_eq!(spread, 1.0, "spread over the whole strip");
         tab.flash_pane(ringing);
-        pump_to(first, 450);
+        pump_to(first, 430);
         assert!(
             second.elapsed() < std::time::Duration::from_millis(150),
             "precondition: still inside the second bell's hold"
