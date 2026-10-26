@@ -1675,11 +1675,22 @@ mod tests {
                     if !band.into_iter().any(|r| voting_chunk(&sh.screen()[r])) {
                         return;
                     }
-                    let region = &mut sh.screen()[top..=bottom];
+                    // Like a line feed, an SU whose region starts at the top row sends the
+                    // rows it scrolls out to the primary screen's history (ghostty's
+                    // `scrollUp`); the alternate screen keeps none.
+                    let keeps = up && top == 0 && !sh.in_alt;
+                    let (screen, history) = match sh.in_alt {
+                        true => (&mut sh.alt, &mut sh.history),
+                        false => (&mut sh.primary, &mut sh.history),
+                    };
+                    let region = &mut screen[top..=bottom];
                     for _ in 0..n {
                         if up {
+                            let out = std::mem::replace(&mut region[0], vec![0; cols]);
+                            if keeps {
+                                history.push(out);
+                            }
                             region.rotate_left(1);
-                            region[size - 1] = vec![0; cols];
                         } else {
                             region.rotate_right(1);
                             region[0] = vec![0; cols];
@@ -1742,6 +1753,113 @@ mod tests {
             st.ops += 1;
         }
 
+        /// Feeds `frames` (each: its ops, whether a paste is open) to a real terminal and the
+        /// shadow, repacks with ages after each, and checks every visible cell's birth and
+        /// cause against the shadow's.
+        fn check_frames(
+            rows: usize,
+            cols: usize,
+            frames: &[(Vec<Op>, bool)],
+        ) -> Result<(), TestCaseError> {
+            use CellCause::{Pasted, Scrolled, Swap, Written};
+            let pool = pool();
+            let mut term = history_terminal(rows, cols, 10_000);
+            let mut snap = Snapshot::new();
+            let mut grid = CellGrid::default();
+            let mut sh = Shadow::new(rows, cols);
+            let mut expected: HashMap<u32, (u32, u32)> = HashMap::new();
+            let (mut moves, mut was_alt) = (0u64, false);
+            for (index, (ops, pasted)) in frames.iter().enumerate() {
+                let start = sh.visible();
+                let start_alt = sh.in_alt;
+                let mut st = FrameState::default();
+                for op in ops {
+                    apply(op, &mut sh, &mut term, &pool, (&start, start_alt), &mut st);
+                }
+                moves += u64::from(st.view_moved);
+                let now_us = 1_000_000 * (i64::try_from(index).expect("few frames") + 1);
+                let now = cell_clock_ms(now_us);
+                refresh(&mut term, &mut snap, b"");
+                let inputs = AgeInputs {
+                    typed_key_us: None,
+                    paste_open: *pasted,
+                    viewport_moves: moves,
+                    scroll_delta: None,
+                };
+                grid.set_age(Some(age_clock(now_us, &inputs)));
+                grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
+                let swap = index > 0 && sh.in_alt != was_alt;
+                was_alt = sh.in_alt;
+                let before: HashSet<u32> = start.iter().flatten().copied().collect();
+                let mut next = HashMap::new();
+                for (r, row) in sh.visible().iter().enumerate() {
+                    for (c, &id) in row.iter().enumerate() {
+                        let want = if id == 0 || index == 0 {
+                            (0, 0)
+                        } else if swap {
+                            (now, Swap as u32)
+                        } else if before.contains(&id) {
+                            expected[&id]
+                        } else if st.view_moved {
+                            (now, Scrolled as u32)
+                        } else if *pasted {
+                            (now, Pasted as u32)
+                        } else {
+                            (now, Written as u32)
+                        };
+                        prop_assert_eq!(
+                            age_at(&grid, r, c),
+                            want,
+                            "frame {} cell ({}, {}) after {:?}",
+                            index,
+                            r,
+                            c,
+                            ops
+                        );
+                        if id != 0 {
+                            next.insert(id, want);
+                        }
+                    }
+                }
+                expected = next;
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn a_region_scroll_from_the_top_row_feeds_the_history_the_view_shows() {
+            let frames = [
+                (
+                    vec![
+                        Op::Print {
+                            row: 3,
+                            col: 0,
+                            len: 3,
+                        },
+                        Op::Print {
+                            row: 0,
+                            col: 0,
+                            len: 1,
+                        },
+                    ],
+                    false,
+                ),
+                (vec![Op::Scroll { n: 1 }], false),
+                (
+                    vec![Op::Region {
+                        top: 0,
+                        span: 1,
+                        n: 1,
+                        up: true,
+                    }],
+                    false,
+                ),
+                (vec![Op::ViewUp { n: 1 }], false),
+                (vec![Op::ViewUp { n: 1 }], false),
+            ];
+            check_frames(5, 8, &frames).expect("ages match the terminal");
+        }
+
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(64))]
 
@@ -1754,68 +1872,7 @@ mod tests {
                     1..=8,
                 ),
             ) {
-                use CellCause::{Pasted, Scrolled, Swap, Written};
-                let pool = pool();
-                let mut term = history_terminal(rows, cols, 10_000);
-                let mut snap = Snapshot::new();
-                let mut grid = CellGrid::default();
-                let mut sh = Shadow::new(rows, cols);
-                let mut expected: HashMap<u32, (u32, u32)> = HashMap::new();
-                let (mut moves, mut was_alt) = (0u64, false);
-                for (index, (ops, pasted)) in frames.iter().enumerate() {
-                    let start = sh.visible();
-                    let start_alt = sh.in_alt;
-                    let mut st = FrameState::default();
-                    for op in ops {
-                        apply(op, &mut sh, &mut term, &pool, (&start, start_alt), &mut st);
-                    }
-                    moves += u64::from(st.view_moved);
-                    let now_us = 1_000_000 * (i64::try_from(index).expect("few frames") + 1);
-                    let now = cell_clock_ms(now_us);
-                    refresh(&mut term, &mut snap, b"");
-                    let inputs = AgeInputs {
-                        typed_key_us: None,
-                        paste_open: *pasted,
-                        viewport_moves: moves,
-                        scroll_delta: None,
-                    };
-                    grid.set_age(Some(age_clock(now_us, &inputs)));
-                    grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));
-                    let swap = index > 0 && sh.in_alt != was_alt;
-                    was_alt = sh.in_alt;
-                    let before: HashSet<u32> = start.iter().flatten().copied().collect();
-                    let mut next = HashMap::new();
-                    for (r, row) in sh.visible().iter().enumerate() {
-                        for (c, &id) in row.iter().enumerate() {
-                            let want = if id == 0 || index == 0 {
-                                (0, 0)
-                            } else if swap {
-                                (now, Swap as u32)
-                            } else if before.contains(&id) {
-                                expected[&id]
-                            } else if st.view_moved {
-                                (now, Scrolled as u32)
-                            } else if *pasted {
-                                (now, Pasted as u32)
-                            } else {
-                                (now, Written as u32)
-                            };
-                            prop_assert_eq!(
-                                age_at(&grid, r, c),
-                                want,
-                                "frame {} cell ({}, {}) after {:?}",
-                                index,
-                                r,
-                                c,
-                                ops
-                            );
-                            if id != 0 {
-                                next.insert(id, want);
-                            }
-                        }
-                    }
-                    expected = next;
-                }
+                check_frames(rows, cols, &frames)?;
             }
         }
     }

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f6e37d83df989eba07e4847fe2c92eec5707f4edc94b85aa66791159e9ff2429 # shrinks to rows = 5, cols = 8, frames = [([Print { row: 13, col: 0, len: 3 }, Print { row: 5, col: 0, len: 1 }], false), ([Scroll { n: 1 }], false), ([Region { top: 48, span: 1, n: 1, up: true }], false), ([ViewUp { n: 1 }], false)]
