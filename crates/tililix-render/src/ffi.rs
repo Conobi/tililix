@@ -430,6 +430,58 @@ mod pango_hb {
     }
 }
 
+// == fontconfig private config ==
+
+/// Fontconfig's pattern, object-set and font-list symbols. Fontconfig has no sys crate here, so
+/// it is linked by name, as tililix-gtk's `ffi.rs` does.
+mod fc_private {
+    use std::ffi::{c_int, c_uchar, c_void};
+
+    /// fontconfig's `FcFontSet`.
+    #[repr(C)]
+    pub(super) struct FcFontSet {
+        pub(super) nfont: c_int,
+        pub(super) _sfont: c_int,
+        pub(super) fonts: *mut *mut c_void,
+    }
+
+    /// `FcResultMatch`.
+    pub(super) const FC_RESULT_MATCH: c_int = 0;
+
+    #[link(name = "fontconfig")]
+    extern "C" {
+        /// Drops one reference.
+        pub(super) fn FcConfigDestroy(config: *mut c_void);
+        /// A new empty pattern, or NULL.
+        pub(super) fn FcPatternCreate() -> *mut c_void;
+        /// Appends a copy of `s` to `object`'s values.
+        pub(super) fn FcPatternAddString(
+            p: *mut c_void,
+            object: *const std::ffi::c_char,
+            s: *const c_uchar,
+        ) -> c_int;
+        /// The `n`-th string value of `object`, owned by the pattern.
+        pub(super) fn FcPatternGetString(
+            p: *const c_void,
+            object: *const std::ffi::c_char,
+            n: c_int,
+            s: *mut *mut c_uchar,
+        ) -> c_int;
+        pub(super) fn FcPatternDestroy(p: *mut c_void);
+        /// A new empty object set, or NULL.
+        pub(super) fn FcObjectSetCreate() -> *mut c_void;
+        pub(super) fn FcObjectSetAdd(os: *mut c_void, object: *const std::ffi::c_char) -> c_int;
+        pub(super) fn FcObjectSetDestroy(os: *mut c_void);
+        /// Fonts of `config` (NULL: the current one) matching `p`, with `os`'s objects; a new set.
+        pub(super) fn FcFontList(
+            config: *mut c_void,
+            p: *mut c_void,
+            os: *mut c_void,
+        ) -> *mut FcFontSet;
+        pub(super) fn FcFontSetDestroy(s: *mut FcFontSet);
+    }
+}
+
 // == epoxy / gl ==
 
 /// Every GL call of the crate: libepoxy opened at run time, a `GL_VERSION` read that runs before
@@ -1864,6 +1916,459 @@ pub(crate) mod epoxy_gl {
         // length is the slice's size in bytes.
         unsafe {
             std::slice::from_raw_parts(items.as_ptr().cast::<u8>(), std::mem::size_of_val(items))
+        }
+    }
+}
+
+// == fontconfig font list ==
+
+pub(crate) use fc_list::{
+    ascii_advances, fc_list_faces, fc_loaded_file, fc_weight_from_css, FcFace,
+};
+
+/// Fontconfig's font list and font match for the font catalogue, and the HarfBuzz advances
+/// of its monospace check. Every fontconfig object is released before returning; callers get
+/// plain data.
+mod fc_list {
+    use std::ffi::{c_char, c_int, c_void, CStr, CString};
+    use std::marker::PhantomData;
+    use std::ptr::null_mut;
+
+    use glib::translate::ToGlibPtr;
+
+    use super::fc_private::{
+        FcConfigDestroy, FcFontList, FcFontSet, FcFontSetDestroy, FcObjectSetAdd,
+        FcObjectSetCreate, FcObjectSetDestroy, FcPatternAddString, FcPatternCreate,
+        FcPatternDestroy, FcPatternGetString, FC_RESULT_MATCH,
+    };
+
+    /// One fontconfig pattern of the font list, as plain data.
+    #[derive(Debug, Clone, PartialEq)]
+    pub(crate) struct FcFace {
+        /// Every `family` value in fontconfig's order; the first is Pango's family name.
+        pub(crate) names: Vec<String>,
+        /// The first `style` value (localised by fontconfig like the names).
+        pub(crate) style: String,
+        /// Fontconfig's weight scale; None for a variable font's master pattern (a range).
+        pub(crate) weight: Option<f64>,
+        /// `weight` on the CSS/OpenType scale, rounded.
+        pub(crate) css_weight: Option<u16>,
+        pub(crate) italic: bool,
+        /// Fontconfig width (100 normal, 75 condensed…); None when absent or a range.
+        pub(crate) width: Option<i32>,
+        /// Fontconfig `spacing` (90 dual, 100 mono, 110 charcell); None when proportional.
+        pub(crate) spacing: Option<i32>,
+        /// The variable font's master pattern.
+        pub(crate) variable: bool,
+        pub(crate) named_instance: bool,
+        /// `fontformat`, e.g. "TrueType" or "CFF".
+        pub(crate) format: String,
+        pub(crate) file: String,
+        pub(crate) index: i32,
+        /// The probe characters and the characters of `names` the face's charset has, sorted.
+        pub(crate) covered: Vec<char>,
+    }
+
+    /// `FcMatchPattern`: the substitutions applied to a query.
+    const FC_MATCH_PATTERN: c_int = 0;
+    /// `FC_SLANT_ROMAN`.
+    const FC_SLANT_ROMAN: c_int = 0;
+    /// The objects the font list returns per pattern.
+    const OBJECTS: [&CStr; 12] = [
+        c"family",
+        c"style",
+        c"weight",
+        c"slant",
+        c"width",
+        c"spacing",
+        c"variable",
+        c"namedinstance",
+        c"fontformat",
+        c"file",
+        c"index",
+        c"charset",
+    ];
+
+    #[link(name = "fontconfig")]
+    extern "C" {
+        /// `config` with one more reference; NULL takes the current config, loading it on
+        /// first use.
+        fn FcConfigReference(config: *mut c_void) -> *mut c_void;
+        fn FcPatternAddDouble(pattern: *mut c_void, object: *const c_char, d: f64) -> c_int;
+        fn FcPatternAddInteger(pattern: *mut c_void, object: *const c_char, i: c_int) -> c_int;
+        fn FcPatternGetDouble(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            d: *mut f64,
+        ) -> c_int;
+        fn FcPatternGetInteger(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            i: *mut c_int,
+        ) -> c_int;
+        fn FcPatternGetBool(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            b: *mut c_int,
+        ) -> c_int;
+        fn FcPatternGetCharSet(
+            pattern: *mut c_void,
+            object: *const c_char,
+            n: c_int,
+            c: *mut *mut c_void,
+        ) -> c_int;
+        fn FcCharSetHasChar(charset: *const c_void, ucs4: u32) -> c_int;
+        fn FcConfigSubstitute(config: *mut c_void, pattern: *mut c_void, kind: c_int) -> c_int;
+        fn FcDefaultSubstitute(pattern: *mut c_void);
+        /// The best match for `pattern`, owned by the caller; NULL when nothing matches.
+        fn FcFontMatch(
+            config: *mut c_void,
+            pattern: *mut c_void,
+            result: *mut c_int,
+        ) -> *mut c_void;
+        /// Pure arithmetic over fontconfig's weight table.
+        fn FcWeightFromOpenTypeDouble(weight: f64) -> f64;
+        /// Pure arithmetic over fontconfig's weight table; -1 for an invalid weight.
+        fn FcWeightToOpenTypeDouble(weight: f64) -> f64;
+    }
+
+    #[link(name = "pangoft2-1.0")]
+    extern "C" {
+        /// The config a PangoFcFontMap was given (owned by the map); NULL when it uses the
+        /// current one.
+        fn pango_fc_font_map_get_config(fcfontmap: *mut c_void) -> *mut c_void;
+    }
+
+    #[link(name = "harfbuzz")]
+    extern "C" {
+        /// The cmap glyph of `unicode`; false when there is none.
+        fn hb_font_get_nominal_glyph(font: *mut c_void, unicode: u32, glyph: *mut u32) -> c_int;
+        /// Horizontal advance in the font's scale.
+        fn hb_font_get_glyph_h_advance(font: *mut c_void, glyph: u32) -> i32;
+    }
+
+    /// A fontconfig object released with `release` on drop.
+    struct Owned {
+        raw: *mut c_void,
+        release: unsafe extern "C" fn(*mut c_void),
+    }
+
+    impl Owned {
+        /// None for NULL: an allocation failed or nothing matched.
+        fn new(raw: *mut c_void, release: unsafe extern "C" fn(*mut c_void)) -> Option<Self> {
+            (!raw.is_null()).then_some(Self { raw, release })
+        }
+    }
+
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            // SAFETY: `raw` is non-null and owned here (one allocation or one reference);
+            // `release` is the destroy function of its type and nothing uses `raw` afterwards.
+            unsafe { (self.release)(self.raw) }
+        }
+    }
+
+    /// `FcFontSetDestroy` with the signature [`Owned`] stores.
+    unsafe extern "C" fn destroy_font_set(set: *mut c_void) {
+        // SAFETY: `Owned` passes only the `FcFontSet` it owns, once; the cast restores its type.
+        unsafe { FcFontSetDestroy(set.cast()) }
+    }
+
+    /// A pattern owned by a font set or an `Owned` that outlives `'a`.
+    #[derive(Clone, Copy)]
+    struct Pattern<'a> {
+        raw: *mut c_void,
+        _owner: PhantomData<&'a Owned>,
+    }
+
+    impl<'a> Pattern<'a> {
+        /// The pattern `owner` holds.
+        fn of(owner: &'a Owned) -> Self {
+            Self::in_set(owner, owner.raw)
+        }
+
+        /// Pattern `raw` of the font set `set` owns.
+        fn in_set(_set: &'a Owned, raw: *mut c_void) -> Self {
+            Self {
+                raw,
+                _owner: PhantomData,
+            }
+        }
+
+        /// Value `n` of `object`, borrowed from the pattern.
+        fn c_string(self, object: &CStr, n: c_int) -> Option<&'a CStr> {
+            let mut out: *mut u8 = null_mut();
+            // SAFETY: `raw` is a live pattern for 'a; fontconfig stores a pointer to a string
+            // the pattern owns.
+            let found = unsafe { FcPatternGetString(self.raw, object.as_ptr(), n, &mut out) }
+                == FC_RESULT_MATCH;
+            // SAFETY: non-null, NUL-terminated and owned by the pattern, which outlives 'a.
+            (found && !out.is_null()).then(|| unsafe { CStr::from_ptr(out.cast::<c_char>()) })
+        }
+
+        /// Value `n` of `object`; invalid UTF-8 becomes U+FFFD.
+        fn string(self, object: &CStr, n: c_int) -> Option<String> {
+            self.c_string(object, n)
+                .map(|value| value.to_string_lossy().into_owned())
+        }
+
+        /// Every value of `object`, in order; None when one is not UTF-8.
+        fn utf8_strings(self, object: &CStr) -> Option<Vec<String>> {
+            (0..c_int::MAX)
+                .map_while(|n| self.c_string(object, n))
+                .map(|value| value.to_str().ok().map(str::to_owned))
+                .collect()
+        }
+
+        fn double(self, object: &CStr) -> Option<f64> {
+            let mut out = 0.0;
+            // SAFETY: `raw` is a live pattern; `out` is writable.
+            (unsafe { FcPatternGetDouble(self.raw, object.as_ptr(), 0, &mut out) }
+                == FC_RESULT_MATCH)
+                .then_some(out)
+        }
+
+        fn integer(self, object: &CStr) -> Option<i32> {
+            let mut out: c_int = 0;
+            // SAFETY: `raw` is a live pattern; `out` is writable.
+            (unsafe { FcPatternGetInteger(self.raw, object.as_ptr(), 0, &mut out) }
+                == FC_RESULT_MATCH)
+                .then_some(out)
+        }
+
+        /// False when absent.
+        fn boolean(self, object: &CStr) -> bool {
+            let mut out: c_int = 0;
+            // SAFETY: `raw` is a live pattern; `out` is writable.
+            let found = unsafe { FcPatternGetBool(self.raw, object.as_ptr(), 0, &mut out) }
+                == FC_RESULT_MATCH;
+            found && out != 0
+        }
+
+        /// The chars of `wanted` the pattern's charset has, sorted and deduplicated.
+        fn covered(self, wanted: impl IntoIterator<Item = char>) -> Vec<char> {
+            let mut charset: *mut c_void = null_mut();
+            // SAFETY: `raw` is a live pattern; the charset stays owned by it.
+            let found =
+                unsafe { FcPatternGetCharSet(self.raw, c"charset".as_ptr(), 0, &mut charset) }
+                    == FC_RESULT_MATCH;
+            if !found || charset.is_null() {
+                return Vec::new();
+            }
+            let mut chars: Vec<char> = wanted
+                .into_iter()
+                // SAFETY: `charset` lives as long as the pattern; the call only reads it.
+                .filter(|&c| unsafe { FcCharSetHasChar(charset, u32::from(c)) } != 0)
+                .collect();
+            chars.sort_unstable();
+            chars.dedup();
+            chars
+        }
+    }
+
+    /// The config `map` lists from, with a reference held: the map's own, else the current
+    /// one. None when fontconfig has no configuration.
+    fn map_config(map: &pango::FontMap) -> Option<Owned> {
+        use glib::prelude::ObjectExt;
+        let own = match glib::Type::from_name("PangoFcFontMap") {
+            Some(fc_map) if map.type_().is_a(fc_map) => {
+                let raw = ToGlibPtr::<*mut pango::ffi::PangoFontMap>::to_glib_none(map).0;
+                // SAFETY: `raw` is a live PangoFcFontMap (type checked) borrowed for the call;
+                // the config is owned by the map (transfer none).
+                unsafe { pango_fc_font_map_get_config(raw.cast()) }
+            }
+            _ => null_mut(),
+        };
+        // SAFETY: `own` is NULL or a config `map` keeps alive during this call; the reference
+        // taken here keeps it alive past a reload until `Owned` drops it.
+        Owned::new(unsafe { FcConfigReference(own) }, FcConfigDestroy)
+    }
+
+    /// Every pattern of the config `map` lists from, in fontconfig's order. Each face's
+    /// charset is asked about `probes` and the characters of its own names.
+    pub(crate) fn fc_list_faces(map: &pango::FontMap, probes: &[char]) -> Vec<FcFace> {
+        let Some(config) = map_config(map) else {
+            return Vec::new();
+        };
+        // SAFETY: no preconditions; NULL on allocation failure.
+        let Some(query) = Owned::new(unsafe { FcPatternCreate() }, FcPatternDestroy) else {
+            return Vec::new();
+        };
+        // SAFETY: no preconditions; NULL on allocation failure.
+        let Some(objects) = Owned::new(unsafe { FcObjectSetCreate() }, FcObjectSetDestroy) else {
+            return Vec::new();
+        };
+        for object in OBJECTS {
+            // SAFETY: `objects` is live; fontconfig copies the static name.
+            unsafe { FcObjectSetAdd(objects.raw, object.as_ptr()) };
+        }
+        // SAFETY: all three are live; the empty query matches every font and the caller owns
+        // the returned set.
+        let listed = unsafe { FcFontList(config.raw, query.raw, objects.raw) };
+        let Some(set) = Owned::new(listed.cast(), destroy_font_set) else {
+            return Vec::new();
+        };
+        // SAFETY: `set` is a live FcFontSet owned here: `fonts` holds `nfont` pattern pointers.
+        let fonts: &[*mut c_void] = unsafe {
+            let header = &*set.raw.cast::<FcFontSet>();
+            match usize::try_from(header.nfont) {
+                Ok(count) if count > 0 && !header.fonts.is_null() => {
+                    std::slice::from_raw_parts(header.fonts, count)
+                }
+                _ => &[],
+            }
+        };
+        fonts
+            .iter()
+            .filter_map(|&raw| face(Pattern::in_set(&set, raw), probes))
+            .collect()
+    }
+
+    /// One listed pattern as data; None when a family name is not UTF-8 (a lossy name would
+    /// match nothing when stored).
+    fn face(pattern: Pattern<'_>, probes: &[char]) -> Option<FcFace> {
+        let names = pattern.utf8_strings(c"family")?;
+        let weight = pattern.double(c"weight");
+        let wanted: Vec<char> = probes
+            .iter()
+            .copied()
+            .chain(names.iter().flat_map(|name| name.chars()))
+            .collect();
+        Some(FcFace {
+            covered: pattern.covered(wanted),
+            style: pattern.string(c"style", 0).unwrap_or_default(),
+            css_weight: weight.map(fc_weight_to_css),
+            weight,
+            italic: pattern
+                .integer(c"slant")
+                .is_some_and(|slant| slant != FC_SLANT_ROMAN),
+            width: pattern.integer(c"width"),
+            spacing: pattern.integer(c"spacing"),
+            variable: pattern.boolean(c"variable"),
+            named_instance: pattern.boolean(c"namedinstance"),
+            format: pattern.string(c"fontformat", 0).unwrap_or_default(),
+            file: pattern.string(c"file", 0).unwrap_or_default(),
+            index: pattern.integer(c"index").unwrap_or(0),
+            names,
+        })
+    }
+
+    /// The (file, index) fontconfig loads for `family` at upright fontconfig `weight` under
+    /// `map`'s config; None when nothing matches or `family` holds a NUL.
+    pub(crate) fn fc_loaded_file(
+        map: &pango::FontMap,
+        family: &str,
+        weight: f64,
+    ) -> Option<(String, i32)> {
+        let config = map_config(map)?;
+        let matched = font_match(&config, family, weight)?;
+        let pattern = Pattern::of(&matched);
+        Some((
+            pattern.string(c"file", 0)?,
+            pattern.integer(c"index").unwrap_or(0),
+        ))
+    }
+
+    /// Fontconfig's best match under `config` for `family` upright at fontconfig `weight`,
+    /// after the configuration's and the default substitutions; None when nothing matches or
+    /// `family` holds a NUL.
+    fn font_match(config: &Owned, family: &str, weight: f64) -> Option<Owned> {
+        let family = CString::new(family).ok()?;
+        // SAFETY: no preconditions; NULL on allocation failure.
+        let query = Owned::new(unsafe { FcPatternCreate() }, FcPatternDestroy)?;
+        // SAFETY: `query` and `config` are live; fontconfig copies the string and values.
+        unsafe {
+            FcPatternAddString(query.raw, c"family".as_ptr(), family.as_ptr().cast());
+            FcPatternAddDouble(query.raw, c"weight".as_ptr(), weight);
+            FcPatternAddInteger(query.raw, c"slant".as_ptr(), FC_SLANT_ROMAN);
+            FcConfigSubstitute(config.raw, query.raw, FC_MATCH_PATTERN);
+            FcDefaultSubstitute(query.raw);
+        }
+        let mut result: c_int = 0;
+        // SAFETY: both live; the match is the caller's (NULL when none).
+        let found = unsafe { FcFontMatch(config.raw, query.raw, &mut result) };
+        Owned::new(found, FcPatternDestroy)
+    }
+
+    /// Fontconfig's weight for a CSS/OpenType weight.
+    pub(crate) fn fc_weight_from_css(css: u16) -> f64 {
+        // SAFETY: pure arithmetic, no fontconfig state.
+        unsafe { FcWeightFromOpenTypeDouble(f64::from(css)) }
+    }
+
+    /// The CSS weight of a fontconfig weight, rounded into 1–1000.
+    fn fc_weight_to_css(weight: f64) -> u16 {
+        // SAFETY: pure arithmetic, no fontconfig state.
+        let css = unsafe { FcWeightToOpenTypeDouble(weight) };
+        css.round().clamp(1.0, 1000.0) as u16
+    }
+
+    /// The advances of U+0020–007E in `font`'s HarfBuzz font, in order; None when one of
+    /// them has no glyph (or only .notdef) or the font has no HarfBuzz font.
+    pub(crate) fn ascii_advances(font: &pango::Font) -> Option<Vec<i32>> {
+        let raw: *mut pango_sys::PangoFont = font.to_glib_none().0;
+        // A PangoFcFont holds its map through a weak pointer (`pango_fc_font_set_property`,
+        // pango/pangofc-font.c), cleared when the map is finalised, and
+        // `pango_fc_font_create_hb_font` passes it to `pango_fc_font_map_get_hb_face` without
+        // the NULL check the file's other readers make (checked in Pango 1.58.2). A font that
+        // outlived its map would crash there, so it gets no advances instead.
+        // SAFETY: `raw` is a live PangoFont for the borrow; the fontmap is only compared with
+        // NULL.
+        if unsafe { pango_sys::pango_font_get_font_map(raw) }.is_null() {
+            return None;
+        }
+        // SAFETY: `raw` is live with a live fontmap; the hb_font is owned by the font (transfer
+        // none) or NULL.
+        let hb_font = unsafe { pango_sys::pango_font_get_hb_font(raw) }.cast_mut();
+        if hb_font.is_null() {
+            return None;
+        }
+        (0x20u32..=0x7E)
+            .map(|unicode| {
+                let mut glyph = 0u32;
+                // SAFETY: `hb_font` is owned by `font`, alive for this call; `glyph` is writable.
+                let found = unsafe { hb_font_get_nominal_glyph(hb_font, unicode, &mut glyph) } != 0;
+                // SAFETY: as above; `glyph` is a glyph of this font.
+                (found && glyph != 0)
+                    .then(|| unsafe { hb_font_get_glyph_h_advance(hb_font, glyph) })
+            })
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// A pattern holding `families` as raw `family` values.
+        fn pattern(families: &[&[u8]]) -> Owned {
+            // SAFETY: no preconditions; NULL on allocation failure.
+            let pattern = Owned::new(unsafe { FcPatternCreate() }, FcPatternDestroy)
+                .expect("fontconfig allocates a pattern");
+            for family in families {
+                let family = CString::new(*family).expect("no NUL in the test names");
+                // SAFETY: the pattern is live; fontconfig copies the string.
+                unsafe {
+                    FcPatternAddString(pattern.raw, c"family".as_ptr(), family.as_ptr().cast())
+                };
+            }
+            pattern
+        }
+
+        /// Adversary: a family name that is not UTF-8 drops the face instead of listing a
+        /// name full of U+FFFD that fontconfig would never match.
+        #[test]
+        fn a_face_whose_family_names_are_not_utf8_is_skipped() {
+            let good = pattern(&[b"Good", b"Good Alias"]);
+            let names = face(Pattern::of(&good), &[]).map(|face| face.names);
+            assert_eq!(
+                names,
+                Some(vec!["Good".to_owned(), "Good Alias".to_owned()])
+            );
+            let bad = pattern(&[b"Good", b"Bad\xff"]);
+            assert_eq!(face(Pattern::of(&bad), &[]), None);
         }
     }
 }

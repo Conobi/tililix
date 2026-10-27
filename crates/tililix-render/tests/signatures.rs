@@ -1033,3 +1033,47 @@ fn weight_signatures() {
     };
     let _: [u16; 2] = [MIN_WEIGHT, MAX_WEIGHT];
 }
+
+#[test]
+fn catalog_signatures() {
+    use std::collections::HashMap;
+    use std::io;
+    use std::thread::JoinHandle;
+
+    use tililix_render::font::catalog::{
+        self, CatalogEntry, FontCatalog, MonospaceResults, WeightItem,
+    };
+
+    let _: &str = catalog::SYSTEM_MONOSPACE;
+    let _: fn(&str) -> bool = catalog::is_system_monospace;
+    let _: &[(&str, u16)] = catalog::WEIGHT_WORDS;
+    let _: fn() -> Vec<WeightItem> = catalog::generic_weights;
+    let _: fn(&CatalogEntry, &str) -> bool = CatalogEntry::matches;
+    let _: fn(&CatalogEntry, u16) -> Option<&str> = CatalogEntry::weight_label;
+    let _: fn(&CatalogEntry) -> (u16, u16) = CatalogEntry::default_weights;
+    let _: fn(&pango::FontMap) -> FontCatalog = FontCatalog::build;
+    let _: fn(&FontCatalog) -> &[CatalogEntry] = FontCatalog::entries;
+    let _: fn(&FontCatalog, &str) -> Option<usize> = FontCatalog::lookup;
+    let _: fn(&FontCatalog) -> Vec<String> = FontCatalog::monospace_candidates;
+    let _: fn(&mut FontCatalog, &MonospaceResults) = FontCatalog::apply_monospace;
+    let _check = || -> io::Result<JoinHandle<()>> {
+        catalog::spawn_monospace_check(Vec::new(), |_: MonospaceResults| {})
+    };
+    let _ = WeightItem {
+        weight: 400,
+        label: String::new(),
+        family: None::<String>,
+    };
+    let _ = MonospaceResults(HashMap::<String, bool>::new());
+    let _ = CatalogEntry {
+        name: String::new(),
+        family: String::new(),
+        members: Vec::new(),
+        weights: Vec::new(),
+        monospace: false,
+        nerd: false,
+        nerd_v2: false,
+        variable: false,
+        draws_own_name: false,
+    };
+}

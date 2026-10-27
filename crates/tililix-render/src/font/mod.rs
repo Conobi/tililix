@@ -2,6 +2,7 @@
 //! sprites, atlases and the per-thread `FontSystem`. No GL.
 
 pub mod atlas;
+pub mod catalog;
 pub mod features;
 pub mod fonts;
 pub mod metrics;

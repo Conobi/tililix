@@ -1,0 +1,117 @@
+# Font catalogue test fixtures of tililix-render: renamed, subset copies of Fira Code, loaded
+# through fonts.conf by tests/catalog.rs only, never installed. Fira Code is OFL-1.1 with no
+# Reserved Font Name; its licence text is OFL-FiraCode.txt. The glyphs are Fira Code's; only
+# the names, OS/2 weights, head revisions, character maps and advances differ. Extra
+# codepoints map to Fira Code's U+E0B0 glyph.
+
+[source]
+static = "../fonts/FiraCode-Regular.ttf (Fira Code 6.2, sha256 5992ab9640e2df491b2f609467b1de60e8bc39b2c28db184342a0592d98f6117)"
+variable = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip (variable_ttf/FiraCode-VF.ttf, sha256 04149681350f161aca538858b88d17443c586cacca83c165939a13423fe91a26)"
+zip_sha256 = "0949915ba8eb24d89fd93d10a7ff623f42830d7c5ffc3ecbf960e4ecad3e3e79"
+tool = "fontTools 4.55.0: printable ASCII (static copies also U+E0B0), no layout features, no hinting"
+generator = "scripts/gen-catalog-fixtures.py"
+# From the repository root, with variable_ttf/FiraCode-VF.ttf extracted from the zip above;
+# the output matches SHA256SUMS byte for byte.
+command = "uv run --script scripts/gen-catalog-fixtures.py crates/tililix-render/tests/fonts/FiraCode-Regular.ttf <dir>/variable_ttf/FiraCode-VF.ttf crates/tililix-render/tests/fonts-catalog"
+licence = "OFL-1.1, OFL-FiraCode.txt"
+
+[[font]]
+file = "TlxNerdFont-Regular.ttf"
+families = ["Tlx Nerd Font", "Tlx NF"]
+weight = 400
+case = "Nerd Font variant with U+E0B0, U+E5FA, U+F013 and U+F0001"
+
+[[font]]
+file = "TlxNerdFontMono-Regular.ttf"
+families = ["Tlx Nerd Font Mono", "Tlx NFM"]
+weight = 400
+case = "Nerd Font Mono variant, same codepoints"
+
+[[font]]
+file = "TlxNerdFontPropo-Regular.ttf"
+families = ["Tlx Nerd Font Propo", "Tlx NFP"]
+weight = 400
+case = "Nerd Font Propo variant, same codepoints"
+
+[[font]]
+file = "TlxNFMSemiLight-Regular.ttf"
+families = ["Tlx NFM SemiLight"]
+weight = 350
+case = "legacy weight split of the Mono variant, no typographic family name"
+
+[[font]]
+file = "TlxSoloNerdFontPropo-Regular.ttf"
+families = ["Tlx Solo Nerd Font Propo", "Tlx Solo NFP"]
+weight = 400
+case = "a typeface installed only as its Propo variant"
+
+[[font]]
+file = "TlxLegacy-Regular.ttf"
+families = ["Tlx Legacy"]
+weight = 400
+case = "base of the legacy weight splits"
+
+[[font]]
+file = "TlxLegacyBook-Regular.ttf"
+families = ["Tlx Legacy Book"]
+weight = 370
+case = "legacy weight split whose weight is near its name's"
+
+[[font]]
+file = "TlxLegacyMedium-Regular.ttf"
+families = ["Tlx Legacy Medium"]
+weight = 400
+case = "legacy weight split whose weight contradicts its name"
+
+[[font]]
+file = "TlxDup-Regular.ttf"
+families = ["Tlx Dup"]
+weight = 400
+revision = "1.0"
+case = "duplicate install, older copy"
+
+[[font]]
+file = "dup/TlxDup-Book.ttf"
+families = ["Tlx Dup"]
+style = "Book"
+weight = 400
+revision = "2.0"
+case = "duplicate install, newer copy in another directory"
+
+[[font]]
+file = "TlxTwin-Regular.ttf"
+families = ["Tlx Twin"]
+weight = 400
+revision = "1.0"
+case = "duplicate install with the same style name, older copy, listed first"
+
+[[font]]
+file = "twin/TlxTwin-Regular.ttf"
+families = ["Tlx Twin"]
+weight = 400
+revision = "2.0"
+case = "duplicate install with the same style name, newer copy with U+E0B0, U+E5FA, U+F013 and U+F0001"
+
+[[font]]
+file = "TlxIosevka-Regular.ttf"
+families = ["Tlx Iosevka"]
+weight = 400
+case = "a typeface a patched copy shares its first family name with"
+
+[[font]]
+file = "TlxIosevkaNerdFont-Regular.ttf"
+families = ["Tlx Iosevka", "Tlx Iosevka Nerd Font"]
+weight = 400
+case = "old Nerd Fonts patch: WWS family first, U+F500 instead of U+F0001, U+F013 1.5 cells wide"
+
+[[font]]
+file = "TlxZero-Regular.ttf"
+families = ["Tlx Zero"]
+weight = 400
+case = "'i' has a zero advance, which fontconfig's spacing ignores"
+
+[[font]]
+file = "TlxVariable.ttf"
+families = ["Tlx Variable", "Tlx Variable Light"]
+weights = [300, 400, 500, 600, 700]
+case = "variable font with named instances"
