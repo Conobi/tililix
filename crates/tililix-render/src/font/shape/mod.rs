@@ -173,6 +173,7 @@ fn sprite_glyph(cell: u16, input: &CellInput<'_>) -> ShapedGlyph {
             font: FontId::SPRITE,
             glyph: u32::from(input.c),
             flags,
+            constraint: 0,
         },
         dx: 0,
         dy: 0,

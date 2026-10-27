@@ -13,7 +13,7 @@ pub const SYMBOLS_FAMILY: &str = "Symbols Nerd Font Mono";
 /// Symbols Nerd Font Mono 3.5.1's coverage without its text symbols (U+2630, 2665, 26A1,
 /// 276C–2771), which text fonts draw: exactly its character map minus those, which a test
 /// checks against the vendored file. Sorted, inclusive. The icon font's charset is cut to
-/// these ranges.
+/// these ranges; which glyphs are fitted is Ghostty's rule (`fit::fit_flags`), not this table.
 pub const ICON_RANGES: &[(char, char)] = &[
     ('\u{23FB}', '\u{23FE}'),   // IEC power symbols
     ('\u{2B58}', '\u{2B58}'),   // IEC power symbols
@@ -814,6 +814,7 @@ mod tests {
             font: FontId(0),
             glyph: glyph_of(&ctx, desc, 'M'),
             flags: GlyphFlags::empty(),
+            constraint: 0,
         };
         let bitmap = raster::rasterize(&font, key, &metrics, 1024).expect("M is drawn");
         assert!(bitmap.pixels.iter().any(|&coverage| coverage > 0));

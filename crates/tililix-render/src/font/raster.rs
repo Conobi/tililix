@@ -70,6 +70,42 @@ pub(crate) fn cover_origin(w: u32, h: u32, metrics: &CellMetrics, span: u32) -> 
     )
 }
 
+/// Where a fitted glyph's ink goes, device px from its cell's top-left corner (y down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Target {
+    pub(crate) x: f64,
+    pub(crate) top: f64,
+    pub(crate) width: f64,
+    pub(crate) height: f64,
+}
+
+/// The padded frame holding `target` on whole pixels, `left`/`top` in cell px, and the
+/// per-axis scale mapping the ink box onto it. The origin puts the scaled ink's top-left at
+/// the target's sub-pixel offset. None when non-finite or over `cap`.
+fn fitted_frame(ink: Ink, target: Target, cap: u32) -> Option<(Frame, (f64, f64))> {
+    let (x0, y0) = (target.x.floor(), target.top.floor());
+    let (x1, y1) = (
+        (target.x + target.width).ceil(),
+        (target.top + target.height).ceil(),
+    );
+    let (width, height) = bitmap_size(x1 - x0, y1 - y0, cap)?;
+    let scale = (target.width / ink.w, target.height / ink.h);
+    let origin = (
+        -ink.x + (target.x - x0) / scale.0,
+        -ink.y + (target.top - y0) / scale.1,
+    );
+    Some((
+        Frame {
+            width,
+            height,
+            left: (x0 - PAD) as i32,
+            top: (y0 - PAD) as i32,
+            origin,
+        },
+        scale,
+    ))
+}
+
 /// Margin around a scaled drawing, px. Cairo hints the glyph at the scaled size, so its ink
 /// can leave the box predicted from the unscaled extents; the margin keeps it on the surface.
 fn scratch_margin(w: f64, h: f64) -> f64 {
@@ -133,7 +169,8 @@ fn bitmap_size(w: f64, h: f64, cap: u32) -> Option<(u32, u32)> {
 /// Ink extents + 1 px pad at a whole-pixel origin. COLOR keys go through an ARGB32 surface and
 /// are cover-fitted to 1 cell, or 2 with WIDE, with Ghostty's 2.5 % side pad, then cropped to
 /// the ink drawn at that size; a colour raster whose pixels are all gray-white comes back as R8.
-/// None: no ink, or larger than `cap` px.
+/// FIT keys are drawn here at their natural size; `FontSystem::glyph` sends them to
+/// `fit::rasterize`, which needs the regular face. None: no ink, or larger than `cap` px.
 pub fn rasterize(
     font: &pango::Font,
     key: GlyphKey,
@@ -166,7 +203,7 @@ pub fn rasterize(
         i32::try_from(frame.height).ok()?,
     )
     .ok()?;
-    draw_logged(&surface, font, key.glyph, PAD, 1.0, frame.origin)?;
+    draw_logged(&surface, font, key.glyph, PAD, (1.0, 1.0), frame.origin)?;
     let (w, h) = (frame.width as usize, frame.height as usize);
     let stride = usize::try_from(surface.stride()).ok()?;
     let mut pixels = Vec::new();
@@ -196,10 +233,11 @@ fn rasterize_cover(
     cap: u32,
 ) -> Option<GlyphBitmap> {
     let first = cover_scale(ink, metrics, span);
-    let (_, drawn_w, drawn_h) = draw_cropped(font, glyph, ink, first, cap)?;
+    let (_, drawn_w, drawn_h) = draw_cropped(font, glyph, ink, (first, first), cap)?;
     let (target_w, target_h) = cover_target(metrics, span);
     let refit = (target_w / (drawn_w - 2) as f64).min(target_h / (drawn_h - 2) as f64);
-    let (rgba, w, h) = draw_cropped(font, glyph, ink, first * refit, cap)?;
+    let scale = first * refit;
+    let (rgba, w, h) = draw_cropped(font, glyph, ink, (scale, scale), cap)?;
     let (w, h) = (u32::try_from(w).ok()?, u32::try_from(h).ok()?);
     if w > cap || h > cap {
         return None;
@@ -219,7 +257,64 @@ fn rasterize_cover(
     })
 }
 
-/// Draws `glyph` scaled by `scale` on an ARGB32 scratch surface and returns the drawn ink,
+/// `font` loaded again with hinting and metric hinting off, as Ghostty loads a glyph whose
+/// constraint moves or resizes it: hinting at one size and drawing at another only shifts its
+/// edges. None when it cannot be loaded or resolves to another face; callers keep `font`.
+pub(crate) fn unhinted(font: &pango::Font) -> Option<pango::Font> {
+    let map = font.font_map()?;
+    let ctx = map.create_context();
+    let mut options = cairo::FontOptions::new().ok()?;
+    options.set_antialias(cairo::Antialias::Gray);
+    options.set_hint_style(cairo::HintStyle::None);
+    options.set_hint_metrics(cairo::HintMetrics::Off);
+    pangocairo::functions::context_set_font_options(&ctx, Some(&options));
+    let desc = font.describe_with_absolute_size();
+    let loaded = ctx.load_font(&desc)?;
+    (loaded.describe_with_absolute_size() == desc).then_some(loaded)
+}
+
+/// R8 coverage of `glyph` drawn by Pango with its ink box mapped onto `target` under a Cairo
+/// transform, positioned relative to the pen at the cell's left edge and on the baseline
+/// (`baseline` px below the cell top). Clipped to the target box on whole pixels, not to the
+/// cell: like Ghostty, a constraint with overlap padding may reach past the cell. None: no ink
+/// drawn, or over `cap`.
+pub(crate) fn draw_fitted(
+    font: &pango::Font,
+    glyph: u32,
+    ink: Ink,
+    target: Target,
+    baseline: u32,
+    cap: u32,
+) -> Option<GlyphBitmap> {
+    let (frame, scale) = fitted_frame(ink, target, cap)?;
+    let surface = cairo::ImageSurface::create(
+        cairo::Format::A8,
+        i32::try_from(frame.width).ok()?,
+        i32::try_from(frame.height).ok()?,
+    )
+    .ok()?;
+    draw_logged(&surface, font, glyph, PAD, scale, frame.origin)?;
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    let stride = usize::try_from(surface.stride()).ok()?;
+    let mut pixels = Vec::new();
+    surface
+        .with_data(|data| pixels = a8_rows(data, stride, w, h))
+        .ok()?;
+    clear_pad_ring(&mut pixels, w, h);
+    if pixels.iter().all(|&p| p == 0) {
+        return None;
+    }
+    Some(GlyphBitmap {
+        format: AtlasFormat::R8,
+        width: frame.width,
+        height: frame.height,
+        left: frame.left,
+        top: frame.top - i32::try_from(baseline).ok()?,
+        pixels,
+    })
+}
+
+/// Draws `glyph` scaled by `scale` (x, y) on an ARGB32 scratch surface and returns the drawn ink,
 /// cropped and padded: (premultiplied RGBA, padded width, padded height). None: nothing drawn,
 /// or the scaled extents exceed `cap`. The scratch surface is temporary and bounded: at most
 /// (cap + 2 × margin)² × 4 bytes with margin ≤ cap / 8 + 2, a few KiB for a two-cell emoji
@@ -228,10 +323,10 @@ fn draw_cropped(
     font: &pango::Font,
     glyph: u32,
     ink: Ink,
-    scale: f64,
+    scale: (f64, f64),
     cap: u32,
 ) -> Option<(Vec<u8>, usize, usize)> {
-    let (sw, sh) = (ink.w * scale, ink.h * scale);
+    let (sw, sh) = (ink.w * scale.0, ink.h * scale.1);
     bitmap_size(sw, sh, cap)?;
     let margin = scratch_margin(sw, sh);
     let (width, height) = (sw.ceil() + 2.0 * margin, sh.ceil() + 2.0 * margin);
@@ -253,7 +348,7 @@ fn draw_logged(
     font: &pango::Font,
     glyph: u32,
     inset: f64,
-    scale: f64,
+    scale: (f64, f64),
     origin: (f64, f64),
 ) -> Option<()> {
     draw(surface, font, glyph, inset, scale, origin)
@@ -261,20 +356,22 @@ fn draw_logged(
         .ok()
 }
 
-/// Draws `glyph` in opaque white into `surface`: translated by `inset` px, scaled by `scale`,
-/// pen at `origin` (Pango's renderer keeps tofu boxes and colour fonts working).
+/// Draws `glyph` in opaque white into `surface`: translated by `inset` px, scaled by `scale`
+/// (x, y) under the Cairo transform, so Pango draws the outlines at that size and no bitmap is
+/// resampled; pen at `origin` in scaled units (Pango's renderer keeps tofu boxes and colour
+/// fonts working).
 fn draw(
     surface: &cairo::ImageSurface,
     font: &pango::Font,
     glyph: u32,
     inset: f64,
-    scale: f64,
+    scale: (f64, f64),
     origin: (f64, f64),
 ) -> Result<(), cairo::Error> {
     let cr = cairo::Context::new(surface)?;
     cr.set_source_rgba(1.0, 1.0, 1.0, 1.0);
     cr.translate(inset, inset);
-    cr.scale(scale, scale);
+    cr.scale(scale.0, scale.1);
     cr.move_to(origin.0, origin.1);
     let mut glyphs = pango::GlyphString::new();
     glyphs.set_size(1);
@@ -287,6 +384,26 @@ fn draw(
     }
     pangocairo::functions::show_glyph_string(&cr, font, &mut glyphs);
     cr.status()
+}
+
+/// Zeroes the 1 px pad ring of a `width × height` R8 bitmap. A fitted glyph's frame is its
+/// target box on whole pixels plus that ring; Pango's ink extents can miss the drawn outline by
+/// a fraction of a pixel, which leaves faint coverage there (up to ~10 % seen). Ghostty's
+/// bitmap is the box itself, so the ring is dropped. Not a Cairo clip: with a clip set, Cairo
+/// draws the glyphs another way and their edges inside the box change too.
+fn clear_pad_ring(pixels: &mut [u8], width: usize, height: usize) {
+    for (y, row) in pixels.chunks_mut(width.max(1)).take(height).enumerate() {
+        if y == 0 || y + 1 == height {
+            row.fill(0);
+            continue;
+        }
+        if let Some(first) = row.first_mut() {
+            *first = 0;
+        }
+        if let Some(last) = row.last_mut() {
+            *last = 0;
+        }
+    }
 }
 
 /// Rows of an A8 surface without Cairo's stride padding.
@@ -440,5 +557,98 @@ mod tests {
         );
         assert_eq!(white_coverage(&[10, 9, 10, 10]), None);
         assert_eq!(white_coverage(&[5, 5, 5, 10]), None, "gray but not white");
+    }
+
+    #[test]
+    fn a_fitted_frame_covers_its_target_on_whole_pixels() {
+        let ink = Ink {
+            x: 1.0,
+            y: -10.0,
+            w: 5.0,
+            h: 10.0,
+        };
+        let target = Target {
+            x: 0.5,
+            top: 2.25,
+            width: 10.0,
+            height: 15.0,
+        };
+        let (frame, scale) = fitted_frame(ink, target, 4096).expect("fits");
+        assert_eq!(scale, (2.0, 1.5));
+        assert_eq!(
+            (frame.width, frame.height),
+            (13, 18),
+            "11 x 16 px plus the pad"
+        );
+        assert_eq!(
+            (frame.left, frame.top),
+            (-1, 1),
+            "cell px of the bitmap's corner"
+        );
+        assert!((frame.origin.0 - -0.75).abs() < 1e-12);
+        assert!((frame.origin.1 - (10.0 + 0.25 / 1.5)).abs() < 1e-12);
+        assert_eq!(
+            fitted_frame(
+                ink,
+                Target {
+                    width: 5000.0,
+                    ..target
+                },
+                4096
+            ),
+            None
+        );
+    }
+
+    /// A glyph whose outline overflows its ink box (here a box shrunk by 2 px a side) inks
+    /// the target box only: the pad ring stays empty.
+    #[test]
+    fn a_fitted_glyph_leaves_its_pad_ring_empty() {
+        use pango::prelude::*;
+        crate::font::fonts::font_common::init();
+        let ctx = crate::font::fonts::font_common::context(1.0);
+        let font = ctx
+            .load_font(&pango::FontDescription::from_string("Fira Mono 20"))
+            .expect("bundled face");
+        let text = "M";
+        let attrs = pango::AttrList::new();
+        let items = pango::itemize(&ctx, text, 0, 1, &attrs, None);
+        let mut glyphs = pango::GlyphString::new();
+        pango::shape(text, items[0].analysis(), &mut glyphs);
+        let glyph = glyphs.glyph_info()[0].glyph();
+        let (extents, _) = font.glyph_extents(glyph);
+        let unit = f64::from(pango::SCALE);
+        let ink = Ink {
+            x: f64::from(extents.x()) / unit + 2.0,
+            y: f64::from(extents.y()) / unit + 2.0,
+            w: f64::from(extents.width()) / unit - 4.0,
+            h: f64::from(extents.height()) / unit - 4.0,
+        };
+        let target = Target {
+            x: 1.0,
+            top: 2.0,
+            width: ink.w,
+            height: ink.h,
+        };
+        let bitmap = draw_fitted(&font, glyph, ink, target, 16, 4096).expect("ink");
+        let (w, h) = (bitmap.width as usize, bitmap.height as usize);
+        let ring = |x: usize, y: usize| x == 0 || y == 0 || x + 1 == w || y + 1 == h;
+        let mut inner = 0u32;
+        for (i, &coverage) in bitmap.pixels.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            if ring(x, y) {
+                assert_eq!(coverage, 0, "pad ring at ({x}, {y}) of {w}x{h}");
+            } else {
+                inner += u32::from(coverage);
+            }
+        }
+        assert!(inner > 0, "the glyph is drawn inside the box");
+    }
+
+    #[test]
+    fn clearing_the_pad_ring_keeps_only_the_inner_box() {
+        let mut pixels = vec![9; 4 * 3];
+        clear_pad_ring(&mut pixels, 4, 3);
+        assert_eq!(pixels, [0, 0, 0, 0, 0, 9, 9, 0, 0, 0, 0, 0]);
     }
 }

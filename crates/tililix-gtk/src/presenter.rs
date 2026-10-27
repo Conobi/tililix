@@ -1264,6 +1264,7 @@ mod tests {
                     font: FontId::SPRITE,
                     glyph: codepoint,
                     flags: GlyphFlags::empty(),
+                    constraint: 0,
                 };
                 let _ = fonts.glyph(&grid, key);
                 if fonts.reset_pending(&grid) {

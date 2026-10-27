@@ -754,6 +754,7 @@ mod tests {
                     font: FontId(0),
                     glyph: PANGO_GLYPH_UNKNOWN_FLAG | cp,
                     flags: GlyphFlags::empty(),
+                    constraint: 0,
                 };
                 let bitmap =
                     rasterize(&font, key, &metrics, R8_CAP - 1).expect("a hex box has ink");

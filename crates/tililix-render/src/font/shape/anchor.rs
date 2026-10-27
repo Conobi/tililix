@@ -18,6 +18,8 @@ pub(super) struct RawGlyph {
     pub(super) color: bool,
     /// False for spacer glyphs, spaces and `PANGO_GLYPH_EMPTY`: they advance but are not emitted.
     pub(super) inked: bool,
+    /// The cluster's Nerd constraint index (`fit::fit_flags`) when the glyph is a fitted icon.
+    pub(super) fit: Option<u16>,
 }
 
 /// Pango units to whole device px, rounding half up, clamped to `i16`.
@@ -28,6 +30,7 @@ pub(super) fn to_px(units: i32) -> i16 {
 
 /// Appends the inked glyphs of `raw` to `out` with run-relative cells, stably sorted by cell.
 /// `byte_cell[b]` is the cell of text byte `b`; `wide[cell]` marks a two-column cell.
+/// A fitted icon gets FIT and its constraint index in the key.
 pub(super) fn anchor(
     raw: &[RawGlyph],
     byte_cell: &[u16],
@@ -46,7 +49,11 @@ pub(super) fn anchor(
             advance = 0;
         }
         if g.inked {
-            let mut flags = GlyphFlags::empty();
+            let mut flags = if g.fit.is_some() {
+                GlyphFlags::FIT
+            } else {
+                GlyphFlags::empty()
+            };
             if g.color {
                 flags |= GlyphFlags::COLOR;
             }
@@ -59,6 +66,7 @@ pub(super) fn anchor(
                     font: g.font,
                     glyph: g.glyph,
                     flags,
+                    constraint: g.fit.unwrap_or(0),
                 },
                 dx: to_px(advance.saturating_add(g.x_offset)),
                 dy: to_px(g.y_offset),
@@ -86,6 +94,7 @@ mod tests {
             y_offset: 0,
             color: false,
             inked: true,
+            fit: None,
         }
     }
 
@@ -155,5 +164,18 @@ mod tests {
         assert_eq!(out[0].key.flags, GlyphFlags::empty());
         assert_eq!(out[1].cell, 1);
         assert_eq!(out[1].key.flags, GlyphFlags::COLOR | GlyphFlags::WIDE);
+    }
+
+    #[test]
+    fn a_fitted_glyph_carries_fit_and_its_constraint() {
+        let icon = RawGlyph {
+            fit: Some(42),
+            ..raw(1, ADVANCE, 0)
+        };
+        let out = run(&[raw(0, ADVANCE, 0), icon], &[0, 1], &[false, true]);
+        assert_eq!(out[0].key.flags, GlyphFlags::empty());
+        assert_eq!(out[0].key.constraint, 0);
+        assert_eq!(out[1].key.flags, GlyphFlags::FIT | GlyphFlags::WIDE);
+        assert_eq!(out[1].key.constraint, 42);
     }
 }

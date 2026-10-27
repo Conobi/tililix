@@ -6,6 +6,7 @@ use pango::prelude::*;
 use super::anchor::{anchor, RawGlyph};
 use super::{shaped_char, CellInput, CellKind, ShapedGlyph};
 use crate::font::features::FeatureSet;
+use crate::font::fit::fit_flags;
 use crate::font::fonts::{FaceSet, FontTable};
 
 /// Glyph Pango emits for default-ignorable characters (ZWJ, VS16 …); never inked.
@@ -87,12 +88,19 @@ pub(super) fn shape_run(
             &mut glyphs,
             pango::ShapeFlags::NONE,
         );
-        for (info, &cluster) in glyphs.glyph_info().iter().zip(glyphs.log_clusters()) {
+        let clusters = glyphs.log_clusters();
+        let item_cells = scratch.byte_cell.get(start..).unwrap_or(&[]);
+        for (info, &cluster) in glyphs.glyph_info().iter().zip(clusters) {
             let Ok(cluster) = usize::try_from(cluster) else {
                 continue;
             };
             let glyph = info.glyph();
             let geometry = info.geometry();
+            let color = crate::ffi::glyph_is_color(info);
+            let inked = glyph != GLYPH_EMPTY && has_ink(&font, glyph);
+            let fit = inked
+                .then(|| cluster_fit(item_text, clusters, cluster, item_cells, color))
+                .flatten();
             scratch.raw.push(RawGlyph {
                 font: font_id,
                 glyph,
@@ -100,16 +108,83 @@ pub(super) fn shape_run(
                 width: geometry.width(),
                 x_offset: geometry.x_offset(),
                 y_offset: geometry.y_offset(),
-                color: crate::ffi::glyph_is_color(info),
-                inked: glyph != GLYPH_EMPTY && has_ink(&font, glyph),
+                color,
+                inked,
+                fit,
             });
         }
     }
     anchor(&scratch.raw, &scratch.byte_cell, &scratch.wide, out);
 }
 
+/// Constraint index of a glyph whose cluster starts at byte `cluster` of `item_text`: that of
+/// the cluster's first scalar (`fit::fit_flags`) when the cluster lies in one cell and the
+/// glyph is not colour; None otherwise, so a ligature over several cells keeps its natural
+/// size. Later scalars (variation selectors, marks) do not count. `clusters` are the item's
+/// log clusters; `item_cells[b]` is the cell of item byte `b`.
+fn cluster_fit(
+    item_text: &str,
+    clusters: &[i32],
+    cluster: usize,
+    item_cells: &[u16],
+    color: bool,
+) -> Option<u16> {
+    if color {
+        return None;
+    }
+    let fit = fit_flags(item_text.get(cluster..)?.chars().next()?)?;
+    let end = clusters
+        .iter()
+        .filter_map(|&c| usize::try_from(c).ok())
+        .filter(|&c| c > cluster)
+        .min()
+        .unwrap_or(item_text.len());
+    let first = item_cells.get(cluster)?;
+    (Some(first) == item_cells.get(end - 1)).then_some(fit)
+}
+
 /// Whether `glyph` draws anything: `calt` spacer glyphs and spaces have an empty ink box.
 fn has_ink(font: &pango::Font, glyph: u32) -> bool {
     let (ink, _) = font.glyph_extents(glyph);
     ink.width() > 0 && ink.height() > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_icon_cluster_in_one_cell_is_fitted() {
+        // U+F013 is 3 bytes in cell 0, then ' ' in cell 1, 'x' in cell 2.
+        let fit = cluster_fit("\u{F013} x", &[0, 3, 4], 0, &[0, 0, 0, 1, 2], false);
+        assert_eq!(fit, fit_flags('\u{F013}'));
+        assert!(fit.is_some());
+    }
+
+    #[test]
+    fn a_cluster_over_two_cells_is_not_fitted() {
+        let fit = cluster_fit("\u{F013}\u{F013}", &[0], 0, &[0, 0, 0, 1, 1, 1], false);
+        assert_eq!(fit, None);
+    }
+
+    #[test]
+    fn a_variation_selector_leaves_its_base_fitted() {
+        let fit = cluster_fit("\u{F013}\u{FE0E}", &[0, 0], 0, &[0; 6], false);
+        assert_eq!(fit, fit_flags('\u{F013}'));
+    }
+
+    #[test]
+    fn colour_text_and_sprite_clusters_are_not_fitted() {
+        assert_eq!(
+            cluster_fit("\u{F013}", &[0], 0, &[0; 3], true),
+            None,
+            "colour"
+        );
+        assert_eq!(cluster_fit("a", &[0], 0, &[0], false), None);
+        assert_eq!(
+            cluster_fit("\u{E0B0}", &[0], 0, &[0; 3], false),
+            None,
+            "sprite"
+        );
+    }
 }

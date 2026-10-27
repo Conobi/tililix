@@ -12,7 +12,7 @@ use crate::font::fonts::{FaceSet, FontTable};
 use crate::font::metrics::options_context;
 use crate::font::registry::{GridHandle, Registry, RegistryKey};
 use crate::font::shape::{self, CellInput, ShapedGlyph, Shaper};
-use crate::font::{raster, sprite};
+use crate::font::{fit, raster, sprite};
 use crate::types::{
     AtlasFormat, AtlasView, CellMetrics, FeatureSetId, FeatureSetting, FontError, FontId, FontSpec,
     FontStats, FontStyle, GlyphEntry, GlyphFlags, GlyphKey, GridId,
@@ -30,6 +30,8 @@ struct GridEntry {
     shaper: Option<Shaper>,
     features: Option<FeatureRegistry>,
     feature_tags: Option<Vec<[u8; 4]>>,
+    /// Ghostty's grid metrics for fitted icons, measured on the first fitted-glyph miss.
+    icon: Option<fit::IconMetrics>,
 }
 
 impl GridEntry {
@@ -180,6 +182,7 @@ impl FontSystem {
                     shaper: None,
                     features: None,
                     feature_tags: None,
+                    icon: None,
                 };
                 self.grids.insert(key, metrics, entry)
             }
@@ -236,7 +239,9 @@ impl FontSystem {
     }
 
     /// Appends the row's glyphs to `out` in column order; the entry's shaper is created on first
-    /// use with the current blank-break setting. Nothing for a foreign handle.
+    /// use with the current blank-break setting. Fitted icons then get their one- or two-cell
+    /// box from this row's cells (`fit::assign_targets`), never from the run cache. Nothing for
+    /// a foreign handle.
     pub fn shape_row(
         &mut self,
         grid: &GridHandle,
@@ -257,12 +262,17 @@ impl FontSystem {
             .features
             .get_or_insert_with(FeatureRegistry::new)
             .get(features);
+        let start = out.len();
         shaper.shape_row(&entry.ctx, &mut self.fonts, &entry.faces, set, cells, out);
+        if let Some(glyphs) = out.get_mut(start..) {
+            fit::assign_targets(cells, glyphs);
+        }
     }
 
-    /// Rasterises on a miss (fonts via `raster`, `FontId::SPRITE` via `sprite`). None = no ink,
-    /// unknown font, foreign handle, or skipped because the atlas overflowed twice this frame;
-    /// once it has, misses for that atlas are not even rasterised until the next frame.
+    /// Rasterises on a miss (fonts via `raster`, fitted Nerd icons via `fit`, `FontId::SPRITE`
+    /// via `sprite`). None = no ink, unknown font, foreign handle, or skipped because the atlas
+    /// overflowed twice this frame; once it has, misses for that atlas are not even rasterised
+    /// until the next frame.
     pub fn glyph(&mut self, grid: &GridHandle, key: GlyphKey) -> Option<GlyphEntry> {
         let entry = self.grids.get_mut(grid.id())?;
         if let Some(cached) = entry.glyphs.get(&key) {
@@ -286,10 +296,22 @@ impl FontSystem {
         let bitmap = if key.font == FontId::SPRITE {
             sprite::rasterize_glyph(key.glyph, &entry.metrics, span)
         } else {
-            let font = self.fonts.font(key.font)?;
             // The packer adds a 1 px gutter, so a bitmap must stay one below the atlas cap.
             let cap = entry.atlases.cap(format).saturating_sub(1);
-            raster::rasterize(font, key, &entry.metrics, cap)
+            if key.flags.contains(GlyphFlags::FIT) && !key.flags.contains(GlyphFlags::COLOR) {
+                let icon = *entry.icon.get_or_insert_with(|| {
+                    let regular = entry.faces.description(FontStyle::Regular);
+                    fit::IconMetrics::measure(&entry.ctx, regular, &entry.metrics)
+                });
+                let font = if fit::constraint(key.constraint).does_anything() {
+                    self.fonts.unhinted(key.font)?
+                } else {
+                    self.fonts.font(key.font)?
+                };
+                fit::rasterize(font, key, &icon, entry.metrics.baseline, cap)
+            } else {
+                raster::rasterize(self.fonts.font(key.font)?, key, &entry.metrics, cap)
+            }
         };
         let Some(bitmap) = bitmap else {
             entry.glyphs.insert(key, None);
@@ -461,6 +483,7 @@ mod tests {
             font,
             glyph,
             flags: GlyphFlags::empty(),
+            constraint: 0,
         }
     }
 

@@ -181,8 +181,11 @@ bitflags::bitflags! {
     pub struct GlyphFlags: u8 {
         /// The shaper saw a colour glyph; it is rasterised into the RGBA atlas.
         const COLOR = 1;
-        /// The glyph spans two cells (emoji cover-fit, wide sprites).
+        /// The glyph spans two cells (emoji cover-fit, wide sprites, a fitted icon's box).
         const WIDE = 2;
+        /// A Nerd icon sized by its Nerd Font constraint (`GlyphKey::constraint`) in one
+        /// cell, or two with WIDE.
+        const FIT = 4;
     }
 }
 
@@ -192,6 +195,11 @@ pub struct GlyphKey {
     pub font: FontId,
     pub glyph: u32,
     pub flags: GlyphFlags,
+    /// The index of the glyph's Nerd constraint (`font::fit::constraint`), read only when
+    /// `flags` has FIT: index 0 is itself a constraint, so FIT, not the value, says whether
+    /// the glyph is fitted. 0 without FIT. Part of the key: one glyph under two constraints is
+    /// two atlas entries.
+    pub constraint: u16,
 }
 
 /// One user switch, plain data; tags are re-validated before reaching Pango.

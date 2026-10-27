@@ -73,11 +73,12 @@ fn types_signatures() {
         scale: 1.0,
         options: FontRenderOptions::default(),
     };
-    let _: [GlyphFlags; 2] = [GlyphFlags::COLOR, GlyphFlags::WIDE];
+    let _: [GlyphFlags; 3] = [GlyphFlags::COLOR, GlyphFlags::WIDE, GlyphFlags::FIT];
     let _ = GlyphKey {
         font: FontId(0),
         glyph: 0,
         flags: GlyphFlags::empty(),
+        constraint: 0,
     };
     let _ = FeatureSetting {
         tag: *b"ss01",
@@ -244,6 +245,7 @@ fn shaping_and_feature_signatures() {
         font: FontId(0),
         glyph: 0,
         flags: GlyphFlags::empty(),
+        constraint: 0,
     };
     let _ = ShapedGlyph {
         cell: 0,
@@ -1089,4 +1091,26 @@ fn catalog_signatures() {
         variable: false,
         draws_own_name: false,
     };
+}
+
+#[test]
+fn fit_signatures() {
+    use tililix_render::types::{FontId, GlyphFlags, GlyphKey};
+
+    // FIT travels in atlas keys next to COLOR and WIDE; its bit is pinned.
+    assert_eq!(GlyphFlags::FIT.bits(), 4);
+    let fitted = GlyphKey {
+        font: FontId(0),
+        glyph: 1,
+        flags: GlyphFlags::FIT,
+        constraint: 7,
+    };
+    assert_ne!(
+        fitted,
+        GlyphKey {
+            constraint: 8,
+            ..fitted
+        },
+        "the constraint is part of the key"
+    );
 }

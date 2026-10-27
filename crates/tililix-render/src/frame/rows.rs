@@ -352,6 +352,7 @@ pub(super) fn patterned_underlines(
             font: FontId::SPRITE,
             glyph,
             flags: GlyphFlags::empty(),
+            constraint: 0,
         };
         let Some(e) = lookup(key).filter(|e| e.rect.w > 0 && e.rect.h > 0) else {
             continue;
@@ -562,6 +563,7 @@ pub(super) mod tests {
             font: FontId(0),
             glyph,
             flags: GlyphFlags::empty(),
+            constraint: 0,
         }
     }
 
@@ -756,6 +758,7 @@ pub(super) mod tests {
             font: FontId::SPRITE,
             glyph: underline_glyph(glyph).expect("patterned"),
             flags: GlyphFlags::empty(),
+            constraint: 0,
         };
         assert_eq!(
             keys,

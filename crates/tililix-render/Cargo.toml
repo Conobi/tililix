@@ -40,6 +40,10 @@ sha2 = { workspace = true }
 proptest = "1"
 
 [[test]]
+name = "fit"
+# Its icons come from the built-in Symbols Nerd Font Mono.
+required-features = ["bundled-nerd-symbols"]
+[[test]]
 name = "gl_loader"
 required-features = ["test-egl"]
 [[test]]

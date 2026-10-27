@@ -217,7 +217,8 @@ fn sprite_cells_bypass_the_font() {
             key: GlyphKey {
                 font: FontId::SPRITE,
                 glyph: 0x2500,
-                flags: GlyphFlags::empty()
+                flags: GlyphFlags::empty(),
+                constraint: 0,
             },
             dx: 0,
             dy: 0

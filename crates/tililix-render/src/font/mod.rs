@@ -4,8 +4,10 @@
 pub mod atlas;
 pub mod catalog;
 pub mod features;
+pub mod fit;
 pub mod fonts;
 pub mod metrics;
+mod nerd_constraints;
 pub mod raster;
 pub mod registry;
 pub mod shape;

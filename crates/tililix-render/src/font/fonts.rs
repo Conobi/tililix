@@ -44,6 +44,10 @@ fn id_at(index: usize) -> FontId {
 pub struct FontTable {
     ids: HashMap<FontKey, FontId>,
     fonts: Vec<pango::Font>,
+    /// `raster::unhinted` of a font, loaded on first use; None when it could not be loaded.
+    unhinted: HashMap<FontId, Option<pango::Font>>,
+    /// Unhinted loads so far.
+    unhinted_loads: u32,
     limit: usize,
     full_logged: bool,
 }
@@ -59,6 +63,8 @@ impl FontTable {
         Self {
             ids: HashMap::new(),
             fonts: Vec::new(),
+            unhinted: HashMap::new(),
+            unhinted_loads: 0,
             limit: limit.clamp(1, LIMIT),
             full_logged: false,
         }
@@ -98,6 +104,24 @@ impl FontTable {
     /// The font behind `id`; `None` for `FontId::SPRITE` and ids this table never handed out.
     pub fn font(&self, id: FontId) -> Option<&pango::Font> {
         self.fonts.get(usize::from(id.0))
+    }
+
+    /// The font behind `id` loaded without hinting (`raster::unhinted`), as fitted glyphs whose
+    /// constraint moves or resizes them are drawn; `font(id)` itself when that load fails.
+    /// Loaded once per font: a load builds a Pango context and a fontset. None as `font`.
+    pub(crate) fn unhinted(&mut self, id: FontId) -> Option<&pango::Font> {
+        let font = self.fonts.get(usize::from(id.0))?;
+        let unhinted = self.unhinted.entry(id).or_insert_with(|| {
+            self.unhinted_loads = self.unhinted_loads.saturating_add(1);
+            crate::font::raster::unhinted(font)
+        });
+        Some(unhinted.as_ref().unwrap_or(font))
+    }
+
+    /// Unhinted loads since the table was made.
+    #[cfg(test)]
+    pub(crate) fn unhinted_loads(&self) -> u32 {
+        self.unhinted_loads
     }
 
     /// Fonts interned so far.
@@ -210,6 +234,24 @@ mod tests {
         ];
         assert_eq!(ids, [FontId(0), FontId(1), FontId(1)]);
         assert_eq!(table.len(), 2);
+    }
+
+    #[test]
+    fn a_font_is_loaded_unhinted_once() {
+        font_common::init();
+        let ctx = font_common::context(1.0);
+        let spec = FontSpec::new("Fira Mono", 12.0, 96.0, 1.0, Default::default());
+        let faces = FaceSet::new(&spec);
+        let font = ctx
+            .load_font(faces.description(FontStyle::Regular))
+            .expect("bundled face");
+        let mut table = FontTable::new();
+        let id = table.intern(&font, spec.size_px, 1.0, spec.options);
+        let first = table.unhinted(id).expect("an interned id").clone();
+        assert_eq!(table.unhinted(id), Some(&first), "the same font again");
+        assert_eq!(table.unhinted_loads(), 1);
+        assert_eq!(table.unhinted(FontId(7)), None, "an id never handed out");
+        assert_eq!(table.unhinted_loads(), 1);
     }
 
     #[test]

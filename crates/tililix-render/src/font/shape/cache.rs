@@ -183,6 +183,7 @@ mod tests {
             font: FontId(0),
             glyph: n,
             flags: GlyphFlags::empty(),
+            constraint: 0,
         };
         vec![ShapedGlyph {
             cell: 0,

@@ -73,6 +73,7 @@ fn key(glyph: u32, flags: GlyphFlags) -> GlyphKey {
         font: FontId(0),
         glyph,
         flags,
+        constraint: 0,
     }
 }
 
