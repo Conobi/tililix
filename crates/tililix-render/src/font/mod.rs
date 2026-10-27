@@ -10,5 +10,6 @@ pub mod raster;
 pub mod registry;
 pub mod shape;
 pub mod sprite;
+pub mod symbols;
 pub mod system;
 pub mod weight;

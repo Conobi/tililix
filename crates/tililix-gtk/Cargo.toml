@@ -16,7 +16,7 @@ tililix-vt = { path = "../tililix-vt" }
 tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }
 tililix-term = { path = "../tililix-term" }
-tililix-render = { path = "../tililix-render" }
+tililix-render = { path = "../tililix-render", default-features = false }
 gtk4 = { workspace = true }
 libadwaita = { workspace = true }
 pangocairo = { workspace = true }
@@ -50,7 +50,10 @@ clap_complete = { workspace = true }
 glib-build-tools = "0.22"
 
 [features]
-default = ["x11", "wayland"]
+default = ["x11", "wayland", "bundled-nerd-symbols"]
+# Symbols Nerd Font Mono built in as the icon fallback. Without it, an installed
+# "Symbols Nerd Font Mono" is used by name (for distributions that ship fonts separately).
+bundled-nerd-symbols = ["tililix-render/bundled-nerd-symbols"]
 # The X11 urgency hint. Disable for a GTK built without its X11 backend.
 x11 = ["dep:gdk4-x11"]
 # Compositor background blur. Disable for a GTK built without its Wayland backend.

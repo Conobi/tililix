@@ -1,0 +1,22 @@
+Symbols Nerd Font Mono 3.5.1 (SymbolsNerdFontMono-Regular.ttf)
+https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1
+
+Tililix builds this font into its binary, unmodified, as the fallback for Nerd Font
+icons. The font is distributed under the MIT licence (NerdFonts-MIT.txt). Nerd Fonts
+collected its icons from the sets listed in NerdFonts-README.md and rescaled and
+repositioned them into one font. They keep their own licences:
+
+- Font Awesome 6.5.1, Fonticons, Inc. (https://fontawesome.com): icons under
+  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). FontAwesome-LICENSE.txt.
+- Codicons 0.0.45, Microsoft Corporation (https://github.com/microsoft/vscode-codicons):
+  CC BY 4.0. Codicons-CC-BY-4.0.txt.
+- Material Design Icons (October 2022), Pictogrammers (https://pictogrammers.com):
+  Apache License 2.0. MaterialDesign-LICENSE.txt and Apache-2.0.txt.
+- Weather Icons 2.0.10, Erik Flowers: SIL Open Font License 1.1.
+  WeatherIcons-OFL-1.1.txt.
+- Pomicons 1.001, Gabriele Lana, Reserved Font Name "Pomicons": SIL Open Font
+  License 1.1. Pomicons-OFL-1.1.txt.
+- Devicons, Font Awesome Extension, Octicons, Seti UI, Powerline Extra Symbols,
+  Powerline Symbols, IEC Power Symbols and Hack's extra glyphs: MIT, as listed in
+  NerdFonts-README.md.
+- Font Logos 1.3.0: the logos are trademarks of their respective owners.

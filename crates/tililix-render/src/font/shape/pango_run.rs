@@ -61,7 +61,7 @@ pub(super) fn shape_run(
         return;
     };
     let attrs = pango::AttrList::new();
-    attrs.insert(pango::AttrFontDesc::new(faces.description(style)));
+    attrs.insert(pango::AttrFontDesc::new(faces.shaping_description(style)));
     if !features.pango_features().is_empty() {
         attrs.insert(pango::AttrFontFeatures::new(features.pango_features()));
     }

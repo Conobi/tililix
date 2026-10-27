@@ -1,0 +1,12 @@
+# Fonts built into tililix-render with the `bundled-nerd-symbols` feature (on by default).
+# Upstream bytes, unmodified. Licence texts: LICENSES/ (start with LICENSES/NOTICE.txt).
+# The renderer's tests check the built-in bytes against `sha256` below.
+
+[[font]]
+file = "SymbolsNerdFontMono-Regular.ttf"
+family = "Symbols Nerd Font Mono"
+version = "3.5.1"
+source = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/NerdFontsSymbolsOnly.zip (SymbolsNerdFontMono-Regular.ttf)"
+source_sha256 = "fdca3682534f6f65e1ccb2345b0362ccf67d9b8eca7c8025330946e93e2473bc"
+licence = "MIT (font); glyph sets MIT, CC-BY-4.0, Apache-2.0, OFL-1.1: LICENSES/NOTICE.txt"
+sha256 = "fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749"

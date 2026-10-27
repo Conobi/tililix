@@ -61,6 +61,8 @@ impl GridEntry {
 /// shapers, rasteriser, sprite drawer, atlases, registry. Never shared across threads (!Send).
 pub struct FontSystem {
     font_map: pango::FontMap,
+    /// The generation of the thread's shared private configuration `font_map` uses.
+    config_generation: u64,
     fonts: FontTable,
     grids: Registry<GridEntry>,
     break_at_blanks: bool,
@@ -76,10 +78,16 @@ impl Default for FontSystem {
 }
 
 impl FontSystem {
-    /// A private PangoCairo font map; create it on the thread that will use it.
+    /// A private PangoCairo font map with the renderer's fontconfig configuration (the icon
+    /// font and its rules, see `symbols`); create it on the thread that will use it. The
+    /// configuration is shared by the thread's font systems: only the first one loads it
+    /// (tens of ms).
     pub fn new() -> Self {
+        let font_map = pangocairo::FontMap::new();
+        let config_generation = crate::font::symbols::attach_private_config(&font_map, None);
         FontSystem {
-            font_map: pangocairo::FontMap::new(),
+            font_map,
+            config_generation,
             fonts: FontTable::new(),
             grids: Registry::new(),
             break_at_blanks: shape::BREAK_AT_BLANKS,
@@ -101,16 +109,28 @@ impl FontSystem {
         }
     }
 
-    /// Fontconfig changed: a fresh private font map; every registry entry dropped (ids reported
-    /// by `take_dropped`, so their atlases go) and every handle issued before reaches no entry.
-    /// Callers re-acquire their fonts. The texture cap and blank-break setting carry over.
+    /// Fontconfig changed: a fresh private font map and configuration (new system fonts, the
+    /// icon font re-added); every registry entry dropped (ids reported by `take_dropped`, so
+    /// their atlases go) and every handle issued before reaches no entry. Callers re-acquire
+    /// their fonts. The thread's
+    /// first system to report a change loads the new configuration; the others reuse it, so
+    /// call this once per change on every system. The texture cap and blank-break setting
+    /// carry over.
     pub fn fontconfig_changed(&mut self) {
         self.font_map = pangocairo::FontMap::new();
+        self.config_generation = crate::font::symbols::attach_private_config(
+            &self.font_map,
+            Some(self.config_generation),
+        );
         self.fonts = FontTable::new();
         self.grids.clear();
     }
 
-    /// Same registry key → same entry (refcount + 1). Measures metrics once per entry.
+    /// Same registry key → same entry (refcount + 1). Measures metrics once per entry. Runs are
+    /// shaped with `shaping_family(<family fontconfig loaded>, spec.family)`, where the loaded
+    /// family is `spec.family` itself when it is one of the loaded face's fontconfig names;
+    /// metrics, the regular face and features use `spec.family` alone. NoFont when only the icon font matches
+    /// a request for another family.
     pub fn acquire(&mut self, spec: &FontSpec) -> Result<GridHandle, FontError> {
         if !(spec.size_px.is_finite() && spec.size_px > 0.0) {
             return Err(FontError::Size(spec.size_px));
@@ -120,11 +140,36 @@ impl FontSystem {
             Some(handle) => handle,
             None => {
                 let ctx = options_context(&self.font_map, spec.options);
-                let metrics = CellMetrics::measure(&ctx, spec)?;
-                let faces = FaceSet::new(spec);
+                let mut faces = FaceSet::new(spec);
                 let regular = ctx
                     .load_font(faces.description(FontStyle::Regular))
                     .ok_or_else(|| FontError::NoFont(spec.family.clone()))?;
+                let resolved = regular.describe().family();
+                let icon_font = crate::font::symbols::SYMBOLS_FAMILY;
+                if resolved.as_deref() == Some(icon_font)
+                    && !crate::font::symbols::same_family(&spec.family, icon_font)
+                {
+                    // Only the icon font matched (no text font installed): refuse, as before
+                    // it was built in, rather than draw text with icon metrics. Checked before
+                    // measuring, which loads the font set again.
+                    return Err(FontError::NoFont(spec.family.clone()));
+                }
+                let metrics = CellMetrics::measure(&ctx, spec)?;
+                // The user's family when it names the loaded face: a face's first name can be
+                // another typeface's too (a v2 Nerd patch sharing "Iosevka"), and shaping
+                // through it would reach that other file.
+                let names_face = crate::ffi::font_family_names(&regular)
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(&spec.family));
+                let shaped_as = if names_face {
+                    Some(spec.family.as_str())
+                } else {
+                    resolved.as_deref()
+                };
+                faces.set_shaping_family(&crate::font::symbols::shaping_family(
+                    shaped_as.unwrap_or(&spec.family),
+                    &spec.family,
+                ));
                 let entry = GridEntry {
                     ctx,
                     faces,
@@ -343,6 +388,18 @@ impl FontSystem {
     pub fn take_dropped(&mut self) -> Vec<GridId> {
         self.grids.sweep();
         self.grids.take_dropped()
+    }
+
+    /// The family list `grid`'s runs are shaped with; None for a dropped entry. Test hook,
+    /// outside the supported API.
+    #[doc(hidden)]
+    pub fn shaping_family(&self, grid: &GridHandle) -> Option<String> {
+        let entry = self.grids.get(grid.id())?;
+        entry
+            .faces
+            .shaping_description(FontStyle::Regular)
+            .family()
+            .map(|family| family.to_string())
     }
 }
 

@@ -305,6 +305,9 @@ fn font_owner_signatures() {
     let _: fn(&FontSpec) -> FaceSet = FaceSet::new;
     let _: for<'a> fn(&'a FaceSet, FontStyle) -> &'a pango::FontDescription = FaceSet::description;
     let _: fn(&FaceSet) -> &FontSpec = FaceSet::spec;
+    let _: fn(&mut FaceSet, &str) = FaceSet::set_shaping_family;
+    let _: for<'a> fn(&'a FaceSet, FontStyle) -> &'a pango::FontDescription =
+        FaceSet::shaping_description;
 
     let _: fn(&pango::Context, &FontSpec) -> Result<CellMetrics, FontError> = CellMetrics::measure;
     let _: fn(&pango::Font, GlyphKey, &CellMetrics, u32) -> Option<GlyphBitmap> = raster::rasterize;
@@ -1017,6 +1020,16 @@ fn age_signatures() {
         KEY_SPACER_HEAD,
         KEY_GRAPHEME,
     ];
+}
+
+#[test]
+fn symbols_signatures() {
+    use tililix_render::font::symbols::{self, ICON_RANGES, SYMBOLS_FAMILY};
+
+    let _: &'static str = SYMBOLS_FAMILY;
+    let _: &'static [(char, char)] = ICON_RANGES;
+    let _: fn(char) -> bool = symbols::is_nerd_icon;
+    let _: fn(&str, &str) -> String = symbols::shaping_family;
 }
 
 #[test]

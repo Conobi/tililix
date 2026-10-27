@@ -424,3 +424,36 @@ fn every_weight_item_reaches_its_face() {
         ])
     );
 }
+
+/// A v2 patch whose first family name is the plain typeface's: asked for by its Nerd name,
+/// its text is shaped through that name, which reaches only the patched file (the one its
+/// metrics come from), not through the shared first name, which reaches the plain file first.
+/// A request that is not one of the loaded face's names keeps fontconfig's family.
+#[test]
+fn a_v2_patch_is_shaped_through_its_nerd_name() {
+    use tililix_render::font::symbols::SYMBOLS_FAMILY;
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::types::{FontRenderOptions, FontSpec};
+
+    init();
+    let mut fonts = FontSystem::new();
+    let mut shaping = |family: &str| {
+        let spec = FontSpec::new(family, 12.0, 96.0, 1.0, FontRenderOptions::default());
+        let grid = fonts.acquire(&spec).expect("fontconfig matches a font");
+        fonts.shaping_family(&grid).expect("a live entry")
+    };
+    assert_eq!(
+        shaping("Tlx Iosevka Nerd Font"),
+        format!("Tlx Iosevka Nerd Font,{SYMBOLS_FAMILY}")
+    );
+    assert_eq!(
+        shaping("tlx iosevka"),
+        format!("tlx iosevka,{SYMBOLS_FAMILY}"),
+        "a name of the face in another case is the user's"
+    );
+    assert_eq!(
+        shaping("Nope Sans"),
+        format!("Cascadia Code,{SYMBOLS_FAMILY},Nope Sans"),
+        "not a name of the loaded face: fontconfig's family first"
+    );
+}

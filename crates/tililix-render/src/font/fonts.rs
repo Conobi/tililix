@@ -122,6 +122,9 @@ impl Default for FontTable {
 pub struct FaceSet {
     spec: FontSpec,
     descriptions: [pango::FontDescription; 4],
+    /// `descriptions` with the family list runs are shaped with: `pango_run` shapes with them,
+    /// `FontSystem::shaping_family` reports their family.
+    shaping: [pango::FontDescription; 4],
 }
 
 impl FaceSet {
@@ -141,6 +144,7 @@ impl FaceSet {
         });
         Self {
             spec: spec.clone(),
+            shaping: descriptions.clone(),
             descriptions,
         }
     }
@@ -153,6 +157,20 @@ impl FaceSet {
     /// The spec these descriptions were built from.
     pub fn spec(&self) -> &FontSpec {
         &self.spec
+    }
+
+    /// Sets the family of the four shaping descriptions to `family_list` (comma-separated, in
+    /// fallback order); their weight, style and size stay those of `description`.
+    pub fn set_shaping_family(&mut self, family_list: &str) {
+        for desc in &mut self.shaping {
+            desc.set_family(family_list);
+        }
+    }
+
+    /// The description runs of `style` are shaped with: `description(style)` until
+    /// `set_shaping_family`. Metrics, the regular face and font features never read it.
+    pub fn shaping_description(&self, style: FontStyle) -> &pango::FontDescription {
+        &self.shaping[style as usize]
     }
 }
 

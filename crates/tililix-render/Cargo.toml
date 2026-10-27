@@ -24,6 +24,10 @@ sha2 = { workspace = true }
 khronos-egl = { workspace = true, optional = true }
 
 [features]
+default = ["bundled-nerd-symbols"]
+# Builds Symbols Nerd Font Mono (fonts/) into the renderer as the Nerd Font icon fallback.
+# Off: an installed "Symbols Nerd Font Mono" is used by name.
+bundled-nerd-symbols = []
 # Surfaceless-EGL harness (`testing`) for GL image/counter tests and benches.
 test-egl = ["dep:khronos-egl"]
 

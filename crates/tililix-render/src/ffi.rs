@@ -432,10 +432,16 @@ mod pango_hb {
 
 // == fontconfig private config ==
 
-/// Fontconfig's pattern, object-set and font-list symbols. Fontconfig has no sys crate here, so
-/// it is linked by name, as tililix-gtk's `ffi.rs` does.
+#[cfg(feature = "bundled-nerd-symbols")]
+pub(crate) use fc_private::sealed_memfd;
+pub(crate) use fc_private::FcConfig;
+
+/// The renderer's private fontconfig configuration and the sealed memfd the bundled icon font
+/// is read from. Fontconfig and PangoFT2 have no sys crate here, so both are linked by name, as
+/// tililix-gtk's `ffi.rs` does.
 mod fc_private {
-    use std::ffi::{c_int, c_uchar, c_void};
+    use std::ffi::{c_int, c_uchar, c_void, CString};
+    use std::ptr::NonNull;
 
     /// fontconfig's `FcFontSet`.
     #[repr(C)]
@@ -450,6 +456,19 @@ mod fc_private {
 
     #[link(name = "fontconfig")]
     extern "C" {
+        /// The default configuration files (honours FONTCONFIG_FILE), fonts not built; a new
+        /// reference, or NULL.
+        fn FcInitLoadConfig() -> *mut c_void;
+        /// Parses a configuration document held in memory; FcFalse on a parse error.
+        fn FcConfigParseAndLoadFromMemory(
+            config: *mut c_void,
+            buffer: *const c_uchar,
+            complain: c_int,
+        ) -> c_int;
+        /// Loads the font list of the configured directories (cached, caches written if stale).
+        fn FcConfigBuildFonts(config: *mut c_void) -> c_int;
+        /// Scans one file into the application font set; FcFalse when nothing was added.
+        fn FcConfigAppFontAddFile(config: *mut c_void, file: *const c_uchar) -> c_int;
         /// Drops one reference.
         pub(super) fn FcConfigDestroy(config: *mut c_void);
         /// A new empty pattern, or NULL.
@@ -479,6 +498,106 @@ mod fc_private {
             os: *mut c_void,
         ) -> *mut FcFontSet;
         pub(super) fn FcFontSetDestroy(s: *mut FcFontSet);
+    }
+
+    #[link(name = "pangoft2-1.0")]
+    extern "C" {
+        /// Makes `fcconfig` the map's configuration; the map takes its own reference.
+        fn pango_fc_font_map_set_config(fcfontmap: *mut c_void, fcconfig: *mut c_void);
+    }
+
+    /// One owned reference to an FcConfig. Dropping it releases that reference only; a font
+    /// map it was attached to keeps its own.
+    pub(crate) struct FcConfig(NonNull<c_void>);
+
+    impl FcConfig {
+        /// Fontconfig's default configuration, loaded afresh (honours FONTCONFIG_FILE), its fonts
+        /// not yet built; None when fontconfig cannot allocate it.
+        pub(crate) fn load() -> Option<Self> {
+            // SAFETY: no preconditions; the result is a new reference or NULL.
+            NonNull::new(unsafe { FcInitLoadConfig() }).map(Self)
+        }
+
+        /// Parses `xml` as one more configuration file; false when fontconfig rejects it (it says
+        /// why on stderr). `<selectfont>` rules must come before `build_fonts` to filter the list.
+        pub(crate) fn parse(&self, xml: &str) -> bool {
+            let Ok(xml) = CString::new(xml) else {
+                return false;
+            };
+            // SAFETY: the config is live; `xml` is NUL-terminated and outlives the call.
+            unsafe { FcConfigParseAndLoadFromMemory(self.0.as_ptr(), xml.as_ptr().cast(), 1) != 0 }
+        }
+
+        /// Loads the configured directories' fonts through fontconfig's on-disk caches, filtered
+        /// by the `<selectfont>` rules parsed so far.
+        pub(crate) fn build_fonts(&self) -> bool {
+            // SAFETY: the config is live and used by this thread only for the call.
+            unsafe { FcConfigBuildFonts(self.0.as_ptr()) != 0 }
+        }
+
+        /// Scans `path` now as an application font: scan rules and `<selectfont>` apply, and no
+        /// cache is written.
+        pub(crate) fn add_font_file(&self, path: &str) -> bool {
+            let Ok(path) = CString::new(path) else {
+                return false;
+            };
+            // SAFETY: the config is live; `path` is NUL-terminated and outlives the call.
+            unsafe { FcConfigAppFontAddFile(self.0.as_ptr(), path.as_ptr().cast()) != 0 }
+        }
+
+        /// Makes this configuration `map`'s own; several maps can share one. False, and nothing
+        /// changed, when `map` is not a PangoFcFontMap.
+        pub(crate) fn attach(&self, map: &pango::FontMap) -> bool {
+            use glib::prelude::ObjectExt;
+            use glib::translate::ToGlibPtr;
+            let Some(fc_map) = glib::Type::from_name("PangoFcFontMap") else {
+                return false;
+            };
+            if !map.type_().is_a(fc_map) {
+                return false;
+            }
+            let raw = ToGlibPtr::<*mut pango::ffi::PangoFontMap>::to_glib_none(map).0;
+            // SAFETY: `raw` is a live PangoFcFontMap (type checked above) borrowed for the call,
+            // and `self.0` a live config we hold a reference to. Pango takes its own reference,
+            // so dropping ours later leaves the map's.
+            unsafe { pango_fc_font_map_set_config(raw.cast(), self.0.as_ptr()) };
+            true
+        }
+    }
+
+    impl Drop for FcConfig {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` holds one reference, released exactly once here.
+            unsafe { FcConfigDestroy(self.0.as_ptr()) }
+        }
+    }
+
+    /// A memfd named `name` holding `bytes`, then sealed against writes, shrinking, growing and
+    /// further seals; close-on-exec, so no child inherits it.
+    #[cfg(feature = "bundled-nerd-symbols")]
+    pub(crate) fn sealed_memfd(
+        name: &std::ffi::CStr,
+        bytes: &[u8],
+    ) -> std::io::Result<std::os::fd::OwnedFd> {
+        use std::io::Write;
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        // SAFETY: `name` is NUL-terminated and outlives the call; the flags are plain bits.
+        let raw = unsafe {
+            libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING)
+        };
+        if raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a fresh descriptor that nothing else owns or closes.
+        let mut file = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
+        file.write_all(bytes)?;
+        let seals =
+            libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
+        // SAFETY: `file` owns an open descriptor for the call; F_ADD_SEALS reads one int argument.
+        if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from(file))
     }
 }
 
@@ -1922,8 +2041,10 @@ pub(crate) mod epoxy_gl {
 
 // == fontconfig font list ==
 
+#[cfg(any(test, not(feature = "bundled-nerd-symbols")))]
+pub(crate) use fc_list::fc_current_family_file;
 pub(crate) use fc_list::{
-    ascii_advances, fc_list_faces, fc_loaded_file, fc_weight_from_css, FcFace,
+    ascii_advances, fc_list_faces, fc_loaded_file, fc_weight_from_css, font_family_names, FcFace,
 };
 
 /// Fontconfig's font list and font match for the font catalogue, and the HarfBuzz advances
@@ -1973,6 +2094,9 @@ mod fc_list {
     const FC_MATCH_PATTERN: c_int = 0;
     /// `FC_SLANT_ROMAN`.
     const FC_SLANT_ROMAN: c_int = 0;
+    /// `FC_WEIGHT_REGULAR`.
+    #[cfg(any(test, not(feature = "bundled-nerd-symbols")))]
+    const FC_WEIGHT_REGULAR: f64 = 80.0;
     /// The objects the font list returns per pattern.
     const OBJECTS: [&CStr; 12] = [
         c"family",
@@ -2040,6 +2164,8 @@ mod fc_list {
         /// The config a PangoFcFontMap was given (owned by the map); NULL when it uses the
         /// current one.
         fn pango_fc_font_map_get_config(fcfontmap: *mut c_void) -> *mut c_void;
+        /// The pattern a PangoFcFont was loaded from, owned by the font.
+        fn pango_fc_font_get_pattern(font: *mut c_void) -> *mut c_void;
     }
 
     #[link(name = "harfbuzz")]
@@ -2048,6 +2174,30 @@ mod fc_list {
         fn hb_font_get_nominal_glyph(font: *mut c_void, unicode: u32, glyph: *mut u32) -> c_int;
         /// Horizontal advance in the font's scale.
         fn hb_font_get_glyph_h_advance(font: *mut c_void, glyph: u32) -> i32;
+    }
+
+    /// Every fontconfig family name of the face `font` was loaded from, in fontconfig's order;
+    /// empty when `font` is not a fontconfig font or a name is not UTF-8.
+    pub(crate) fn font_family_names(font: &pango::Font) -> Vec<String> {
+        use glib::prelude::*;
+        let Some(fc_font) = glib::Type::from_name("PangoFcFont") else {
+            return Vec::new();
+        };
+        if !font.type_().is_a(fc_font) {
+            return Vec::new();
+        }
+        let raw: *mut pango::ffi::PangoFont = font.to_glib_none().0;
+        // SAFETY: `font` is a PangoFcFont (checked above) and alive for the call; the pattern
+        // is owned by the font (transfer none) and only read while `font` is borrowed.
+        let pattern = unsafe { pango_fc_font_get_pattern(raw.cast()) };
+        if pattern.is_null() {
+            return Vec::new();
+        }
+        let pattern = Pattern {
+            raw: pattern,
+            _owner: PhantomData,
+        };
+        pattern.utf8_strings(c"family").unwrap_or_default()
     }
 
     /// A fontconfig object released with `release` on drop.
@@ -2270,6 +2420,28 @@ mod fc_list {
             pattern.string(c"file", 0)?,
             pattern.integer(c"index").unwrap_or(0),
         ))
+    }
+
+    /// The file the current configuration loads for `family`'s regular face, as every other
+    /// application would get it; None when that match is another family (none installed), or
+    /// `family` holds a NUL.
+    #[cfg(any(test, not(feature = "bundled-nerd-symbols")))]
+    pub(crate) fn fc_current_family_file(family: &str) -> Option<std::path::PathBuf> {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        // SAFETY: NULL takes the current config; the reference taken is released by `Owned`.
+        let config = Owned::new(unsafe { FcConfigReference(null_mut()) }, FcConfigDestroy)?;
+        let matched = font_match(&config, family, FC_WEIGHT_REGULAR)?;
+        let pattern = Pattern::of(&matched);
+        let names = pattern.utf8_strings(c"family")?;
+        if !names
+            .iter()
+            .any(|name| crate::font::symbols::same_family(name, family))
+        {
+            return None;
+        }
+        let file = pattern.c_string(c"file", 0)?;
+        Some(std::path::PathBuf::from(OsStr::from_bytes(file.to_bytes())))
     }
 
     /// Fontconfig's best match under `config` for `family` upright at fontconfig `weight`,
