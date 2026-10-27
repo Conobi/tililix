@@ -128,6 +128,15 @@ impl FontSystem {
         self.grids.clear();
     }
 
+    /// Drops every registry entry, live or warm, and returns the ids of every entry dropped
+    /// since the last `take_dropped`: their GL atlases must go. Handles issued before reach
+    /// no entry. The font map stays: this is the cheap teardown of a system about to be
+    /// dropped (closing the font picker), not a reload.
+    pub fn release_all(&mut self) -> Vec<GridId> {
+        self.grids.clear();
+        self.take_dropped()
+    }
+
     /// Same registry key → same entry (refcount + 1). Measures metrics once per entry. Runs are
     /// shaped with `shaping_family(<family fontconfig loaded>, spec.family)`, where the loaded
     /// family is `spec.family` itself when it is one of the loaded face's fontconfig names;
@@ -423,6 +432,13 @@ impl FontSystem {
             .family()
             .map(|family| family.to_string())
     }
+
+    /// Live and warm registry entries. Test hook, outside the supported API: the font
+    /// picker's preview must hold at most the family it shows and one warm one.
+    #[doc(hidden)]
+    pub fn entry_count(&self) -> usize {
+        self.grids.len()
+    }
 }
 
 /// A fresh atlas pair capped at the current GL texture limit.
@@ -702,5 +718,26 @@ mod tests {
         );
         fonts.set_max_texture_size(16_384);
         assert_eq!(caps(&fonts, &grid), (R8_CAP, RGBA_CAP));
+    }
+
+    #[test]
+    fn entry_count_counts_live_and_warm_entries() {
+        let (mut fonts, small, _) = setup(12.0);
+        assert_eq!(fonts.entry_count(), 1);
+        let spec = FontSpec::new(
+            "Fira Mono",
+            14.0,
+            96.0,
+            1.0,
+            FontRenderOptions {
+                hint_style: HintStyle::Slight,
+            },
+        );
+        let large = fonts.acquire(&spec).expect("bundled font");
+        assert_eq!(fonts.entry_count(), 2, "both live");
+        drop(small);
+        drop(large);
+        assert_eq!(fonts.take_dropped().len(), 1, "one idle entry stays warm");
+        assert_eq!(fonts.entry_count(), 1);
     }
 }

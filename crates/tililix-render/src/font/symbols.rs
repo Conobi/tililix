@@ -772,6 +772,25 @@ mod tests {
         assert_eq!(preview.family(&fira).as_deref(), Some("Fira Mono"));
     }
 
+    #[test]
+    fn release_all_drops_every_entry_and_keeps_the_font_map() {
+        font_common::init();
+        let mut fonts = FontSystem::new();
+        let builds = BUILDS.with(Cell::get);
+        let live = fonts.acquire(&spec("Fira Mono")).expect("bundled font");
+        let mut wide = spec("Fira Mono");
+        wide.size_px *= 2.0;
+        let warm = fonts.acquire(&wide).expect("bundled font").id();
+        let mut dropped = fonts.release_all();
+        dropped.sort_unstable_by_key(|id| id.0);
+        assert_eq!(dropped, [live.id(), warm]);
+        assert_eq!(fonts.entry_count(), 0);
+        assert!(fonts.release_all().is_empty(), "reported once");
+        assert_eq!(BUILDS.with(Cell::get), builds, "no configuration built");
+        let again = fonts.acquire(&spec("Fira Mono")).expect("bundled font");
+        assert_ne!(again.id(), live.id());
+    }
+
     #[cfg(feature = "bundled-nerd-symbols")]
     #[test]
     fn the_icon_family_is_accepted_under_any_spelling_fontconfig_accepts() {

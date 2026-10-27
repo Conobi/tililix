@@ -173,6 +173,11 @@ impl<T> Registry<T> {
     pub(crate) fn take_dropped(&mut self) -> Vec<GridId> {
         std::mem::take(&mut self.dropped)
     }
+
+    /// Entries held, live or warm.
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
 }
 
 #[cfg(test)]

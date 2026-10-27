@@ -1017,3 +1017,52 @@ fn search_match_edge_inside_a_ligature() {
         },
     );
 }
+
+/// The font picker's sample: Nerd icons from the bundled symbols font, Powerline separators
+/// at full cell height, the box-drawing frame unbroken.
+#[cfg(feature = "bundled-nerd-symbols")]
+#[test]
+fn font_preview_sample() {
+    use tililix_render::preview::{FONT_PREVIEW_COLS, FONT_PREVIEW_ROWS, FONT_PREVIEW_SAMPLE};
+    let scene = Scene {
+        name: "font_preview_sample",
+        family: "Fira Code",
+        rows: FONT_PREVIEW_ROWS,
+        cols: FONT_PREVIEW_COLS,
+        bytes: FONT_PREVIEW_SAMPLE,
+        kitty: false,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        let m = fx.metrics;
+        // Row 0: the separator at col 13 meets the top and bottom of its cell in the colour
+        // of the segment it closes (col 12's background).
+        let segment = px(img, fx.center(p, 0, 12));
+        for y in [1, m.height - 2] {
+            assert!(
+                near(px(img, (13 * m.width, y)), segment, 8),
+                "separator edge at y={y}"
+            );
+        }
+        // Icons have ink: folder and Rust on row 1, the branch on row 0's green segment.
+        let background = opaque(BACKGROUND);
+        for col in [0, 7] {
+            assert!(
+                fx.in_cell(p, img, 1, col, |c| !near(c, background, 40)) > 4,
+                "icon at row 1, col {col}"
+            );
+        }
+        let green = px(img, fx.center(p, 0, 14));
+        assert!(
+            fx.in_cell(p, img, 0, 15, |c| !near(c, green, 40)) > 4,
+            "branch icon"
+        );
+        // Row 4: the frame's top line runs unbroken from the corner to col 41.
+        let mid = 4 * m.height + m.height / 2;
+        for x in m.width / 2 + 3..41 * m.width {
+            assert!(
+                (mid - 3..=mid + 3).any(|y| luma(px(img, (x, y))) > 150),
+                "gap in the frame at x={x}"
+            );
+        }
+    });
+}

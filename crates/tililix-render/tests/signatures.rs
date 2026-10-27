@@ -1114,3 +1114,13 @@ fn fit_signatures() {
         "the constraint is part of the key"
     );
 }
+
+#[test]
+fn preview_signatures() {
+    use tililix_render::font::system::FontSystem;
+    use tililix_render::preview::{FONT_PREVIEW_COLS, FONT_PREVIEW_ROWS, FONT_PREVIEW_SAMPLE};
+
+    let _: &[u8] = FONT_PREVIEW_SAMPLE;
+    let _: [usize; 2] = [FONT_PREVIEW_ROWS, FONT_PREVIEW_COLS];
+    let _: fn(&mut FontSystem) -> Vec<tililix_render::types::GridId> = FontSystem::release_all;
+}
