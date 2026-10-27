@@ -40,7 +40,7 @@ impl FontStyle {
     }
 }
 
-/// Weight (CSS 100–900) and slant of one of the four variants.
+/// Weight (100–1000, reaching Pango unrounded) and slant of one of the four variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FaceStyle {
     pub weight: u16,
@@ -145,7 +145,35 @@ impl FontSpec {
             options,
         }
     }
+
+    /// Regular/Italic get `normal`, Bold/BoldItalic `bold`; each clamped to 100–1000. A bold
+    /// lighter than normal is kept.
+    pub fn with_weights(mut self, normal: u16, bold: u16) -> Self {
+        let normal = normal.clamp(MIN_WEIGHT, MAX_WEIGHT);
+        let bold = bold.clamp(MIN_WEIGHT, MAX_WEIGHT);
+        for style in [FontStyle::Regular, FontStyle::Italic] {
+            self.styles[style as usize].weight = normal;
+        }
+        for style in [FontStyle::Bold, FontStyle::BoldItalic] {
+            self.styles[style as usize].weight = bold;
+        }
+        self
+    }
 }
+
+/// Lightest face weight a spec carries; `with_weights` clamps to this.
+pub const MIN_WEIGHT: u16 = 100;
+
+/// Heaviest face weight a spec carries (Pango's Ultraheavy); `with_weights` clamps to this.
+pub const MAX_WEIGHT: u16 = 1000;
+
+/// Normal weight when neither the profile nor a style word sets one. Equal to tililix-core's
+/// `DEFAULT_FONT_WEIGHT` (the crates do not depend on each other; a test keeps them equal), as
+/// are the other weight constants here.
+pub const DEFAULT_NORMAL_WEIGHT: u16 = 400;
+
+/// Bold weight when the profile sets none.
+pub const DEFAULT_BOLD_WEIGHT: u16 = 700;
 
 bitflags::bitflags! {
     /// Raster choices carried in the atlas key.

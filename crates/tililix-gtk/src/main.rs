@@ -29,6 +29,7 @@ mod event_sound;
 #[allow(unsafe_code)]
 mod ffi;
 mod find_card;
+mod font_request;
 mod gl_context;
 pub mod input;
 mod kbd;

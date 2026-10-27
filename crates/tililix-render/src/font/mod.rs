@@ -10,3 +10,4 @@ pub mod registry;
 pub mod shape;
 pub mod sprite;
 pub mod system;
+pub mod weight;

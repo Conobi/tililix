@@ -1,0 +1,52 @@
+# Test-only fonts of tests/weights.rs: loaded through this directory's fonts.conf, never
+# installed. All SIL Open Font License 1.1; each licence text sits next to the fonts.
+# Cascadia Code files are unmodified (its licence reserves the name "Cascadia Code"); the Fira
+# Code and JetBrains Mono files are subsets to printable ASCII.
+
+[[font]]
+file = "CascadiaCode-Regular.ttf"
+family = "Cascadia Code"
+weight = "400"
+version = "2407.24"
+source = "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip (ttf/static/CascadiaCode-Regular.ttf)"
+licence = "OFL-1.1, OFL-CascadiaCode.txt"
+sha256 = "c33ef522cdfeff99907fb54f3e97152bb18bfb9b56ec2fef4d4ceec51c8974a4"
+
+[[font]]
+file = "CascadiaCode-SemiLight.ttf"
+family = "Cascadia Code"
+weight = "350"
+version = "2407.24"
+source = "https://github.com/microsoft/cascadia-code/releases/download/v2407.24/CascadiaCode-2407.24.zip (ttf/static/CascadiaCode-SemiLight.ttf)"
+licence = "OFL-1.1, OFL-CascadiaCode.txt"
+sha256 = "69b50cb54a2824c61800df549ba0f18c1b39c2d22713f39ceaefae44be582fdb"
+
+[[font]]
+file = "FiraCode-Retina-ascii.ttf"
+family = "Fira Code"
+weight = "450"
+version = "6.2, subset"
+source = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip (ttf/FiraCode-Retina.ttf)"
+subset = "uvx --from 'fonttools==4.55.0' pyftsubset FiraCode-Retina.ttf --unicodes=U+0020-007E --layout-features='*' --name-IDs='*' --name-languages='*' --output-file=FiraCode-Retina-ascii.ttf"
+licence = "OFL-1.1, OFL-FiraCode.txt"
+sha256 = "d2680fab8975a622ce03801a9f08d521e7a5ab393618bc2a11617f871449c8e4"
+
+[[font]]
+file = "FiraCode-Medium-ascii.ttf"
+family = "Fira Code"
+weight = "500"
+version = "6.2, subset"
+source = "https://github.com/tonsky/FiraCode/releases/download/6.2/Fira_Code_v6.2.zip (ttf/FiraCode-Medium.ttf)"
+subset = "uvx --from 'fonttools==4.55.0' pyftsubset FiraCode-Medium.ttf --unicodes=U+0020-007E --layout-features='*' --name-IDs='*' --name-languages='*' --output-file=FiraCode-Medium-ascii.ttf"
+licence = "OFL-1.1, OFL-FiraCode.txt"
+sha256 = "6205d5d80d7d4c53a6578b43406459d38ed6460cd73f40a31a014543fab7efa3"
+
+[[font]]
+file = "JetBrainsMono-wght-ascii.ttf"
+family = "JetBrains Mono"
+weight = "variable, wght 100-800"
+version = "google/fonts 2e05c1cf00a6e4f40a4b931600a90881c26e15cd, subset"
+source = "https://raw.githubusercontent.com/google/fonts/2e05c1cf00a6e4f40a4b931600a90881c26e15cd/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf"
+subset = "uvx --from 'fonttools==4.55.0' pyftsubset 'JetBrainsMono[wght].ttf' --unicodes=U+0020-007E --layout-features='*' --name-IDs='*' --name-languages='*' --output-file=JetBrainsMono-wght-ascii.ttf"
+licence = "OFL-1.1, OFL-JetBrainsMono.txt"
+sha256 = "5b85cd225bd8c53e600499275dcbe7298d0e7350cb67376d279da7a4081f6e74"

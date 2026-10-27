@@ -1018,3 +1018,18 @@ fn age_signatures() {
         KEY_GRAPHEME,
     ];
 }
+
+#[test]
+fn weight_signatures() {
+    use tililix_render::font::weight::{style_word_weight, FaceWeights};
+    use tililix_render::types::{FontSpec, MAX_WEIGHT, MIN_WEIGHT};
+
+    let _: fn(FontSpec, u16, u16) -> FontSpec = FontSpec::with_weights;
+    let _: fn(&str, Option<u16>, Option<u16>) -> FaceWeights = FaceWeights::resolve;
+    let _: fn(&str) -> Option<u16> = style_word_weight;
+    let _ = FaceWeights {
+        normal: 400,
+        bold: 700,
+    };
+    let _: [u16; 2] = [MIN_WEIGHT, MAX_WEIGHT];
+}

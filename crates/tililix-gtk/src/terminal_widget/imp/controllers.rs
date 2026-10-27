@@ -106,7 +106,7 @@ impl super::TerminalWidget {
     /// applying it again retries. Returns whether it was accepted.
     pub(in crate::terminal_widget) fn apply_font_request(
         &self,
-        request: crate::terminal_widget::appearance::FontRequest,
+        request: crate::font_request::FontRequest,
     ) -> bool {
         let Some(surface) = self.surface.borrow().clone() else {
             return false;

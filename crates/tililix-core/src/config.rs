@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
-use crate::profile::{FeatureTag, ShaderAnimation, ShaderPath, MAX_FONT_FEATURES, MAX_SHADERS};
+use crate::profile::{
+    FeatureTag, ShaderAnimation, ShaderPath, MAX_FONT_FEATURES, MAX_FONT_SIZE, MAX_FONT_WEIGHT,
+    MAX_SHADERS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
+};
 
 /// Default maximum scrollback lines.
 pub const DEFAULT_MAX_SCROLLBACK: usize = 100_000;
@@ -258,6 +261,16 @@ pub enum ConfigWarning {
         /// Description of what's wrong.
         message: String,
     },
+    /// A value out of range was clamped and the config still applies; `check` reports it but
+    /// passes.
+    ReplacedValue {
+        /// TOML section (e.g. "profiles.dev").
+        section: String,
+        /// Field key within the section.
+        key: String,
+        /// The value given and the value used.
+        message: String,
+    },
     /// A color string failed hex parsing.
     InvalidColor {
         /// Dotted key path (e.g. "colors.foreground").
@@ -305,6 +318,11 @@ impl fmt::Display for ConfigWarning {
                 section,
                 key,
                 message,
+            }
+            | ConfigWarning::ReplacedValue {
+                section,
+                key,
+                message,
             } => {
                 write!(f, "[{section}] {key}: {message}")
             }
@@ -328,11 +346,14 @@ impl fmt::Display for ConfigWarning {
 }
 
 impl ConfigWarning {
-    /// Whether `check` fails on this warning: everything but a deprecation notice.
+    /// Whether `check` fails on this warning: everything but a deprecation notice or a
+    /// clamped value.
     pub fn is_error(&self) -> bool {
         !matches!(
             self,
-            ConfigWarning::DeprecatedSection { .. } | ConfigWarning::DeprecatedAction { .. }
+            ConfigWarning::DeprecatedSection { .. }
+                | ConfigWarning::DeprecatedAction { .. }
+                | ConfigWarning::ReplacedValue { .. }
         )
     }
 }
@@ -450,6 +471,65 @@ fn extract_usize(
             None
         }
     }
+}
+
+/// A font weight key: an integer, clamped to 100–1000 with a `ReplacedValue` warning (not an
+/// error) when it had to be; any other type is an `InvalidValue` and reads as unset.
+fn extract_font_weight(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<u16> {
+    let value = section_table.get(key)?;
+    let Some(raw) = value.as_integer() else {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            message: format!("expected an integer weight, got {}", toml_type_name(value)),
+        });
+        return None;
+    };
+    let weight = raw.clamp(i64::from(MIN_FONT_WEIGHT), i64::from(MAX_FONT_WEIGHT));
+    if weight != raw {
+        warnings.push(ConfigWarning::ReplacedValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            message: format!(
+                "{raw} is outside {MIN_FONT_WEIGHT}–{MAX_FONT_WEIGHT}, using {weight}"
+            ),
+        });
+    }
+    u16::try_from(weight).ok()
+}
+
+/// A font size key in points: a number clamped to `MIN_FONT_SIZE`–`MAX_FONT_SIZE` with a
+/// `ReplacedValue` warning when it had to be (infinity included); NaN or any other type is an
+/// `InvalidValue` and reads as unset.
+fn extract_font_size(
+    section_table: &toml::Table,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<f64> {
+    let raw = extract_f64(section_table, section, key, warnings)?;
+    if raw.is_nan() {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            message: "expected a number, got nan".to_string(),
+        });
+        return None;
+    }
+    let size = raw.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
+    if size != raw {
+        warnings.push(ConfigWarning::ReplacedValue {
+            section: section.to_string(),
+            key: key.to_string(),
+            message: format!("{raw} is outside {MIN_FONT_SIZE}–{MAX_FONT_SIZE}, using {size}"),
+        });
+    }
+    Some(size)
 }
 
 /// `family` unless it holds a NUL, which no font name has and which Pango's bindings cannot
@@ -865,11 +945,8 @@ impl Config {
             font_section.and_then(|ft| extract_string(ft, "font", "family", &mut warnings));
         let legacy_font_family =
             family_without_nul(legacy_font_family, "font", "family", &mut warnings);
-        let legacy_font_size = font_section.and_then(|ft| {
-            extract_f64(ft, "font", "size", &mut warnings)
-                .map(|s| s.clamp(4.0, 72.0))
-                .filter(|s| s.is_finite())
-        });
+        let legacy_font_size =
+            font_section.and_then(|ft| extract_font_size(ft, "font", "size", &mut warnings));
 
         let legacy_scrollback = terminal_section.and_then(|tt| {
             extract_usize(tt, "terminal", "scrollback_lines", &mut warnings).map(|s| s.min(500_000))
@@ -1124,11 +1201,20 @@ impl Config {
                     .unwrap_or_else(|| profile_defaults.font_family.clone());
 
                     let font_size =
-                        extract_f64(profile_table, &section, "font_size", &mut warnings)
-                            .map(|s| s.clamp(4.0, 72.0))
-                            .filter(|s| s.is_finite())
+                        extract_font_size(profile_table, &section, "font_size", &mut warnings)
                             .or(legacy_font_size)
                             .unwrap_or(profile_defaults.font_size);
+
+                    let font_weight =
+                        extract_font_weight(profile_table, &section, "font_weight", &mut warnings)
+                            .or(profile_defaults.font_weight);
+                    let font_bold_weight = extract_font_weight(
+                        profile_table,
+                        &section,
+                        "font_bold_weight",
+                        &mut warnings,
+                    )
+                    .or(profile_defaults.font_bold_weight);
 
                     let cursor_style =
                         extract_string(profile_table, &section, "cursor_style", &mut warnings)
@@ -1215,6 +1301,8 @@ impl Config {
                             color_scheme,
                             font_family,
                             font_size,
+                            font_weight,
+                            font_bold_weight,
                             cursor_style,
                             scrollback_lines,
                             shell,
@@ -1248,6 +1336,8 @@ impl Config {
                     font_family: legacy_font_family
                         .unwrap_or_else(|| profile_defaults.font_family.clone()),
                     font_size: legacy_font_size.unwrap_or(profile_defaults.font_size),
+                    font_weight: profile_defaults.font_weight,
+                    font_bold_weight: profile_defaults.font_bold_weight,
                     cursor_style: legacy_cursor_style.unwrap_or(profile_defaults.cursor_style),
                     scrollback_lines: legacy_scrollback
                         .unwrap_or(profile_defaults.scrollback_lines),
@@ -1743,6 +1833,18 @@ fn put(item: &mut toml_edit::Item, key: &str, value: toml_edit::Value, is_defaul
     }
 }
 
+/// [`put`] for an optional weight: written whenever set, even to 400 or 700, since an explicit
+/// weight beats a style word in the family; removed, comment included, when unset.
+fn put_weight(item: &mut toml_edit::Item, key: &str, weight: Option<u16>) {
+    match (weight, item.as_table_like_mut()) {
+        (Some(weight), _) => put(item, key, i64::from(weight).into(), false),
+        (None, Some(table)) => {
+            table.remove(key);
+        }
+        (None, None) => {}
+    }
+}
+
 /// Removes the old `bell = "<mode>"` string from `notifications`, returning
 /// the comment written above it and after it, one `#` line each, if any.
 fn take_old_bell_string(notifications: &mut toml_edit::Item) -> Option<String> {
@@ -2067,6 +2169,8 @@ impl Config {
                 profile.font_size,
                 (profile.font_size - defaults.font_size).abs() <= f64::EPSILON,
             );
+            put_weight(item, "font_weight", profile.font_weight);
+            put_weight(item, "font_bold_weight", profile.font_bold_weight);
             let cursor_style = match profile.cursor_style {
                 CursorStyle::Block | CursorStyle::BlockHollow => "block",
                 CursorStyle::Bar => "bar",
@@ -2999,11 +3103,40 @@ mod tests {
 
     #[test]
     fn from_toml_nan_font_size_uses_default() {
-        let (cfg, _) = Config::from_toml("[font]\nsize = nan");
+        let (cfg, warnings) = Config::from_toml("[font]\nsize = nan");
         let profile_defaults = crate::profile::Profile::default();
         let def = cfg.profiles.get("default").expect("default profile");
-        // NaN is silently dropped (filtered by is_finite), falls back to default
         assert_eq!(def.font_size, profile_defaults.font_size);
+        assert!(
+            warnings.iter().any(
+                |w| matches!(w, ConfigWarning::InvalidValue { section, key, .. }
+                if section == "font" && key == "size")
+            ),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn an_out_of_range_font_size_is_clamped_with_a_warning() {
+        for (raw, want) in [("1.0", 4.0), ("200", 72.0), ("inf", 72.0), ("-inf", 4.0)] {
+            let (dev, warnings) = parse_dev_profile(&format!("font_size = {raw}\n"));
+            assert_eq!(dev.font_size, want, "{raw}");
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::ReplacedValue { section, key, .. }]
+                    if section == "profiles.dev" && key == "font_size"),
+                "{raw}: {warnings:?}"
+            );
+            assert!(!warnings[0].is_error(), "a clamped size is a warning");
+        }
+        for edge in ["4", "72", "10.5"] {
+            let (_, warnings) = parse_dev_profile(&format!("font_size = {edge}\n"));
+            assert!(warnings.is_empty(), "{edge}: {warnings:?}");
+        }
+        let (_, warnings) = parse_dev_profile("font_size = 200\n");
+        assert_eq!(
+            warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["[profiles.dev] font_size: 200 is outside 4–72, using 72"]
+        );
     }
 
     #[test]
@@ -5807,12 +5940,257 @@ context_border = false
         assert_eq!(a.diff(&c), ConfigChange::PROFILES);
     }
 
+    // -----------------------------------------------------------------------
+    // Font weights
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn a_default_profile_leaves_both_weights_unset() {
+        use crate::profile::{
+            DEFAULT_BOLD_WEIGHT, DEFAULT_FONT_WEIGHT, MAX_FONT_WEIGHT, MIN_FONT_WEIGHT,
+        };
+        let p = crate::profile::Profile::default();
+        assert_eq!((p.font_weight, p.font_bold_weight), (None, None));
+        assert_eq!(
+            (
+                MIN_FONT_WEIGHT,
+                MAX_FONT_WEIGHT,
+                DEFAULT_FONT_WEIGHT,
+                DEFAULT_BOLD_WEIGHT
+            ),
+            (100, 1000, 400, 700)
+        );
+    }
+
     /// `[profiles.dev]` holding `body`, parsed: the profile and every warning.
     fn parse_dev_profile(body: &str) -> (crate::profile::Profile, Vec<ConfigWarning>) {
         let (cfg, warnings) = Config::from_toml(&format!(
             "default_profile = \"dev\"\n[profiles.dev]\n{body}"
         ));
         (cfg.profiles["dev"].clone(), warnings)
+    }
+
+    #[test]
+    fn font_weights_are_read_as_integers() {
+        let (dev, warnings) = parse_dev_profile("font_weight = 350\nfont_bold_weight = 600\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            (dev.font_weight, dev.font_bold_weight),
+            (Some(350), Some(600))
+        );
+        let (lighter, warnings) = parse_dev_profile("font_weight = 600\nfont_bold_weight = 350\n");
+        assert!(
+            warnings.is_empty(),
+            "bold lighter than normal is allowed: {warnings:?}"
+        );
+        assert_eq!(
+            (lighter.font_weight, lighter.font_bold_weight),
+            (Some(600), Some(350))
+        );
+    }
+
+    #[test]
+    fn font_weights_default_to_unset() {
+        let (dev, _) = parse_dev_profile("font_size = 13\n");
+        assert_eq!((dev.font_weight, dev.font_bold_weight), (None, None));
+        let (legacy, _) = Config::from_toml("");
+        let synthesized = &legacy.profiles["default"];
+        assert_eq!(
+            (synthesized.font_weight, synthesized.font_bold_weight),
+            (None, None)
+        );
+    }
+
+    #[test]
+    fn an_out_of_range_font_weight_is_clamped_with_a_warning() {
+        for key in ["font_weight", "font_bold_weight"] {
+            for (raw, want) in [
+                (50_i64, 100_u16),
+                (0, 100),
+                (-1, 100),
+                (1001, 1000),
+                (i64::MAX, 1000),
+            ] {
+                let (dev, warnings) = parse_dev_profile(&format!("{key} = {raw}\n"));
+                let got = if key == "font_weight" {
+                    dev.font_weight
+                } else {
+                    dev.font_bold_weight
+                };
+                assert_eq!(got, Some(want), "{key} = {raw}");
+                assert!(
+                    matches!(&warnings[..], [ConfigWarning::ReplacedValue { section, key: k, message }]
+                        if section == "profiles.dev" && k == key && message.contains(&want.to_string())),
+                    "{key} = {raw}: {warnings:?}"
+                );
+                assert!(!warnings[0].is_error(), "a clamped weight is a warning");
+            }
+            for edge in [100, 1000] {
+                let (_, warnings) = parse_dev_profile(&format!("{key} = {edge}\n"));
+                assert!(
+                    warnings.is_empty(),
+                    "{key} = {edge} is in range: {warnings:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clamped_weight_reads_as_a_warning_line() {
+        let (_, warnings) = parse_dev_profile("font_weight = 50\n");
+        assert_eq!(
+            warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["[profiles.dev] font_weight: 50 is outside 100–1000, using 100"]
+        );
+    }
+
+    #[test]
+    fn a_font_weight_that_is_not_an_integer_warns_and_stays_unset() {
+        for text in ["350.0", "\"350\"", "\"SemiLight\"", "true", "[350]"] {
+            let (dev, warnings) = parse_dev_profile(&format!(
+                "font_weight = {text}\nfont_bold_weight = {text}\n"
+            ));
+            assert_eq!(
+                (dev.font_weight, dev.font_bold_weight),
+                (None, None),
+                "{text}"
+            );
+            assert_eq!(warnings.len(), 2, "{text}: {warnings:?}");
+            assert!(
+                warnings.iter().all(|w| matches!(w,
+                    ConfigWarning::InvalidValue { section, .. } if section == "profiles.dev")),
+                "a wrong type stays an error, like every other key: {text}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn font_weights_round_trip_without_defaults() {
+        use crate::profile::Profile;
+        let mut cfg = Config::default();
+        let light = Profile {
+            font_weight: Some(350),
+            font_bold_weight: Some(600),
+            ..Default::default()
+        };
+        let explicit = Profile {
+            font_weight: Some(400),
+            font_bold_weight: Some(700),
+            ..Default::default()
+        };
+        cfg.add_profile("light".to_string(), light).unwrap();
+        cfg.add_profile("explicit".to_string(), explicit).unwrap();
+        cfg.add_profile("plain".to_string(), Profile::default())
+            .unwrap();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        for line in [
+            "font_weight = 350",
+            "font_bold_weight = 600",
+            "font_weight = 400",
+            "font_bold_weight = 700",
+        ] {
+            assert!(text.contains(line), "{line}\n{text}");
+        }
+        assert_eq!(
+            text.matches("font_weight").count(),
+            2,
+            "nothing for the plain profile: {text}"
+        );
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}\n{text}");
+        for name in ["light", "explicit", "plain"] {
+            assert_eq!(parsed.profiles[name], cfg.profiles[name], "{name}\n{text}");
+        }
+    }
+
+    #[test]
+    fn unsetting_weights_removes_their_keys_and_keeps_unknown_ones() {
+        let existing = "default_profile = \"dev\"\n[profiles.dev]\nfont_weight = 350\n\
+                        font_bold_weight = 600\nfuture_key = \"kept\"\n";
+        let (mut cfg, warnings) = Config::from_toml(existing);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let dev = cfg.profiles.get_mut("dev").unwrap();
+        dev.font_weight = None;
+        dev.font_bold_weight = None;
+        let text = Config::write_profiles_to_toml(
+            existing,
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        for key in ["font_weight", "font_bold_weight"] {
+            assert!(!text.contains(key), "{key}\n{text}");
+        }
+        assert!(
+            text.contains("future_key = \"kept\""),
+            "an unknown key stays as written: {text}"
+        );
+    }
+
+    /// A config with the default profile `dev` and a copy whose `dev` went through `edit`.
+    fn dev_and_edited(edit: impl FnOnce(&mut crate::profile::Profile)) -> (Config, Config) {
+        let mut a = Config::default();
+        a.add_profile("dev".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let mut b = a.clone();
+        edit(b.profiles.get_mut("dev").unwrap());
+        (a, b)
+    }
+
+    #[test]
+    fn a_font_weight_edit_is_a_profile_change() {
+        let (a, b) = dev_and_edited(|p| p.font_weight = Some(350));
+        assert_eq!(a.diff(&b), ConfigChange::PROFILES);
+    }
+
+    #[test]
+    fn a_font_bold_weight_edit_is_a_profile_change() {
+        let (a, b) = dev_and_edited(|p| p.font_bold_weight = Some(600));
+        assert_eq!(a.diff(&b), ConfigChange::PROFILES);
+    }
+
+    /// `tililix check` on `[profiles.dev]` holding `body`, uncoloured.
+    fn check_dev_profile(body: &str) -> crate::cli::offline::CheckReport {
+        use crate::cli::offline::{check, ConfigSource};
+        use crate::cli::style::Paint;
+        check(
+            "config.toml",
+            ConfigSource::Text(format!("default_profile = \"dev\"\n[profiles.dev]\n{body}")),
+            Paint::PLAIN,
+            Paint::PLAIN,
+        )
+    }
+
+    #[test]
+    fn the_cli_check_warns_about_a_clamped_weight_and_passes() {
+        let report = check_dev_profile("font_weight = 50\nfont_bold_weight = 5000\n");
+        assert_eq!(report.code, 0, "{report:?}");
+        assert_eq!(
+            report.problems,
+            [
+                "warning: [profiles.dev] font_weight: 50 is outside 100–1000, using 100",
+                "warning: [profiles.dev] font_bold_weight: 5000 is outside 100–1000, using 1000",
+            ]
+        );
+        assert_eq!(report.verdict, "config.toml: OK with 2 warnings");
+    }
+
+    #[test]
+    fn the_cli_check_fails_on_a_weight_of_the_wrong_type() {
+        let report = check_dev_profile("font_bold_weight = \"bold\"\n");
+        assert_eq!(report.code, 1, "{report:?}");
+        assert_eq!(
+            report.problems,
+            ["error: [profiles.dev] font_bold_weight: expected an integer weight, got string"]
+        );
+        assert_eq!(report.verdict, "config.toml: 1 error");
     }
 
     /// Adversary: Pango's bindings panic on an interior NUL, so a family holding one must never

@@ -57,6 +57,18 @@ pub(crate) fn font_face_name(font: &pango::Font) -> String {
         .unwrap_or_default()
 }
 
+// == pango weight ==
+
+/// The `pango::Weight` of the integer `PangoWeight` value `weight`: a named weight gets its
+/// variant, any other value (350 → Semilight is named, 450 is not) the binding's catch-all,
+/// so it reaches Pango unchanged. This is the binding's own conversion; it is `unsafe` only
+/// because `from_glib` is, and an enum conversion has no precondition.
+pub(crate) fn pango_weight_from_raw(weight: i32) -> pango::Weight {
+    // SAFETY: `PangoWeight` is a plain C int enum; the conversion only maps the integer and
+    // keeps any unnamed value as is.
+    unsafe { glib::translate::from_glib(weight) }
+}
+
 // == pango / harfbuzz ==
 
 pub(crate) use pango_hb::{

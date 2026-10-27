@@ -112,7 +112,7 @@ pub struct TerminalWidget {
     /// the pointer position to report cell coordinates).
     last_mouse_pos: Cell<(f64, f64)>,
     /// The font the pane's profile asks for; applied at the surface's scale.
-    pub(super) font_request: RefCell<super::appearance::FontRequest>,
+    pub(super) font_request: RefCell<crate::font_request::FontRequest>,
     /// This pane's zoom over the profile's size; every pane starts at 100%.
     pub(super) font_zoom: Cell<tililix_core::FontZoom>,
     /// Which grid changes and zooms show the size hint.
@@ -125,7 +125,7 @@ pub struct TerminalWidget {
     pub(super) applied_cursor_style: Cell<Option<CursorStyle>>,
     /// The font the profile last asked for, refused or not: what a font configuration
     /// change retries. None until a profile font was applied.
-    pub(super) wanted_font: RefCell<Option<super::appearance::FontRequest>>,
+    pub(super) wanted_font: RefCell<Option<crate::font_request::FontRequest>>,
     /// Cached unfocused text transparency from appearance config.
     pub(super) config_unfocused_text_transparency: Cell<f64>,
     /// Cached unfocused text desaturation from appearance config.
@@ -180,7 +180,7 @@ impl Default for TerminalWidget {
             selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
             last_mouse_pos: Cell::new((0.0, 0.0)),
-            font_request: RefCell::new(super::appearance::FontRequest::default()),
+            font_request: RefCell::new(crate::font_request::FontRequest::default()),
             font_zoom: Cell::new(tililix_core::FontZoom::DEFAULT),
             size_hint: RefCell::new(tililix_core::SizeHintTracker::default()),
             zoom_hint_pending: Cell::new(false),
@@ -290,12 +290,13 @@ impl ObjectImpl for TerminalWidget {
             .with(|s| s.borrow_mut().take())
             .unwrap_or(defaults.scrollback_lines);
 
-        // The profile's family and size; its feature and ligature switches
-        // arrive with `apply_font_config`, called by `create_terminal`.
-        *self.font_request.borrow_mut() = super::appearance::FontRequest {
+        // The profile's family and size; its weights, feature and
+        // ligature switches arrive with `apply_font_config`, called by
+        // `create_terminal`.
+        *self.font_request.borrow_mut() = crate::font_request::FontRequest {
             family: font_family,
             points: font_size,
-            ..super::appearance::FontRequest::default()
+            ..crate::font_request::FontRequest::default()
         };
 
         // --- Create the VT terminal ---

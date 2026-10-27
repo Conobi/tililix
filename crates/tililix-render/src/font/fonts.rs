@@ -125,7 +125,7 @@ pub struct FaceSet {
 }
 
 impl FaceSet {
-    /// Builds the four descriptions once; weights snap to the nearest named Pango weight.
+    /// Builds the four descriptions once; each weight reaches Pango unrounded.
     pub fn new(spec: &FontSpec) -> Self {
         let descriptions = spec.styles.map(|style| {
             let mut desc = pango::FontDescription::new();
@@ -156,19 +156,11 @@ impl FaceSet {
     }
 }
 
-/// Nearest named Pango weight to a CSS weight, clamped to 100–900.
+/// The exact Pango weight for `css`, clamped to 100–1000, so SemiLight (350), Book (380) and a
+/// variable font's in-between values reach fontconfig unrounded.
 fn pango_weight(css: u16) -> pango::Weight {
-    match (css.clamp(100, 900) + 50) / 100 {
-        1 => pango::Weight::Thin,
-        2 => pango::Weight::Ultralight,
-        3 => pango::Weight::Light,
-        4 => pango::Weight::Normal,
-        5 => pango::Weight::Medium,
-        6 => pango::Weight::Semibold,
-        7 => pango::Weight::Bold,
-        8 => pango::Weight::Ultrabold,
-        _ => pango::Weight::Heavy,
-    }
+    let css = css.clamp(crate::types::MIN_WEIGHT, crate::types::MAX_WEIGHT);
+    crate::ffi::pango_weight_from_raw(i32::from(css))
 }
 
 /// The lib test binary's only copy of the test-font helper (one `OnceLock`, one `set_var`);
@@ -203,12 +195,44 @@ mod tests {
     }
 
     #[test]
-    fn weights_snap_to_named_pango_weights() {
-        assert_eq!(pango_weight(0), pango::Weight::Thin);
+    fn weights_reach_pango_unrounded_within_100_to_1000() {
+        use glib::translate::IntoGlib;
+        for (css, want) in [
+            (0, 100),
+            (100, 100),
+            (350, 350),
+            (380, 380),
+            (449, 449),
+            (450, 450),
+            (700, 700),
+            (1000, 1000),
+            (u16::MAX, 1000),
+        ] {
+            assert_eq!(pango_weight(css).into_glib(), want, "{css}");
+        }
+        assert_eq!(
+            pango_weight(350),
+            pango::Weight::Semilight,
+            "named weights keep their variant"
+        );
         assert_eq!(pango_weight(400), pango::Weight::Normal);
-        assert_eq!(pango_weight(449), pango::Weight::Normal);
-        assert_eq!(pango_weight(450), pango::Weight::Medium);
-        assert_eq!(pango_weight(700), pango::Weight::Bold);
-        assert_eq!(pango_weight(u16::MAX), pango::Weight::Heavy);
+    }
+
+    #[test]
+    fn each_face_description_carries_its_exact_weight_and_slant() {
+        use glib::translate::IntoGlib;
+        let spec =
+            FontSpec::new("Fira Code", 12.0, 96.0, 1.0, Default::default()).with_weights(350, 650);
+        let faces = FaceSet::new(&spec);
+        for (style, weight, italic) in [
+            (FontStyle::Regular, 350, false),
+            (FontStyle::Bold, 650, false),
+            (FontStyle::Italic, 350, true),
+            (FontStyle::BoldItalic, 650, true),
+        ] {
+            let desc = faces.description(style);
+            assert_eq!(desc.weight().into_glib(), weight, "{style:?}");
+            assert_eq!(desc.style() == pango::Style::Italic, italic, "{style:?}");
+        }
     }
 }

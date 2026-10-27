@@ -83,6 +83,8 @@ pub use pane_numbers::PaneNumbers;
 pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
 pub use profile::{
     resolve_color_scheme, resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath,
+    DEFAULT_BOLD_WEIGHT, DEFAULT_FONT_WEIGHT, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MIN_FONT_SIZE,
+    MIN_FONT_WEIGHT,
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use size_hint::{size_hint_text, SizeHintTracker};

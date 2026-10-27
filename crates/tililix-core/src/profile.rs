@@ -51,6 +51,24 @@ pub const LIGATURE_TAGS: [FeatureTag; 3] = [
     FeatureTag(*b"dlig"),
 ];
 
+/// Lightest `font_weight` / `font_bold_weight`; lower values are clamped with a warning.
+pub const MIN_FONT_WEIGHT: u16 = 100;
+
+/// Smallest `font_size` in points; smaller values are clamped.
+pub const MIN_FONT_SIZE: f64 = 4.0;
+
+/// Largest `font_size` in points; larger values are clamped.
+pub const MAX_FONT_SIZE: f64 = 72.0;
+
+/// Heaviest `font_weight` / `font_bold_weight`; higher values are clamped with a warning.
+pub const MAX_FONT_WEIGHT: u16 = 1000;
+
+/// Normal weight when neither `font_weight` nor a style word in `font_family` sets one.
+pub const DEFAULT_FONT_WEIGHT: u16 = 400;
+
+/// Bold weight when `font_bold_weight` is unset.
+pub const DEFAULT_BOLD_WEIGHT: u16 = 700;
+
 /// At most this many shader files apply per profile; extras are dropped with a warning,
 /// since each file is one full-pane draw per frame.
 pub const MAX_SHADERS: usize = 16;
@@ -270,8 +288,14 @@ pub struct Profile {
     pub context_tint: f32,
     /// Pango font family name.
     pub font_family: String,
-    /// Font point size, clamped to `[4.0, 72.0]`.
+    /// Font point size, clamped to [`MIN_FONT_SIZE`]–[`MAX_FONT_SIZE`].
     pub font_size: f64,
+    /// Weight of regular and italic text, 100–1000; `None` = a style word in `font_family`
+    /// ("Fira Code Medium"), else 400. Written whenever set: an explicit 400 beats the word.
+    pub font_weight: Option<u16>,
+    /// Weight of bold and bold-italic text, 100–1000; `None` = 700. May be lighter than
+    /// `font_weight`.
+    pub font_bold_weight: Option<u16>,
     /// Shell command. Empty string = `$SHELL` at runtime.
     pub shell: String,
     /// Working directory. Empty string = `$HOME` at runtime.
@@ -301,6 +325,8 @@ impl Default for Profile {
             context_tint: crate::config::DEFAULT_CONTEXT_TINT,
             font_family: "monospace".to_string(),
             font_size: 12.0,
+            font_weight: None,
+            font_bold_weight: None,
             shell: String::new(),
             working_directory: String::new(),
             scrollback_lines: crate::config::DEFAULT_MAX_SCROLLBACK,

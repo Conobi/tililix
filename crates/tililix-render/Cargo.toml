@@ -28,6 +28,8 @@ khronos-egl = { workspace = true, optional = true }
 test-egl = ["dep:khronos-egl"]
 
 [dev-dependencies]
+# The profile's weight bounds and defaults, which the renderer's own constants must equal.
+tililix-core = { path = "../tililix-core" }
 png = { workspace = true }
 criterion = { workspace = true }
 sha2 = { workspace = true }

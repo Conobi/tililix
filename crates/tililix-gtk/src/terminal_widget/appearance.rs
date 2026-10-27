@@ -2,59 +2,9 @@
 
 use glib::subclass::types::ObjectSubclassIsExt;
 use tililix_core::bench::LockSite;
-use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec, SrgbAlpha};
+use tililix_render::types::SrgbAlpha;
 
-/// A pane's font as its profile asks for it; becomes a `FontSpec` at the
-/// surface's current scale and the pane's zoom. The zoom stays out of the
-/// request, so profile comparisons ignore it and a profile edit re-applies
-/// with the pane's zoom on top.
-#[derive(Debug, Clone, PartialEq)]
-pub(in crate::terminal_widget) struct FontRequest {
-    pub(in crate::terminal_widget) family: String,
-    /// Points, at the widget Pango context's resolution.
-    pub(in crate::terminal_widget) points: f64,
-    pub(in crate::terminal_widget) features: Vec<FeatureSetting>,
-    pub(in crate::terminal_widget) ligatures: bool,
-}
-
-impl FontRequest {
-    /// The profile's family, size, feature switches (tag order) and ligature switch.
-    pub(in crate::terminal_widget) fn from_profile(profile: &tililix_core::Profile) -> Self {
-        Self {
-            family: profile.font_family.clone(),
-            points: profile.font_size,
-            features: profile
-                .font_features
-                .iter()
-                .map(|(tag, on)| FeatureSetting {
-                    tag: tag.bytes(),
-                    on: *on,
-                })
-                .collect(),
-            ligatures: profile.ligatures,
-        }
-    }
-
-    /// The spec at `scale` with the points multiplied by `zoom` (a
-    /// [`tililix_core::FontZoom::factor`]); a `dpi` ≤ 0 (context resolution
-    /// unset) reads as 96.
-    pub(in crate::terminal_widget) fn spec(
-        &self,
-        dpi: f64,
-        scale: f64,
-        zoom: f64,
-        options: FontRenderOptions,
-    ) -> FontSpec {
-        let dpi = if dpi > 0.0 { dpi } else { 96.0 };
-        FontSpec::new(&self.family, self.points * zoom, dpi, scale, options)
-    }
-}
-
-impl Default for FontRequest {
-    fn default() -> Self {
-        Self::from_profile(&tililix_core::Profile::default())
-    }
-}
+use crate::font_request::FontRequest;
 
 impl super::TerminalWidget {
     /// The cell height in logical px (may be fractional), once a font is applied.
@@ -141,8 +91,8 @@ impl super::TerminalWidget {
         imp.apply_font();
     }
 
-    /// The family the app's font system matched for this pane's current request at its
-    /// current scale (the pane draws with that entry); None before a font was applied.
+    /// The family the app's font system matched for the font this pane last applied (not a
+    /// pending request), at its applied scale and zoom; None before a font was applied.
     /// Test-only.
     #[cfg(test)]
     pub(crate) fn resolved_font_family(&self) -> Option<String> {
@@ -155,7 +105,7 @@ impl super::TerminalWidget {
             pangocairo::functions::context_get_resolution(&ctx),
             scale,
             imp.font_zoom.get().factor(),
-            FontRenderOptions::from_context(&ctx),
+            tililix_render::types::FontRenderOptions::from_context(&ctx),
         );
         let app = crate::gl_context::app_gl()?;
         let mut fonts = app.fonts();
@@ -372,84 +322,5 @@ mod scheme_color_tests {
             (0xff, 0xff, 0xff),
             "xterm cube past the scheme"
         );
-    }
-}
-
-#[cfg(test)]
-mod font_request_tests {
-    use super::*;
-    use tililix_core::FeatureTag;
-    use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec};
-
-    #[test]
-    fn a_profile_s_switches_and_ligatures_reach_the_request() {
-        let mut profile = tililix_core::Profile {
-            font_family: "Fira Code".into(),
-            font_size: 11.0,
-            ligatures: false,
-            ..tililix_core::Profile::default()
-        };
-        profile
-            .font_features
-            .insert(FeatureTag::parse("zero").expect("a valid tag"), true);
-        profile
-            .font_features
-            .insert(FeatureTag::parse("ss01").expect("a valid tag"), false);
-
-        let request = FontRequest::from_profile(&profile);
-
-        assert_eq!(request.family, "Fira Code");
-        assert_eq!(request.points, 11.0);
-        assert!(!request.ligatures);
-        assert_eq!(
-            request.features,
-            vec![
-                FeatureSetting {
-                    tag: *b"ss01",
-                    on: false
-                },
-                FeatureSetting {
-                    tag: *b"zero",
-                    on: true
-                },
-            ],
-            "tag order, switches kept as written"
-        );
-    }
-
-    #[test]
-    fn the_spec_is_in_device_px_and_an_unset_resolution_reads_96_dpi() {
-        let request = FontRequest {
-            family: "Fira Code".into(),
-            points: 12.0,
-            features: Vec::new(),
-            ligatures: true,
-        };
-        let spec = request.spec(-1.0, 1.5, 1.0, FontRenderOptions::default());
-        assert_eq!(
-            spec,
-            FontSpec::new("Fira Code", 12.0, 96.0, 1.5, FontRenderOptions::default())
-        );
-        assert!(
-            (spec.size_px - 24.0).abs() < 1e-9,
-            "12 pt at 96 dpi × 1.5 = 24 px"
-        );
-    }
-
-    #[test]
-    fn the_zoom_multiplies_the_points_but_not_the_request() {
-        let request = FontRequest {
-            family: "Fira Code".into(),
-            points: 10.0,
-            features: Vec::new(),
-            ligatures: true,
-        };
-        let zoom = tililix_core::FontZoom::from_percent(130);
-        let spec = request.spec(96.0, 1.0, zoom.factor(), FontRenderOptions::default());
-        assert_eq!(
-            spec,
-            FontSpec::new("Fira Code", 13.0, 96.0, 1.0, FontRenderOptions::default())
-        );
-        assert_eq!(request.points, 10.0, "the profile's size is kept");
     }
 }
