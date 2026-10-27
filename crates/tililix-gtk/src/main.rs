@@ -29,6 +29,7 @@ mod event_sound;
 #[allow(unsafe_code)]
 mod ffi;
 mod find_card;
+mod font_catalog;
 mod font_request;
 mod gl_context;
 pub mod input;
@@ -54,6 +55,7 @@ mod shader_loader;
 mod shaders;
 mod shortcuts_window;
 mod sound_picker;
+mod subscribers;
 mod tab;
 mod tab_bar;
 mod tab_rename;

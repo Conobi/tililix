@@ -1,11 +1,12 @@
-//! The font a profile asks for: one place maps the profile's feature switches and applies the
-//! resolution and weight rules.
+//! The font a profile asks for, shared by panes and the font picker's preview: one place
+//! maps the profile's feature switches and applies the resolution and weight rules.
 
 use tililix_render::types::{FeatureSetting, FontRenderOptions, FontSpec};
 
-/// A font as a profile asks for it; becomes a `FontSpec` at the surface's current scale and
-/// the pane's zoom. The zoom stays out of the request, so profile comparisons ignore it and a
-/// profile edit (weights included) re-applies with the pane's zoom on top.
+/// A font as a profile asks for it, for a pane or the font picker's preview; becomes a
+/// `FontSpec` at the surface's current scale and the pane's zoom. The zoom stays out of the
+/// request, so profile comparisons ignore it and a profile edit (weights included)
+/// re-applies with the pane's zoom on top.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FontRequest {
     pub(crate) family: String,

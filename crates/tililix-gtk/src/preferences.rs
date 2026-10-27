@@ -28,6 +28,7 @@ fn strip_scroll_controller(widget: &gtk4::Scale) {
 use libadwaita::prelude::*;
 
 mod font_features;
+mod font_picker;
 mod profile_list;
 pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
@@ -730,6 +731,7 @@ fn build_profile_editor(
         &current_name,
         draft,
         list_features,
+        font_picker::chooser(),
     ));
 
     // ── Appearance group ─────────────────────────────────────────────
@@ -1221,14 +1223,36 @@ fn profile_editor(current_name: &Rc<RefCell<String>>, draft: &Rc<DraftState>) ->
     })
 }
 
-/// The profile's "Font" group: typeface and size, the Ligatures switch, and
-/// one row per character or sequence the chosen family can restyle, listed
-/// again when the family changes. Edits go to the draft until Apply.
+/// What a font chooser picked. A `None` weight leaves the profile's normal weight to its
+/// family's style word (else 400), and its bold weight at 700.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct FontChoice {
+    pub(super) family: String,
+    pub(super) weight: Option<u16>,
+    pub(super) bold_weight: Option<u16>,
+}
+
+/// Opens a chooser over `parent` for the draft `profile`, previewed with `scheme`; calls
+/// `done` once on Select, never on Cancel.
+pub(super) type FontChooser = Rc<
+    dyn Fn(
+        &gtk4::Widget,
+        &tililix_core::Profile,
+        &tililix_core::ColorScheme,
+        Box<dyn FnOnce(FontChoice)>,
+    ),
+>;
+
+/// The profile's "Font" group: the Font row, which opens `choose_font`; Size; the Ligatures
+/// switch; and one row per character or sequence the chosen family can restyle,
+/// listed again when the family changes. Stored switches the family lacks stay in the profile,
+/// hidden, and show again with a family that has them. Edits go to the draft until Apply.
 fn build_font_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
     list_features: FeatureLister,
+    choose_font: FontChooser,
 ) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder().title("Font").build();
     let edit = profile_editor(current_name, draft);
@@ -1266,35 +1290,108 @@ fn build_font_group(
 
     let font_row = adw::ActionRow::builder()
         .title("Font")
-        .subtitle("Typeface and size for this profile.")
+        .use_markup(false)
+        .activatable(true)
         .build();
-    let font_desc = gtk4::pango::FontDescription::from_string(&format!(
-        "{} {}",
-        profile.font_family, profile.font_size
-    ));
-    let font_btn = gtk4::FontDialogButton::new(Some(gtk4::FontDialog::new()));
-    font_btn.set_font_desc(&font_desc);
-    font_btn.set_valign(gtk4::Align::Center);
-    {
-        let (edit, refresh) = (Rc::clone(&edit), Rc::clone(&refresh));
-        font_btn.connect_font_desc_notify(move |btn| {
-            let Some(desc) = btn.font_desc() else {
+    font_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+    let show_font: Rc<dyn Fn()> = {
+        let row = font_row.downgrade();
+        let (draft, current_name) = (Rc::clone(draft), Rc::clone(current_name));
+        Rc::new(move || {
+            let Some(row) = row.upgrade() else {
                 return;
             };
-            let family = desc.family().map(|f| f.to_string()).unwrap_or_default();
-            let size = desc.size() as f64 / gtk4::pango::SCALE as f64;
-            if family.is_empty() || size <= 0.0 {
-                return;
+            let profile = draft
+                .config
+                .borrow()
+                .profiles
+                .get(current_name.borrow().as_str())
+                .cloned();
+            if let Some(profile) = profile {
+                row.set_subtitle(&font_row_subtitle(row.upcast_ref(), &profile));
             }
-            edit(&|p| {
-                p.font_family = family.clone();
-                p.font_size = size;
-            });
-            refresh(&family);
+        })
+    };
+    {
+        let (draft, current_name) = (Rc::clone(draft), Rc::clone(current_name));
+        let (edit, refresh, show_font) =
+            (Rc::clone(&edit), Rc::clone(&refresh), Rc::clone(&show_font));
+        font_row.connect_activated(move |row| {
+            // Cloned out first: a chooser may answer at once, and its edit borrows the draft.
+            let opened = {
+                let config = draft.config.borrow();
+                config
+                    .profiles
+                    .get(current_name.borrow().as_str())
+                    .map(|p| {
+                        let (scheme, _) = tililix_core::resolve_color_scheme(
+                            &p.color_scheme,
+                            &config.color_schemes,
+                        );
+                        (p.clone(), scheme.clone())
+                    })
+            };
+            let Some((profile, scheme)) = opened else {
+                return;
+            };
+            let (edit, refresh, show_font) =
+                (Rc::clone(&edit), Rc::clone(&refresh), Rc::clone(&show_font));
+            choose_font(
+                row.upcast_ref(),
+                &profile,
+                &scheme,
+                Box::new(move |choice: FontChoice| {
+                    edit(&|p| {
+                        p.font_family = choice.family.clone();
+                        p.font_weight = choice.weight;
+                        p.font_bold_weight = choice.bold_weight;
+                    });
+                    refresh(&choice.family);
+                    show_font();
+                }),
+            );
         });
     }
-    font_row.add_suffix(&font_btn);
+    // A rebuilt catalogue (fonts installed, monospace results) can change the subtitle.
+    // The subscription lives until the row is destroyed.
+    let subscription = RefCell::new(Some(crate::font_catalog::subscribe({
+        let show_font = Rc::clone(&show_font);
+        move || show_font()
+    })));
+    font_row.connect_destroy(move |_| drop(subscription.take()));
+    show_font();
     group.add(&font_row);
+
+    let size_row = adw::SpinRow::builder()
+        .title("Size")
+        .adjustment(&gtk4::Adjustment::new(
+            profile.font_size,
+            tililix_core::MIN_FONT_SIZE,
+            tililix_core::MAX_FONT_SIZE,
+            0.5,
+            1.0,
+            0.0,
+        ))
+        // Two digits: one would round a stored 10.25 the first time GTK re-reads the field.
+        .digits(SIZE_DIGITS)
+        .build();
+    {
+        let (edit, draft, current_name) =
+            (Rc::clone(&edit), Rc::clone(draft), Rc::clone(current_name));
+        size_row.connect_value_notify(move |row| {
+            let size = row.value();
+            let changed = draft
+                .config
+                .borrow()
+                .profiles
+                .get(current_name.borrow().as_str())
+                .is_some_and(|p| size_edited(p.font_size, size));
+            if changed {
+                edit(&|p| p.font_size = size);
+            }
+        });
+    }
+    group.add(&size_row);
 
     let ligatures_row = adw::SwitchRow::builder()
         .title("Ligatures")
@@ -1313,6 +1410,107 @@ fn build_font_group(
     group.add(&features_row);
     refresh(&profile.font_family);
     group
+}
+
+/// Decimals the Size field shows.
+const SIZE_DIGITS: u32 = 2;
+
+/// Whether the Size field's value `shown` edits the `stored` size. GTK re-reads the field
+/// (focus out, Enter) and parses what it shows, so a stored size finer than the shown
+/// decimals (10.125 shown as 10.12) comes back rounded without an edit: a value within half
+/// a shown step of the stored one is the stored size, and must not mark the draft dirty.
+fn size_edited(stored: f64, shown: f64) -> bool {
+    let half_step = 0.5 * 10f64.powi(-(SIZE_DIGITS as i32));
+    (stored - shown).abs() > half_step + 1e-9
+}
+
+/// Where the profile's family stands, for the Font row's subtitle.
+#[derive(Debug, Clone, Copy)]
+enum FontStatus<'a> {
+    /// `monospace`: fontconfig's choice is `resolved`.
+    System {
+        resolved: &'a str,
+    },
+    Listed(&'a tililix_render::font::catalog::CatalogEntry),
+    /// No catalogue entry: fontconfig substitutes `resolved`.
+    Missing {
+        resolved: &'a str,
+    },
+}
+
+/// The Font row's subtitle: the font, then " · " and the normal weight's label as the
+/// picker's drop-downs name it (the face's style name, else the number). The label is left out for an implicit 400. Font-supplied
+/// text loses its control and format characters. Show the result as plain text, never markup.
+fn font_subtitle(profile: &tililix_core::Profile, status: FontStatus<'_>) -> String {
+    let normal = tililix_render::font::weight::FaceWeights::resolve(
+        &profile.font_family,
+        profile.font_weight,
+        profile.font_bold_weight,
+    )
+    .normal;
+    let font = match status {
+        FontStatus::System { resolved } => format!("{} ({resolved})", font_picker::SYSTEM_TITLE),
+        FontStatus::Listed(entry) => entry.name.clone(),
+        FontStatus::Missing { resolved } => {
+            format!(
+                "{} \u{2014} not installed, using {resolved}",
+                profile.font_family
+            )
+        }
+    };
+    if profile.font_weight.is_none() && normal == tililix_core::profile::DEFAULT_FONT_WEIGHT {
+        return tililix_render::text::display_safe(&font);
+    }
+    let entry = match status {
+        FontStatus::Listed(entry) => Some(entry),
+        FontStatus::System { .. } | FontStatus::Missing { .. } => None,
+    };
+    let label = font_picker::weight_label(entry, normal);
+    tililix_render::text::display_safe(&format!("{font} \u{b7} {label}"))
+}
+
+/// [`font_subtitle`] for `profile` against the live catalogue. `widget`'s Pango context
+/// resolves `monospace` and missing families as fontconfig does for the UI.
+fn font_row_subtitle(widget: &gtk4::Widget, profile: &tililix_core::Profile) -> String {
+    let family = profile.font_family.as_str();
+    if tililix_render::font::catalog::is_system_monospace(family) {
+        let resolved = resolved_family(widget, family);
+        return font_subtitle(
+            profile,
+            FontStatus::System {
+                resolved: &resolved,
+            },
+        );
+    }
+    let catalog = crate::font_catalog::catalog();
+    match catalog
+        .lookup(family)
+        .and_then(|i| catalog.entries().get(i))
+    {
+        Some(entry) => font_subtitle(profile, FontStatus::Listed(entry)),
+        None => {
+            let resolved = resolved_family(widget, family);
+            font_subtitle(
+                profile,
+                FontStatus::Missing {
+                    resolved: &resolved,
+                },
+            )
+        }
+    }
+}
+
+/// The family fontconfig loads for `family`. The string is passed whole, as the renderer
+/// passes it. Falls back to `family` itself when nothing loads.
+fn resolved_family(widget: &gtk4::Widget, family: &str) -> String {
+    let mut desc = gtk4::pango::FontDescription::new();
+    desc.set_family(family);
+    desc.set_size(12 * gtk4::pango::SCALE);
+    widget
+        .pango_context()
+        .load_font(&desc)
+        .and_then(|font| font.describe().family())
+        .map_or_else(|| family.to_owned(), |f| f.to_string())
 }
 
 /// Edits one profile's notification settings in the draft and enables Apply.
@@ -2591,15 +2789,39 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_ligatures_switch_edits_the_draft"]
-    fn font_group_ligatures_switch_edits_the_draft() {
-        crate::test_display::init_test_display();
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_rows_edit_the_draft"]
+    fn font_group_rows_edit_the_draft() {
+        crate::test_display::init_test_display_with_test_fonts();
         libadwaita::init().expect("adw init");
         let draft = DraftState::new(three_profiles());
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
-        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::default()));
-        row_titled::<adw::ActionRow>(&group, "Font");
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
+        let rows = all_of::<adw::PreferencesRow>(group.upcast_ref());
+        let order: Vec<usize> = ["Font", "Size", "Ligatures", "Font Features"]
+            .iter()
+            .map(|title| {
+                rows.iter()
+                    .position(|r| r.title() == *title)
+                    .unwrap_or_else(|| panic!("no row {title:?}"))
+            })
+            .collect();
+        assert!(order.is_sorted(), "rows out of order: {order:?}");
+
+        let size = row_titled::<adw::SpinRow>(&group, "Size");
+        let range = size.adjustment();
+        assert_eq!(
+            (range.lower(), range.upper(), range.step_increment()),
+            (4.0, 72.0, 0.5),
+            "the config's clamp, by half points"
+        );
+        assert_eq!(size.value(), 12.0);
         let ligatures = row_titled::<adw::SwitchRow>(&group, "Ligatures");
         assert!(ligatures.is_active(), "on by default");
         assert!(
@@ -2608,13 +2830,29 @@ mod tests {
         );
         assert!(!draft.dirty.get(), "building the group edits nothing");
 
-        ligatures.set_active(false);
+        size.set_value(13.5);
         assert!(draft.dirty.get(), "an edit enables Apply");
-        assert!(!draft.config.borrow().profiles["work"].ligatures);
-        assert!(
-            draft.config.borrow().profiles["home"].ligatures,
+        ligatures.set_active(false);
+        let work = draft.config.borrow().profiles["work"].clone();
+        assert_eq!((work.font_size, work.ligatures), (13.5, false));
+        assert_eq!(
+            draft.config.borrow().profiles["home"],
+            tililix_core::Profile::default(),
             "other profiles are untouched"
         );
+
+        let stored = tililix_core::Profile {
+            font_size: 9.5,
+            ..tililix_core::Profile::default()
+        };
+        let group = build_font_group(
+            &stored,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
+        assert_eq!(row_titled::<adw::SpinRow>(&group, "Size").value(), 9.5);
     }
 
     /// The first [`adw::NavigationView`] under `root`.
@@ -3218,7 +3456,18 @@ mod tests {
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
         let asked = Rc::new(RefCell::new(Vec::new()));
-        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::clone(&asked)));
+        let mono = FontChoice {
+            family: "Fira Mono".into(),
+            weight: None,
+            bold_weight: None,
+        };
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::clone(&asked)),
+            fake_chooser(vec![Some(mono)], Rc::default()),
+        );
         let stored = || draft.config.borrow().profiles["work"].font_features.clone();
 
         assert_eq!(*asked.borrow(), ["Fira Code"]);
@@ -3321,9 +3570,7 @@ mod tests {
             "Default stores nothing"
         );
 
-        let button =
-            find_widget::<gtk4::FontDialogButton>(group.upcast_ref()).expect("font button");
-        button.set_font_desc(&gtk4::pango::FontDescription::from_string("Fira Mono 12"));
+        row_titled::<adw::ActionRow>(&group, "Font").emit_by_name::<()>("activated", &[]);
         assert_eq!(
             *asked.borrow(),
             ["Fira Code", "Fira Mono"],
@@ -3431,7 +3678,7 @@ mod tests {
             let draft = DraftState::new(config);
             let name = Rc::new(RefCell::new("work".to_string()));
             let profile = draft.config.borrow().profiles["work"].clone();
-            let group = build_font_group(&profile, &name, &draft, real_lister());
+            let group = build_font_group(&profile, &name, &draft, real_lister(), no_chooser());
             let window = gtk4::Window::new();
             window.set_child(Some(&group));
             window.present();
@@ -3504,7 +3751,7 @@ mod tests {
         let draft = DraftState::new(config);
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
-        let group = build_font_group(&profile, &name, &draft, lister);
+        let group = build_font_group(&profile, &name, &draft, lister, no_chooser());
         assert!(find_row(&group, "x").is_none(), "nothing to see");
         let titles: Vec<String> = feature_rows_of(&row_titled(&group, "Font Features"))
             .iter()
@@ -3535,7 +3782,13 @@ mod tests {
         let draft = DraftState::new(config);
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
-        let group = build_font_group(&profile, &name, &draft, fake_lister(Rc::default()));
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
         let row = |title| find_row(&group, title).expect("a row");
         let titles = ["0", "a", "i", "r"];
         assert!(
@@ -3685,5 +3938,537 @@ mod tests {
         );
         dialog.force_close();
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    use tililix_render::font::catalog::{CatalogEntry, WeightItem};
+
+    /// A monospace catalogue entry shown as `name`, storing `family`, with upright faces
+    /// `weights` (weight, style name).
+    fn catalog_entry(name: &str, family: &str, weights: &[(u16, &str)]) -> CatalogEntry {
+        CatalogEntry {
+            name: name.to_string(),
+            family: family.to_string(),
+            members: vec![family.to_string()],
+            weights: weights
+                .iter()
+                .map(|&(weight, label)| WeightItem {
+                    weight,
+                    label: label.to_string(),
+                    family: None,
+                })
+                .collect(),
+            monospace: true,
+            nerd: false,
+            nerd_v2: false,
+            variable: false,
+            draws_own_name: true,
+        }
+    }
+
+    /// A default profile on `family` with normal weight `weight`.
+    fn on_font(family: &str, weight: Option<u16>) -> tililix_core::Profile {
+        tililix_core::Profile {
+            font_family: family.to_string(),
+            font_weight: weight,
+            ..tililix_core::Profile::default()
+        }
+    }
+
+    #[test]
+    fn font_subtitle_names_a_listed_font_and_its_weight() {
+        let family = "CaskaydiaCove Nerd Font Mono";
+        let caskaydia = catalog_entry(
+            "CaskaydiaCove",
+            family,
+            &[(350, "SemiLight"), (400, "Regular"), (700, "Bold")],
+        );
+        let listed = FontStatus::Listed(&caskaydia);
+        assert_eq!(
+            font_subtitle(&on_font(family, None), listed),
+            "CaskaydiaCove",
+            "an implicit 400 says nothing"
+        );
+        assert_eq!(
+            font_subtitle(&on_font(family, Some(400)), listed),
+            "CaskaydiaCove \u{b7} Regular",
+            "an explicit 400 is named"
+        );
+        assert_eq!(
+            font_subtitle(&on_font(family, Some(350)), listed),
+            "CaskaydiaCove \u{b7} SemiLight"
+        );
+        assert_eq!(
+            font_subtitle(&on_font(family, Some(550)), listed),
+            "CaskaydiaCove \u{b7} 550",
+            "no face has that weight"
+        );
+    }
+
+    #[test]
+    fn font_subtitle_reads_a_style_word_when_no_weight_is_stored() {
+        let fira = catalog_entry("Fira Code", "Fira Code", &[(400, "Regular"), (700, "Bold")]);
+        assert_eq!(
+            font_subtitle(
+                &on_font("Fira Code Medium", None),
+                FontStatus::Listed(&fira)
+            ),
+            "Fira Code \u{b7} 500"
+        );
+        assert_eq!(
+            font_subtitle(
+                &on_font("Fira Code Medium", Some(700)),
+                FontStatus::Listed(&fira)
+            ),
+            "Fira Code \u{b7} Bold",
+            "a stored weight wins over the style word"
+        );
+    }
+
+    #[test]
+    fn font_subtitle_names_the_system_font_and_missing_families() {
+        let system = FontStatus::System {
+            resolved: "DejaVu Sans Mono",
+        };
+        assert_eq!(
+            font_subtitle(&on_font("monospace", None), system),
+            "System monospace font (DejaVu Sans Mono)"
+        );
+        assert_eq!(
+            font_subtitle(&on_font("monospace", Some(700)), system),
+            "System monospace font (DejaVu Sans Mono) \u{b7} Bold",
+            "generic weights are named by the weight words"
+        );
+        assert_eq!(
+            font_subtitle(&on_font("monospace", Some(550)), system),
+            "System monospace font (DejaVu Sans Mono) \u{b7} 550"
+        );
+        let missing = FontStatus::Missing {
+            resolved: "DejaVu Sans Mono",
+        };
+        assert_eq!(
+            font_subtitle(&on_font("Gone Mono", None), missing),
+            "Gone Mono \u{2014} not installed, using DejaVu Sans Mono"
+        );
+    }
+
+    /// Hostile text: a stored family and a resolved name carrying a bidi override, a
+    /// zero-width space, an escape sequence and markup.
+    #[test]
+    fn font_subtitle_drops_control_and_format_characters() {
+        let missing = FontStatus::Missing {
+            resolved: "Evil\u{1b}[31m Mono",
+        };
+        assert_eq!(
+            font_subtitle(&on_font("A & <b>B</b>\u{202e}\u{200b}", None), missing),
+            "A & <b>B</b> \u{2014} not installed, using Evil[31m Mono",
+            "markup stays text; the row shows it without markup"
+        );
+    }
+
+    /// Every opening of a fake chooser: the draft profile's family and the scheme's name.
+    type Opened = Rc<RefCell<Vec<(String, String)>>>;
+
+    /// A chooser that records each opening in `opened` and answers it at once with the next
+    /// of `answers`. `None`, or no answer left, is a Cancel.
+    fn fake_chooser(answers: Vec<Option<FontChoice>>, opened: Opened) -> FontChooser {
+        let answers = RefCell::new(std::collections::VecDeque::from(answers));
+        Rc::new(
+            move |_parent: &gtk4::Widget,
+                  profile: &tililix_core::Profile,
+                  scheme: &tililix_core::ColorScheme,
+                  done: Box<dyn FnOnce(FontChoice)>| {
+                opened
+                    .borrow_mut()
+                    .push((profile.font_family.clone(), scheme.name.clone()));
+                let answer = answers.borrow_mut().pop_front().flatten();
+                if let Some(choice) = answer {
+                    done(choice);
+                }
+            },
+        )
+    }
+
+    /// A chooser whose every opening is a Cancel.
+    fn no_chooser() -> FontChooser {
+        fake_chooser(Vec::new(), Rc::default())
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_font_row_stores_the_chosen_font"]
+    fn font_group_font_row_stores_the_chosen_font() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_family = "Fira Code".into();
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let opened: Opened = Rc::default();
+        let mono = FontChoice {
+            family: "Fira Mono".into(),
+            weight: Some(350),
+            bold_weight: Some(800),
+        };
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::clone(&asked)),
+            fake_chooser(vec![None, Some(mono)], Rc::clone(&opened)),
+        );
+        let font = row_titled::<adw::ActionRow>(&group, "Font");
+        assert!(font.is_activatable(), "the row opens the chooser");
+        assert!(!font.uses_markup(), "font names are plain text");
+        draft
+            .config
+            .borrow_mut()
+            .profiles
+            .get_mut("work")
+            .expect("work")
+            .color_scheme = "catppuccin-mocha".into();
+        let mocha = tililix_core::resolve_color_scheme(
+            "catppuccin-mocha",
+            &std::collections::HashMap::new(),
+        )
+        .0
+        .name
+        .clone();
+
+        font.emit_by_name::<()>("activated", &[]);
+        assert_eq!(
+            *opened.borrow(),
+            [("Fira Code".to_string(), mocha.clone())],
+            "opened on the draft profile, with its scheme"
+        );
+        assert!(!draft.dirty.get(), "Cancel writes nothing");
+        assert_eq!(*asked.borrow(), ["Fira Code"]);
+
+        font.emit_by_name::<()>("activated", &[]);
+        let work = draft.config.borrow().profiles["work"].clone();
+        assert_eq!(
+            (
+                work.font_family.as_str(),
+                work.font_weight,
+                work.font_bold_weight
+            ),
+            ("Fira Mono", Some(350), Some(800)),
+            "one edit stores the family and both weights"
+        );
+        assert!(draft.dirty.get(), "an edit enables Apply");
+        assert_eq!(
+            *asked.borrow(),
+            ["Fira Code", "Fira Mono"],
+            "features listed again for the new family"
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["home"],
+            tililix_core::Profile::default(),
+            "other profiles are untouched"
+        );
+    }
+
+    /// The bundled test fonts' families: what fontconfig can substitute under them.
+    const BUNDLED_FAMILIES: [&str; 4] = [
+        "Cascadia Code",
+        "Fira Code",
+        "Fira Mono",
+        "Noto Color Emoji",
+    ];
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_font_row_subtitles_name_the_font"]
+    fn font_group_font_row_subtitles_name_the_font() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let subtitle_for = |family: &str, weight: Option<u16>| -> String {
+            let mut config = three_profiles();
+            let work = config.profiles.get_mut("work").expect("work");
+            work.font_family = family.into();
+            work.font_weight = weight;
+            let draft = DraftState::new(config);
+            let name = Rc::new(RefCell::new("work".to_string()));
+            let profile = draft.config.borrow().profiles["work"].clone();
+            let group = build_font_group(
+                &profile,
+                &name,
+                &draft,
+                fake_lister(Rc::default()),
+                no_chooser(),
+            );
+            let row = row_titled::<adw::ActionRow>(&group, "Font");
+            assert!(!row.uses_markup(), "font names are plain text");
+            row.subtitle().map(|s| s.to_string()).unwrap_or_default()
+        };
+        assert_eq!(subtitle_for("Fira Code", None), "Fira Code");
+        assert_eq!(
+            subtitle_for("Fira Code", Some(700)),
+            "Fira Code \u{b7} Bold"
+        );
+        assert_eq!(subtitle_for("Fira Code", Some(550)), "Fira Code \u{b7} 550");
+
+        let system = subtitle_for("monospace", None);
+        let picked = system
+            .strip_prefix("System monospace font (")
+            .and_then(|s| s.strip_suffix(')'))
+            .unwrap_or_else(|| panic!("{system:?}"));
+        assert!(BUNDLED_FAMILIES.contains(&picked), "{system:?}");
+
+        let missing = subtitle_for("No Such Font", None);
+        let used = missing
+            .strip_prefix("No Such Font \u{2014} not installed, using ")
+            .unwrap_or_else(|| panic!("{missing:?}"));
+        assert!(BUNDLED_FAMILIES.contains(&used), "{missing:?}");
+
+        let hostile = subtitle_for("A & <b>B</b>\u{202e}", None);
+        assert!(
+            hostile.starts_with("A & <b>B</b> \u{2014} not installed, using "),
+            "{hostile:?}"
+        );
+
+        // A choice updates the subtitle at once.
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_family = "Fira Code".into();
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let bold_mono = FontChoice {
+            family: "Fira Mono".into(),
+            weight: Some(700),
+            bold_weight: Some(700),
+        };
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            fake_chooser(vec![Some(bold_mono)], Rc::default()),
+        );
+        let row = row_titled::<adw::ActionRow>(&group, "Font");
+        row.emit_by_name::<()>("activated", &[]);
+        assert_eq!(row.subtitle().as_deref(), Some("Fira Mono \u{b7} Bold"));
+    }
+
+    /// The Font row follows a catalogue rebuilt after a Fontconfig change: a family missing
+    /// when the row was built is named as installed once its fonts are added.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_font_row_follows_a_catalogue_rebuild"]
+    fn font_group_font_row_follows_a_catalogue_rebuild() {
+        use crate::application::fontconfig_test_support as fontconfig;
+        use crate::presenter::test_support::pump_until;
+        let root = fontconfig::start_with_mono_only();
+        libadwaita::init().expect("adw init");
+        let settings = gtk4::Settings::default().expect("GTK is initialised");
+        fontconfig::watch(&settings);
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_family = "Fira Code".into();
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
+        let window = gtk4::Window::new();
+        window.set_child(Some(&group));
+        window.present();
+        let row = row_titled::<adw::ActionRow>(&group, "Font");
+        let subtitle = || row.subtitle().map(|s| s.to_string()).unwrap_or_default();
+        let before = subtitle();
+
+        fontconfig::write_conf(&root, true);
+        fontconfig::bump_twice(&settings);
+        let followed = pump_until(std::time::Duration::from_secs(5), || {
+            subtitle() == "Fira Code"
+        });
+        let after = subtitle();
+        window.destroy();
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(
+            before, "Fira Code \u{2014} not installed, using Fira Mono",
+            "precondition: only Fira Mono is configured"
+        );
+        assert!(followed, "the Font row still reads {after:?}");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_keeps_features_the_family_lacks"]
+    fn font_group_keeps_features_the_family_lacks() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        let work = config.profiles.get_mut("work").expect("work");
+        work.font_family = "Fira Code".into();
+        work.font_features.insert(tag("cv01"), true);
+        // Not among the features `listed` serves: hidden from the start.
+        work.font_features.insert(tag("ss05"), true);
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let to = |family: &str| FontChoice {
+            family: family.into(),
+            weight: None,
+            bold_weight: None,
+        };
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            fake_chooser(
+                vec![Some(to("Fira Mono")), Some(to("Fira Code"))],
+                Rc::default(),
+            ),
+        );
+        let stored = || draft.config.borrow().profiles["work"].font_features.clone();
+        let titles = || -> Vec<String> {
+            feature_rows_of(&row_titled(&group, "Font Features"))
+                .iter()
+                .map(|r| r.title().to_string())
+                .collect()
+        };
+        let font = row_titled::<adw::ActionRow>(&group, "Font");
+        assert_eq!(titles(), ["0", "a", "i", "r"], "ss05 has no row");
+
+        font.emit_by_name::<()>("activated", &[]);
+        assert!(titles().is_empty(), "Fira Mono offers none of them");
+        assert_eq!(
+            stored(),
+            [(tag("cv01"), true), (tag("ss05"), true)].into(),
+            "kept while hidden"
+        );
+
+        font.emit_by_name::<()>("activated", &[]);
+        assert!(
+            row_titled::<adw::SwitchRow>(&group, "a").is_active(),
+            "shown again with a family that has it"
+        );
+        row_titled::<adw::SwitchRow>(&group, "a").set_active(false);
+        assert_eq!(
+            stored(),
+            [(tag("ss05"), true)].into(),
+            "editing a shown row keeps the hidden one"
+        );
+    }
+
+    /// The Font row's catalogue subscription holds the draft; it must go with the row, or every
+    /// editor opened leaks a subscriber that keeps the draft alive.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_releases_the_catalogue_subscription"]
+    fn font_group_releases_the_catalogue_subscription() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let draft = DraftState::new(three_profiles());
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let before = Rc::strong_count(&draft);
+        let window = gtk4::Window::new();
+        window.set_child(Some(&build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        )));
+        window.present();
+        pump(50);
+        assert!(
+            Rc::strong_count(&draft) > before,
+            "the group holds the draft"
+        );
+
+        window.destroy();
+        drop(window);
+        pump(50);
+        assert_eq!(
+            Rc::strong_count(&draft),
+            before,
+            "closing the group releases everything holding the draft"
+        );
+    }
+
+    #[test]
+    fn a_size_the_field_shows_rounded_is_not_an_edit() {
+        assert!(!size_edited(10.125, 10.125));
+        assert!(!size_edited(10.125, 10.12), "shown rounded down");
+        assert!(!size_edited(10.125, 10.13), "shown rounded up");
+        assert!(size_edited(10.125, 10.11));
+        assert!(size_edited(10.125, 10.625), "the + button");
+        assert!(size_edited(10.0, 10.5));
+        assert!(!size_edited(10.25, 10.25));
+    }
+
+    /// A stored size finer than the step shows as is and is not rewritten without an edit.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_keeps_a_fine_stored_size"]
+    fn font_group_keeps_a_fine_stored_size() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_size = 10.25;
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
+        let window = gtk4::Window::new();
+        window.set_child(Some(&group));
+        window.present();
+        pump(50);
+        let size = row_titled::<adw::SpinRow>(&group, "Size");
+        // What GTK does when the field loses focus: re-read the shown text.
+        size.update();
+        pump(50);
+        assert_eq!(size.value(), 10.25, "shown unrounded");
+        assert!(!draft.dirty.get(), "no edit, no Apply");
+        assert_eq!(draft.config.borrow().profiles["work"].font_size, 10.25);
+
+        size.set_value(10.5);
+        assert_eq!(draft.config.borrow().profiles["work"].font_size, 10.5);
+        assert!(draft.dirty.get(), "a real edit enables Apply");
+        window.destroy();
+    }
+
+    /// A stored size finer than the shown decimals comes back rounded from GTK's re-read of
+    /// the field; that is not an edit.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_group_keeps_a_size_finer_than_shown"]
+    fn font_group_keeps_a_size_finer_than_shown() {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").font_size = 10.125;
+        let draft = DraftState::new(config);
+        let name = Rc::new(RefCell::new("work".to_string()));
+        let profile = draft.config.borrow().profiles["work"].clone();
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            fake_lister(Rc::default()),
+            no_chooser(),
+        );
+        let window = gtk4::Window::new();
+        window.set_child(Some(&group));
+        window.present();
+        let size = row_titled::<adw::SpinRow>(&group, "Size");
+        size.update();
+        assert!(
+            (size.value() - 10.125).abs() < 0.006,
+            "the field re-read {}",
+            size.value()
+        );
+        assert!(!draft.dirty.get(), "no edit, no Apply");
+        assert_eq!(draft.config.borrow().profiles["work"].font_size, 10.125);
+        window.destroy();
     }
 }

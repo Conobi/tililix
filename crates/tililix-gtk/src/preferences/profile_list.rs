@@ -461,14 +461,28 @@ fn chevron() -> gtk4::Image {
     gtk4::Image::from_icon_name("go-next-symbolic")
 }
 
-/// Font and size, then the scheme when its name is not the profile's own.
+/// The stored family and size, then the scheme when its name is not the profile's own. The
+/// family is shown as stored, without a catalogue lookup: the list stays cheap to build.
+/// Config text loses its control and format characters; show the result as plain text.
 fn profile_subtitle(name: &str, profile: &tililix_core::Profile) -> String {
-    let font_info = format!("{} · {}pt", profile.font_family, profile.font_size as u32);
-    if profile.color_scheme == name {
+    let font_info = format!(
+        "{} \u{b7} {} pt",
+        profile.font_family,
+        size_label(profile.font_size)
+    );
+    let text = if profile.color_scheme == name {
         font_info
     } else {
-        format!("{font_info} — {}", profile.color_scheme)
-    }
+        format!("{font_info} \u{2014} {}", profile.color_scheme)
+    };
+    tililix_render::text::display_safe(&text)
+}
+
+/// `points` at the Size field's precision, without trailing zeros: 10, 10.5, 10.25.
+fn size_label(points: f64) -> String {
+    let digits = usize::try_from(super::SIZE_DIGITS).unwrap_or(2);
+    let fixed = format!("{points:.digits$}");
+    fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// A swatch of the profile's scheme: its background as a rounded rectangle,
@@ -559,6 +573,38 @@ fn palette_strip(
 mod tests {
     use super::*;
     use crate::preferences::show_preferences_from_draft;
+
+    #[test]
+    fn the_profile_subtitle_shows_the_size_as_stored() {
+        let profile = |family: &str, size: f64| tililix_core::Profile {
+            font_family: family.into(),
+            font_size: size,
+            color_scheme: "work".into(),
+            ..tililix_core::Profile::default()
+        };
+        assert_eq!(
+            profile_subtitle("work", &profile("Fira Code", 10.5)),
+            "Fira Code \u{b7} 10.5 pt"
+        );
+        assert_eq!(
+            profile_subtitle("work", &profile("Fira Code", 12.0)),
+            "Fira Code \u{b7} 12 pt"
+        );
+        assert_eq!(
+            profile_subtitle("work", &profile("Fira Code", 10.25)),
+            "Fira Code \u{b7} 10.25 pt"
+        );
+        assert_eq!(
+            profile_subtitle("home", &profile("Fira Code", 9.0)),
+            "Fira Code \u{b7} 9 pt \u{2014} work",
+            "a scheme named otherwise is shown"
+        );
+        assert_eq!(
+            profile_subtitle("work", &profile("Evil\u{202e}\u{1b}[31m Mono", 10.0)),
+            "Evil[31m Mono \u{b7} 10 pt",
+            "control and format characters dropped"
+        );
+    }
 
     /// A config with profiles `default` (the default), `work` and `home`, in
     /// that order.

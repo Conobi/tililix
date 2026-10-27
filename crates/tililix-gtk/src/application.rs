@@ -1648,6 +1648,7 @@ mod fontconfig_refresh {
     use gtk4::prelude::*;
 
     use crate::ffi;
+    use crate::subscribers::{self, Subscribers, Subscription};
 
     thread_local! {
         /// The FcConfig current after the last reload seen (GTK's or ours); None until the
@@ -1668,6 +1669,8 @@ mod fontconfig_refresh {
         /// Baseline watchers run after the baseline was recorded, for the disconnect test.
         #[cfg(test)]
         static LATE_WATCHER_RUNS: Cell<u32> = const { Cell::new(0) };
+        /// Callbacks run after every completed reload.
+        static SUBSCRIBERS: Subscribers = const { Subscribers::new() };
     }
 
     /// Handlers that only exist to record the baseline.
@@ -1761,8 +1764,9 @@ mod fontconfig_refresh {
         });
     }
 
-    /// Reloads Fontconfig unless GTK just did, then rebuilds the renderer's font map and has
-    /// every pane re-apply its font (cell metrics may change: grid and PTY follow).
+    /// Reloads Fontconfig unless GTK just did, then rebuilds the renderer's font map, has
+    /// every pane re-apply its font (cell metrics may change: grid and PTY follow) and tells
+    /// the subscribers. A reload Fontconfig refuses stops before all of that.
     fn reload() {
         #[cfg(test)]
         REFRESHES.set(REFRESHES.get() + 1);
@@ -1786,6 +1790,13 @@ mod fontconfig_refresh {
             "font configuration reloaded ({by:?}): {} panes re-applied their font",
             panes.len()
         );
+        subscribers::notify(&SUBSCRIBERS);
+    }
+
+    /// Main thread: `f` runs at the end of every reload that reached the panes, after they
+    /// re-applied their fonts; never for a reload Fontconfig refused.
+    pub(crate) fn subscribe(f: impl Fn() + 'static) -> Subscription {
+        subscribers::subscribe(&SUBSCRIBERS, f)
     }
 
     /// Every pane under GTK's toplevel windows, background tabs included (a tab view keeps
@@ -1807,31 +1818,15 @@ mod fontconfig_refresh {
         found
     }
 
+    /// A Fontconfig configuration a test rewrites, to change the installed fonts mid-test.
     #[cfg(test)]
-    mod tests {
-        use super::*;
-        use crate::presenter::test_support::pump_until;
-        use crate::terminal_widget::TerminalWidget;
+    pub(crate) mod test_support {
         use std::path::{Path, PathBuf};
         use std::time::{Duration, SystemTime};
 
-        #[test]
-        fn reload_for_reloads_unless_the_config_moved() {
-            assert_eq!(
-                reload_for(None, 0x10),
-                Reload::Ours,
-                "no record yet: reload"
-            );
-            assert_eq!(
-                reload_for(Some(0x10), 0x10),
-                Reload::Ours,
-                "same config: GTK skipped (or Fontconfig reused the address)"
-            );
-            assert_eq!(
-                reload_for(Some(0x10), 0x20),
-                Reload::DoneByGtk,
-                "a new current config: GTK reloaded"
-            );
+        /// Makes every later timestamp bump reload, as the app does at startup.
+        pub(crate) fn watch(settings: &gtk4::Settings) {
+            super::watch(settings);
         }
 
         /// Bundled fonts by the directory they are copied to: `mono` is listed from the
@@ -1846,7 +1841,7 @@ mod fontconfig_refresh {
         /// Writes `root/fonts.conf` listing `mono` (and `code` when asked), its cache under
         /// `root`, dated a minute ago: Fontconfig's own staleness check, which gates GTK's
         /// reload, sees nothing newer than its last scan.
-        fn write_conf(root: &Path, with_code: bool) -> PathBuf {
+        pub(crate) fn write_conf(root: &Path, with_code: bool) -> PathBuf {
             let dir = |name: &str| format!("  <dir>{}</dir>\n", root.join(name).display());
             let mut dirs = dir("mono");
             if with_code {
@@ -1871,7 +1866,7 @@ mod fontconfig_refresh {
 
         /// Copies the bundled fonts under a fresh directory, configures only `mono`, points
         /// Fontconfig at it and starts GTK; returns the directory for `write_conf`.
-        fn start_with_mono_only() -> PathBuf {
+        pub(crate) fn start_with_mono_only() -> PathBuf {
             let root =
                 std::env::temp_dir().join(format!("tililix-fontconfig-{}", std::process::id()));
             let bundled = crate::test_display::test_fonts_conf()
@@ -1886,6 +1881,42 @@ mod fontconfig_refresh {
             std::env::set_var("FONTCONFIG_FILE", &conf);
             crate::test_display::init_test_display();
             root
+        }
+
+        /// Two timestamp bumps in a row, as a burst.
+        pub(crate) fn bump_twice(settings: &gtk4::Settings) {
+            let stamp = settings.gtk_fontconfig_timestamp();
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(1));
+            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(2));
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::test_support::{bump_twice, start_with_mono_only, write_conf};
+        use super::*;
+        use crate::presenter::test_support::pump_until;
+        use crate::terminal_widget::TerminalWidget;
+        use std::path::Path;
+        use std::time::Duration;
+
+        #[test]
+        fn reload_for_reloads_unless_the_config_moved() {
+            assert_eq!(
+                reload_for(None, 0x10),
+                Reload::Ours,
+                "no record yet: reload"
+            );
+            assert_eq!(
+                reload_for(Some(0x10), 0x10),
+                Reload::Ours,
+                "same config: GTK skipped (or Fontconfig reused the address)"
+            );
+            assert_eq!(
+                reload_for(Some(0x10), 0x20),
+                Reload::DoneByGtk,
+                "a new current config: GTK reloaded"
+            );
         }
 
         /// A pane running `cat`, not yet in a window.
@@ -1910,13 +1941,6 @@ mod fontconfig_refresh {
             pump_until(Duration::from_secs(5), || {
                 pane.last_frame_params().is_some()
             })
-        }
-
-        /// Two timestamp bumps in a row, as a burst.
-        fn bump_twice(settings: &gtk4::Settings) {
-            let stamp = settings.gtk_fontconfig_timestamp();
-            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(1));
-            settings.set_gtk_fontconfig_timestamp(stamp.wrapping_add(2));
         }
 
         /// A pane on "Fira Code" while only Fira Mono is configured resolves Fira Mono; once
@@ -2175,8 +2199,44 @@ mod fontconfig_refresh {
                 "the refused profile font was not retried: the pane is on {family:?}"
             );
         }
+
+        /// A completed reload notifies subscribers once per burst, after the panes, and the
+        /// font catalogue (subscribed itself) lists the new family afterwards.
+        #[test]
+        #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontconfig_reload_notifies_subscribers"]
+        fn fontconfig_reload_notifies_subscribers_and_rebuilds_the_catalogue() {
+            use std::cell::Cell;
+            use std::rc::Rc;
+            let root = start_with_mono_only();
+            let settings = gtk4::Settings::default().expect("GTK is initialised");
+            watch(&settings);
+            let has_code = || crate::font_catalog::catalog().lookup("Fira Code").is_some();
+            assert!(!has_code(), "precondition: Fira Code is not configured yet");
+            let notified = Rc::new(Cell::new(0));
+            let _subscription = {
+                let notified = notified.clone();
+                subscribe(move || notified.set(notified.get() + 1))
+            };
+
+            write_conf(&root, true);
+            bump_twice(&settings);
+            let rebuilt = pump_until(Duration::from_secs(5), || notified.get() > 0 && has_code());
+            pump_until(Duration::from_millis(200), || false);
+            let count = notified.get();
+            let _ = std::fs::remove_dir_all(&root);
+
+            assert!(
+                rebuilt,
+                "the catalogue still lacks Fira Code after the reload ({count} notifications)"
+            );
+            assert_eq!(count, 1, "a burst of two bumps notifies once");
+        }
     }
 }
+
+pub(crate) use fontconfig_refresh::subscribe as on_fontconfig_change;
+#[cfg(test)]
+pub(crate) use fontconfig_refresh::test_support as fontconfig_test_support;
 
 /// The pane chrome stylesheet (separators, header, scrollbar, dots, status
 /// pills, find card) for a background of `separator_color`.

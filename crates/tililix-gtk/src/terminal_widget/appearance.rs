@@ -282,7 +282,10 @@ impl super::TerminalWidget {
 /// ramp, as in VTE terminals (Tilix, GNOME Terminal), for programs that pick
 /// fixed 256-colour indices. The scheme's own background is reported, not the
 /// context-tinted one the pane paints.
-fn write_terminal_colors(t: &mut tililix_vt::Terminal, colors: &tililix_core::ColorConfig) {
+pub(crate) fn write_terminal_colors(
+    t: &mut tililix_vt::Terminal,
+    colors: &tililix_core::ColorConfig,
+) {
     let rgb = |c: tililix_core::HexColor| (c.r, c.g, c.b);
     let (fg, bg, cursor) = (
         rgb(colors.foreground),

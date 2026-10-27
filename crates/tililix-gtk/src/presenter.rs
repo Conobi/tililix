@@ -6,7 +6,7 @@
 //! `FrameParams`); the output is a GDK texture wrapping a pooled GL texture
 //! and its fence, returned to the pool only through GDK's release callback.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use glib::prelude::*;
 use tililix_render::clock::thread_cpu_time;
 use tililix_render::font::registry::GridHandle;
+use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
 use tililix_render::gl::targets::PresentTexture;
 use tililix_render::gl::{Gl, ResetStatus};
@@ -224,12 +225,22 @@ pub(crate) trait Presenter {
     fn set_waker(&mut self, waker: Waker);
     /// Device px; None before the first `set_font`.
     fn metrics(&self) -> Option<CellMetrics>;
+    /// Fonts were installed or removed. A presenter with its own font system rebuilds it and
+    /// deletes its grids' atlases, then draws nothing until the next `set_font`; one drawing
+    /// with the app's does nothing (the app reloads that system and re-applies pane fonts).
+    fn fontconfig_changed(&mut self);
     /// Totals since creation; `last_*` and `memory` describe the newest frame or hide.
     #[cfg_attr(
         not(any(test, feature = "bench")),
         allow(dead_code, reason = "read by display tests and the bench sink")
     )]
     fn counters(&self) -> PresenterCounters;
+    /// Entries of the presenter's own font system; None when it draws with the app's.
+    #[cfg(test)]
+    fn font_entries(&self) -> Option<usize>;
+    /// The grid this presenter draws with, for tests that follow its atlases.
+    #[cfg(test)]
+    fn grid_id(&self) -> Option<tililix_render::types::GridId>;
 }
 
 /// What `set_font` resolved: the grid's metrics and the feature set `FrameParams` must carry.
@@ -282,10 +293,31 @@ fn lock(returns: &Returns) -> MutexGuard<'_, Vec<Release>> {
     returns.queue.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Which `FontSystem` a presenter draws with: the app's (every pane) or one of its own (the
+/// font picker's preview, so browsing families never grows the app's font table or evicts a
+/// pane's warm entry).
+enum PresenterFonts {
+    App,
+    /// Boxed: a pane's presenter (the common case) stays small.
+    Own(Box<RefCell<FontSystem>>),
+}
+
+impl PresenterFonts {
+    /// The system to draw with; release the borrow before anything that renders.
+    fn get<'a>(&'a self, app: &'a AppGl) -> RefMut<'a, FontSystem> {
+        match self {
+            Self::App => app.fonts(),
+            Self::Own(fonts) => fonts.borrow_mut(),
+        }
+    }
+}
+
 /// Renders synchronously on the main thread with the app-wide context. Owner thread only;
 /// every GL call follows `AppGl::make_current`.
 pub(crate) struct InlinePresenter<R: FrameRenderer = Renderer> {
     app: Rc<AppGl>,
+    /// `App` for panes; `Own` only through `with_own_fonts`.
+    fonts: PresenterFonts,
     renderer: R,
     grid: Option<GridHandle>,
     metrics: Option<CellMetrics>,
@@ -316,6 +348,17 @@ impl InlinePresenter<Renderer> {
     pub(crate) fn new(app: Rc<AppGl>) -> Self {
         Self::with_renderer(app, Renderer::new())
     }
+
+    /// A presenter drawing with a `FontSystem` of its own (the font picker's preview): the
+    /// families it loads never enter the app's font table. Building it loads a font
+    /// configuration (tens of ms); dropping it deletes its atlases from the app `Gl`.
+    pub(crate) fn with_own_fonts(app: Rc<AppGl>) -> Self {
+        let mut fonts = FontSystem::new();
+        fonts.set_max_texture_size(app.gl().caps().max_texture_size);
+        let mut presenter = Self::with_renderer(app, Renderer::new());
+        presenter.fonts = PresenterFonts::Own(Box::new(RefCell::new(fonts)));
+        presenter
+    }
 }
 
 impl<R: FrameRenderer> InlinePresenter<R> {
@@ -324,6 +367,7 @@ impl<R: FrameRenderer> InlinePresenter<R> {
         let generation = app.generation();
         Self {
             app,
+            fonts: PresenterFonts::App,
             renderer,
             grid: None,
             metrics: None,
@@ -341,6 +385,25 @@ impl<R: FrameRenderer> InlinePresenter<R> {
             shader_retries: 0,
             births: CauseSet::default(),
             _not_send: PhantomData,
+        }
+    }
+
+    /// The font system this presenter draws with (see `PresenterFonts`).
+    fn fonts(&self) -> RefMut<'_, FontSystem> {
+        self.fonts.get(&self.app)
+    }
+
+    /// Own fonts: drops every entry of the private system and deletes their atlases from the
+    /// app `Gl`, without reloading its fonts; the context must be current and alive. App
+    /// fonts: nothing.
+    fn release_own_fonts(&self, gl: &Gl) {
+        let PresenterFonts::Own(fonts) = &self.fonts else {
+            return;
+        };
+        for grid in fonts.borrow_mut().release_all() {
+            gl.drop_atlas(grid);
+            #[cfg(test)]
+            test_support::note_released_atlas(grid);
         }
     }
 
@@ -396,7 +459,8 @@ impl<R: FrameRenderer> InlinePresenter<R> {
     }
 
     /// After a context recreation (seen here or by another pane): forgets the renderer's GL
-    /// handles without a GL call and forces a render.
+    /// handles without a GL call and forces a render. An own font system takes the new
+    /// context's texture limit (the app's loss path only updates the app's system).
     fn follow_generation(&mut self) {
         let current = self.app.generation();
         if current == self.generation {
@@ -405,6 +469,11 @@ impl<R: FrameRenderer> InlinePresenter<R> {
         self.generation = current;
         self.renderer.context_lost();
         self.last_key = None;
+        if let PresenterFonts::Own(fonts) = &self.fonts {
+            fonts
+                .borrow_mut()
+                .set_max_texture_size(self.app.gl().caps().max_texture_size);
+        }
     }
 
     /// A failed frame keeps the last texture. A lost context is rebuilt once on a fresh one;
@@ -474,7 +543,7 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             return Err(tililix_render::types::FontError::NoFont(spec.family.clone()).into());
         }
         let (grid, metrics, feature_set) = {
-            let mut fonts = self.app.fonts();
+            let mut fonts = self.fonts();
             let grid = fonts.acquire(spec)?;
             let metrics = fonts.metrics(&grid);
             let feature_set = fonts.intern_features(&grid, features, ligatures);
@@ -541,7 +610,7 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         let (Some(grid), Some(metrics)) = (self.grid.clone(), self.metrics) else {
             return;
         };
-        let epoch = self.app.fonts().epoch(&grid);
+        let epoch = self.fonts().epoch(&grid);
         let key = FrameKey::new(snapshot, params, epoch, grid.id(), metrics);
         if self.latest.is_some() && self.last_key == Some(key) {
             self.counters.reused += 1;
@@ -577,14 +646,14 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         let start = thread_cpu_time();
         let result = self.renderer.render_shaded(
             &gl,
-            &mut self.app.fonts(),
+            &mut self.fonts.get(&self.app),
             &grid,
             snapshot,
             params,
             &steps,
         );
         let cpu = thread_cpu_time().saturating_sub(start);
-        let dropped = self.app.fonts().take_dropped();
+        let dropped = self.fonts().take_dropped();
         for grid in dropped {
             gl.drop_atlas(grid);
         }
@@ -594,7 +663,7 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
                 self.releases.starved.store(false, Ordering::SeqCst);
                 self.present(frame, cpu);
                 let (epoch, reset_pending) = {
-                    let fonts = self.app.fonts();
+                    let fonts = self.fonts();
                     (fonts.epoch(&grid), fonts.reset_pending(&grid))
                 };
                 if reset_pending && !self.overflow_retry {
@@ -656,14 +725,44 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
         self.metrics
     }
 
+    fn fontconfig_changed(&mut self) {
+        let PresenterFonts::Own(fonts) = &self.fonts else {
+            return;
+        };
+        fonts.borrow_mut().fontconfig_changed();
+        if !self.app.is_fatal() {
+            // A dead context took its atlases with it; a live one deletes them now.
+            self.app.make_current();
+            let gl = self.app.gl();
+            self.release_own_fonts(&gl);
+        }
+        self.grid = None;
+        self.metrics = None;
+        self.last_key = None;
+    }
+
     fn counters(&self) -> PresenterCounters {
         self.counters
+    }
+
+    #[cfg(test)]
+    fn font_entries(&self) -> Option<usize> {
+        match &self.fonts {
+            PresenterFonts::App => None,
+            PresenterFonts::Own(fonts) => Some(fonts.borrow().entry_count()),
+        }
+    }
+
+    #[cfg(test)]
+    fn grid_id(&self) -> Option<tililix_render::types::GridId> {
+        self.grid.as_ref().map(GridHandle::id)
     }
 }
 
 impl<R: FrameRenderer> Drop for InlinePresenter<R> {
-    /// The owner's explicit release: GL objects of a lost or dead context are abandoned,
-    /// the rest are deleted with the owning context current.
+    /// The owner's explicit release: GL objects of a lost or dead context are abandoned, the
+    /// rest are deleted with the owning context current, the atlases of an own font system
+    /// included.
     fn drop(&mut self) {
         // Our reference goes first, so a texture nobody else holds is released right here.
         self.latest = None;
@@ -679,6 +778,7 @@ impl<R: FrameRenderer> Drop for InlinePresenter<R> {
         let gl = self.app.gl();
         self.reclaim_released(&gl);
         let lent = self.renderer.destroy(&gl);
+        self.release_own_fonts(&gl);
         if !lent.is_empty() {
             let orphan = Orphan {
                 generation: self.generation,
@@ -705,8 +805,8 @@ pub(crate) mod test_support {
     use tililix_render::gl::Gl;
     use tililix_render::types::{
         CauseSet, CursorStyle, FenceHandle, FontRenderOptions, FontSpec, FrameParams, FrameStats,
-        PaneMemory, PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha, TargetId,
-        UnfocusedEffects,
+        GridId, PaneMemory, PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha,
+        TargetId, UnfocusedEffects,
     };
     use tililix_vt::snapshot::Snapshot;
 
@@ -732,6 +832,22 @@ pub(crate) mod test_support {
         /// `InlinePresenter::set_font` refuses this family on this thread.
         static REFUSED_FAMILY: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
+    }
+
+    thread_local! {
+        /// Grids whose atlases a presenter's own font system released on this thread.
+        static RELEASED_ATLASES: std::cell::RefCell<Vec<GridId>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Records a grid `release_own_fonts` deleted the atlases of.
+    pub(super) fn note_released_atlas(grid: GridId) {
+        RELEASED_ATLASES.with(|released| released.borrow_mut().push(grid));
+    }
+
+    /// Grids whose atlases presenters with their own font system released, oldest first.
+    pub(crate) fn released_atlases() -> Vec<GridId> {
+        RELEASED_ATLASES.with(|released| released.borrow().clone())
     }
 
     /// Makes every presenter on this thread refuse `family` (None: refuse nothing), as a
@@ -1755,5 +1871,122 @@ mod tests {
         drop(presenter);
         app.make_current();
         app.shaders().release(&app.gl(), shader);
+    }
+
+    /// A family only the presenter's own system loads, at a size no pane uses.
+    fn own_spec() -> FontSpec {
+        FontSpec::new(
+            "Fira Mono",
+            13.0,
+            96.0,
+            1.0,
+            tililix_render::types::FontRenderOptions::default(),
+        )
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_own_fonts_leave"]
+    fn presenter_own_fonts_leave_the_app_system_untouched() {
+        crate::test_display::init_test_display_with_test_fonts();
+        let app = app_gl();
+        let before = app.fonts().entry_count();
+        let mut presenter = InlinePresenter::with_own_fonts(Rc::clone(&app));
+        assert_eq!(presenter.font_entries(), Some(0));
+        let font = presenter
+            .set_font(&own_spec(), &[], true)
+            .expect("the test font");
+        let size = (200, 40);
+        presenter.resize(size, 1.0);
+        presenter.frame(&snapshot_of(b"own"), &params(size, 1.0, 0, RED, font));
+        assert_eq!(presenter.counters().renders, 1);
+        assert_eq!(presenter.font_entries(), Some(1));
+        assert_eq!(
+            app.fonts().entry_count(),
+            before,
+            "the app's font system gained an entry"
+        );
+        let (pane, _) = clear_presenter((64, 32), 1.0);
+        assert_eq!(
+            pane.font_entries(),
+            None,
+            "panes draw with the app's system"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_own_fonts_drop"]
+    fn presenter_own_fonts_drop_deletes_their_atlases() {
+        crate::test_display::init_test_display_with_test_fonts();
+        let mut presenter = InlinePresenter::with_own_fonts(app_gl());
+        let font = presenter
+            .set_font(&own_spec(), &[], true)
+            .expect("the test font");
+        let size = (200, 40);
+        presenter.resize(size, 1.0);
+        presenter.frame(&snapshot_of(b"atlas"), &params(size, 1.0, 0, RED, font));
+        let grid = presenter.grid_id().expect("a grid");
+        assert!(released_atlases().is_empty());
+        drop(presenter);
+        assert_eq!(released_atlases(), [grid]);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_own_fonts_reload"]
+    fn presenter_own_fonts_reload_on_a_fontconfig_change() {
+        crate::test_display::init_test_display_with_test_fonts();
+        let app = app_gl();
+        let mut presenter = InlinePresenter::with_own_fonts(Rc::clone(&app));
+        let size = (200, 40);
+        presenter.resize(size, 1.0);
+        let snap = snapshot_of(b"one");
+        let font = presenter
+            .set_font(&own_spec(), &[], true)
+            .expect("the test font");
+        presenter.frame(&snap, &params(size, 1.0, 0, RED, font));
+        let first = presenter.grid_id().expect("a grid");
+
+        presenter.fontconfig_changed();
+        assert_eq!(released_atlases(), [first]);
+        assert_eq!(presenter.font_entries(), Some(0));
+        assert_eq!(presenter.metrics(), None, "nothing to draw until set_font");
+        presenter.frame(&snap, &params(size, 1.0, 0, RED, font));
+        assert_eq!(presenter.counters().renders, 1, "drew with a dead grid");
+
+        let font = presenter
+            .set_font(&own_spec(), &[], true)
+            .expect("the test font");
+        assert_ne!(presenter.grid_id(), Some(first), "a fresh entry");
+        presenter.frame(&snap, &params(size, 1.0, 0, RED, font));
+        assert_eq!(presenter.counters().renders, 2);
+
+        assert_eq!(
+            app.note_context_loss(),
+            crate::gl_context::LossAction::Recreated
+        );
+        presenter.frame(&snap, &params(size, 1.0, 0, RED, font));
+        assert_eq!(
+            presenter.counters().renders,
+            3,
+            "a recreation redraws with the own system"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_app_fonts_ignore"]
+    fn presenter_app_fonts_ignore_a_fontconfig_change() {
+        crate::test_display::init_test_display();
+        let size = (64, 32);
+        let (mut presenter, font) = clear_presenter(size, 1.0);
+        let snap = snapshot_of(b"app");
+        let p = params(size, 1.0, 0, RED, font);
+        presenter.frame(&snap, &p);
+        presenter.fontconfig_changed();
+        assert_eq!(
+            presenter.metrics(),
+            Some(font.metrics),
+            "the app reloads pane fonts itself"
+        );
+        presenter.frame(&snap, &p);
+        assert_eq!(presenter.counters().reused, 1, "nothing changed for a pane");
     }
 }

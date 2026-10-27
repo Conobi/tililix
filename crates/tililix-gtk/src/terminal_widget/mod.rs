@@ -22,6 +22,7 @@
 //! ```
 
 mod appearance;
+pub(crate) use appearance::write_terminal_colors;
 mod imp;
 #[cfg(test)]
 mod tests;
