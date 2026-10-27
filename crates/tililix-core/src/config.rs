@@ -452,6 +452,26 @@ fn extract_usize(
     }
 }
 
+/// `family` unless it holds a NUL, which no font name has and which Pango's bindings cannot
+/// hand to C (they panic): then a warning and `None`, so the default applies.
+fn family_without_nul(
+    family: Option<String>,
+    section: &str,
+    key: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> Option<String> {
+    let family = family?;
+    if !family.contains('\0') {
+        return Some(family);
+    }
+    warnings.push(ConfigWarning::InvalidValue {
+        section: section.to_string(),
+        key: key.to_string(),
+        message: "a font family cannot contain a NUL character".to_string(),
+    });
+    None
+}
+
 /// Extract a `bool` field, warning if the key exists but is not a boolean.
 fn extract_bool(
     section_table: &toml::Table,
@@ -843,6 +863,8 @@ impl Config {
 
         let legacy_font_family =
             font_section.and_then(|ft| extract_string(ft, "font", "family", &mut warnings));
+        let legacy_font_family =
+            family_without_nul(legacy_font_family, "font", "family", &mut warnings);
         let legacy_font_size = font_section.and_then(|ft| {
             extract_f64(ft, "font", "size", &mut warnings)
                 .map(|s| s.clamp(4.0, 72.0))
@@ -1092,10 +1114,14 @@ impl Config {
                         extract_string(profile_table, &section, "color_scheme", &mut warnings)
                             .unwrap_or_else(|| profile_defaults.color_scheme.clone());
 
-                    let font_family =
-                        extract_string(profile_table, &section, "font_family", &mut warnings)
-                            .or_else(|| legacy_font_family.clone())
-                            .unwrap_or_else(|| profile_defaults.font_family.clone());
+                    let font_family = family_without_nul(
+                        extract_string(profile_table, &section, "font_family", &mut warnings),
+                        &section,
+                        "font_family",
+                        &mut warnings,
+                    )
+                    .or_else(|| legacy_font_family.clone())
+                    .unwrap_or_else(|| profile_defaults.font_family.clone());
 
                     let font_size =
                         extract_f64(profile_table, &section, "font_size", &mut warnings)
@@ -5779,6 +5805,73 @@ context_border = false
         let mut c = a.clone();
         c.profiles.get_mut("dev").unwrap().custom_shader_animation = ShaderAnimation::Always;
         assert_eq!(a.diff(&c), ConfigChange::PROFILES);
+    }
+
+    /// `[profiles.dev]` holding `body`, parsed: the profile and every warning.
+    fn parse_dev_profile(body: &str) -> (crate::profile::Profile, Vec<ConfigWarning>) {
+        let (cfg, warnings) = Config::from_toml(&format!(
+            "default_profile = \"dev\"\n[profiles.dev]\n{body}"
+        ));
+        (cfg.profiles["dev"].clone(), warnings)
+    }
+
+    /// Adversary: Pango's bindings panic on an interior NUL, so a family holding one must never
+    /// leave the config.
+    #[test]
+    fn a_font_family_holding_a_nul_warns_and_keeps_the_default() {
+        let (dev, warnings) = parse_dev_profile("font_family = \"Fira\\u0000Code\"\n");
+        assert_eq!(dev.font_family, "monospace");
+        assert!(
+            matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                if section == "profiles.dev" && key == "font_family"),
+            "{warnings:?}"
+        );
+        let (legacy, warnings) = Config::from_toml("[font]\nfamily = \"Fira\\u0000Code\"\n");
+        assert_eq!(legacy.profiles["default"].font_family, "monospace");
+        assert!(
+            warnings.iter().any(|w| matches!(w,
+                ConfigWarning::InvalidValue { section, key, .. } if section == "font" && key == "family")),
+            "{warnings:?}"
+        );
+        let (fine, warnings) = parse_dev_profile("font_family = \"Fira Code\"\n");
+        assert_eq!(fine.font_family, "Fira Code");
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
+    /// Adversary: a NUL in the legacy family is one error naming `[font] family`, however many
+    /// profiles inherit it; a NUL in a profile's own family falls back like an unset one.
+    #[test]
+    fn a_nul_family_falls_back_like_an_unset_one_and_warns_once_where_it_was_written() {
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"a\"\n[font]\nfamily = \"Fira\\u0000Code\"\n\
+             [profiles.a]\nfont_size = 11\n[profiles.b]\nfont_size = 12\n",
+        );
+        assert_eq!(cfg.profiles["a"].font_family, "monospace");
+        assert_eq!(cfg.profiles["b"].font_family, "monospace");
+        let nul: Vec<_> = warnings
+            .iter()
+            .filter(|w| w.to_string().contains("NUL"))
+            .collect();
+        assert!(
+            matches!(&nul[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                if section == "font" && key == "family"),
+            "{warnings:?}"
+        );
+
+        let (cfg, warnings) = Config::from_toml(
+            "default_profile = \"dev\"\n[font]\nfamily = \"Fira Code\"\n\
+             [profiles.dev]\nfont_family = \"Iosevka\\u0000\"\n",
+        );
+        assert_eq!(
+            cfg.profiles["dev"].font_family, "Fira Code",
+            "the legacy family applies"
+        );
+        assert!(
+            warnings.iter().any(|w| matches!(w,
+                ConfigWarning::InvalidValue { section, key, .. }
+                    if section == "profiles.dev" && key == "font_family")),
+            "{warnings:?}"
+        );
     }
 }
 
