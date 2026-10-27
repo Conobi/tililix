@@ -138,7 +138,7 @@ fn assert_cells(lo: u32, hi: u32, blank: &[char]) {
 fn non_sprites_and_degenerate_cells_are_refused() {
     let m = SCALES[0].1;
     for c in [
-        'a', ' ', '\0', '\u{24FF}', '\u{25A0}', '\u{27FF}', '\u{2900}', '\u{E0AF}', '\u{E0B4}',
+        'a', ' ', '\0', '\u{24FF}', '\u{25A0}', '\u{27FF}', '\u{2900}', '\u{E0AF}', '\u{E0C0}',
     ] {
         assert!(
             rasterize_sprite(c, &m, 1).is_none(),
@@ -601,6 +601,103 @@ fn powerline_triangles_fill_from_their_flat_side() {
     }
 }
 
+/// Sum of a coverage bitmap's pixels.
+fn ink(b: &GlyphBitmap) -> u32 {
+    b.pixels.iter().map(|&p| u32::from(p)).sum()
+}
+
+/// One cell of `a` and of `b` mirror each other left to right, within antialiasing noise.
+fn assert_mirrored(scale: &str, m: &CellMetrics, a: char, b: char) {
+    let (left, right) = (sprite(a, m), sprite(b, m));
+    let (w, h) = (m.width, m.height);
+    for y in 0..h {
+        for x in 0..w {
+            let d = px(&left, x, y).abs_diff(px(&right, w - 1 - x, y));
+            assert!(
+                d <= 8,
+                "{scale} U+{:04X}/U+{:04X} differ by {d} at ({x},{y})",
+                u32::from(a),
+                u32::from(b)
+            );
+        }
+    }
+}
+
+/// Rounded caps fill or outline a half disc of radius min(width, height / 2) from a flat
+/// edge, and the left- and right-facing pairs mirror.
+#[test]
+fn powerline_rounded_caps_grow_from_their_flat_side() {
+    assert_cells(0xE0B4, 0xE0B7, &[]);
+    for (scale, m) in &SCALES {
+        let (w, h) = (m.width, m.height);
+        let solid = sprite('\u{E0B4}', m);
+        for y in 1..h - 1 {
+            assert!(px(&solid, 0, y) >= 128, "{scale} U+E0B4 flat side row {y}");
+        }
+        assert!(
+            px(&solid, w - 1, h / 2) >= 128,
+            "{scale} U+E0B4 does not reach the far side mid-cell"
+        );
+        assert!(
+            px(&solid, w - 1, 0) < 128 && px(&solid, w - 1, h - 1) < 128,
+            "{scale} U+E0B4 corners are not rounded off"
+        );
+        let outline = sprite('\u{E0B5}', m);
+        assert!(
+            px(&outline, 0, 0) > 0 && px(&outline, 0, h - 1) > 0 && px(&outline, w - 1, h / 2) > 0,
+            "{scale} U+E0B5 misses an end or the far side"
+        );
+        assert!(
+            ink(&outline) * 3 < ink(&solid) * 2,
+            "{scale} U+E0B5 is not an outline"
+        );
+        assert_mirrored(scale, m, '\u{E0B4}', '\u{E0B6}');
+        assert_mirrored(scale, m, '\u{E0B5}', '\u{E0B7}');
+    }
+}
+
+/// Corner triangles fill the cell on one side of a corner-to-corner diagonal; the slants are
+/// exactly the box-drawing diagonals, so they join those across cells.
+#[test]
+fn powerline_corner_triangles_and_slants() {
+    assert_cells(0xE0B8, 0xE0BF, &[]);
+    for (scale, m) in &SCALES {
+        let (w, h) = (m.width, m.height);
+        for (c, inside, outside) in [
+            ('\u{E0B8}', (0, h - 1), (w - 1, 0)),
+            ('\u{E0BA}', (w - 1, h - 1), (0, 0)),
+            ('\u{E0BC}', (0, 0), (w - 1, h - 1)),
+            ('\u{E0BE}', (w - 1, 0), (0, h - 1)),
+        ] {
+            let name = format!("{scale} U+{:04X}", u32::from(c));
+            let b = sprite(c, m);
+            assert!(px(&b, inside.0, inside.1) >= 128, "{name} inner corner");
+            assert_eq!(px(&b, outside.0, outside.1), 0, "{name} outer corner");
+            assert!(
+                ink(&b).abs_diff(w * h * 255 / 2) <= h * 255,
+                "{name} is not half the cell"
+            );
+        }
+        assert_mirrored(scale, m, '\u{E0B8}', '\u{E0BA}');
+        assert_mirrored(scale, m, '\u{E0BC}', '\u{E0BE}');
+        for (c, diagonal) in [
+            ('\u{E0B9}', '╲'),
+            ('\u{E0BB}', '╱'),
+            ('\u{E0BD}', '╱'),
+            ('\u{E0BF}', '╲'),
+        ] {
+            for span in [1u8, 2] {
+                assert_eq!(
+                    rasterize_sprite(c, m, span),
+                    rasterize_sprite(diagonal, m, span),
+                    "{scale} U+{:04X} span {span}",
+                    u32::from(c)
+                );
+            }
+        }
+    }
+}
+
 /// Every sprite range: (golden name, first, last, tolerance). Box drawing and powerline hold
 /// antialiased arcs, diagonals and edges whose coverage varies with the Cairo/pixman version;
 /// blocks and braille are whole-pixel fills and must match exactly.
@@ -608,7 +705,7 @@ const RANGES: [(&str, u32, u32, golden_common::Tolerance); 4] = [
     ("box", 0x2500, 0x257F, golden_common::RASTER),
     ("blocks", 0x2580, 0x259F, golden_common::EXACT),
     ("braille", 0x2800, 0x28FF, golden_common::EXACT),
-    ("powerline", 0xE0B0, 0xE0B3, golden_common::RASTER),
+    ("powerline", 0xE0B0, 0xE0BF, golden_common::RASTER),
 ];
 
 /// Gray8 sheet of `lo..=hi`: up to 16 cells per row with no gap, so seams show as in a grid.

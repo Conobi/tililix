@@ -75,9 +75,9 @@ impl SpriteCell {
     }
 }
 
-/// Box drawing U+2500–257F, blocks U+2580–259F, braille U+2800–28FF, powerline U+E0B0–E0B3.
+/// Box drawing U+2500–257F, blocks U+2580–259F, braille U+2800–28FF, powerline U+E0B0–E0BF.
 pub fn is_sprite(c: char) -> bool {
-    matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}' | '\u{E0B0}'..='\u{E0B3}')
+    matches!(c, '\u{2500}'..='\u{259F}' | '\u{2800}'..='\u{28FF}' | '\u{E0B0}'..='\u{E0BF}')
 }
 
 /// R8 bitmap of `span` cells, line thickness from the underline thickness (whole device
@@ -106,7 +106,7 @@ fn draw(c: char, cell: &SpriteCell, canvas: &Canvas) -> Result<(), cairo::Error>
         '\u{2500}'..='\u{257F}' => box_drawing::draw(c, cell, canvas),
         '\u{2580}'..='\u{259F}' => block::draw(c, cell, canvas),
         '\u{2800}'..='\u{28FF}' => braille::draw(c, cell, canvas),
-        '\u{E0B0}'..='\u{E0B3}' => powerline::draw(c, cell, canvas),
+        '\u{E0B0}'..='\u{E0BF}' => powerline::draw(c, cell, canvas),
         _ => Ok(()),
     }
 }
@@ -154,12 +154,12 @@ mod tests {
     fn sprite_ranges_and_their_edges() {
         for c in [
             '\u{2500}', '\u{257F}', '\u{2580}', '\u{259F}', '\u{2800}', '\u{28FF}', '\u{E0B0}',
-            '\u{E0B3}',
+            '\u{E0B3}', '\u{E0B4}', '\u{E0B7}', '\u{E0BF}',
         ] {
             assert!(is_sprite(c), "U+{:04X}", u32::from(c));
         }
         for c in [
-            '\u{24FF}', '\u{25A0}', '\u{27FF}', '\u{2900}', '\u{E0AF}', '\u{E0B4}', 'a', ' ', '中',
+            '\u{24FF}', '\u{25A0}', '\u{27FF}', '\u{2900}', '\u{E0AF}', '\u{E0C0}', 'a', ' ', '中',
         ] {
             assert!(!is_sprite(c), "U+{:04X}", u32::from(c));
         }
