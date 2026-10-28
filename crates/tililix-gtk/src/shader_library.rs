@@ -26,25 +26,6 @@ pub(crate) fn library_dir() -> PathBuf {
     shader_library_dir(&crate::config_watcher::config_dir())
 }
 
-/// The first `<dir>/tililix/shaders` of `data_dirs` that `is_dir` accepts.
-pub(crate) fn first_examples_dir(
-    data_dirs: &[PathBuf],
-    is_dir: impl Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    data_dirs
-        .iter()
-        .map(|dir| dir.join("tililix").join("shaders"))
-        .find(|dir| is_dir(dir))
-}
-
-/// The examples folder Import… opens in: the user data folder's first, then the system ones';
-/// `None` when no such folder exists.
-pub(crate) fn examples_dir() -> Option<PathBuf> {
-    let mut dirs = vec![glib::user_data_dir()];
-    dirs.extend(glib::system_data_dirs());
-    first_examples_dir(&dirs, Path::is_dir)
-}
-
 /// The library's names, and a warning to log when part of it could not be read.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Listing {
@@ -236,7 +217,7 @@ fn import_with(
         })
         .and_then(|()| {
             before_publish(&dest);
-            publish(&temp, &dest, replace)
+            publish(&temp, &dest, &bytes, replace)
         });
     // After a link (or a failure) the temp name is left over; after a rename it is gone.
     let _ = std::fs::remove_file(&temp);
@@ -249,15 +230,16 @@ fn import_with(
     }
 }
 
-/// Puts the written `temp` file in place at `dest`. Without `replace` it is hard-linked, which
-/// fails atomically (`EEXIST`) when anything, a symlink included, took the name since the
-/// check; with `replace` it is renamed over whatever is there (a symlink is replaced, never
-/// written through).
-fn publish(temp: &Path, dest: &Path, replace: bool) -> io::Result<()> {
+/// Puts the written `temp` file (holding `bytes`) in place at `dest`. Without `replace` it is
+/// hard-linked, which fails atomically (`EEXIST`) when anything, a symlink included, took the
+/// name since the check, or written with `O_EXCL` where hard links are refused
+/// ([`crate::atomic_file::link_new`]); with `replace` it is renamed over whatever is there (a
+/// symlink is replaced, never written through).
+fn publish(temp: &Path, dest: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     if replace {
         std::fs::rename(temp, dest)
     } else {
-        std::fs::hard_link(temp, dest)
+        crate::atomic_file::link_new(temp, dest, bytes)
     }
 }
 
@@ -267,22 +249,6 @@ mod tests {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::{symlink, PermissionsExt};
-
-    #[test]
-    fn the_examples_folder_is_the_first_existing_one() {
-        let dirs = [PathBuf::from("/var/user-data"), PathBuf::from("/usr/share")];
-        let only_system = |p: &Path| p == Path::new("/usr/share/tililix/shaders");
-        assert_eq!(
-            first_examples_dir(&dirs, only_system),
-            Some(PathBuf::from("/usr/share/tililix/shaders"))
-        );
-        assert_eq!(
-            first_examples_dir(&dirs, |_| true),
-            Some(PathBuf::from("/var/user-data/tililix/shaders")),
-            "the user's data folder comes first"
-        );
-        assert_eq!(first_examples_dir(&dirs, |_| false), None);
-    }
 
     use tililix_render::shader::source::MAX_SOURCE_BYTES;
 

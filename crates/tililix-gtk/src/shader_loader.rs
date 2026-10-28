@@ -70,7 +70,8 @@ pub(crate) enum FileOutcome {
 
 /// The open/fstat/reopen steps, replaced by a recording fake in tests.
 pub(crate) trait FileOps: Send + Sync {
-    /// `O_PATH | O_CLOEXEC`, symlinks followed; never reads, never blocks on a FIFO.
+    /// `O_PATH | O_CLOEXEC`; never reads, never blocks on a FIFO. [`SystemFileOps`] follows
+    /// symlinks, [`NoFollowFileOps`] opens the link itself, which `kind` then refuses.
     fn open_path(&self, path: &Path) -> io::Result<OwnedFd>;
     /// `fstat` of the opened fd: what the path named when it was opened.
     fn kind(&self, fd: &OwnedFd) -> io::Result<FileKind>;
@@ -115,6 +116,33 @@ impl FileOps for SystemFileOps {
             .read(true)
             .custom_flags(libc::O_CLOEXEC)
             .open(fd_link(fd))
+    }
+}
+
+/// [`SystemFileOps`] that never follows a symlink at the last path component: a link opens
+/// as itself, so `kind` refuses it before any read. For the shipped-file update, which must
+/// not read through a file swapped for a link after its `lstat`; the shader and theme readers
+/// keep following links.
+pub(crate) struct NoFollowFileOps;
+
+impl FileOps for NoFollowFileOps {
+    /// `O_PATH | O_NOFOLLOW | O_CLOEXEC`.
+    fn open_path(&self, path: &Path) -> io::Result<OwnedFd> {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(path)
+            .map(OwnedFd::from)
+    }
+
+    /// The real `fstat`; a symlink is `Other`.
+    fn kind(&self, fd: &OwnedFd) -> io::Result<FileKind> {
+        SystemFileOps.kind(fd)
+    }
+
+    /// The real reopen.
+    fn reopen_read(&self, fd: &OwnedFd) -> io::Result<File> {
+        SystemFileOps.reopen_read(fd)
     }
 }
 

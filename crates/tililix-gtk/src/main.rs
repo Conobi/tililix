@@ -10,6 +10,7 @@
 
 mod accent;
 mod application;
+mod atomic_file;
 #[cfg(feature = "bench")]
 mod bench;
 mod cli_client;
@@ -53,6 +54,7 @@ mod shader_inputs;
 mod shader_library;
 mod shader_loader;
 mod shaders;
+mod shipped_files;
 mod shortcuts_window;
 mod sound_picker;
 mod subscribers;

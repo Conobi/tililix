@@ -77,7 +77,7 @@ struct PaletteToml {
 ///
 /// The slug is the filename without `.toml` and becomes the HashMap key
 /// and `ColorScheme::name`.
-const BUNDLED_TOML: &[(&str, &str)] = &[
+pub(crate) const BUNDLED_TOML: &[(&str, &str)] = &[
     ("aci", include_str!("../../../data/themes/aci.toml")),
     ("aco", include_str!("../../../data/themes/aco.toml")),
     (

@@ -50,6 +50,7 @@ pub mod selection;
 pub mod shader_chain;
 pub mod shader_inputs;
 pub mod shader_loads;
+pub mod shipped;
 pub mod size_hint;
 pub mod spawn_dir;
 pub mod split_room;

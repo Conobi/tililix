@@ -23,6 +23,8 @@ url = "2.5.8"
 unicode-width = "0.2"
 log = { workspace = true }
 memchr = "2.8"
+# Fingerprints of the shipped themes and shaders, to tell an untouched copy from an edited one.
+sha2 = { workspace = true }
 env_filter = { workspace = true }
 jiff = { workspace = true }
 clap = { workspace = true }

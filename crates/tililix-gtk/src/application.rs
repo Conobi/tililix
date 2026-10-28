@@ -800,6 +800,10 @@ mod imp {
             // from the installed desktop entry only.
             gtk4::Window::set_default_icon_name(tililix_core::APP_ID);
 
+            // Before the themes folder is read and before the first window: copy Tililix's
+            // themes and shaders into a missing folder and update untouched older copies.
+            crate::shipped_files::run_at_launch(&crate::config_watcher::config_dir());
+
             // The themes folder, before the first scheme is resolved.
             let (themes, theme_warnings) = crate::theme_folder::read_folder(
                 &crate::theme_folder::themes_dir(),

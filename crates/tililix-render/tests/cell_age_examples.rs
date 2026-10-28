@@ -1,5 +1,6 @@
-//! The cell-age example shaders: each declares its cell-age pragma, reads ages and builds
-//! under every dialect. How they look is judged in the running app.
+//! The shipped shaders: every `data/shaders` file builds under every dialect, and the
+//! cell-age ones declare their pragma and read ages. How they look is judged in the running
+//! app.
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
@@ -17,7 +18,7 @@ use gl_runner::GlRunner;
 use scene_common::SceneRenderer;
 use shaded::{dialect_caps, load, settle_shader};
 use tililix_render::gl::GlApi;
-use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
+use tililix_render::shader::library::{FailureKind, ShaderLibrary, ShaderStatus};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::CellCause;
 use tililix_vt::snapshot::Snapshot;
@@ -148,4 +149,33 @@ fn example_shaders_gpu_time() {
 #[test]
 fn typed_flowers_declares_its_causes_and_builds_under_every_dialect() {
     check("typed-flowers.glsl", 1_100, &[CellCause::Typed]);
+}
+
+/// A shader with float buffers may only fail for lack of float targets.
+#[test]
+fn every_shipped_shader_builds_under_every_dialect() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/shaders");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
+        .map(|entry| entry.expect("a folder entry").path())
+        .filter(|path| path.extension().is_some_and(|e| e == "glsl"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "data/shaders has shaders");
+    let sources: Vec<_> = files.iter().map(|path| (path, load(path))).collect();
+    for api in apis_under_test() {
+        let h = EglHarness::new(api, Driver::Software).expect("surfaceless EGL context");
+        for caps in dialect_caps(api, h.gl().caps()) {
+            for (path, source) in &sources {
+                let mut lib = ShaderLibrary::new(&caps);
+                let id = lib.request(h.gl(), source);
+                match settle_shader(&mut lib, h.gl(), id) {
+                    ShaderStatus::Ready => {}
+                    ShaderStatus::Failed(f)
+                        if f.kind == FailureKind::NeedsFloatBuffers && !caps.float_targets => {}
+                    other => panic!("{} {api:?} {:?}: {other:?}", path.display(), caps.version),
+                }
+            }
+        }
+    }
 }
