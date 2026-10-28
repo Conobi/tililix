@@ -2057,8 +2057,238 @@ fn build_general_page(
     page.add(&build_global_notifications_group(app, draft));
     page.add(&build_clipboard_group(app, draft));
     page.add(&build_behavior_group(app, draft));
+    page.add(&build_files_group());
 
     page
+}
+
+/// Most file labels the Restore question names; the rest shows as "…".
+const RESTORE_NAMES_SHOWN: usize = 5;
+
+/// "1 theme", "3 themes".
+fn counted(count: usize, one: &str, many: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {many}"),
+    }
+}
+
+/// The Restore question's body: a count per kind, then up to [`RESTORE_NAMES_SHOWN`] labels
+/// in plan order. Labels are copied as plain text.
+fn restore_summary(plan: &crate::shipped_files::RestorePlan) -> String {
+    use tililix_core::shipped::ShippedKind;
+    let count = |kind| plan.adds.iter().filter(|add| add.kind == kind).count();
+    let items = match (count(ShippedKind::Theme), count(ShippedKind::Shader)) {
+        (themes, 0) => counted(themes, "theme", "themes"),
+        (0, shaders) => counted(shaders, "shader", "shaders"),
+        (themes, shaders) => format!(
+            "{} and {}",
+            counted(themes, "theme", "themes"),
+            counted(shaders, "shader", "shaders")
+        ),
+    };
+    let mut names = plan
+        .adds
+        .iter()
+        .take(RESTORE_NAMES_SHOWN)
+        .map(|add| add.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if plan.adds.len() > RESTORE_NAMES_SHOWN {
+        names.push_str(", …");
+    }
+    format!("Adds {items}: {names}")
+}
+
+/// The toast after Restore: how many files it wrote (a planned file that changed meanwhile is
+/// left alone and not counted), how many failed and the first reason, or both. When every
+/// planned file changed meanwhile it says there was nothing to restore, not "all in place":
+/// a file the user created meanwhile is not the default.
+fn restore_result(written: usize, errors: &[std::io::Error]) -> String {
+    match (written, errors.first()) {
+        (0, None) => "Nothing to restore".to_owned(),
+        (_, None) => format!("Restored {}", counted(written, "file", "files")),
+        (0, Some(first)) => format!(
+            "{} could not be restored: {first}",
+            counted(errors.len(), "file", "files")
+        ),
+        (_, Some(first)) => format!(
+            "Restored {}, {} could not be restored: {first}",
+            counted(written, "file", "files"),
+            errors.len()
+        ),
+    }
+}
+
+/// Opens a folder in the file manager; display tests record instead of starting `xdg-open`.
+type FolderOpener = Rc<dyn Fn(&std::path::Path) -> Result<(), String>>;
+
+/// The app's opener: `xdg-open` with the user's own `GDK_DEBUG`.
+fn open_with_xdg(dir: &std::path::Path) -> Result<(), String> {
+    crate::launcher_env::xdg_open(dir.as_os_str())
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+/// Creates `dir` when missing, then hands it to `open`. A relative `dir` is refused before
+/// anything is created: it would land in the working directory and could read as an option.
+fn open_files_folder(
+    dir: &std::path::Path,
+    open: &dyn Fn(&std::path::Path) -> Result<(), String>,
+) -> Result<(), String> {
+    let dir = crate::shader_library::openable_folder(dir)?;
+    crate::shader_library::ensure_dir(dir).map_err(|error| error.to_string())?;
+    open(dir)
+}
+
+/// Shows `text` as a plain-text toast in the Preferences dialog holding `widget`; only logged
+/// when `widget` has left it (the dialog closed meanwhile). Each answers a click, so it shows
+/// at once (high priority) instead of waiting behind an earlier toast.
+fn toast_in_dialog(widget: &impl IsA<gtk4::Widget>, text: &str) {
+    match widget
+        .ancestor(adw::ToastOverlay::static_type())
+        .and_downcast::<adw::ToastOverlay>()
+    {
+        Some(overlay) => overlay.add_toast(
+            adw::Toast::builder()
+                .title(text)
+                .use_markup(false)
+                .priority(adw::ToastPriority::High)
+                .build(),
+        ),
+        None => log::info!("{text}"),
+    }
+}
+
+/// An activatable row with a leading icon; title and subtitle are plain text.
+fn files_row(title: &str, subtitle: &str, icon: &str) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(subtitle)
+        .activatable(true)
+        .use_markup(false)
+        .build();
+    row.add_prefix(&gtk4::Image::from_icon_name(icon));
+    row
+}
+
+/// The "Themes and Shaders" group of the General page: open either folder (created when
+/// missing) and restore the default files. Both folders follow `XDG_CONFIG_HOME` at each use,
+/// like the config file.
+fn build_files_group() -> adw::PreferencesGroup {
+    build_files_group_with(Rc::new(open_with_xdg))
+}
+
+/// One open-folder row: title, subtitle, and the folder, looked up at each click.
+type FolderRow = (&'static str, &'static str, fn() -> std::path::PathBuf);
+
+/// [`build_files_group`] with the folder opener injected.
+fn build_files_group_with(open: FolderOpener) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Themes and Shaders")
+        .build();
+    let folders: [FolderRow; 2] = [
+        (
+            "Open Themes Folder",
+            "Color themes, one .toml file each.",
+            crate::theme_folder::themes_dir,
+        ),
+        (
+            "Open Shaders Folder",
+            "Shaders, one .glsl file each.",
+            crate::shader_library::library_dir,
+        ),
+    ];
+    for (title, subtitle, dir) in folders {
+        let row = files_row(title, subtitle, "folder-open-symbolic");
+        let open = Rc::clone(&open);
+        row.connect_activated(move |row| {
+            let dir = dir();
+            if let Err(reason) = open_files_folder(&dir, &*open) {
+                log::warn!("could not open {}: {reason}", dir.display());
+                toast_in_dialog(row, &format!("Could not open the folder: {reason}"));
+            }
+        });
+        group.add(&row);
+    }
+    let restore = files_row(
+        "Restore Default Themes and Shaders",
+        "Adds the ones that are missing. Edited files are kept; the default comes beside them.",
+        "document-revert-symbolic",
+    );
+    restore.connect_activated(start_restore);
+    group.add(&restore);
+    group
+}
+
+/// The suffix of a side theme's title and of its label.
+const NEW_SUFFIX: &str = "(new)";
+
+/// Plans a restore on GIO's blocking pool, then asks, or says in a toast that there is nothing
+/// to add. The row stays insensitive until the question is answered and the files written,
+/// so a second click cannot start another.
+fn start_restore(row: &adw::ActionRow) {
+    row.set_sensitive(false);
+    let config_dir = crate::config_watcher::config_dir();
+    let row = row.clone();
+    glib::spawn_future_local(async move {
+        let dir = config_dir.clone();
+        let planned =
+            gio::spawn_blocking(move || crate::shipped_files::restore_plan(&dir, NEW_SUFFIX)).await;
+        match planned {
+            Ok(plan) if plan.adds.is_empty() => {
+                row.set_sensitive(true);
+                toast_in_dialog(&row, "Default themes and shaders are all in place");
+            }
+            Ok(plan) => confirm_restore(&row, plan, config_dir),
+            Err(_) => {
+                row.set_sensitive(true);
+                log::warn!("planning the restore stopped unexpectedly");
+            }
+        }
+    });
+}
+
+/// The Restore question over `row`; Restore writes `plan` on GIO's blocking pool and reports
+/// in a toast. Any other answer (Cancel, Escape) writes nothing.
+fn confirm_restore(
+    row: &adw::ActionRow,
+    plan: crate::shipped_files::RestorePlan,
+    config_dir: std::path::PathBuf,
+) {
+    let dialog = adw::AlertDialog::new(
+        Some("Restore Default Themes and Shaders?"),
+        Some(&restore_summary(&plan)),
+    );
+    dialog.add_response("cancel", "_Cancel");
+    dialog.add_response("restore", "_Restore");
+    dialog.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("restore"));
+    dialog.set_close_response("cancel");
+    let row = row.clone();
+    dialog.choose(
+        Some(&row.clone()),
+        gio::Cancellable::NONE,
+        move |response| {
+            if response != "restore" {
+                row.set_sensitive(true);
+                return;
+            }
+            glib::spawn_future_local(async move {
+                let written = gio::spawn_blocking(move || {
+                    crate::shipped_files::restore(&config_dir, &plan, NEW_SUFFIX)
+                })
+                .await;
+                row.set_sensitive(true);
+                match written {
+                    Ok(restored) => {
+                        toast_in_dialog(&row, &restore_result(restored.written, &restored.errors))
+                    }
+                    Err(_) => log::warn!("the restore stopped unexpectedly"),
+                }
+            });
+        },
+    );
 }
 
 /// An open Preferences switch for a `[behavior]` key, and the key it shows.
@@ -4602,5 +4832,255 @@ mod tests {
         assert!(!draft.dirty.get(), "no edit, no Apply");
         assert_eq!(draft.config.borrow().profiles["work"].font_size, 10.125);
         window.destroy();
+    }
+
+    /// A plan naming `labels` (kind per label) for the text tests.
+    fn plan_of(
+        labels: &[(tililix_core::shipped::ShippedKind, &str)],
+    ) -> crate::shipped_files::RestorePlan {
+        crate::shipped_files::RestorePlan {
+            adds: labels
+                .iter()
+                .map(|&(kind, label)| crate::shipped_files::RestoreAdd {
+                    kind,
+                    file_name: format!("{label}.x"),
+                    label: label.to_owned(),
+                    replace: false,
+                })
+                .collect(),
+        }
+    }
+
+    /// Counts per kind with their plural, at most five names then "…", labels copied as is
+    /// (no placeholder expands, no markup added).
+    #[test]
+    fn restore_summary_counts_each_kind_and_names_five_files_at_most() {
+        use tililix_core::shipped::ShippedKind::{Shader, Theme};
+        assert_eq!(
+            restore_summary(&plan_of(&[
+                (Theme, "Dracula (new)"),
+                (Theme, "Nord"),
+                (Shader, "crt")
+            ])),
+            "Adds 2 themes and 1 shader: Dracula (new), Nord, crt"
+        );
+        assert_eq!(
+            restore_summary(&plan_of(&[(Shader, "koi-pond-new")])),
+            "Adds 1 shader: koi-pond-new"
+        );
+        let seven = [
+            (Theme, "A"),
+            (Theme, "B"),
+            (Theme, "C"),
+            (Theme, "D"),
+            (Theme, "E"),
+            (Theme, "F"),
+            (Shader, "g"),
+        ];
+        assert_eq!(
+            restore_summary(&plan_of(&seven)),
+            "Adds 6 themes and 1 shader: A, B, C, D, E, …"
+        );
+        assert_eq!(
+            restore_summary(&plan_of(&[(Theme, "<b>{names}</b> & co")])),
+            "Adds 1 theme: <b>{names}</b> & co"
+        );
+    }
+
+    #[test]
+    fn restore_result_counts_files_and_failures() {
+        assert_eq!(restore_result(0, &[]), "Nothing to restore");
+        assert_eq!(restore_result(1, &[]), "Restored 1 file");
+        assert_eq!(restore_result(3, &[]), "Restored 3 files");
+        let errors = [
+            std::io::Error::other("disk full"),
+            std::io::Error::other("read-only"),
+        ];
+        assert_eq!(
+            restore_result(0, &errors),
+            "2 files could not be restored: disk full"
+        );
+        assert_eq!(
+            restore_result(0, &errors[..1]),
+            "1 file could not be restored: disk full"
+        );
+        assert_eq!(
+            restore_result(3, &errors),
+            "Restored 3 files, 2 could not be restored: disk full"
+        );
+        assert_eq!(
+            restore_result(1, &errors[..1]),
+            "Restored 1 file, 1 could not be restored: disk full"
+        );
+    }
+
+    /// Points `XDG_CONFIG_HOME` at a fresh folder (each display test is its own process).
+    fn files_scratch_home(name: &str) -> std::path::PathBuf {
+        let home =
+            std::env::temp_dir().join(format!("tililix-prefs-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        assert!(crate::config_watcher::config_dir().starts_with(&home));
+        home
+    }
+
+    /// The Themes and Shaders group in a window, as Preferences holds it: inside a toast
+    /// overlay, so its toasts can be read back.
+    fn files_group_in_window(open: FolderOpener) -> (adw::Window, adw::PreferencesGroup) {
+        let group = build_files_group_with(open);
+        let page = adw::PreferencesPage::new();
+        page.add(&group);
+        let overlay = adw::ToastOverlay::new();
+        overlay.set_child(Some(&page));
+        let window = adw::Window::new();
+        window.set_default_size(640, 700);
+        window.set_content(Some(&overlay));
+        window.present();
+        (window, group)
+    }
+
+    /// Pumps the main context until `ready` holds; fails after ten seconds (a toast waits in
+    /// the overlay's queue until the one before it times out, about five seconds).
+    fn files_pump_until(what: &str, ready: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !ready() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {what}"
+            );
+            pump(20);
+        }
+    }
+
+    /// Whether a label under `root` reads exactly `text`.
+    fn files_shows_text(root: &impl IsA<gtk4::Widget>, text: &str) -> bool {
+        all_labels(root.upcast_ref())
+            .iter()
+            .any(|label| label.label() == text)
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh themes_and_shaders_rows_open_their_folders"]
+    fn themes_and_shaders_rows_open_their_folders() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = files_scratch_home("folders");
+        let opened: Rc<RefCell<Vec<std::path::PathBuf>>> = Rc::default();
+        let fail = Rc::new(Cell::new(false));
+        let open: FolderOpener = {
+            let (opened, fail) = (Rc::clone(&opened), Rc::clone(&fail));
+            Rc::new(move |dir: &std::path::Path| {
+                opened.borrow_mut().push(dir.to_path_buf());
+                if fail.get() {
+                    Err("no file manager".to_owned())
+                } else {
+                    Ok(())
+                }
+            })
+        };
+        let (window, group) = files_group_in_window(open);
+        let themes = crate::theme_folder::themes_dir();
+        let shaders = crate::shader_library::library_dir();
+        assert!(!themes.exists() && !shaders.exists());
+
+        for title in ["Open Themes Folder", "Open Shaders Folder"] {
+            let row = row_titled::<adw::ActionRow>(&group, title);
+            assert!(!row.property::<bool>("use-markup"), "{title}");
+            row.emit_by_name::<()>("activated", &[]);
+        }
+        assert!(themes.is_dir() && shaders.is_dir(), "created when missing");
+        assert_eq!(*opened.borrow(), [themes.clone(), shaders.clone()]);
+
+        fail.set(true);
+        row_titled::<adw::ActionRow>(&group, "Open Themes Folder")
+            .emit_by_name::<()>("activated", &[]);
+        files_pump_until("the failure toast", || {
+            files_shows_text(&window, "Could not open the folder: no file manager")
+        });
+        window.destroy();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Nothing to add → a toast and no question; then with a deleted theme and an edited
+    /// shader: Cancel writes nothing, Restore writes the theme and the shader's side file.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh restore_row_asks_then_writes"]
+    fn restore_row_asks_then_writes() {
+        use tililix_core::shipped::{shipped_items, side_file_content, side_slug, ShippedKind};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = files_scratch_home("restore");
+        let config_dir = crate::config_watcher::config_dir();
+        crate::shipped_files::run_at_launch(&config_dir);
+        let (window, group) = files_group_in_window(Rc::new(|_: &std::path::Path| Ok(())));
+        let restore = row_titled::<adw::ActionRow>(&group, "Restore Default Themes and Shaders");
+        let alert = || find_widget::<adw::AlertDialog>(window.upcast_ref());
+
+        restore.emit_by_name::<()>("activated", &[]);
+        files_pump_until("the nothing-to-add toast", || {
+            files_shows_text(&window, "Default themes and shaders are all in place")
+        });
+        assert!(alert().is_none(), "nothing to ask");
+
+        let first = |kind| {
+            shipped_items()
+                .iter()
+                .find(|item| item.kind == kind)
+                .expect("a shipped item of each kind")
+        };
+        let (theme, shader) = (first(ShippedKind::Theme), first(ShippedKind::Shader));
+        let theme_file = crate::theme_folder::themes_dir().join(format!("{}.toml", theme.slug));
+        let shaders = crate::shader_library::library_dir();
+        std::fs::remove_file(&theme_file).expect("delete a theme");
+        std::fs::write(
+            shaders.join(format!("{}.glsl", shader.slug)),
+            format!("{}\n// mine\n", shader.content),
+        )
+        .expect("edit a shader");
+        let side = shaders.join(format!("{}.glsl", side_slug(shader.slug)));
+
+        restore.emit_by_name::<()>("activated", &[]);
+        files_pump_until("the question", || alert().is_some());
+        assert!(!restore.is_sensitive(), "one restore at a time");
+        let question = alert().expect("the question");
+        assert_eq!(
+            question.property::<Option<String>>("heading").as_deref(),
+            Some("Restore Default Themes and Shaders?")
+        );
+        assert_eq!(
+            question.property::<String>("body"),
+            restore_summary(&crate::shipped_files::restore_plan(&config_dir, "(new)"))
+        );
+        assert!(
+            !question.property::<bool>("body-use-markup"),
+            "names are plain text"
+        );
+        question.close(); // Escape answers Cancel.
+        files_pump_until("Cancel", || alert().is_none() && restore.is_sensitive());
+        assert!(
+            !theme_file.exists() && !side.exists(),
+            "Cancel writes nothing"
+        );
+
+        restore.emit_by_name::<()>("activated", &[]);
+        files_pump_until("the question again", || alert().is_some());
+        let question = alert().expect("the question");
+        question.emit_by_name::<()>("response", &[&"restore"]);
+        question.force_close();
+        files_pump_until("the result toast", || {
+            files_shows_text(&window, "Restored 2 files")
+        });
+        assert_eq!(
+            std::fs::read_to_string(&theme_file).expect("theme"),
+            theme.content
+        );
+        assert_eq!(
+            std::fs::read_to_string(&side).expect("side file"),
+            side_file_content(shader, "(new)")
+        );
+        assert!(restore.is_sensitive());
+        window.destroy();
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

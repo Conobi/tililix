@@ -110,13 +110,14 @@ pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
 }
 
 /// `dir` when it may be handed to `xdg-open`: an absolute path, which can never start with
-/// `-` and be read as an option. Otherwise the reason, for the Shader Library row.
+/// `-` and be read as an option. Otherwise the reason, naming no particular folder: the
+/// Shader Library and the themes and shaders rows all show it.
 pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, String> {
     if dir.is_absolute() {
         Ok(dir)
     } else {
         Err(format!(
-            "the shader library folder {} is not an absolute path",
+            "the folder {} is not an absolute path",
             dir.display()
         ))
     }
@@ -382,9 +383,11 @@ mod tests {
         for relative in ["-n/tililix/shaders", "--help", "shaders", ""] {
             let refused = openable_folder(Path::new(relative));
             assert!(refused.is_err(), "{relative:?}");
+            let reason = refused.unwrap_err();
+            assert!(reason.contains("not an absolute path"), "{relative:?}");
             assert!(
-                refused.unwrap_err().contains("not an absolute path"),
-                "{relative:?}"
+                !reason.contains("shader library"),
+                "names no particular folder: {reason}"
             );
         }
     }
