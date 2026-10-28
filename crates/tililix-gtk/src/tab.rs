@@ -1497,6 +1497,7 @@ impl TabWidget {
         let app = gio::Application::default()
             .and_then(|app| app.downcast::<crate::application::Application>().ok());
         let config = app.as_ref().map(|app| app.config()).unwrap_or_default();
+        let themes = app.as_ref().map(|app| app.themes()).unwrap_or_default();
 
         let (profile, profile_warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
@@ -1519,7 +1520,7 @@ impl TabWidget {
         let terminal = TerminalWidget::new();
 
         let (scheme, scheme_warnings) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
         for w in &scheme_warnings {
             log::warn!("color scheme resolution: {w}");
         }
@@ -1540,7 +1541,8 @@ impl TabWidget {
             .terminals
             .borrow_mut()
             .insert(pane_id, terminal.clone());
-        let scheme_slug = profile.color_scheme.clone();
+        // The resolved slug, so a missing theme's pane wears the `tililix` class it falls to.
+        let scheme_slug = scheme.name.clone();
         self.create_pane_wrapper(pane_id, &terminal, &profile.font_family);
         if let Some(wrapper) = self.wrapper_for(pane_id) {
             wrapper.add_css_class(&format!("scheme-{scheme_slug}"));
@@ -1574,12 +1576,16 @@ impl TabWidget {
             return false;
         };
         let config = app.config();
+        let themes = app.themes();
         let (profile, warnings) =
             tililix_core::resolve_profile(profile_name, &config.default_profile, &config.profiles);
         for w in &warnings {
             log::warn!("profile resolution: {w}");
         }
-        let class = format!("scheme-{}", profile.color_scheme);
+        let (scheme, scheme_warnings) =
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
+        // The resolved slug: a profile naming a missing theme wears `tililix`, like its colours.
+        let class = format!("scheme-{}", scheme.name);
         let Some(wrapper) = self.wrapper_for(pane_id) else {
             return false;
         };
@@ -1607,8 +1613,6 @@ impl TabWidget {
         if !force && wrapper.has_css_class(&class) {
             return false;
         }
-        let (scheme, scheme_warnings) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
         for w in &scheme_warnings {
             log::warn!("color scheme resolution: {w}");
         }
@@ -2347,6 +2351,7 @@ impl TabWidget {
         &self,
         pane_id: tililix_core::PaneId,
         config: &tililix_core::Config,
+        themes: &tililix_core::ThemeLibrary,
     ) -> tililix_core::HexColor {
         if let Some(pushed) = self
             .terminal_for(pane_id)
@@ -2361,14 +2366,14 @@ impl TabWidget {
                 .find(|c| c.starts_with("scheme-"))
                 .map(|c| c.strip_prefix("scheme-").unwrap_or(c).to_string());
             if let Some(slug) = slug {
-                let (scheme, _) = tililix_core::resolve_color_scheme(&slug, &config.color_schemes);
+                let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(&slug, themes);
                 return self.tinted_pane_bg(pane_id, scheme.background, config);
             }
         }
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, themes);
         self.tinted_pane_bg(pane_id, scheme.background, config)
     }
 
@@ -2389,11 +2394,12 @@ impl TabWidget {
         Some(profile.resolve_context_color(&spec))
     }
 
-    /// The colour scheme of `pane`'s profile, read from `config`.
+    /// The theme of `pane`'s profile: the profile read from `config`, its theme from `themes`.
     pub(crate) fn pane_scheme(
         &self,
         pane: PaneId,
         config: &tililix_core::Config,
+        themes: &tililix_core::ThemeLibrary,
     ) -> tililix_core::ColorScheme {
         let name = self.tab_id().and_then(|tid| {
             let app = gio::Application::default()
@@ -2407,7 +2413,7 @@ impl TabWidget {
             &config.default_profile,
             &config.profiles,
         );
-        tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
+        tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, themes)
             .0
             .clone()
     }
@@ -2418,10 +2424,11 @@ impl TabWidget {
         &self,
         pane: PaneId,
         config: &tililix_core::Config,
+        themes: &tililix_core::ThemeLibrary,
     ) -> (u8, u8, u8) {
         tililix_core::notify::attention_rgb(
             self.pane_context_rgb(pane),
-            &self.pane_scheme(pane, config),
+            &self.pane_scheme(pane, config, themes),
             config.notifications.accent_color,
             crate::accent::system_rgb,
         )
@@ -2507,6 +2514,7 @@ impl TabWidget {
     pub(crate) fn window_chrome(
         &self,
         config: &tililix_core::Config,
+        themes: &tililix_core::ThemeLibrary,
     ) -> crate::application::WindowChrome {
         let imp = self.imp();
         let maximized = self.maximized_pane();
@@ -2529,7 +2537,7 @@ impl TabWidget {
         let mut focus_bg = None;
 
         for tp in &top_panes {
-            let bg = self.resolve_pane_scheme_bg(tp.pane_id, config);
+            let bg = self.resolve_pane_scheme_bg(tp.pane_id, config, themes);
             let (r, g, b) = bg.to_f64();
             // Two stops per pane: solid center with a narrow blend at edges.
             const BLEND: f64 = 3.0;
@@ -2564,16 +2572,16 @@ impl TabWidget {
         let focus = focus_bg.unwrap_or_else(|| {
             top_panes
                 .first()
-                .map(|tp| self.resolve_pane_scheme_bg(tp.pane_id, config))
+                .map(|tp| self.resolve_pane_scheme_bg(tp.pane_id, config, themes))
                 .unwrap_or_else(|| {
                     let (profile, _) = tililix_core::resolve_profile(
                         None,
                         &config.default_profile,
                         &config.profiles,
                     );
-                    let (scheme, _) = tililix_core::resolve_color_scheme(
+                    let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(
                         &profile.color_scheme,
-                        &config.color_schemes,
+                        themes,
                     );
                     scheme.background
                 })
@@ -2588,7 +2596,7 @@ impl TabWidget {
                 .find(|tp| frac >= tp.start && frac < tp.end)
                 .or(top_panes.last());
             if let Some(tp) = pane {
-                let bg = self.resolve_pane_scheme_bg(tp.pane_id, config);
+                let bg = self.resolve_pane_scheme_bg(tp.pane_id, config, themes);
                 let (r, g, b) = bg.to_f64();
                 tililix_core::color::is_dark_background(r, g, b)
             } else {
@@ -2611,7 +2619,7 @@ impl TabWidget {
                     .unwrap_or_else(|| tililix_core::DEFAULT_SCHEME.to_string())
             });
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&focused_scheme_name, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&focused_scheme_name, themes);
 
         crate::application::WindowChrome {
             stops,
@@ -5106,6 +5114,8 @@ mod tests {
         libadwaita::init().expect("adw init");
 
         let app = crate::application::Application::default();
+        // As if the first copy had filled the themes folder.
+        app.set_themes_for_test(crate::theme_folder::bundled_library());
         crate::cli_ops::open_window(&app, None);
         pump(300);
 
@@ -5509,8 +5519,9 @@ mod tests {
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let themes = app.themes();
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
         terminal.apply_profile_scheme(scheme);
 
         tab.show_terminal_context_popover(pane, 10.0, 10.0);
@@ -5578,8 +5589,9 @@ mod tests {
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let themes = app.themes();
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
         terminal.apply_profile_scheme(scheme);
 
         tab.show_terminal_context_popover(pane, 10.0, 10.0);
@@ -5849,8 +5861,9 @@ mod tests {
             .expect("a real profile change");
         crate::reconcile::apply(&app, &summary);
 
+        let themes = app.themes();
         let (light, _) =
-            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme("solarized-light", &themes);
         assert_eq!(
             tab.terminal_for(pane).and_then(|t| t.base_background()),
             Some(light.background),
@@ -5975,14 +5988,93 @@ mod tests {
         });
 
         assert_pushed(&app, tid, &tab, "after the scheme edit");
-        let config = app.config();
+        let themes = app.themes();
         let (light, _) =
-            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme("solarized-light", &themes);
         assert_eq!(
             pushed(&tab, panes[1]).rgb,
             light.background,
             "the untagged pane wears the new scheme's background"
         );
+    }
+
+    /// A profile naming a theme the folder lacks wears the `tililix` class its colours fall
+    /// back to, on a re-profiled pane and on a new one alike, so a header rule matches.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_missing_theme_wears_the_tililix_class"]
+    fn a_missing_theme_wears_the_tililix_class() {
+        let (app, tid, tab) = seeded_app();
+        reconfigure(&app, |config| {
+            let mut profile = default_profile(config);
+            profile.color_scheme = "gone".to_string();
+            config
+                .profiles
+                .insert(config.default_profile.clone(), profile);
+        });
+        pump(300);
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(300);
+        let panes = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.tab(tid).expect("seed tab").layout.leaves()
+        };
+        assert_eq!(panes.len(), 2);
+        for pane in panes {
+            let wrapper = tab.wrapper_for(pane).expect("a pane wrapper");
+            assert!(wrapper.has_css_class("scheme-tililix"), "{pane:?}");
+            assert!(!wrapper.has_css_class("scheme-gone"), "{pane:?}");
+        }
+    }
+
+    /// A theme read from the folder dresses its panes; once its file is deleted the profile
+    /// naming it gets tililix, through the theme reload.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_theme_removed_from_the_folder"]
+    fn a_theme_removed_from_the_folder_repaints_its_panes_in_tililix() {
+        let home =
+            std::env::temp_dir().join(format!("tililix-theme-removed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let (app, _tid, tab) = seeded_app();
+        let themes = crate::theme_folder::themes_dir();
+        std::fs::create_dir_all(&themes).expect("themes/");
+        std::fs::write(
+            themes.join("nord.toml"),
+            include_str!("../../../data/themes/nord.toml"),
+        )
+        .expect("nord");
+        app.reload_themes();
+        assert_eq!(
+            app.themes().len(),
+            1,
+            "the folder replaced the staged themes"
+        );
+        reconfigure(&app, |config| {
+            let mut profile = default_profile(config);
+            profile.color_scheme = "nord".to_string();
+            config
+                .profiles
+                .insert(config.default_profile.clone(), profile);
+        });
+        pump(300);
+        let pane = tab.focused_pane();
+        let nord = app.themes().get("nord").expect("nord parsed").background;
+        assert_eq!(
+            tab.terminal_for(pane).and_then(|t| t.base_background()),
+            Some(nord)
+        );
+
+        std::fs::remove_file(themes.join("nord.toml")).expect("delete");
+        app.reload_themes();
+        pump(300);
+        assert_eq!(
+            tab.terminal_for(pane).and_then(|t| t.base_background()),
+            Some(tililix_core::color_scheme::default_scheme().background),
+            "a profile naming a deleted theme gets tililix"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Editing a profile's tint strength re-tints its tagged panes.
@@ -6256,7 +6348,7 @@ mod tests {
             chrome.stops.iter().map(|s| (s.r, s.g, s.b)).collect()
         };
 
-        let chrome = tab.window_chrome(&app.config());
+        let chrome = tab.window_chrome(&app.config(), &app.themes());
         for &pane in &panes {
             assert!(
                 colours(&chrome).contains(&pushed(&tab, pane).rgb.to_f64()),
@@ -6268,7 +6360,7 @@ mod tests {
         for &pane in &panes {
             stain(&tab, pane);
         }
-        let chrome = tab.window_chrome(&app.config());
+        let chrome = tab.window_chrome(&app.config(), &app.themes());
         assert!(
             !chrome.stops.is_empty() && colours(&chrome).iter().all(|c| *c == STAIN.rgb.to_f64()),
             "the header reads the pushed value: {:?}",
@@ -6295,8 +6387,8 @@ mod tests {
             let ws = ws.borrow();
             ws.tab(tid).expect("seed tab").layout.focused()
         };
-        let config = app.config();
-        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         dress_pane(&tab, pane, scheme);
 
         let tag = |hue: f32| {
@@ -6338,10 +6430,10 @@ mod tests {
             let ws = ws.borrow();
             ws.tab(tid).expect("seed tab").layout.focused()
         };
-        let config = app.config();
-        let (dark, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (dark, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         let (light, _) =
-            tililix_core::resolve_color_scheme("solarized-light", &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme("solarized-light", &themes);
         dress_pane(&tab, pane, dark);
         {
             let ws = app.workspace();
@@ -6458,8 +6550,8 @@ mod tests {
             let ws = ws.borrow();
             ws.tab(tid).expect("seed tab").layout.focused()
         };
-        let config = app.config();
-        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         dress_pane(&tab, only, scheme);
         let inset = |pane: PaneId| {
             let terminal = tab.terminal_for(pane).expect("terminal");
@@ -6960,8 +7052,8 @@ mod tests {
             ws.tab(tid).expect("seed tab").layout.leaves()
         };
         assert_eq!(panes.len(), 2);
-        let config = app.config();
-        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         for &pane in &panes {
             dress_pane(&tab, pane, scheme);
         }
@@ -7020,8 +7112,8 @@ mod tests {
         // tab's, which takes a second pane.
         tab.split_focused(SplitDirection::Horizontal, None);
         pump(400);
-        let config = app.config();
-        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         dress_pane(&tab, only, scheme);
         let summary = {
             let ws = app.workspace();
@@ -7094,8 +7186,8 @@ mod tests {
         };
         assert_eq!(panes.len(), 2);
 
-        let config = app.config();
-        let (scheme, _) = tililix_core::resolve_color_scheme("gruvbox-dark", &config.color_schemes);
+        let themes = app.themes();
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         dress_pane(&tab, panes[0], scheme);
         dress_pane(&tab, panes[1], scheme);
 
@@ -7188,8 +7280,9 @@ mod tests {
         let dark_window = app.window_widget(dark_wid).expect("dark window");
         let dark_tab = app.tab_widget(dark_tid).expect("dark tab");
         let background_tab = app.tab_widget(background_tid).expect("background tab");
+        let themes = app.themes();
         let fg_of = |slug: &str| {
-            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &config.color_schemes);
+            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &themes);
             crate::scoped_css::rgb(crate::application::scheme_ui_text(scheme).1.fg)
         };
         let (light_fg, dark_fg) = (fg_of("solarized-light"), fg_of("gruvbox-dark"));

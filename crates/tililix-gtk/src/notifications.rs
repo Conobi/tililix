@@ -565,9 +565,10 @@ fn toast_look(
         return (window_toast_colors(app, window), None);
     };
     let config = app.config();
-    let scheme = shown_scheme(window, &config);
+    let themes = app.themes();
+    let scheme = shown_scheme(window, &config, &themes);
     (
-        crate::toast::ToastColors::on_scheme(&scheme, tab.attention_rgb(pane, &config)),
+        crate::toast::ToastColors::on_scheme(&scheme, tab.attention_rgb(pane, &config, &themes)),
         tab.pane_context_rgb(pane),
     )
 }
@@ -585,7 +586,7 @@ pub(crate) fn window_toast_colors(
         // Before the window's first chrome refresh: derive the accent from
         // the same scheme, so it never falls back to libadwaita's by accident.
         None => {
-            let scheme = shown_scheme(window, &app.config());
+            let scheme = shown_scheme(window, &app.config(), &app.themes());
             let accent = app
                 .notifications_global()
                 .accent_color
@@ -597,12 +598,13 @@ pub(crate) fn window_toast_colors(
     crate::toast::ToastColors::on_scheme(&scheme, accent)
 }
 
-/// The colour scheme of the tab `window` shows (the one most of its panes
-/// use, the focused pane's on a tie), so a toast matches the chrome around
-/// it; the default profile's when the window shows no tab.
+/// The theme of the tab `window` shows (the one most of its panes use, the focused pane's on
+/// a tie), so a toast matches the chrome around it; the default profile's when the window
+/// shows no tab. Profiles come from `config`, themes from `themes`.
 fn shown_scheme(
     window: &crate::window::Window,
     config: &tililix_core::Config,
+    themes: &tililix_core::ThemeLibrary,
 ) -> tililix_core::ColorScheme {
     window
         .selected_tab()
@@ -610,16 +612,16 @@ fn shown_scheme(
             let schemes: Vec<_> = tab
                 .registered_pane_ids()
                 .into_iter()
-                .map(|p| tab.pane_scheme(p, config))
+                .map(|p| tab.pane_scheme(p, config, themes))
                 .collect();
-            let focused = tab.pane_scheme(tab.focused_pane(), config);
+            let focused = tab.pane_scheme(tab.focused_pane(), config, themes);
             let name = notify::most_used(schemes.iter().map(|s| &s.name), &focused.name)?;
             schemes.iter().find(|s| &s.name == name).cloned()
         })
         .unwrap_or_else(|| {
             let (profile, _) =
                 tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes)
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, themes)
                 .0
                 .clone()
         })
@@ -681,6 +683,7 @@ fn beep(app: &Application, window: WindowId) {
 /// its pane's scheme and attention colour.
 fn refresh_indicators(app: &Application) {
     let config = app.config();
+    let themes = app.themes();
     for tab in app.tab_widgets_snapshot() {
         let panes = tab.registered_pane_ids();
         let (statuses, tab_status) = {
@@ -695,7 +698,7 @@ fn refresh_indicators(app: &Application) {
         let colors: HashMap<PaneId, crate::toast::ToastColors> = statuses
             .iter()
             .map(|(pane, _)| {
-                let scheme = tab.pane_scheme(*pane, &config);
+                let scheme = tab.pane_scheme(*pane, &config, &themes);
                 let accent = notify::attention_rgb(
                     tab.pane_context_rgb(*pane),
                     &scheme,
@@ -720,7 +723,8 @@ fn refresh_indicators(app: &Application) {
         let tab_color = colors
             .get(&tab_pane)
             .map(|c| c.accent)
-            .unwrap_or_else(|| tab.attention_rgb(tab_pane, &config));
+            .unwrap_or_else(|| tab.attention_rgb(tab_pane, &config, &themes));
+
         tab.render_notify_indicator(&tab_status, tab_color);
     }
 }
@@ -945,7 +949,7 @@ mod tests {
         let accent = config
             .notifications
             .accent_color
-            .scheme_accent(&tab.pane_scheme(tab.focused_pane(), &config))
+            .scheme_accent(&tab.pane_scheme(tab.focused_pane(), &config, &app.themes()))
             .expect("the default setting is not System");
         let label = gtk4::Label::new(Some("accent"));
         label.add_css_class("accent");
@@ -1066,10 +1070,9 @@ mod tests {
     /// paper scheme.
     fn install_paper_profile(app: &Application) -> tililix_core::ColorScheme {
         let mut config = app.config();
-        let mut paper = tililix_core::resolve_color_scheme("", &config.color_schemes)
-            .0
-            .clone();
+        let mut paper = tililix_core::color_scheme::default_scheme().clone();
         paper.name = "paper".into();
+        paper.display_name = "Paper".into();
         paper.background = tililix_core::HexColor {
             r: 250,
             g: 240,
@@ -1080,7 +1083,7 @@ mod tests {
             g: 0x10,
             b: 0x10,
         };
-        config.color_schemes.insert("paper".into(), paper.clone());
+        app.set_themes_for_test(tililix_core::ThemeLibrary::from_schemes([paper.clone()]));
         let profile = tililix_core::Profile {
             color_scheme: "paper".into(),
             ..Default::default()
@@ -1113,10 +1116,10 @@ mod tests {
             ws.set_pane_profile(tid, paper_pane, Some("paper".into()))
         });
         let window = app.window_widget(wid).expect("window");
-        let plain = app
-            .tab_widget(tid)
-            .expect("tab")
-            .pane_scheme(plain_pane, &app.config());
+        let plain =
+            app.tab_widget(tid)
+                .expect("tab")
+                .pane_scheme(plain_pane, &app.config(), &app.themes());
         let fill_var = |scheme: &tililix_core::ColorScheme, setting: AccentColor| {
             let accent = setting.scheme_accent(scheme).expect("not System");
             format!(
@@ -1824,7 +1827,7 @@ mod tests {
         split(&app, bg, pane);
         let tab = app.tab_widget(bg).expect("tab");
         let config = app.config();
-        let scheme = tab.pane_scheme(pane, &config);
+        let scheme = tab.pane_scheme(pane, &config, &app.themes());
         let accent = |s| tililix_core::accent::derive_accent(&scheme, s).fill;
 
         force_window_active(Some(false));
@@ -1885,7 +1888,7 @@ mod tests {
         resync(&app);
         pump(50);
         let system = crate::accent::system_rgb();
-        assert_eq!(tab.attention_rgb(pane, &config), system);
+        assert_eq!(tab.attention_rgb(pane, &config, &app.themes()), system);
         assert_eq!(widgets(&app, bg, pane).color(), Some(system));
     }
 
@@ -1899,7 +1902,7 @@ mod tests {
         let pane = tab.focused_pane();
         let terminal = tab.terminal_for(pane).expect("terminal");
         let config = app.config();
-        let scheme = tab.pane_scheme(pane, &config);
+        let scheme = tab.pane_scheme(pane, &config, &app.themes());
         let rgb = |c: tililix_core::HexColor| (c.r, c.g, c.b);
         let rgba = |(r, g, b): (u8, u8, u8), a: f64| {
             (
@@ -1944,16 +1947,16 @@ mod tests {
         let (other, _) = with_background_tab(&app, wid, first);
         let paper = (250, 240, 230);
         let mut config = app.config();
-        let mut scheme = tililix_core::resolve_color_scheme("", &config.color_schemes)
-            .0
-            .clone();
+        let mut scheme = tililix_core::color_scheme::default_scheme().clone();
         scheme.name = "paper".into();
+        scheme.display_name = "Paper".into();
         scheme.background = tililix_core::HexColor {
             r: paper.0,
             g: paper.1,
             b: paper.2,
         };
-        config.color_schemes.insert("paper".into(), scheme);
+        app.set_themes_for_test(tililix_core::ThemeLibrary::from_schemes([scheme]));
+
         let profile = tililix_core::Profile {
             color_scheme: "paper".into(),
             ..Default::default()

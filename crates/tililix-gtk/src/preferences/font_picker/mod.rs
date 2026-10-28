@@ -237,7 +237,14 @@ mod tests {
         let stored = draft.config.borrow().profiles["work"].clone();
         let lister: super::super::font_features::FeatureLister =
             Rc::new(|_: &gtk4::Widget, _: &str| Vec::new());
-        let group = super::super::build_font_group(&stored, &name, &draft, lister, chooser());
+        let group = super::super::build_font_group(
+            &stored,
+            &name,
+            &draft,
+            &std::rc::Rc::default(),
+            lister,
+            chooser(),
+        );
         let window = adw::Window::new();
         window.set_default_size(900, 860);
         window.set_content(Some(&group));

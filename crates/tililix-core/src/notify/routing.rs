@@ -338,8 +338,8 @@ mod tests {
     #[test]
     fn a_setting_gives_its_scheme_accent_and_system_none() {
         use crate::accent::{derive_accent, AccentSource};
-        let no_user_schemes = std::collections::HashMap::new();
-        let (scheme, _) = crate::resolve_color_scheme("dracula", &no_user_schemes);
+        let scheme = &crate::color_scheme::bundled_color_schemes()["dracula"];
+
         assert_eq!(
             AccentColor::Auto.scheme_accent(scheme),
             Some(derive_accent(scheme, AccentSource::Auto))

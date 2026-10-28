@@ -53,34 +53,56 @@ pub(crate) struct GradientStop {
     pub position: f64,
 }
 
-/// Whether the default profile's color scheme has a dark background.
-pub(crate) fn is_default_profile_dark(config: &tililix_core::Config) -> bool {
+/// Whether the default profile's theme, looked up in `themes`, has a dark background.
+pub(crate) fn is_default_profile_dark(
+    config: &tililix_core::Config,
+    themes: &tililix_core::ThemeLibrary,
+) -> bool {
     let scheme_name = config
         .profiles
         .get(&config.default_profile)
         .map(|p| p.color_scheme.as_str())
         .unwrap_or(tililix_core::DEFAULT_SCHEME);
-    let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+    let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(scheme_name, themes);
     let (r, g, b) = scheme.background.to_f64();
     tililix_core::color::is_dark_background(r, g, b)
 }
 
-/// Derives ForceDark/ForceLight from the default profile's color scheme.
-fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::ColorScheme {
-    if is_default_profile_dark(config) {
+/// Derives ForceDark/ForceLight from the default profile's theme.
+fn default_profile_color_scheme(
+    config: &tililix_core::Config,
+    themes: &tililix_core::ThemeLibrary,
+) -> libadwaita::ColorScheme {
+    if is_default_profile_dark(config, themes) {
         libadwaita::ColorScheme::ForceDark
     } else {
         libadwaita::ColorScheme::ForceLight
     }
 }
 
+/// `slug` as one CSS identifier fragment: ASCII letters, digits, `-`, `_` and non-ASCII
+/// characters as they are, anything else as a CSS hex escape, so a theme file name can never
+/// close a selector or start a rule of its own.
+fn css_ident(slug: &str) -> String {
+    slug.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' || !c.is_ascii() {
+                c.to_string()
+            } else {
+                format!("\\{:x} ", u32::from(c))
+            }
+        })
+        .collect()
+}
+
 /// Builds the display-wide chrome CSS: the rules every Tililix window shares.
 ///
 /// One provider serves every window, so nothing here may depend on a pane's
 /// scheme or on which pane has focus — a colour written into it would follow
-/// whichever window repainted last. Only the bundled schemes' classes feed
-/// it, for their foreground; the pane background is the renderer's, so no
-/// rule here paints one. Everything derived
+/// whichever window repainted last. Every theme `themes` lists (the `tililix`
+/// fallback included) gets its `scheme-<slug>` class rule, for its foreground;
+/// the provider is reloaded when the library changes. The pane background is
+/// the renderer's, so no rule here paints one. Everything derived
 /// from a window's focused pane — header foreground, gradient, popover palette
 /// — lives in that window's own stylesheet. See [`build_window_css`].
 ///
@@ -101,9 +123,10 @@ fn default_profile_color_scheme(config: &tililix_core::Config) -> libadwaita::Co
 /// a gradient and lightens one on the dark end. The `:hover` and `:selected`
 /// rules are more specific and still win. A lone tab keeps no wash at all —
 /// there is nothing to tell it apart from.
-fn build_chrome_css() -> String {
+fn build_chrome_css(themes: &tililix_core::ThemeLibrary) -> String {
     let mut scheme_rules = String::new();
-    for (slug, scheme) in tililix_core::color_scheme::bundled_color_schemes() {
+    for scheme in themes.listed(|_| ()) {
+        let slug = css_ident(&scheme.name);
         let (br, bg_f, bb) = scheme.background.to_f64();
         let sfg = if tililix_core::color::is_dark_background(br, bg_f, bb) {
             "white"
@@ -228,11 +251,14 @@ impl WindowChrome {
     /// The chrome of a window with no tab to read: a flat header in the
     /// default profile's scheme, so even a window still waiting for its first
     /// tab has themed menus.
-    pub(crate) fn from_default_profile(config: &tililix_core::Config) -> Self {
+    pub(crate) fn from_default_profile(
+        config: &tililix_core::Config,
+        themes: &tililix_core::ThemeLibrary,
+    ) -> Self {
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, themes);
         let (r, g, b) = scheme.background.to_f64();
         let dark = tililix_core::color::is_dark_background(r, g, b);
         Self {
@@ -666,6 +692,12 @@ mod imp {
         pub(super) config: RefCell<tililix_core::Config>,
         /// File watcher for config hot-reload (None if watching failed).
         pub(super) config_watcher: RefCell<Option<crate::config_watcher::ConfigWatcher>>,
+        /// The themes folder, parsed; replaced whole by `reload_themes`, shared by `themes()`.
+        pub(super) themes: RefCell<Rc<tililix_core::ThemeLibrary>>,
+        /// Watcher of the themes folder (None if watching failed).
+        pub(super) theme_watcher: RefCell<Option<crate::theme_folder::ThemeWatcher>>,
+        /// The display-wide chrome provider, reloaded when the themes change.
+        pub(super) chrome_css: RefCell<Option<gtk4::CssProvider>>,
         /// Origin guard for a close in flight: set to the `TabId` whose page
         /// libadwaita's user tab-close is already removing (via
         /// `close_page_finish`), so the reconcile's tab teardown does **not**
@@ -768,6 +800,16 @@ mod imp {
             // from the installed desktop entry only.
             gtk4::Window::set_default_icon_name(tililix_core::APP_ID);
 
+            // The themes folder, before the first scheme is resolved.
+            let (themes, theme_warnings) = crate::theme_folder::read_folder(
+                &crate::theme_folder::themes_dir(),
+                &tililix_core::ThemeLibrary::default(),
+            );
+            for w in &theme_warnings {
+                log::warn!("themes: {w}");
+            }
+            *self.themes.borrow_mut() = Rc::new(themes);
+
             // Load initial config from file (missing file → defaults).
             let config_path = crate::config_watcher::config_path();
             let (initial_config, _) = crate::config_watcher::load_config_file(&config_path)
@@ -780,13 +822,15 @@ mod imp {
                 &initial_config.default_profile,
                 &initial_config.profiles,
             );
-            let (scheme, _) = tililix_core::resolve_color_scheme(
-                &profile.color_scheme,
-                &initial_config.color_schemes,
-            );
+            let themes = self.themes.borrow().clone();
+            let (scheme, _) =
+                tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
             let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
             let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(super::default_profile_color_scheme(&initial_config));
+            style_manager.set_color_scheme(super::default_profile_color_scheme(
+                &initial_config,
+                &themes,
+            ));
             crate::accent::follow_system_accent(&app);
             log::info!(
                 "color scheme: {:?} (terminal luminance={:.4})",
@@ -798,12 +842,13 @@ mod imp {
             // foreground. Colours derived from a window's focused pane are that
             // window's own (`Window::refresh_chrome`).
             let css = gtk4::CssProvider::new();
-            css.load_from_string(&build_chrome_css());
+            css.load_from_string(&build_chrome_css(&themes));
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &css,
                 gtk4::STYLE_PROVIDER_PRIORITY_USER,
             );
+            *self.chrome_css.borrow_mut() = Some(css);
 
             // Pane chrome CSS — no backgrounds, inherit from window.
             let pane_css = gtk4::CssProvider::new();
@@ -945,9 +990,9 @@ mod imp {
             // Every profile gets its shader generation before any pane exists.
             crate::shaders::registry().set_disabled(self.shaders_disabled.get());
             crate::shaders::registry().on_config_replaced(None, &initial_config);
-            // Store initial config and start file watcher.
+            // Store initial config and start the file watchers.
             *self.config.borrow_mut() = initial_config;
-            *self.config_watcher.borrow_mut() = crate::config_watcher::ConfigWatcher::start();
+            self.obj().start_watchers();
         }
 
         fn activate(&self) {
@@ -1166,6 +1211,58 @@ impl Application {
     /// Used by terminal creation to read scrollback, shell, and cursor settings.
     pub(crate) fn config(&self) -> tililix_core::Config {
         self.imp().config.borrow().clone()
+    }
+
+    /// The themes folder's library, shared: a reload replaces it, so a held `Rc` keeps the
+    /// library it was taken from.
+    pub(crate) fn themes(&self) -> std::rc::Rc<tililix_core::ThemeLibrary> {
+        std::rc::Rc::clone(&self.imp().themes.borrow())
+    }
+
+    /// Creates the config folder when missing, then watches `config.toml` and `themes/`, so
+    /// hot reload works on a first run too. Never creates `themes/`: its absence is what
+    /// tells the first copy to fill it.
+    fn start_watchers(&self) {
+        let dir = crate::config_watcher::config_dir();
+        if let Err(e) = crate::shader_library::ensure_dir(&dir) {
+            log::warn!("cannot create the config folder {}: {e}", dir.display());
+        }
+        *self.imp().config_watcher.borrow_mut() = crate::config_watcher::ConfigWatcher::start();
+        let weak = self.downgrade();
+        *self.imp().theme_watcher.borrow_mut() =
+            crate::theme_folder::ThemeWatcher::start(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.reload_themes();
+                }
+            });
+    }
+
+    /// Re-reads the themes folder (a broken file keeps its last good version) and, when the
+    /// library changed, applies it as a `COLOR_SCHEMES` change: panes, chrome and light/dark
+    /// mode follow. Before the first window there is nothing to repaint: only stored.
+    pub(crate) fn reload_themes(&self) {
+        let previous = self.themes();
+        let (themes, warnings) =
+            crate::theme_folder::read_folder(&crate::theme_folder::themes_dir(), &previous);
+        for w in &warnings {
+            log::warn!("themes: {w}");
+        }
+        if themes == *previous {
+            return;
+        }
+        log::info!("themes changed: {} in the folder", themes.len());
+        *self.imp().themes.borrow_mut() = std::rc::Rc::new(themes);
+        if self.imp().workspace.borrow().is_none() {
+            return;
+        }
+        let config = self.config();
+        self.apply_config_changes(&config, tililix_core::ConfigChange::COLOR_SCHEMES);
+    }
+
+    /// Replaces the themes without reading the folder, so a display test can stage them.
+    #[cfg(test)]
+    pub(crate) fn set_themes_for_test(&self, themes: tililix_core::ThemeLibrary) {
+        *self.imp().themes.borrow_mut() = std::rc::Rc::new(themes);
     }
 
     /// Registers a tab widget under its `TabId`.
@@ -1560,12 +1657,16 @@ impl Application {
         }
     }
 
-    /// Reloads the display-wide chrome stylesheet and re-asserts libadwaita's
-    /// light/dark mode from the default profile.
+    /// Reloads the display-wide chrome stylesheet (header rules of the current themes) and
+    /// re-asserts libadwaita's light/dark mode from the default profile.
     fn apply_color_changes(&self, config: &tililix_core::Config) {
+        let themes = self.themes();
+        if let Some(css) = self.imp().chrome_css.borrow().as_ref() {
+            css.load_from_string(&build_chrome_css(&themes));
+        }
         if let Some(display) = gdk4::Display::default() {
             let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(default_profile_color_scheme(config));
+            style_manager.set_color_scheme(default_profile_color_scheme(config, &themes));
         }
     }
 
@@ -2302,9 +2403,7 @@ mod tests {
 
     /// A scheme with the given background and foreground, `#rrggbb` each.
     fn scheme(bg: &str, fg: &str) -> tililix_core::ColorScheme {
-        let no_user_schemes = std::collections::HashMap::new();
-        let (base, _) =
-            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        let base = tililix_core::color_scheme::default_scheme();
         tililix_core::ColorScheme {
             background: tililix_core::HexColor::from_hex(bg).expect("valid hex"),
             foreground: tililix_core::HexColor::from_hex(fg).expect("valid hex"),
@@ -2501,13 +2600,13 @@ mod tests {
     /// pinned when the derivation was tuned.
     #[test]
     fn bundled_schemes_give_the_window_their_pinned_accent() {
-        let no_user_schemes = std::collections::HashMap::new();
+        let themes = crate::theme_folder::bundled_library();
         for (slug, fill, on_fill) in [
             ("dracula", "rgb(189,147,249)", "rgba(0,0,0,0.8)"),
             ("catppuccin-latte", "rgb(76,79,105)", "white"),
             ("synthwave-84", "rgb(3,237,249)", "rgba(0,0,0,0.8)"),
         ] {
-            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &no_user_schemes);
+            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &themes);
             let css = build_window_css(&chrome_of(scheme.clone()), 1.0, "tililix-w-3");
             let vars = rule_body(&css, ".tililix-w-3 {").expect(slug);
             assert!(
@@ -2527,7 +2626,7 @@ mod tests {
     /// foreground, no libadwaita foreground variables.
     #[test]
     fn chrome_css_carries_no_focus_derived_colors() {
-        let css = build_chrome_css();
+        let css = build_chrome_css(&crate::theme_folder::bundled_library());
         for leak in [
             "popover",
             "--headerbar-fg-color",
@@ -2552,7 +2651,7 @@ mod tests {
     /// foreground that the header, scrollbar and bell flash draw with.
     #[test]
     fn chrome_css_paints_no_pane_background() {
-        let css = build_chrome_css();
+        let css = build_chrome_css(&crate::theme_folder::bundled_library());
         for slug in tililix_core::color_scheme::bundled_color_schemes().keys() {
             let selector = format!(".scheme-{slug} {{");
             let body = rule_body(&css, &selector)
@@ -2650,10 +2749,10 @@ mod tests {
     #[test]
     fn menus_and_dialogs_use_the_derived_ui_text() {
         use tililix_core::ui_text::{ui_surfaces, ui_text};
-        let no_user_schemes = std::collections::HashMap::new();
+        let themes = crate::theme_folder::bundled_library();
         let rgb = crate::scoped_css::rgb;
         for slug in ["gruvbox-dark", "solarized-dark"] {
-            let (scheme, _) = tililix_core::resolve_color_scheme(slug, &no_user_schemes);
+            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &themes);
             let hex = |c: tililix_core::HexColor| (c.r, c.g, c.b);
             let raw = hex(scheme.foreground);
             let text = ui_text(raw, &ui_surfaces(hex(scheme.background)).all());
@@ -2698,10 +2797,54 @@ mod tests {
     #[test]
     fn a_tabless_window_wears_the_default_profile() {
         let config = tililix_core::Config::default();
-        let chrome = WindowChrome::from_default_profile(&config);
+        let chrome =
+            WindowChrome::from_default_profile(&config, &tililix_core::ThemeLibrary::default());
         let css = build_window_css(&chrome, 1.0, "tililix-w-9");
         assert!(rule_body(&css, ".tililix-w-9 popover > contents").is_some());
         assert_eq!(chrome.stops.len(), 1);
+    }
+
+    /// The default profile's scheme comes from the themes folder: a folder theme dresses a
+    /// tabless window and sets light or dark; without it the window wears tililix.
+    #[test]
+    fn a_tabless_window_wears_the_default_profile_s_folder_theme() {
+        let mut paper = tililix_core::color_scheme::default_scheme().clone();
+        paper.name = "paper".into();
+        paper.background = tililix_core::HexColor::from_hex("#fafafa").expect("hex");
+        let themes = tililix_core::ThemeLibrary::from_schemes([paper.clone()]);
+        let mut config = tililix_core::Config::default();
+        config.profiles.insert(
+            config.default_profile.clone(),
+            tililix_core::Profile {
+                color_scheme: "paper".into(),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            WindowChrome::from_default_profile(&config, &themes).scheme,
+            paper
+        );
+        assert!(!super::is_default_profile_dark(&config, &themes));
+    }
+
+    /// Header rules come from the library: a folder theme gets one, the tililix fallback is
+    /// always there, a compiled-in theme the folder lacks has none, and a slug cannot leave
+    /// its selector (adversary).
+    #[test]
+    fn chrome_css_has_a_header_rule_per_listed_theme() {
+        let mut mine = tililix_core::color_scheme::default_scheme().clone();
+        mine.name = "mine".into();
+        let mut evil = mine.clone();
+        evil.name = "x{}window{background:red}".into();
+        let css = build_chrome_css(&tililix_core::ThemeLibrary::from_schemes([mine, evil]));
+        assert!(rule_body(&css, ".scheme-mine {").is_some(), "{css}");
+        assert!(rule_body(&css, ".scheme-tililix {").is_some(), "{css}");
+        assert!(rule_body(&css, ".scheme-dracula {").is_none(), "{css}");
+        assert!(
+            css.contains(r".scheme-x\7b \7d window\7b background\3a red\7d  {"),
+            "escaped as one identifier: {css}"
+        );
+        assert!(!css.contains("background:red"), "{css}");
     }
 
     /// A stop list for `positions`, alternating black and white so every
@@ -2769,5 +2912,70 @@ mod tests {
         assert!(desktop
             .lines()
             .any(|l| l == "X-GNOME-UsesNotifications=true"));
+    }
+
+    /// A first run has no config folder: it is created before the watchers start, so
+    /// `config.toml` hot-reloads, and a `themes/` folder created later is watched. `themes/`
+    /// itself is never created here.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_first_run_watches_the_config_and_the_themes"]
+    fn a_first_run_watches_the_config_and_the_themes() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home =
+            std::env::temp_dir().join(format!("tililix-first-run-watch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let config_dir = crate::config_watcher::config_dir();
+        assert!(
+            config_dir.starts_with(&home) && !config_dir.exists(),
+            "a first run"
+        );
+
+        let app = super::Application::default();
+        let _ = app.seed_workspace();
+        app.start_watchers();
+        assert!(config_dir.is_dir(), "created before watching");
+        assert!(
+            !crate::theme_folder::themes_dir().exists(),
+            "themes/ is left to the first copy"
+        );
+
+        let settle = |done: &dyn Fn() -> bool| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !done() && std::time::Instant::now() < deadline {
+                glib::MainContext::default().iteration(false);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            done()
+        };
+        std::fs::write(
+            crate::config_watcher::config_path(),
+            "[keybindings]\n\"ctrl+shift+y\" = \"terminal.paste\"\n",
+        )
+        .expect("write config.toml");
+        assert!(
+            settle(&|| app.config().keybindings.contains_key("ctrl+shift+y")),
+            "config.toml hot-reloads on a first run"
+        );
+
+        let themes = crate::theme_folder::themes_dir();
+        std::fs::create_dir(&themes).expect("themes/");
+        std::fs::write(
+            themes.join("mine.toml"),
+            include_str!("../../../data/themes/nord.toml"),
+        )
+        .expect("a theme");
+        assert!(
+            settle(&|| app.themes().get("mine").is_some()),
+            "a themes folder created after startup is watched"
+        );
+        std::fs::remove_file(themes.join("mine.toml")).expect("remove");
+        assert!(
+            settle(&|| app.themes().is_empty()),
+            "a removed theme leaves the library"
+        );
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

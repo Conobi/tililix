@@ -6,7 +6,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use crate::color_scheme::{bundled_color_schemes, ColorScheme};
 use crate::config::{ConfigWarning, CursorStyle};
 
 /// An OpenType feature tag: exactly 4 ASCII [A-Za-z0-9]. The only way config text reaches Pango.
@@ -384,41 +383,6 @@ pub fn resolve_profile<'a>(
     (&BUILTIN_DEFAULT, warnings)
 }
 
-/// Resolves a color scheme by name.
-///
-/// Resolution chain:
-/// 1. User-defined schemes (from config.toml `[color_schemes.*]`)
-/// 2. Bundled schemes
-/// 3. Built-in Aci fallback
-pub fn resolve_color_scheme<'a>(
-    scheme_name: &str,
-    user_schemes: &'a HashMap<String, ColorScheme>,
-) -> (&'a ColorScheme, Vec<ConfigWarning>) {
-    let mut warnings = Vec::new();
-
-    if let Some(s) = user_schemes.get(scheme_name) {
-        return (s, warnings);
-    }
-
-    if let Some(s) = bundled_color_schemes().get(scheme_name) {
-        return (s, warnings);
-    }
-
-    warnings.push(ConfigWarning::InvalidValue {
-        section: "color_schemes".to_string(),
-        key: scheme_name.to_string(),
-        message: format!(
-            "color scheme \"{scheme_name}\" not found, using {}",
-            crate::color_scheme::DEFAULT_SCHEME
-        ),
-    });
-
-    let fallback = bundled_color_schemes()
-        .get(crate::color_scheme::DEFAULT_SCHEME)
-        .expect("default scheme must always be bundled");
-    (fallback, warnings)
-}
-
 /// A library name (one trailing `.glsl` dropped) → `<config_dir>/shaders/<name>.glsl`; a
 /// path: `~/` → `home`, relative → `config_dir`, absolute unchanged. No I/O, no
 /// canonicalisation; an empty `home` counts as none.
@@ -455,7 +419,6 @@ pub fn resolve_shader_path(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::HexColor;
     use proptest::prelude::*;
 
     #[test]
@@ -509,48 +472,6 @@ mod tests {
         let profiles = HashMap::new();
         let (p, _) = resolve_profile(None, "default", &profiles);
         assert_eq!(p.color_scheme, crate::color_scheme::DEFAULT_SCHEME);
-    }
-
-    #[test]
-    fn resolve_color_scheme_user_overrides_bundled() {
-        let mut user = HashMap::new();
-        user.insert(
-            "aci".to_string(),
-            ColorScheme {
-                name: "aci".to_string(),
-                foreground: HexColor {
-                    r: 0xff,
-                    g: 0x00,
-                    b: 0x00,
-                },
-                background: HexColor { r: 0, g: 0, b: 0 },
-                cursor: HexColor {
-                    r: 0xff,
-                    g: 0xff,
-                    b: 0xff,
-                },
-                palette: [HexColor { r: 0, g: 0, b: 0 }; 16],
-            },
-        );
-        let (s, w) = resolve_color_scheme("aci", &user);
-        assert_eq!(s.foreground.r, 0xff);
-        assert!(w.is_empty());
-    }
-
-    #[test]
-    fn resolve_color_scheme_bundled_fallback() {
-        let user = HashMap::new();
-        let (s, w) = resolve_color_scheme("dracula", &user);
-        assert_eq!(s.name, "dracula");
-        assert!(w.is_empty());
-    }
-
-    #[test]
-    fn resolve_color_scheme_not_found_warns() {
-        let user = HashMap::new();
-        let (s, w) = resolve_color_scheme("nonexistent", &user);
-        assert_eq!(s.name, crate::color_scheme::DEFAULT_SCHEME);
-        assert_eq!(w.len(), 1);
     }
 
     #[test]

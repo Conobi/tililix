@@ -62,6 +62,7 @@ mod tab_rename;
 mod terminal_widget;
 #[cfg(test)]
 mod test_display;
+mod theme_folder;
 mod toast;
 pub mod url_detector;
 mod window;
@@ -105,7 +106,19 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Invocation::List { what, json } => {
-            match offline::list(&offline_config(), what, json, cli_client::stdout_paint()) {
+            // Only the scheme listing reads the themes folder.
+            let themes = if what == cli::ListWhat::Schemes {
+                offline_themes().0
+            } else {
+                tililix_core::ThemeLibrary::default()
+            };
+            match offline::list(
+                &offline_config(),
+                &themes,
+                what,
+                json,
+                cli_client::stdout_paint(),
+            ) {
                 Some(out) => {
                     print!("{out}");
                     ExitCode::SUCCESS
@@ -152,14 +165,26 @@ fn offline_config() -> tililix_core::Config {
     }
 }
 
-/// `tililix check`: problems on stderr, then the verdict (stdout when the
-/// file passes, stderr when it fails); exit 1 on any error.
+/// The themes folder as the instance would read it, without logging; never creates it.
+fn offline_themes() -> (tililix_core::ThemeLibrary, Vec<tililix_core::ConfigWarning>) {
+    theme_folder::read_folder(
+        &theme_folder::themes_dir(),
+        &tililix_core::ThemeLibrary::default(),
+    )
+}
+
+/// `tililix check`: the config file and the themes folder, both read only; problems on
+/// stderr, then the verdict (stdout when everything passes, stderr when something fails);
+/// exit 1 on any error.
 fn check() -> ExitCode {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let path = offline::display_path(&config_watcher::config_path(), home.as_deref());
+    let (themes, theme_warnings) = offline_themes();
     let report = offline::check(
         &path,
         config_source(),
+        &themes,
+        &theme_warnings,
         cli_client::stdout_paint(),
         cli_client::stderr_paint(),
     );

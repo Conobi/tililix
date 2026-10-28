@@ -40,13 +40,14 @@ pub(crate) fn follow_system_accent(app: &crate::application::Application) {
 /// the pane may be painted with.
 pub(crate) fn refresh_selections(app: &crate::application::Application) {
     let config = app.config();
+    let themes = app.themes();
     for tab in app.tab_widgets_snapshot() {
         for pane in tab.registered_pane_ids() {
             let Some(terminal) = tab.terminal_for(pane) else {
                 continue;
             };
-            let scheme = tab.pane_scheme(pane, &config);
-            let fill = tab.attention_rgb(pane, &config);
+            let scheme = tab.pane_scheme(pane, &config, &themes);
+            let fill = tab.attention_rgb(pane, &config, &themes);
             let (fg, bg) = (scheme.foreground, scheme.background);
             let alpha =
                 tililix_core::accent::selection_alpha((fg.r, fg.g, fg.b), (bg.r, bg.g, bg.b), fill);

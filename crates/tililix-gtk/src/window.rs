@@ -1206,6 +1206,7 @@ impl Window {
             return;
         };
         let config = app.config();
+        let themes = app.themes();
         let dots_profile = self
             .selected_tab()
             .and_then(|s| s.terminal_for(s.focused_pane()))
@@ -1213,15 +1214,16 @@ impl Window {
             .unwrap_or_else(|| {
                 let (profile, _) =
                     tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
-                let (scheme, _) = tililix_core::resolve_color_scheme(
+                let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(
                     &profile.color_scheme,
-                    &config.color_schemes,
+                    &themes,
                 );
                 tililix_core::context::SchemeColorProfile::from_scheme(scheme)
             });
         let indicated = indicated_profile.unwrap_or_else(|| config.default_profile.clone());
         crate::profile_picker::build_creation_picker(
             &config,
+            &themes,
             &indicated,
             anchor,
             dots_profile,
@@ -1688,21 +1690,24 @@ impl Window {
     /// one — may ask for a refresh, and the result is still this window's
     /// active tab. A window with no tab wears the default profile.
     pub(crate) fn refresh_chrome(&self) {
-        let config = self
+        let app = self
             .application()
             .and_downcast::<crate::application::Application>()
             .or_else(|| {
                 gio::Application::default().and_downcast::<crate::application::Application>()
-            })
-            .map(|app| app.config())
-            .unwrap_or_default();
+            });
+        let config = app.as_ref().map(|app| app.config()).unwrap_or_default();
+        let themes = app.as_ref().map(|app| app.themes()).unwrap_or_default();
         let chrome = self
             .imp()
             .tab_view
             .selected_page()
             .and_then(|page| page.child().downcast::<crate::tab::TabWidget>().ok())
-            .map(|tab| tab.window_chrome(&config))
-            .unwrap_or_else(|| crate::application::WindowChrome::from_default_profile(&config));
+            .map(|tab| tab.window_chrome(&config, &themes))
+            .unwrap_or_else(|| {
+                crate::application::WindowChrome::from_default_profile(&config, &themes)
+            });
+
         let appearance = &config.appearance;
         self.apply_chrome(
             &chrome,
@@ -2837,9 +2842,7 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        let no_user_schemes = std::collections::HashMap::new();
-        let (default_scheme, _) =
-            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        let default_scheme = tililix_core::color_scheme::default_scheme();
         window.apply_chrome(
             &crate::application::WindowChrome {
                 stops: vec![white],
@@ -2919,9 +2922,7 @@ mod tests {
             b: 1.0,
             position: 50.0,
         };
-        let no_user_schemes = std::collections::HashMap::new();
-        let (default_scheme, _) =
-            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        let default_scheme = tililix_core::color_scheme::default_scheme();
         window.apply_chrome(
             &crate::application::WindowChrome {
                 stops: vec![white],
@@ -2948,9 +2949,7 @@ mod tests {
         );
 
         // Built as `TabWidget::show_tab_context_popover` builds it.
-        let no_user_schemes = std::collections::HashMap::new();
-        let (scheme, _) =
-            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &no_user_schemes);
+        let scheme = tililix_core::color_scheme::default_scheme();
         let profile = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
         let active: crate::context_menu::ActiveSpec = Rc::new(|| None);
         let names = ["Default".to_string(), "Other".to_string()];
@@ -3198,6 +3197,7 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh keycaps_dim_like_accelerators_in_every_app_menu"]
     fn keycaps_dim_like_accelerators_in_every_app_menu() {
         let (app, window) = seeded_window();
+        app.set_themes_for_test(crate::theme_folder::bundled_library());
         // App-wide styling comes from `startup`, which display tests skip.
         crate::kbd::install_css(&WidgetExt::display(&window));
         window.set_default_size(1000, 700);
@@ -3265,8 +3265,9 @@ mod tests {
             app.apply_config_changes(&config, old.diff(&config));
             window.refresh_chrome();
             pump(300);
+            let themes = app.themes();
             let (scheme, _) =
-                tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+                tililix_core::color_scheme::resolve_color_scheme(scheme_name, &themes);
             let dim =
                 (crate::application::scheme_ui_text(scheme).1.dim_opacity * 100.0).round() / 100.0;
 

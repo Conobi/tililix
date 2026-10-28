@@ -356,9 +356,16 @@ impl ProfileList {
         lead: Option<&gtk4::Image>,
         in_current: bool,
     ) -> (adw::ActionRow, gtk4::Button) {
+        let themes = self
+            .app
+            .upgrade()
+            .map(|app| app.themes())
+            .unwrap_or_default();
+        let (scheme, _) =
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
         let row = adw::ActionRow::builder()
             .title(name)
-            .subtitle(profile_subtitle(name, profile).as_str())
+            .subtitle(profile_subtitle(name, profile, &scheme.display_name).as_str())
             .use_markup(false)
             .activatable(true)
             .build();
@@ -385,7 +392,7 @@ impl ProfileList {
         if let Some(lead) = lead {
             row.add_prefix(lead);
         }
-        row.add_suffix(&palette_strip(profile, config));
+        row.add_suffix(&palette_strip(scheme));
         {
             let list = Rc::downgrade(self);
             let name = name.to_string();
@@ -461,10 +468,11 @@ fn chevron() -> gtk4::Image {
     gtk4::Image::from_icon_name("go-next-symbolic")
 }
 
-/// The stored family and size, then the scheme when its name is not the profile's own. The
-/// family is shown as stored, without a catalogue lookup: the list stays cheap to build.
-/// Config text loses its control and format characters; show the result as plain text.
-fn profile_subtitle(name: &str, profile: &tililix_core::Profile) -> String {
+/// The stored family and size, then `theme` (the theme's display name) when the theme's slug
+/// is not the profile's own name. The family is shown as stored, without a catalogue lookup:
+/// the list stays cheap to build. Config text loses its control and format characters; show
+/// the result as plain text.
+fn profile_subtitle(name: &str, profile: &tililix_core::Profile, theme: &str) -> String {
     let font_info = format!(
         "{} \u{b7} {} pt",
         profile.font_family,
@@ -473,7 +481,7 @@ fn profile_subtitle(name: &str, profile: &tililix_core::Profile) -> String {
     let text = if profile.color_scheme == name {
         font_info
     } else {
-        format!("{font_info} \u{2014} {}", profile.color_scheme)
+        format!("{font_info} \u{2014} {theme}")
     };
     tililix_render::text::display_safe(&text)
 }
@@ -485,14 +493,9 @@ fn size_label(points: f64) -> String {
     fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// A swatch of the profile's scheme: its background as a rounded rectangle,
+/// A swatch of `scheme`: its background as a rounded rectangle,
 /// "Aa" in its foreground, and the eight base ANSI colours as dots.
-fn palette_strip(
-    profile: &tililix_core::Profile,
-    config: &tililix_core::Config,
-) -> gtk4::DrawingArea {
-    let (scheme, _) =
-        tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+fn palette_strip(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea {
     let palette_colors: Vec<(f64, f64, f64)> =
         scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
     let bg_color = scheme.background.to_f64();
@@ -583,24 +586,28 @@ mod tests {
             ..tililix_core::Profile::default()
         };
         assert_eq!(
-            profile_subtitle("work", &profile("Fira Code", 10.5)),
+            profile_subtitle("work", &profile("Fira Code", 10.5), "work"),
             "Fira Code \u{b7} 10.5 pt"
         );
         assert_eq!(
-            profile_subtitle("work", &profile("Fira Code", 12.0)),
+            profile_subtitle("work", &profile("Fira Code", 12.0), "work"),
             "Fira Code \u{b7} 12 pt"
         );
         assert_eq!(
-            profile_subtitle("work", &profile("Fira Code", 10.25)),
+            profile_subtitle("work", &profile("Fira Code", 10.25), "work"),
             "Fira Code \u{b7} 10.25 pt"
         );
         assert_eq!(
-            profile_subtitle("home", &profile("Fira Code", 9.0)),
+            profile_subtitle("home", &profile("Fira Code", 9.0), "work"),
             "Fira Code \u{b7} 9 pt \u{2014} work",
             "a scheme named otherwise is shown"
         );
         assert_eq!(
-            profile_subtitle("work", &profile("Evil\u{202e}\u{1b}[31m Mono", 10.0)),
+            profile_subtitle(
+                "work",
+                &profile("Evil\u{202e}\u{1b}[31m Mono", 10.0),
+                "work"
+            ),
             "Evil[31m Mono \u{b7} 10 pt",
             "control and format characters dropped"
         );

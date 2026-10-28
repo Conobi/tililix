@@ -210,16 +210,15 @@ fn current_profile_name(
         .map(str::to_string)
 }
 
-/// Collects all available color scheme names (bundled + user-defined), sorted.
-fn build_scheme_name_list(config: &tililix_core::Config) -> Vec<String> {
-    let mut names: std::collections::HashSet<String> =
-        config.color_schemes.keys().cloned().collect();
-    for name in tililix_core::color_scheme::bundled_color_schemes().keys() {
-        names.insert(name.to_string());
-    }
-    let mut sorted: Vec<String> = names.into_iter().collect();
-    sorted.sort();
-    sorted
+/// The theme combo's entries in display order (locale collation of the display name, then
+/// slug; `tililix` added when the folder lacks it): `(slug, label)`, the label being the
+/// display name, always shown as plain text.
+fn scheme_choices(themes: &tililix_core::ThemeLibrary) -> Vec<(String, String)> {
+    themes
+        .listed(|name| glib::CollationKey::from(name))
+        .into_iter()
+        .map(|scheme| (scheme.name.clone(), scheme.display_name.clone()))
+        .collect()
 }
 
 /// Builds and presents a preferences dialog from an existing draft.
@@ -730,6 +729,7 @@ fn build_profile_editor(
         &profile,
         &current_name,
         draft,
+        &app.themes(),
         list_features,
         font_picker::chooser(),
     ));
@@ -738,14 +738,24 @@ fn build_profile_editor(
     let appearance_group = adw::PreferencesGroup::builder().title("Appearance").build();
 
     // Color Scheme combo with palette preview in the dropdown.
-    let scheme_names = build_scheme_name_list(config);
-    let scheme_strs: Vec<&str> = scheme_names.iter().map(String::as_str).collect();
-    let scheme_list = gtk4::StringList::new(&scheme_strs);
+    let themes = app.themes();
+    let choices = scheme_choices(&themes);
+    let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+    let scheme_list = gtk4::StringList::new(&labels);
     let scheme_row = adw::ComboRow::new();
     scheme_row.set_title("Color Scheme");
     scheme_row.set_subtitle("The color palette for this terminal.");
     scheme_row.set_model(Some(&scheme_list));
-    if let Some(idx) = scheme_names.iter().position(|n| *n == profile.color_scheme) {
+    // A profile naming a theme the folder lacks resolves to tililix: show that.
+    let selected = choices
+        .iter()
+        .position(|(slug, _)| *slug == profile.color_scheme)
+        .or_else(|| {
+            choices
+                .iter()
+                .position(|(slug, _)| slug == tililix_core::DEFAULT_SCHEME)
+        });
+    if let Some(idx) = selected {
         scheme_row.set_selected(idx as u32);
     }
 
@@ -769,21 +779,22 @@ fn build_profile_editor(
         hbox.append(&swatch);
         item.set_child(Some(&hbox));
     });
-    let config_schemes = config.color_schemes.clone();
+    let bind_choices = choices.clone();
+    let bind_themes = themes.clone();
     factory.connect_bind(move |_, item| {
         let item = item.downcast_ref::<gtk4::ListItem>().expect("ListItem");
-        let Some(obj) = item.item().and_downcast::<gtk4::StringObject>() else {
+        let Some((slug, shown)) = bind_choices.get(item.position() as usize) else {
             return;
         };
-        let scheme_name = obj.string().to_string();
         let Some(hbox) = item.child().and_downcast::<gtk4::Box>() else {
             return;
         };
         if let Some(label) = hbox.first_child().and_downcast::<gtk4::Label>() {
-            label.set_text(&scheme_name);
+            // `set_text` also turns `use-markup` off: the title is never markup.
+            label.set_text(shown);
         }
         if let Some(swatch) = hbox.last_child().and_downcast::<gtk4::DrawingArea>() {
-            let (scheme, _) = tililix_core::resolve_color_scheme(&scheme_name, &config_schemes);
+            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &bind_themes);
             let bg = scheme.background.to_f64();
             let palette: Vec<(f64, f64, f64)> =
                 scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
@@ -842,14 +853,14 @@ fn build_profile_editor(
 
     {
         let current_name = Rc::clone(&current_name);
-        let scheme_names_clone = scheme_names.clone();
+        let picked_choices = choices.clone();
         let draft_scheme = Rc::clone(draft);
         scheme_row.connect_selected_notify(move |row| {
             let idx = row.selected() as usize;
-            if let Some(scheme) = scheme_names_clone.get(idx) {
+            if let Some((slug, _)) = picked_choices.get(idx) {
                 let name = current_name.borrow().clone();
                 if let Some(p) = draft_scheme.config.borrow_mut().profiles.get_mut(&name) {
-                    p.color_scheme = scheme.clone();
+                    p.color_scheme = slug.clone();
                 }
                 draft_scheme.mark_dirty();
             }
@@ -1247,10 +1258,12 @@ pub(super) type FontChooser = Rc<
 /// switch; and one row per character or sequence the chosen family can restyle,
 /// listed again when the family changes. Stored switches the family lacks stay in the profile,
 /// hidden, and show again with a family that has them. Edits go to the draft until Apply.
+/// The chooser previews in the draft profile's theme, looked up in `themes`.
 fn build_font_group(
     profile: &tililix_core::Profile,
     current_name: &Rc<RefCell<String>>,
     draft: &Rc<DraftState>,
+    themes: &Rc<tililix_core::ThemeLibrary>,
     list_features: FeatureLister,
     choose_font: FontChooser,
 ) -> adw::PreferencesGroup {
@@ -1316,6 +1329,7 @@ fn build_font_group(
         let (draft, current_name) = (Rc::clone(draft), Rc::clone(current_name));
         let (edit, refresh, show_font) =
             (Rc::clone(&edit), Rc::clone(&refresh), Rc::clone(&show_font));
+        let themes = Rc::clone(themes);
         font_row.connect_activated(move |row| {
             // Cloned out first: a chooser may answer at once, and its edit borrows the draft.
             let opened = {
@@ -1324,9 +1338,9 @@ fn build_font_group(
                     .profiles
                     .get(current_name.borrow().as_str())
                     .map(|p| {
-                        let (scheme, _) = tililix_core::resolve_color_scheme(
+                        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(
                             &p.color_scheme,
-                            &config.color_schemes,
+                            &themes,
                         );
                         (p.clone(), scheme.clone())
                     })
@@ -2167,6 +2181,104 @@ mod tests {
         config
     }
 
+    /// `default_scheme()` renamed to `slug`, shown as `display`.
+    fn named_theme(slug: &str, display: &str) -> tililix_core::ColorScheme {
+        tililix_core::ColorScheme {
+            name: slug.into(),
+            display_name: display.into(),
+            ..tililix_core::color_scheme::default_scheme().clone()
+        }
+    }
+
+    /// Entries are `(slug, display name)` in `listed` order, tililix included.
+    #[test]
+    fn the_theme_picker_lists_display_names_in_order_with_tililix() {
+        let themes = tililix_core::ThemeLibrary::from_schemes([
+            named_theme("zed", "Alpha"),
+            named_theme("abc", "Zulu"),
+        ]);
+        let pair = |slug: &str, label: &str| (slug.to_string(), label.to_string());
+        assert_eq!(
+            scheme_choices(&themes),
+            [
+                pair("zed", "Alpha"),
+                pair(tililix_core::DEFAULT_SCHEME, "Tililix"),
+                pair("abc", "Zulu")
+            ]
+        );
+    }
+
+    /// Adversary: a theme titled with Pango markup shows it literally in the combo.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_theme_picker_shows_display_names_as_plain_text"]
+    fn the_theme_picker_shows_display_names_as_plain_text() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home =
+            std::env::temp_dir().join(format!("tililix-prefs-markup-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let shown = "<b>Bold</b> &amp; <span foreground='red'>x</span>";
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        let mut config = three_profiles();
+        config.profiles.get_mut("work").expect("work").color_scheme = "bold".into();
+        app.set_config_for_test(config);
+        app.set_themes_for_test(tililix_core::ThemeLibrary::from_schemes([named_theme(
+            "bold", shown,
+        )]));
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        let draft = DraftState::new(app.config());
+        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
+        pump(300);
+        let page = find_nav(dialog.upcast_ref())
+            .and_then(|nav| nav.visible_page())
+            .expect("the editor page");
+
+        let mut combo = None;
+        let mut labels = Vec::new();
+        let mut stack = vec![page.upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if let Some(row) = widget.downcast_ref::<adw::ComboRow>() {
+                if row.title() == "Color Scheme" {
+                    combo = Some(row.clone());
+                }
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        let combo = combo.expect("the theme combo");
+        let model = combo
+            .model()
+            .and_downcast::<gtk4::StringList>()
+            .expect("a string list");
+        assert_eq!(model.string(combo.selected()).as_deref(), Some(shown));
+        let mut stack = vec![combo.clone().upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
+                labels.push(label.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        let label = labels
+            .iter()
+            .find(|l| l.label() == shown)
+            .expect("the selected theme's label shows the raw title");
+        assert!(!label.uses_markup(), "shown as plain text");
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn deleting_carries_only_the_deletion_to_the_live_config() {
         let mut live = three_profiles();
@@ -2800,6 +2912,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );
@@ -2849,6 +2962,7 @@ mod tests {
             &stored,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );
@@ -3465,6 +3579,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::clone(&asked)),
             fake_chooser(vec![Some(mono)], Rc::default()),
         );
@@ -3678,7 +3793,14 @@ mod tests {
             let draft = DraftState::new(config);
             let name = Rc::new(RefCell::new("work".to_string()));
             let profile = draft.config.borrow().profiles["work"].clone();
-            let group = build_font_group(&profile, &name, &draft, real_lister(), no_chooser());
+            let group = build_font_group(
+                &profile,
+                &name,
+                &draft,
+                &Rc::default(),
+                real_lister(),
+                no_chooser(),
+            );
             let window = gtk4::Window::new();
             window.set_child(Some(&group));
             window.present();
@@ -3751,7 +3873,14 @@ mod tests {
         let draft = DraftState::new(config);
         let name = Rc::new(RefCell::new("work".to_string()));
         let profile = draft.config.borrow().profiles["work"].clone();
-        let group = build_font_group(&profile, &name, &draft, lister, no_chooser());
+        let group = build_font_group(
+            &profile,
+            &name,
+            &draft,
+            &Rc::default(),
+            lister,
+            no_chooser(),
+        );
         assert!(find_row(&group, "x").is_none(), "nothing to see");
         let titles: Vec<String> = feature_rows_of(&row_titled(&group, "Font Features"))
             .iter()
@@ -3786,6 +3915,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );
@@ -4114,6 +4244,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::new(crate::theme_folder::bundled_library()),
             fake_lister(Rc::clone(&asked)),
             fake_chooser(vec![None, Some(mono)], Rc::clone(&opened)),
         );
@@ -4127,13 +4258,7 @@ mod tests {
             .get_mut("work")
             .expect("work")
             .color_scheme = "catppuccin-mocha".into();
-        let mocha = tililix_core::resolve_color_scheme(
-            "catppuccin-mocha",
-            &std::collections::HashMap::new(),
-        )
-        .0
-        .name
-        .clone();
+        let mocha = "catppuccin-mocha".to_string();
 
         font.emit_by_name::<()>("activated", &[]);
         assert_eq!(
@@ -4193,6 +4318,7 @@ mod tests {
                 &profile,
                 &name,
                 &draft,
+                &Rc::default(),
                 fake_lister(Rc::default()),
                 no_chooser(),
             );
@@ -4241,6 +4367,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             fake_chooser(vec![Some(bold_mono)], Rc::default()),
         );
@@ -4269,6 +4396,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );
@@ -4318,6 +4446,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             fake_chooser(
                 vec![Some(to("Fira Mono")), Some(to("Fira Code"))],
@@ -4371,6 +4500,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         )));
@@ -4417,6 +4547,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );
@@ -4454,6 +4585,7 @@ mod tests {
             &profile,
             &name,
             &draft,
+            &Rc::default(),
             fake_lister(Rc::default()),
             no_chooser(),
         );

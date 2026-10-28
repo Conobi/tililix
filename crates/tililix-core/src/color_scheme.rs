@@ -1,26 +1,27 @@
-//! Color scheme definitions and bundled theme data.
-//!
-//! A color scheme is a named set of 16 ANSI palette colors plus
-//! foreground, background, and cursor colors. Bundled schemes are
-//! compiled into the binary from embedded TOML files; user-defined
-//! schemes in `config.toml` override bundled ones with the same name.
+//! Colour themes: the `ColorScheme` type, theme-file parsing, the compiled-in themes and
+//! the lookup profiles go through. Lookups see the themes folder's library and the
+//! compiled-in `tililix` only.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::config::HexColor;
+use crate::config::{ConfigWarning, HexColor};
+use crate::theme_library::ThemeLibrary;
 
 /// Slug of the built-in default color scheme (used by `Profile::default()` and
 /// as the ultimate fallback in `resolve_color_scheme`).
 pub const DEFAULT_SCHEME: &str = "tililix";
 
-/// A named terminal color scheme.
+/// A terminal colour theme: 16 ANSI colours plus foreground, background and cursor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ColorScheme {
-    /// Display name of the scheme (matches the slug / HashMap key).
+    /// The slug: the file stem, the key profiles name the theme by.
     pub name: String,
+    /// The file's `name` key under [`crate::theme_library::clean_display_name`]'s rules, else
+    /// the slug. Shown as plain text, never markup.
+    pub display_name: String,
     /// Default foreground color.
     pub foreground: HexColor,
     /// Default background color.
@@ -35,12 +36,12 @@ pub struct ColorScheme {
 // TOML deserialization helpers (private)
 // ---------------------------------------------------------------------------
 
-/// Raw TOML representation of a theme file.
-///
-/// Theme files also carry a `name` key; serde skips it because the scheme
-/// is named by the slug passed to [`parse_scheme_toml`].
+/// Raw TOML representation of a theme file. `name` is read as any value so a non-string
+/// title only loses the title, never the theme.
 #[derive(Deserialize)]
 struct ThemeToml {
+    #[serde(default)]
+    name: Option<toml::Value>,
     foreground: String,
     background: String,
     cursor: String,
@@ -240,12 +241,9 @@ pub fn featured_scheme_names() -> &'static [&'static str] {
     ]
 }
 
-/// Parses a TOML theme string into a [`ColorScheme`].
-///
-/// The `slug` parameter is used as the scheme's `name` (matching the HashMap
-/// key convention). A `name` key in the TOML is ignored.
-///
-/// Returns `None` if the TOML is malformed or any hex color fails to parse.
+/// Parses a theme file's text. `slug` (the file stem) becomes `name`; the `name` key, cleaned,
+/// becomes `display_name`. `None` when the TOML is malformed or a colour is missing or not
+/// `#rrggbb`.
 pub fn parse_scheme_toml(slug: &str, toml_str: &str) -> Option<ColorScheme> {
     let raw: ThemeToml = toml::from_str(toml_str).ok()?;
 
@@ -275,6 +273,10 @@ pub fn parse_scheme_toml(slug: &str, toml_str: &str) -> Option<ColorScheme> {
 
     Some(ColorScheme {
         name: slug.to_string(),
+        display_name: crate::theme_library::clean_display_name(
+            raw.name.as_ref().and_then(toml::Value::as_str),
+            slug,
+        ),
         foreground,
         background,
         cursor,
@@ -299,15 +301,42 @@ pub fn load_bundled(entries: &[(&str, &str)]) -> HashMap<String, ColorScheme> {
     map
 }
 
-/// Returns all bundled color schemes, keyed by slug.
-///
-/// Initialized once via `LazyLock`. Each embedded TOML theme file is parsed
-/// on first access. User-defined schemes in `config.toml` override bundled
-/// ones with the same name.
+/// The compiled-in themes, keyed by slug, parsed once. Content for the copies a first launch
+/// writes and for Restore, plus [`default_scheme`]; lookups never consult the rest.
 pub fn bundled_color_schemes() -> &'static HashMap<String, ColorScheme> {
     static BUNDLED: LazyLock<HashMap<String, ColorScheme>> =
         LazyLock::new(|| load_bundled(BUNDLED_TOML));
     &BUNDLED
+}
+
+/// The compiled-in `tililix` theme: the fallback of every lookup and the entry pickers add
+/// when the folder has no `tililix.toml`.
+pub fn default_scheme() -> &'static ColorScheme {
+    bundled_color_schemes()
+        .get(DEFAULT_SCHEME)
+        .expect("the bundled default theme parses (pinned by a test)")
+}
+
+/// The theme a profile names: the folder's, else the compiled-in `tililix`. A name the folder
+/// lacks warns, except `tililix` itself, which pickers always offer.
+pub fn resolve_color_scheme<'a>(
+    scheme_name: &str,
+    themes: &'a ThemeLibrary,
+) -> (&'a ColorScheme, Vec<ConfigWarning>) {
+    if let Some(scheme) = themes.get(scheme_name) {
+        return (scheme, Vec::new());
+    }
+    let mut warnings = Vec::new();
+    if scheme_name != DEFAULT_SCHEME {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: "themes".to_owned(),
+            key: scheme_name.to_owned(),
+            message: format!(
+                "theme \"{scheme_name}\" is not in the themes folder, using {DEFAULT_SCHEME}"
+            ),
+        });
+    }
+    (default_scheme(), warnings)
 }
 
 #[cfg(test)]
@@ -345,6 +374,57 @@ mod tests {
             );
             assert_eq!(&scheme.name, name, "scheme name should match key");
         }
+    }
+
+    use crate::theme_library::ThemeLibrary;
+
+    /// The folder's theme wins (its tililix too); tililix itself never warns.
+    #[test]
+    fn a_folder_theme_resolves_without_a_warning() {
+        let mut own = default_scheme().clone();
+        own.background = HexColor { r: 1, g: 2, b: 3 };
+        let themes = ThemeLibrary::from_schemes([own.clone()]);
+        assert_eq!(
+            resolve_color_scheme(DEFAULT_SCHEME, &themes),
+            (&own, Vec::new())
+        );
+        let none = ThemeLibrary::default();
+        assert_eq!(
+            resolve_color_scheme(DEFAULT_SCHEME, &none),
+            (default_scheme(), Vec::new())
+        );
+    }
+
+    /// A profile naming a deleted theme gets the compiled-in tililix, with a warning; the
+    /// other compiled-in themes are never consulted.
+    #[test]
+    fn a_deleted_theme_falls_back_to_tililix_with_a_warning() {
+        let empty = ThemeLibrary::default();
+        let (scheme, warnings) = resolve_color_scheme("dracula", &empty);
+
+        assert_eq!(scheme, default_scheme(), "not the bundled dracula");
+        assert_eq!(
+            warnings.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["[themes] dracula: theme \"dracula\" is not in the themes folder, using tililix"]
+        );
+    }
+
+    #[test]
+    fn the_name_key_is_the_display_name_and_the_slug_stays_the_name() {
+        let nord = parse_scheme_toml("nord", include_str!("../../../data/themes/nord.toml"))
+            .expect("nord parses");
+        assert_eq!(
+            (nord.name.as_str(), nord.display_name.as_str()),
+            ("nord", "Nord")
+        );
+        let body = include_str!("../../../data/themes/nord.toml")
+            .split_once('\n')
+            .expect("a first line")
+            .1;
+        let numbered = parse_scheme_toml("mine", &format!("name = 5\n{body}"))
+            .expect("a non-string name loses only the title");
+        assert_eq!(numbered.display_name, "mine");
+        assert_eq!(default_scheme().display_name, "Tililix");
     }
 
     #[test]

@@ -364,6 +364,8 @@ pub(crate) mod tests {
         let grey = |v| HexColor { r: v, g: v, b: v };
         let mono = ColorScheme {
             name: "mono".into(),
+            display_name: "mono".into(),
+
             foreground: grey(255),
             background: grey(0),
             cursor: grey(200),

@@ -55,12 +55,15 @@ pub mod spawn_dir;
 pub mod split_room;
 pub mod tab;
 pub mod text;
+pub mod theme_library;
 pub mod types;
 pub mod ui_text;
 pub mod window;
 pub mod workspace;
 
-pub use color_scheme::{featured_scheme_names, ColorScheme, DEFAULT_SCHEME};
+pub use color_scheme::{
+    default_scheme, featured_scheme_names, resolve_color_scheme, ColorScheme, DEFAULT_SCHEME,
+};
 pub use config::{
     AppearanceConfig, BehaviorConfig, ColorConfig, Config, ConfigChange, ConfigWarning,
     ConfigWriteError, CursorStyle, HexColor, RenameProfileError, DEFAULT_CONTEXT_TINT,
@@ -82,14 +85,14 @@ pub use pane_indicators::{
 pub use pane_numbers::PaneNumbers;
 pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
 pub use profile::{
-    resolve_color_scheme, resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath,
-    DEFAULT_BOLD_WEIGHT, DEFAULT_FONT_WEIGHT, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MIN_FONT_SIZE,
-    MIN_FONT_WEIGHT,
+    resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath, DEFAULT_BOLD_WEIGHT,
+    DEFAULT_FONT_WEIGHT, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use size_hint::{size_hint_text, SizeHintTracker};
 pub use split_room::{leaf_size, split_fits, MIN_SPLIT_CELLS};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
+pub use theme_library::ThemeLibrary;
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
     SplitDirection,

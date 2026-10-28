@@ -12,7 +12,7 @@ use tililix_core::Config;
 
 /// Builds the creation picker: context-colour dots on top, then the profiles
 /// in [`Config::ordered_profile_names`] order, each with its color scheme
-/// swatch.
+/// swatch. Swatches show each profile's theme from `themes`.
 ///
 /// `indicated_profile` is the profile creation would resolve to on its own —
 /// the global default for a new tab, the parent pane's profile for a split.
@@ -21,6 +21,7 @@ use tililix_core::Config;
 /// clicking a profile row calls `on_choice(name, armed_context)` and closes.
 pub fn build_creation_picker(
     config: &Config,
+    themes: &tililix_core::ThemeLibrary,
     indicated_profile: &str,
     anchor: &impl IsA<gtk4::Widget>,
     dots_profile: tililix_core::context::SchemeColorProfile,
@@ -45,7 +46,7 @@ pub fn build_creation_picker(
         }
     };
 
-    let page = build_picker_page(config, &popover, indicated_profile, on_select);
+    let page = build_picker_page(config, themes, &popover, indicated_profile, on_select);
 
     render_arming_row(&page.dot_slot, &dots_profile, &armed);
 
@@ -89,6 +90,7 @@ struct PickerPage {
 /// profile list with scheme swatches.
 fn build_picker_page(
     config: &Config,
+    themes: &tililix_core::ThemeLibrary,
     popover: &gtk4::Popover,
     indicated: &str,
     on_select: impl Fn(String) + 'static,
@@ -112,7 +114,7 @@ fn build_picker_page(
     list_box.add_css_class("boxed-list");
 
     let row_names = Rc::new(RefCell::new(Vec::<String>::new()));
-    refresh_picker_list(&list_box, config, &row_names, indicated);
+    refresh_picker_list(&list_box, config, themes, &row_names, indicated);
 
     let popover_weak = popover.downgrade();
     let names_ref = Rc::clone(&row_names);
@@ -141,11 +143,13 @@ fn build_picker_page(
     }
 }
 
-/// Refills the list rows from `config`, in the user's profile order, and
-/// stores the names in `row_names` by row index for the activation handler.
+/// Refills the list rows from `config` (profiles, in the user's order) and
+/// `themes` (their swatches), and stores the names in `row_names` by row index
+/// for the activation handler.
 fn refresh_picker_list(
     list_box: &gtk4::ListBox,
     config: &Config,
+    themes: &tililix_core::ThemeLibrary,
     row_names: &Rc<RefCell<Vec<String>>>,
     indicated: &str,
 ) {
@@ -160,7 +164,7 @@ fn refresh_picker_list(
             .get(name)
             .map(|p| p.color_scheme.as_str())
             .unwrap_or(tililix_core::DEFAULT_SCHEME);
-        let (scheme, _) = tililix_core::resolve_color_scheme(scheme_name, &config.color_schemes);
+        let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(scheme_name, themes);
         let row = build_profile_row(name, name == indicated, scheme);
         list_box.append(&row);
     }
@@ -309,11 +313,11 @@ mod tests {
         let window = gtk4::Window::new();
         let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         window.set_child(Some(&anchor));
-        let (scheme, _) =
-            tililix_core::resolve_color_scheme(tililix_core::DEFAULT_SCHEME, &config.color_schemes);
+        let scheme = tililix_core::color_scheme::default_scheme();
         let dots = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
         let chosen: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
-        let picker = build_creation_picker(&config, "zulu", &anchor, dots, {
+        let themes = tililix_core::ThemeLibrary::default();
+        let picker = build_creation_picker(&config, &themes, "zulu", &anchor, dots, {
             let chosen = Rc::clone(&chosen);
             move |name, _| *chosen.borrow_mut() = Some(name)
         });

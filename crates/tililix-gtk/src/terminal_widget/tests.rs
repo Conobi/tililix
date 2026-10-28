@@ -1084,8 +1084,10 @@ mod visibility_tests {
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+        let themes = app.themes();
         let (scheme, _) =
-            tililix_core::resolve_color_scheme(&profile.color_scheme, &config.color_schemes);
+            tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
+
         let pushed = term.pane_background().expect("the tab pushed a background");
         assert_eq!(
             pushed,

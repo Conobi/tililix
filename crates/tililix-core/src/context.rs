@@ -345,6 +345,8 @@ impl SchemeColorProfile {
     pub fn from_color_config(config: &crate::config::ColorConfig) -> Self {
         let scheme = ColorScheme {
             name: String::new(),
+            display_name: String::new(),
+
             foreground: config.foreground,
             background: config.background,
             cursor: config.cursor,
