@@ -10,11 +10,11 @@ from helpers.actions import KEYBINDS
 @pytest.fixture
 def fresh_app(tmp_path):
     """A separate Tililix with default settings, ready for keys once its pane has the focus."""
-    from helpers.app import TililixApp
+    from helpers.app import TililixApp, default_config_home
     from helpers.atspi import AtSpiHelper
 
     application = TililixApp()
-    application.extra_env = {"XDG_CONFIG_HOME": str(tmp_path)}
+    application.extra_env = {"XDG_CONFIG_HOME": default_config_home(tmp_path)}
     application.start()
     atspi = AtSpiHelper(app_name="tililix", pid=application.process.pid)
     atspi.wait_for(

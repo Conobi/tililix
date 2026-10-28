@@ -1,6 +1,6 @@
 """Renaming a tab: `tililix rename`, and the rename popover (F2, menu, double-click).
 
-Runs its own Tililix under a private, empty XDG_CONFIG_HOME, like test_cli, so
+Runs its own Tililix under a private XDG_CONFIG_HOME with default settings, like test_cli, so
 the default F2 binding and the default titles are what the scenarios see.
 """
 
@@ -15,7 +15,7 @@ import pytest
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
 
-from helpers.app import APP_ID, TililixApp
+from helpers.app import APP_ID, TililixApp, default_config_home
 from helpers.atspi import AtSpiHelper
 
 
@@ -24,7 +24,7 @@ def app(tmp_path_factory):
     """A Tililix with default settings under a temporary XDG_CONFIG_HOME."""
     application = TililixApp()
     application.extra_env = {
-        "XDG_CONFIG_HOME": str(tmp_path_factory.mktemp("xdg-config")),
+        "XDG_CONFIG_HOME": default_config_home(tmp_path_factory.mktemp("xdg-config")),
         "TILILIX_DEBUG": "1",
     }
     application.start()

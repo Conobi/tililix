@@ -86,6 +86,9 @@ struct PickerPage {
     dot_slot: gtk4::Box,
 }
 
+/// Most profile rows the picker shows without a scrollbar; more scroll under its 300 px cap.
+const PICKER_ROWS_UNSCROLLED: usize = 7;
+
 /// Builds the picker page: arming dot slot at the top, separator, then the
 /// profile list with scheme swatches.
 fn build_picker_page(
@@ -130,7 +133,15 @@ fn build_picker_page(
     });
 
     let scrolled = gtk4::ScrolledWindow::new();
-    scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+    // A vertical scrollbar gives the window a minimum of its own (about two rows), so a short
+    // list scrolls never and fits its rows exactly; only a long one scrolls under the cap.
+    let long = row_names.borrow().len() > PICKER_ROWS_UNSCROLLED;
+    let vertical = if long {
+        gtk4::PolicyType::Automatic
+    } else {
+        gtk4::PolicyType::Never
+    };
+    scrolled.set_policy(gtk4::PolicyType::Never, vertical);
     scrolled.set_max_content_height(300);
     scrolled.set_propagate_natural_height(true);
     scrolled.set_margin_top(8);
@@ -198,7 +209,7 @@ fn build_profile_row(
         hbox.append(&check);
     }
 
-    let swatch = build_scheme_swatch(scheme);
+    let swatch = crate::theme_swatch::swatch(scheme);
     hbox.append(&swatch);
 
     let row = gtk4::ListBoxRow::new();
@@ -206,68 +217,6 @@ fn build_profile_row(
     row.set_activatable(true);
     row.update_property(&[gtk4::accessible::Property::Label(name)]);
     row
-}
-
-/// Draws a color scheme swatch: 8 palette dots on a rounded rectangle
-/// filled with the scheme's background color.
-fn build_scheme_swatch(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea {
-    let bg = scheme.background.to_f64();
-    let palette: Vec<(f64, f64, f64)> = scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
-
-    let swatch = gtk4::DrawingArea::new();
-    swatch.set_content_width(60);
-    swatch.set_content_height(14);
-    swatch.set_valign(gtk4::Align::Center);
-    swatch.set_draw_func(move |_da, cr, w, h| {
-        let w = w as f64;
-        let h = h as f64;
-        let radius = 3.0;
-        cr.new_sub_path();
-        cr.arc(
-            w - radius,
-            radius,
-            radius,
-            -std::f64::consts::FRAC_PI_2,
-            0.0,
-        );
-        cr.arc(
-            w - radius,
-            h - radius,
-            radius,
-            0.0,
-            std::f64::consts::FRAC_PI_2,
-        );
-        cr.arc(
-            radius,
-            h - radius,
-            radius,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        );
-        cr.arc(
-            radius,
-            radius,
-            radius,
-            std::f64::consts::PI,
-            3.0 * std::f64::consts::FRAC_PI_2,
-        );
-        cr.close_path();
-        cr.set_source_rgb(bg.0, bg.1, bg.2);
-        let _ = cr.fill_preserve();
-        cr.set_source_rgba(0.5, 0.5, 0.5, 0.3);
-        cr.set_line_width(0.5);
-        let _ = cr.stroke();
-        let dot_r = 2.0;
-        let dot_y = h / 2.0;
-        let spacing = (w - 4.0) / 8.0;
-        for (i, &(r, g, b)) in palette.iter().enumerate() {
-            let x = (i as f64 * spacing) + spacing / 2.0 + 2.0;
-            cr.arc(x, dot_y, dot_r, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_source_rgb(r, g, b);
-            let _ = cr.fill();
-        }
-    });
-    swatch
 }
 
 #[cfg(test)]
@@ -327,5 +276,62 @@ mod tests {
         let first = list.row_at_index(0).expect("a first row");
         list.emit_by_name::<()>("row-activated", &[&first]);
         assert_eq!(chosen.borrow().as_deref(), Some("mike"));
+    }
+
+    /// Pumps the main loop for about `ms` milliseconds.
+    fn pump(ms: u64) {
+        let ctx = glib::MainContext::default();
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
+        while std::time::Instant::now() < end {
+            ctx.iteration(false);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_creation_picker_list_fits_its_rows"]
+    fn the_creation_picker_list_fits_its_rows() {
+        crate::test_display::init_test_display();
+        let window = gtk4::Window::new();
+        window.set_default_size(400, 400);
+        let anchor = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        window.set_child(Some(&anchor));
+        window.present();
+        let scheme = tililix_core::color_scheme::default_scheme();
+        let themes = tililix_core::ThemeLibrary::default();
+        for (count, extra) in [(1, &["one"][..]), (3, &["one", "two", "three"][..])] {
+            let mut config = Config::default();
+            for name in extra {
+                config
+                    .add_profile((*name).to_string(), tililix_core::Profile::default())
+                    .expect("a new name");
+            }
+            let dots = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
+            let picker = build_creation_picker(&config, &themes, "one", &anchor, dots, |_, _| {});
+            picker.popup();
+            pump(300);
+            let list = list_box(picker.upcast_ref()).expect("the profile list");
+            let rows: i32 = (0..count)
+                .map(|i| list.row_at_index(i).expect("a row").height())
+                .sum();
+            let scroller = list.parent().and_then(|p| p.parent()).expect("its box");
+            // The scrolled window adds its viewport's 1 px edges, nothing more.
+            assert!(
+                (0..=2).contains(&(scroller.height() - list.height())),
+                "{count} profile(s): the box is {} high for a list of {}",
+                scroller.height(),
+                list.height()
+            );
+            if count == 1 {
+                // One row and the list's and viewport's borders: no scrollbar minimum.
+                assert!(
+                    scroller.height() - rows <= 6,
+                    "one profile: the box is {} high for a {rows} px row",
+                    scroller.height()
+                );
+            }
+            picker.popdown();
+            pump(100);
+        }
     }
 }

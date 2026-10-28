@@ -1259,6 +1259,13 @@ impl TabWidget {
         self.switch_pane_profile(focused_id, profile_name);
     }
 
+    /// The profile the menus' Profile submenu checks: the `profile` action's state, which
+    /// [`Self::sync_profile_action_state`] set for the pane the menu is for.
+    fn menu_profile_state(&self) -> Option<String> {
+        let group = self.imp().terminal_actions.borrow().clone()?;
+        group.lookup_action("profile")?.state()?.get::<String>()
+    }
+
     /// Sets the `terminal.profile` action state to `pane_id`'s effective
     /// profile name (`leaf.profile ?? config.default_profile`), read from the
     /// model — so the popover's radio submenu shows the current profile.
@@ -3070,7 +3077,8 @@ impl TabWidget {
         else {
             return;
         };
-        let profile_names = menu_profile_names();
+        let profiles = menu_profiles();
+        let current = self.menu_profile_state();
 
         let link = self
             .terminal_for(pane_id)
@@ -3079,7 +3087,8 @@ impl TabWidget {
             &wrapper,
             &profile,
             active_spec,
-            &profile_names,
+            &profiles,
+            current.as_deref(),
             link,
             on_change,
         );
@@ -3148,13 +3157,15 @@ impl TabWidget {
         else {
             return;
         };
-        let profile_names = menu_profile_names();
+        let profiles = menu_profiles();
+        let current = self.menu_profile_state();
 
         let popover = crate::context_menu::build_chrome_popover(
             &wrapper,
             &profile,
             active_spec,
-            &profile_names,
+            &profiles,
+            current.as_deref(),
             "terminal.profile",
             on_change,
         );
@@ -3248,12 +3259,14 @@ impl TabWidget {
             return;
         };
         self.sync_profile_action_state(self.focused_pane());
-        let profile_names = menu_profile_names();
+        let profiles = menu_profiles();
+        let current = self.menu_profile_state();
         let popover = crate::context_menu::build_chrome_popover(
             anchor,
             &profile,
             active,
-            &profile_names,
+            &profiles,
+            current.as_deref(),
             "tab.profile",
             on_change,
         );
@@ -4702,13 +4715,31 @@ impl Default for TabWidget {
     }
 }
 
-/// The profile names for the popovers' radio submenu, in the user's order
-/// ([`tililix_core::Config::ordered_profile_names`]); empty without the app.
-fn menu_profile_names() -> Vec<String> {
-    gio::Application::default()
+/// The profiles for the popovers' Profile submenu, in the user's order
+/// ([`tililix_core::Config::ordered_profile_names`]), each with the theme its swatch shows;
+/// empty without the app.
+fn menu_profiles() -> Vec<crate::context_menu::MenuProfile> {
+    let Some(app) = gio::Application::default()
         .and_then(|a| a.downcast::<crate::application::Application>().ok())
-        .map(|app| app.config().ordered_profile_names())
-        .unwrap_or_default()
+    else {
+        return Vec::new();
+    };
+    let config = app.config();
+    let themes = app.themes();
+    config
+        .ordered_profile_names()
+        .into_iter()
+        .map(|name| {
+            let slug = config
+                .profiles
+                .get(&name)
+                .map_or(tililix_core::DEFAULT_SCHEME, |p| p.color_scheme.as_str());
+            let scheme = tililix_core::color_scheme::resolve_color_scheme(slug, &themes)
+                .0
+                .clone();
+            crate::context_menu::MenuProfile { name, scheme }
+        })
+        .collect()
 }
 
 #[cfg(test)]

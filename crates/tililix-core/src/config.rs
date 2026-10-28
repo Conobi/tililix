@@ -149,7 +149,7 @@ impl Default for AppearanceConfig {
     fn default() -> Self {
         Self {
             context_border: true,
-            background_opacity: 0.92,
+            background_opacity: 0.90,
             background_blur: true,
             unfocused_text_transparency: 0.2,
             unfocused_text_desaturation: 0.1,
@@ -2481,6 +2481,178 @@ pub fn live_profile_order(
     order
 }
 
+/// `config.toml` as the first-run setup's Skip writes it: a comment only, so every setting
+/// keeps its default and the setup is not shown again.
+pub const SKIP_TOML: &str = "# Tililix settings; see Preferences\n";
+
+/// The global settings the first-run setup edits besides its profile.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FirstRunLook {
+    /// `[appearance] background_opacity`.
+    pub background_opacity: f64,
+    /// `[notifications] accent_color`.
+    pub accent_color: crate::notify::AccentColor,
+}
+
+impl Default for FirstRunLook {
+    /// The config's own defaults, so an untouched setup writes neither key.
+    fn default() -> Self {
+        Self {
+            background_opacity: AppearanceConfig::default().background_opacity,
+            accent_color: crate::notify::GlobalNotificationSettings::default().accent_color,
+        }
+    }
+}
+
+/// `config.toml` as the first-run setup's Done writes it. `default_profile` and
+/// `profile_order` name `name`. `[profiles."<name>"]` holds only the keys whose values
+/// differ from [`crate::profile::Profile::default`]; an all-default profile keeps its
+/// (empty) table, which declares it. `look`'s keys are written only where they differ from
+/// the defaults, and their tables only when they hold one. `name` is used as given (the setup
+/// passes `Default`).
+pub fn first_run_toml(
+    name: &str,
+    profile: &crate::profile::Profile,
+    look: &FirstRunLook,
+) -> String {
+    let profiles = HashMap::from([(name.to_owned(), profile.clone())]);
+    let written = Config::write_profiles_to_toml("", name, &[name.to_owned()], &profiles)
+        .expect("an empty document takes any profile table");
+    let mut doc: toml_edit::DocumentMut = written
+        .parse()
+        .expect("the profile writer's output is valid TOML");
+    if let Some(table) = doc
+        .get_mut("profiles")
+        .and_then(toml_edit::Item::as_table_mut)
+        .and_then(|profiles| profiles.get_mut(name))
+        .and_then(toml_edit::Item::as_table_mut)
+    {
+        // The writer always keeps `color_scheme`; here a default one goes like any other key.
+        if profile.color_scheme == crate::profile::Profile::default().color_scheme {
+            table.remove("color_scheme");
+        }
+        table.set_implicit(false);
+    }
+    let appearance = AppearanceConfig {
+        background_opacity: look.background_opacity,
+        ..AppearanceConfig::default()
+    };
+    let notifications = crate::notify::GlobalNotificationSettings {
+        accent_color: look.accent_color,
+        ..crate::notify::GlobalNotificationSettings::default()
+    };
+    let text = Config::write_appearance_to_toml(&doc.to_string(), &appearance)
+        .expect("the profile writer's output takes an appearance table");
+    Config::write_notifications_to_toml(&text, &notifications)
+        .expect("the profile writer's output takes a notifications table")
+}
+
+#[cfg(test)]
+mod first_run_tests {
+    use super::*;
+
+    fn read_back(text: &str) -> Config {
+        let (config, warnings) = Config::from_toml(text);
+        assert!(warnings.is_empty(), "{warnings:?} in\n{text}");
+        config
+    }
+
+    #[test]
+    fn first_run_toml_names_the_profile_and_round_trips() {
+        let profile = crate::profile::Profile {
+            color_scheme: "dracula".into(),
+            font_family: "Fira Code".into(),
+            font_size: 14.5,
+            font_weight: Some(450),
+            font_bold_weight: Some(700),
+            custom_shaders: vec![crate::profile::ShaderPath::parse("crt").unwrap()],
+            ..crate::profile::Profile::default()
+        };
+        for name in ["Work", "say \"hi\"", "a.b", "日本語", "back\\slash"] {
+            let text = first_run_toml(name, &profile, &FirstRunLook::default());
+            let config = read_back(&text);
+            assert_eq!(config.default_profile, name, "{text}");
+            assert_eq!(config.profile_order, [name]);
+            assert_eq!(config.profiles.len(), 1, "{text}");
+            assert_eq!(config.profiles[name], profile, "{text}");
+        }
+    }
+
+    #[test]
+    fn first_run_toml_holds_only_the_changed_fields() {
+        let sized = crate::profile::Profile {
+            font_size: 14.0,
+            ..crate::profile::Profile::default()
+        };
+        let text = first_run_toml("Default", &sized, &FirstRunLook::default());
+        assert!(text.contains("font_size = 14"), "{text}");
+        for key in [
+            "color_scheme",
+            "font_family",
+            "cursor_style",
+            "ligatures",
+            "notifications",
+        ] {
+            assert!(!text.contains(key), "{key} in\n{text}");
+        }
+        let plain = first_run_toml(
+            "Default",
+            &crate::profile::Profile::default(),
+            &FirstRunLook::default(),
+        );
+        assert!(
+            plain.contains("[profiles.Default]"),
+            "still declared:\n{plain}"
+        );
+        assert_eq!(
+            read_back(&plain).profiles["Default"],
+            crate::profile::Profile::default()
+        );
+    }
+
+    #[test]
+    fn first_run_toml_writes_the_changed_look_and_bell_settings() {
+        let mut profile = crate::profile::Profile::default();
+        profile.notifications.bell.flash = !profile.notifications.bell.flash;
+        profile.notifications.bell.sound = crate::notify::SoundChoice::None;
+        profile.notifications.sound = crate::notify::SoundChoice::None;
+        let look = FirstRunLook {
+            background_opacity: 0.8,
+            accent_color: crate::notify::AccentColor::Red,
+        };
+        let text = first_run_toml("Default", &profile, &look);
+        let config = read_back(&text);
+        assert_eq!(config.appearance.background_opacity, 0.8, "{text}");
+        assert_eq!(
+            config.notifications.accent_color,
+            crate::notify::AccentColor::Red
+        );
+        assert_eq!(config.profiles["Default"], profile, "{text}");
+
+        let plain = first_run_toml(
+            "Default",
+            &crate::profile::Profile::default(),
+            &FirstRunLook::default(),
+        );
+        for table in ["[appearance]", "[notifications]"] {
+            assert!(
+                !plain.contains(table),
+                "{table} with only defaults in\n{plain}"
+            );
+        }
+    }
+
+    #[test]
+    fn skip_toml_reads_back_as_the_default_profile() {
+        assert_eq!(SKIP_TOML, "# Tililix settings; see Preferences\n");
+        let config = read_back(SKIP_TOML);
+        assert_eq!(
+            config.profiles[&config.default_profile],
+            crate::profile::Profile::default()
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2617,7 +2789,7 @@ mod tests {
     #[test]
     fn config_default_opacity_matches_renderer() {
         let cfg = Config::default();
-        assert!((cfg.appearance.background_opacity - 0.92).abs() < f64::EPSILON);
+        assert!((cfg.appearance.background_opacity - 0.90).abs() < f64::EPSILON);
     }
 
     #[test]
@@ -2962,7 +3134,7 @@ mod tests {
     #[test]
     fn from_toml_nan_opacity_uses_default_and_warns() {
         let (cfg, warnings) = Config::from_toml("[colors]\nbackground_opacity = nan");
-        assert!((cfg.appearance.background_opacity - 0.92).abs() < f64::EPSILON);
+        assert!((cfg.appearance.background_opacity - 0.90).abs() < f64::EPSILON);
         assert!(warnings.iter().any(|w| matches!(
             w,
             ConfigWarning::InvalidValue { section, key, .. }

@@ -553,7 +553,8 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
 /// another's. They also have to undo the window header's rules, which match
 /// a dialog's header too: its gradient and the `.toolbar-*` foregrounds
 /// picked for that gradient. Their accent is the window's (see
-/// [`build_accent_css`]).
+/// [`build_accent_css`]). A flat header (the first-run welcome and last steps) and the About
+/// dialog's headers show the dialog's own background, with no band.
 fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> String {
     let (surfaces, text) = scheme_ui_text(scheme);
     let rgb = crate::scoped_css::rgb;
@@ -599,6 +600,10 @@ fn build_dialog_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Stri
          {d} toolbarview > .top-bar {{ background: initial; }} \
          {d} headerbar, \
          {d} headerbar:backdrop {{ background: {header_bg}; color: {fg}; }} \
+         {d} headerbar.flat, \
+         {d} headerbar.flat:backdrop, \
+         {d}.about headerbar, \
+         {d}.about headerbar:backdrop {{ background: none; box-shadow: none; }} \
          {d} headerbar button, \
          {d} headerbar .title, \
          {d} .toolbar-start, \
@@ -748,6 +753,19 @@ mod imp {
         /// registration in this process; never removed, so a tab moved between windows keeps
         /// its clock.
         pub(super) tab_origins: RefCell<HashMap<TabId, i64>>,
+        /// The first-run setup holds config writes while its draft is in memory:
+        /// `schedule_config_write` then only notes that one is due.
+        pub(super) config_writes_held: Cell<bool>,
+        /// A write was asked for while held; the release schedules it.
+        pub(super) config_write_pending: Cell<bool>,
+        /// Set as `shutdown` starts, before its flush: a window going away from then on is
+        /// the app quitting, not one window closing.
+        pub(super) shutting_down: Cell<bool>,
+        /// What `startup` read of `config.toml`, until the first window takes it to decide on
+        /// the first-run setup; `None` afterwards, so no later window shows it.
+        pub(super) first_run_read: RefCell<Option<std::io::Result<String>>>,
+        /// How this process was launched (`-e`, `--profile`), for the first-run setup.
+        pub(super) launch_kind: Cell<crate::first_run::LaunchKind>,
     }
 
     #[glib::object_subclass]
@@ -814,10 +832,22 @@ mod imp {
             }
             *self.themes.borrow_mut() = Rc::new(themes);
 
-            // Load initial config from file (missing file → defaults).
+            // Load initial config from file (missing file → defaults). The read is kept for
+            // the first window, which decides on the first-run setup.
             let config_path = crate::config_watcher::config_path();
-            let (initial_config, _) = crate::config_watcher::load_config_file(&config_path)
-                .unwrap_or_else(|| (tililix_core::Config::default(), Vec::new()));
+            let config_read = std::fs::read_to_string(&config_path);
+            let (initial_config, _) = match &config_read {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    log::info!(
+                        "no config file at {}, using defaults",
+                        config_path.display()
+                    );
+                    (tililix_core::Config::default(), Vec::new())
+                }
+                _ => crate::config_watcher::load_config_file(&config_path)
+                    .unwrap_or_else(|| (tililix_core::Config::default(), Vec::new())),
+            };
+            *self.first_run_read.borrow_mut() = Some(config_read);
 
             // Drive dark/light mode from the default profile's color scheme
             // so the preferences dialog matches the terminal.
@@ -954,6 +984,8 @@ mod imp {
                     .comments("A tiling terminal emulator for Linux")
                     .license_type(gtk4::License::MitX11)
                     .build();
+                // The dialog CSS gives its headers the body's colour by this class.
+                about.add_css_class("about");
                 about.present(app.active_window().as_ref());
             });
             app.add_action(&action_about);
@@ -1011,9 +1043,11 @@ mod imp {
             // e.g. a desktop launcher's `Activate`, adds a default window.
             let request = self.startup_request.borrow_mut().take();
             crate::cli_ops::open_window(&self.obj(), request);
+            crate::first_run::on_first_window(&self.obj(), self.launch_kind.get());
         }
 
         fn shutdown(&self) {
+            self.shutting_down.set(true);
             // A change made just before the last window closed (its close
             // dialog's "Don't ask again") is still waiting on the debounce.
             if let Some(pending) = self.write_timer.take() {
@@ -1186,6 +1220,22 @@ impl Application {
         self.imp().shaders_disabled.set(disabled);
     }
 
+    /// How bare `tililix` was launched, for the first-run setup. Before `run`.
+    pub(crate) fn set_launch_kind(&self, kind: crate::first_run::LaunchKind) {
+        self.imp().launch_kind.set(kind);
+    }
+
+    /// Takes what `startup` read of `config.toml`; `None` once taken or before `startup`.
+    pub(crate) fn take_first_run_read(&self) -> Option<std::io::Result<String>> {
+        self.imp().first_run_read.borrow_mut().take()
+    }
+
+    /// Stages what `startup` would have read, for a display test of the first window.
+    #[cfg(test)]
+    pub(crate) fn set_first_run_read_for_test(&self, read: std::io::Result<String>) {
+        *self.imp().first_run_read.borrow_mut() = Some(read);
+    }
+
     /// Marks this run as failed for lack of OpenGL: no window opens and `main` exits 1.
     pub(crate) fn set_gl_unavailable(&self) {
         self.imp().gl_unavailable.set(true);
@@ -1194,6 +1244,11 @@ impl Application {
     /// Whether this run quit because OpenGL is unusable.
     pub(crate) fn gl_unavailable(&self) -> bool {
         self.imp().gl_unavailable.get()
+    }
+
+    /// Whether the app is quitting: `shutdown` has started, so every window is going.
+    pub(crate) fn is_shutting_down(&self) -> bool {
+        self.imp().shutting_down.get()
     }
 
     /// Returns the shared workspace model.
@@ -1366,27 +1421,20 @@ impl Application {
     /// Called by `ConfigWatcher` on the GTK main thread after debounce.
     /// If the config file was deleted, the current config is preserved
     /// (spec: "Config file deleted while running → keep current config").
+    /// A file loaded while the first-run setup's page 1 is open ends the setup
+    /// ([`crate::first_run::config_file_loaded`]).
     pub fn reload_config(&self) {
         let path = crate::config_watcher::config_path();
         let Some((new_config, _)) = crate::config_watcher::load_config_file(&path) else {
             log::info!("config file missing, keeping current config");
             return;
         };
-        let imp = self.imp();
-
-        let changes = {
-            let old = imp.config.borrow();
-            old.diff(&new_config)
-        };
-
-        if changes.is_empty() {
-            return;
+        // Before the diff: a file equal to the in-memory draft still ends the setup.
+        crate::first_run::config_file_loaded();
+        let changes = self.replace_config(new_config);
+        if !changes.is_empty() {
+            log::info!("config changed: {changes:?}");
         }
-
-        log::info!("config changed: {changes:?}");
-        let old = std::mem::replace(&mut *imp.config.borrow_mut(), new_config.clone());
-        crate::shaders::registry().on_config_replaced(Some(&old), &new_config);
-        self.apply_config_changes(&new_config, changes);
     }
 
     /// Keeps `row` showing `key` of `[behavior]` while it lives; see
@@ -1409,9 +1457,14 @@ impl Application {
     /// profile edits into a single disk write instead of one per edit.
     ///
     /// The timer clears its own cell when it fires, so a later call never
-    /// removes a consumed source (which glib treats as fatal).
+    /// removes a consumed source (which glib treats as fatal). While writes are
+    /// held ([`Self::hold_config_writes`]) it only notes that one is due.
     pub(crate) fn schedule_config_write(&self) {
         let imp = self.imp();
+        if imp.config_writes_held.get() {
+            imp.config_write_pending.set(true);
+            return;
+        }
 
         if let Some(source_id) = imp.write_timer.take() {
             source_id.remove();
@@ -1426,6 +1479,29 @@ impl Application {
                 }
             });
         imp.write_timer.set(Some(source_id));
+    }
+
+    /// Holds or releases config writes. While they are held, nothing reaches the disk: a write
+    /// already scheduled is cancelled and a new one is only noted. The release schedules one
+    /// if any was due. Shutdown flushes only a scheduled write, so quitting while writes are
+    /// held writes nothing.
+    pub(crate) fn hold_config_writes(&self, held: bool) {
+        let imp = self.imp();
+        imp.config_writes_held.set(held);
+        if held {
+            if let Some(pending) = imp.write_timer.take() {
+                pending.remove();
+                imp.config_write_pending.set(true);
+            }
+        } else if imp.config_write_pending.replace(false) {
+            self.schedule_config_write();
+        }
+    }
+
+    /// Forgets the write noted while writes were held, so their release schedules none. For a
+    /// `config.toml` another instance wrote meanwhile: it wins, and is never rewritten.
+    pub(crate) fn discard_held_config_write(&self) {
+        self.imp().config_write_pending.set(false);
     }
 
     /// Serializes the saved parts of the current config into the config TOML
@@ -1554,20 +1630,28 @@ impl Application {
             .push(banner.downgrade());
     }
 
-    /// Replaces the current config, diffs, applies changes, and persists.
-    /// Any non-empty change is written, a `PROFILE_ORDER`-only one included.
-    pub(crate) fn apply_and_persist_config(&self, new_config: tililix_core::Config) {
-        let changes = {
-            let old = self.imp().config.borrow();
-            old.diff(&new_config)
-        };
+    /// Makes `new_config` the live config and applies what changed, like a reload, without
+    /// writing it. Returns the change, empty when there was none (then nothing happens).
+    pub(crate) fn replace_config(
+        &self,
+        new_config: tililix_core::Config,
+    ) -> tililix_core::ConfigChange {
+        let changes = self.imp().config.borrow().diff(&new_config);
         if changes.is_empty() {
-            return;
+            return changes;
         }
         let old = std::mem::replace(&mut *self.imp().config.borrow_mut(), new_config.clone());
         crate::shaders::registry().on_config_replaced(Some(&old), &new_config);
         self.apply_config_changes(&new_config, changes);
-        self.schedule_config_write();
+        changes
+    }
+
+    /// Replaces the current config, diffs, applies changes, and persists.
+    /// Any non-empty change is written, a `PROFILE_ORDER`-only one included.
+    pub(crate) fn apply_and_persist_config(&self, new_config: tililix_core::Config) {
+        if !self.replace_config(new_config).is_empty() {
+            self.schedule_config_write();
+        }
     }
 
     /// Dispatches config changes to the appropriate subsystems.
@@ -2403,7 +2487,10 @@ pub(crate) fn pane_chrome_css_for_test() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_chrome_css, build_window_css, sample_stops, GradientStop, WindowChrome};
+    use super::{
+        build_chrome_css, build_dialog_css, build_window_css, sample_stops, GradientStop,
+        WindowChrome,
+    };
 
     /// A scheme with the given background and foreground, `#rrggbb` each.
     fn scheme(bg: &str, fg: &str) -> tililix_core::ColorScheme {
@@ -2412,6 +2499,19 @@ mod tests {
             background: tililix_core::HexColor::from_hex(bg).expect("valid hex"),
             foreground: tililix_core::HexColor::from_hex(fg).expect("valid hex"),
             ..base.clone()
+        }
+    }
+
+    #[test]
+    fn a_flat_or_about_dialog_header_wears_the_body_colour() {
+        let css = build_dialog_css("tililix-w-1", tililix_core::color_scheme::default_scheme());
+        for selector in [
+            ".tililix-w-1 dialog headerbar.flat",
+            ".tililix-w-1 dialog.about headerbar",
+        ] {
+            let body =
+                rule_body(&css, selector).unwrap_or_else(|| panic!("no rule for {selector}"));
+            assert!(body.contains("background: none"), "{selector}: {body}");
         }
     }
 

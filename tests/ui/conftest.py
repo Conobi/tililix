@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from helpers.app import TililixApp
+from helpers.app import TililixApp, default_config_home
 from helpers.atspi import AtSpiHelper
 
 
@@ -24,14 +24,14 @@ def pytest_runtest_makereport(item, call):
 def app(tmp_path_factory):
     """Launch Tililix once for the entire test session.
 
-    A private, empty XDG_CONFIG_HOME keeps the developer's config (key
+    A private XDG_CONFIG_HOME with default settings keeps the developer's config (key
     bindings, profiles) out of the scenarios.
     """
     application = TililixApp()
     # The debug workspace dump lets scenarios read model state that the
     # accessibility tree cannot show (a maximized tab's hidden panes).
     application.extra_env = {
-        "XDG_CONFIG_HOME": str(tmp_path_factory.mktemp("xdg-config")),
+        "XDG_CONFIG_HOME": default_config_home(tmp_path_factory.mktemp("xdg-config")),
         "TILILIX_DEBUG": "1",
     }
     application.start()

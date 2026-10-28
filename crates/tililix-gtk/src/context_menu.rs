@@ -266,14 +266,16 @@ pub(crate) fn attach_transient(popover: &impl IsA<gtk4::Popover>, parent: &impl 
 /// native GTK styling; the action items are [`MenuRow`](crate::menu_row::MenuRow)s
 /// showing their shortcut from the live keybind table, read at build time.
 /// The dot menu is embedded as a custom widget above the menu items.
-/// `profile_names` (in the caller's order, the user's profile order) become a
-/// radio submenu on the stateful `terminal.profile` action; an empty list
-/// omits the submenu.
+/// `profiles` (in the caller's order, the user's profile order) become a
+/// Profile submenu on the stateful `terminal.profile` action, each row with its
+/// theme's swatch and a check on `current`; an empty list omits the submenu.
+#[allow(clippy::too_many_arguments)]
 pub fn build_terminal_popover(
     parent: &impl IsA<gtk4::Widget>,
     profile: &SchemeColorProfile,
     active: ActiveSpec,
-    profile_names: &[String],
+    profiles: &[MenuProfile],
+    current: Option<&str>,
     link: bool,
     on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
@@ -301,14 +303,8 @@ pub fn build_terminal_popover(
     splits.append_item(&menu_row("Split Down", "pane.split-down"));
     menu.append_section(None, &splits);
 
-    if !profile_names.is_empty() {
-        let profile_menu = gio::Menu::new();
-        for name in profile_names {
-            let item = gio::MenuItem::new(Some(name), None);
-            item.set_action_and_target_value(Some("terminal.profile"), Some(&name.to_variant()));
-            profile_menu.append_item(&item);
-        }
-        menu.append_submenu(Some("Profile"), &profile_menu);
+    if !profiles.is_empty() {
+        menu.append_submenu(Some("Profile"), &profile_submenu(profiles));
     }
 
     let close = gio::Menu::new();
@@ -318,6 +314,7 @@ pub fn build_terminal_popover(
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
     attach_rows(&popover, &menu);
+    attach_profile_rows(&popover, profiles, "terminal.profile", current);
     attach_transient(&popover, parent);
 
     let dot_menu = build_dot_menu(profile, active, on_change);
@@ -328,12 +325,14 @@ pub fn build_terminal_popover(
 
 /// Builds a header/tab right-click popover menu: dot menu header +
 /// Split/Profile/Close only (no Copy/Paste — those are terminal actions).
-/// `profile_names` is handled as in [`build_terminal_popover`].
+/// `profiles` and `current` are handled as in [`build_terminal_popover`], on
+/// `profile_action`.
 pub fn build_chrome_popover(
     parent: &impl IsA<gtk4::Widget>,
     profile: &SchemeColorProfile,
     active: ActiveSpec,
-    profile_names: &[String],
+    profiles: &[MenuProfile],
+    current: Option<&str>,
     profile_action: &str,
     on_change: impl Fn(Option<ContextColorSpec>) + Clone + 'static,
 ) -> gtk4::PopoverMenu {
@@ -348,14 +347,8 @@ pub fn build_chrome_popover(
     splits.append_item(&menu_row("Split Down", "pane.split-down"));
     menu.append_section(None, &splits);
 
-    if !profile_names.is_empty() {
-        let profile_menu = gio::Menu::new();
-        for name in profile_names {
-            let item = gio::MenuItem::new(Some(name), None);
-            item.set_action_and_target_value(Some(profile_action), Some(&name.to_variant()));
-            profile_menu.append_item(&item);
-        }
-        menu.append_submenu(Some("Profile"), &profile_menu);
+    if !profiles.is_empty() {
+        menu.append_submenu(Some("Profile"), &profile_submenu(profiles));
     }
 
     let close = gio::Menu::new();
@@ -365,12 +358,53 @@ pub fn build_chrome_popover(
     let popover = gtk4::PopoverMenu::from_model(Some(&menu));
     popover.set_has_arrow(false);
     attach_rows(&popover, &menu);
+    attach_profile_rows(&popover, profiles, profile_action, current);
     attach_transient(&popover, parent);
 
     let dot_menu = build_dot_menu(profile, active, on_change);
     popover.add_child(&dot_menu, "dot-menu");
 
     popover
+}
+
+/// A profile as the menus list it: its name and the theme its swatch shows.
+pub(crate) struct MenuProfile {
+    pub(crate) name: String,
+    pub(crate) scheme: tililix_core::ColorScheme,
+}
+
+/// Prefix of the `custom` id of a profile row slot; the row's index follows.
+const PROFILE_ROW_PREFIX: &str = "tililix-profile:";
+
+/// The Profile submenu: one slot per profile, filled by [`attach_profile_rows`].
+fn profile_submenu(profiles: &[MenuProfile]) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for (index, profile) in profiles.iter().enumerate() {
+        let item = gio::MenuItem::new(Some(&profile.name), None);
+        let id = format!("{PROFILE_ROW_PREFIX}{index}");
+        item.set_attribute_value("custom", Some(&id.to_variant()));
+        menu.append_item(&item);
+    }
+    menu
+}
+
+/// Fills [`profile_submenu`]'s slots with profile rows on `action`, the one named `current`
+/// checked.
+fn attach_profile_rows(
+    popover: &gtk4::PopoverMenu,
+    profiles: &[MenuProfile],
+    action: &str,
+    current: Option<&str>,
+) {
+    for (index, profile) in profiles.iter().enumerate() {
+        let row = crate::menu_row::MenuRow::profile(
+            &profile.name,
+            action,
+            &profile.scheme,
+            current == Some(profile.name.as_str()),
+        );
+        popover.add_child(&row, &format!("{PROFILE_ROW_PREFIX}{index}"));
+    }
 }
 
 /// Opens a GTK [`ColorDialog`](gtk4::ColorDialog) and calls `on_fixed`
@@ -538,7 +572,7 @@ mod tests {
         let (anchor, log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let names = vec!["Dark".to_string(), "Light".to_string()];
+        let names = menu_profiles(&["Dark", "Light"]);
         for label in [
             "Copy",
             "Paste",
@@ -552,6 +586,7 @@ mod tests {
                 &test_profile(),
                 no_active(),
                 &names,
+                None,
                 false,
                 |_| {},
             );
@@ -588,9 +623,16 @@ mod tests {
         let (anchor, log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let names = vec!["Dark".to_string(), "Light".to_string()];
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &names, false, |_| {});
+        let names = menu_profiles(&["Dark", "Light"]);
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &names,
+            None,
+            false,
+            |_| {},
+        );
         window.present();
         popover.popup();
         settle();
@@ -601,6 +643,17 @@ mod tests {
             log.borrow().as_slice(),
             [("terminal.profile".to_string(), Some("Light".to_string()))]
         );
+    }
+
+    /// Profiles named `names`, each on the default theme.
+    fn menu_profiles(names: &[&str]) -> Vec<MenuProfile> {
+        names
+            .iter()
+            .map(|name| MenuProfile {
+                name: (*name).to_owned(),
+                scheme: tililix_core::color_scheme::default_scheme().clone(),
+            })
+            .collect()
     }
 
     /// The single menu row labelled `label` inside `popover`.
@@ -629,9 +682,16 @@ mod tests {
         ];
         crate::keybinds::reload_keybinds(&overrides.into_iter().collect());
 
-        let names = vec!["Dark".to_string()];
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &names, false, |_| {});
+        let names = menu_profiles(&["Dark"]);
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &names,
+            None,
+            false,
+            |_| {},
+        );
         window.present();
         popover.popup();
         settle();
@@ -684,13 +744,26 @@ mod tests {
             }));
         }
         assert_eq!(natives, ["Profile"]);
-        let mut radios = Vec::new();
-        model_buttons(popover.upcast_ref(), "Dark", &mut radios);
-        assert_eq!(radios.len(), 1);
+        let mut profiles = Vec::new();
+        model_buttons(popover.upcast_ref(), "Dark", &mut profiles);
+        assert_eq!(profiles.len(), 1);
+        let swatches = std::iter::successors(profiles[0].first_child(), |w| w.first_child())
+            .find_map(|content| {
+                let mut found = Vec::new();
+                let mut child = content.first_child();
+                while let Some(widget) = child {
+                    if widget.is::<gtk4::DrawingArea>() {
+                        found.push(widget.clone());
+                    }
+                    child = widget.next_sibling();
+                }
+                (!found.is_empty()).then_some(found)
+            })
+            .unwrap_or_default();
         assert_eq!(
-            radios[0].type_().name(),
-            "GtkModelButton",
-            "profile radios stay native"
+            swatches.len(),
+            1,
+            "a profile row carries its theme's swatch"
         );
         crate::keybinds::reload_keybinds(&std::collections::HashMap::new());
     }
@@ -715,8 +788,15 @@ mod tests {
         anchor.insert_action_group("terminal", Some(&group));
         window.set_child(Some(&anchor));
 
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &[],
+            None,
+            false,
+            |_| {},
+        );
         window.present();
         popover.popup();
         settle();
@@ -737,8 +817,15 @@ mod tests {
         let window = gtk4::Window::new();
         let (anchor, log) = parent_with_actions();
         window.set_child(Some(&anchor));
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &[],
+            None,
+            false,
+            |_| {},
+        );
         window.present();
         popover.popup();
         settle();
@@ -782,6 +869,7 @@ mod tests {
                 &test_profile(),
                 no_active(),
                 &[],
+                None,
                 "terminal.profile",
                 |_| {},
             );
@@ -811,8 +899,15 @@ mod tests {
         let (anchor, _log) = parent_with_actions();
         window.set_child(Some(&anchor));
 
-        let popover =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        let popover = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &[],
+            None,
+            false,
+            |_| {},
+        );
         window.present();
         popover.popup();
         settle();
@@ -843,6 +938,7 @@ mod tests {
             &test_profile(),
             no_active(),
             &[],
+            None,
             false,
             move |spec| *sink.borrow_mut() = Some(spec),
         );
@@ -928,8 +1024,15 @@ mod tests {
         let (anchor, log) = parent_with_actions();
         window.set_child(Some(&anchor));
         for label in ["Open Link", "Copy Link Address"] {
-            let popover =
-                build_terminal_popover(&anchor, &test_profile(), no_active(), &[], true, |_| {});
+            let popover = build_terminal_popover(
+                &anchor,
+                &test_profile(),
+                no_active(),
+                &[],
+                None,
+                true,
+                |_| {},
+            );
             window.present();
             popover.popup();
             settle();
@@ -943,8 +1046,15 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["terminal.open-link", "terminal.copy-link"]
         );
-        let plain =
-            build_terminal_popover(&anchor, &test_profile(), no_active(), &[], false, |_| {});
+        let plain = build_terminal_popover(
+            &anchor,
+            &test_profile(),
+            no_active(),
+            &[],
+            None,
+            false,
+            |_| {},
+        );
         plain.popup();
         settle();
         let mut hits = Vec::new();

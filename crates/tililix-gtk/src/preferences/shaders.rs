@@ -328,12 +328,7 @@ impl ShaderLibrarySource for DiskLibrary {
 
     /// `xdg-open` with the user's own `GDK_DEBUG`, for an absolute folder only.
     fn open_folder(&self) -> Result<(), String> {
-        let folder = self.folder();
-        let folder = crate::shader_library::openable_folder(&folder)?;
-        crate::shader_library::ensure_dir(folder).map_err(|e| e.to_string())?;
-        crate::launcher_env::xdg_open(folder.as_os_str())
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        crate::preferences::open_files_folder(&self.folder(), &crate::preferences::open_with_xdg)
     }
 
     /// Resolves each entry like the shader registry does, then reads the descriptions on

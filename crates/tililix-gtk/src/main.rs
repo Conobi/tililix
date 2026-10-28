@@ -30,6 +30,7 @@ mod event_sound;
 #[allow(unsafe_code)]
 mod ffi;
 mod find_card;
+mod first_run;
 mod font_catalog;
 mod font_request;
 mod gl_context;
@@ -65,6 +66,7 @@ mod terminal_widget;
 #[cfg(test)]
 mod test_display;
 mod theme_folder;
+mod theme_swatch;
 mod toast;
 pub mod url_detector;
 mod window;
@@ -268,6 +270,7 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
             return ExitCode::from(1);
         }
     }
+    app.set_launch_kind(first_run::LaunchKind::of(&opts));
     app.set_shaders_disabled(no_shaders);
     #[cfg(feature = "bench")]
     {

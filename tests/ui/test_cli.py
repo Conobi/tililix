@@ -1,6 +1,6 @@
 """CLI scenarios: `tililix` run as a separate process against the test instance.
 
-Runs its own Tililix under a private, empty XDG_CONFIG_HOME, so the scenarios
+Runs its own Tililix under a private XDG_CONFIG_HOME with default settings, so the scenarios
 never depend on the developer's config; the state between tests is reset with
 the CLI itself (`close`), not with key presses.
 """
@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from helpers.app import APP_ID, TililixApp
+from helpers.app import APP_ID, TililixApp, default_config_home
 from helpers.atspi import AtSpiHelper
 
 
@@ -22,7 +22,7 @@ def app(tmp_path_factory):
     """A Tililix with default settings under a temporary XDG_CONFIG_HOME."""
     application = TililixApp()
     application.extra_env = {
-        "XDG_CONFIG_HOME": str(tmp_path_factory.mktemp("xdg-config")),
+        "XDG_CONFIG_HOME": default_config_home(tmp_path_factory.mktemp("xdg-config")),
         "TILILIX_DEBUG": "1",
     }
     application.start()

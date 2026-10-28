@@ -2,7 +2,7 @@
 
 Runs its own Tililix. Its XDG_CONFIG_HOME is TILILIX_UI_CONFIG_HOME when set (a
 copy of the user's config, for the real-setup check before hand-over), else a
-private empty one, so the default bindings are what the scenarios see.
+private one with default settings, so the default bindings are what the scenarios see.
 """
 
 import os
@@ -14,7 +14,7 @@ import pytest
 gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi  # noqa: E402
 
-from helpers.app import TililixApp
+from helpers.app import TililixApp, default_config_home
 from helpers.atspi import AtSpiHelper
 
 ENTRY = "Find in terminal"
@@ -26,7 +26,7 @@ PRINT_50 = "for i in $(seq 50); do echo nee''dle; done"
 def app(tmp_path_factory):
     """A Tililix under its own XDG_CONFIG_HOME."""
     application = TililixApp()
-    config_home = os.environ.get("TILILIX_UI_CONFIG_HOME") or str(
+    config_home = os.environ.get("TILILIX_UI_CONFIG_HOME") or default_config_home(
         tmp_path_factory.mktemp("xdg-config"))
     application.extra_env = {"XDG_CONFIG_HOME": config_home, "TILILIX_DEBUG": "1"}
     application.start()

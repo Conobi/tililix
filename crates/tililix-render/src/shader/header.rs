@@ -31,6 +31,50 @@ pub fn header_description(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// The first sentence of the file's leading comment, for a view with room for it (the
+/// first-run setup): the comment's first paragraph (its lines up to the first empty one,
+/// joined with spaces), cut after the first `.`, `!` or `?` that ends a word. Made safe to show
+/// like [`header_description`] but not capped: only [`HEADER_READ_BYTES`] bounds it. `None` as
+/// for [`header_description`].
+pub fn header_sentence(bytes: &[u8]) -> Option<String> {
+    let head = &bytes[..bytes.len().min(HEADER_READ_BYTES)];
+    let text = String::from_utf8_lossy(head);
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let rest = after_marker(text.trim_start());
+    let lines: Vec<String> = if rest.starts_with("//") {
+        rest.lines()
+            .map_while(|line| line.trim_start().strip_prefix("//"))
+            .map(|line| cleaned(line.trim_start_matches('/')))
+            .collect()
+    } else {
+        let body = rest.strip_prefix("/*")?;
+        let body = body.split("*/").next().unwrap_or_default();
+        body.lines()
+            .map(|line| cleaned(line.trim().trim_start_matches('*')))
+            .collect()
+    };
+    let paragraph: Vec<String> = lines
+        .into_iter()
+        .skip_while(String::is_empty)
+        .take_while(|line| !line.is_empty())
+        .collect();
+    let joined = paragraph.join(" ");
+    (!joined.is_empty()).then(|| first_sentence(&joined).to_owned())
+}
+
+/// `text` up to and with its first `.`, `!` or `?` followed by a space or the end; all of it
+/// when there is none.
+fn first_sentence(text: &str) -> &str {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let ends = chars.peek().is_none_or(|&(_, next)| next == ' ');
+        if matches!(c, '.' | '!' | '?') && ends {
+            return &text[..at + c.len_utf8()];
+        }
+    }
+    text
+}
+
 /// `text` without one leading `#pragma tililix` line and the blank lines after it. The line
 /// may be spliced with `\` and carry comments after the marker.
 fn after_marker(text: &str) -> &str {
@@ -87,15 +131,21 @@ fn without_comments(line: &str) -> String {
     }
 }
 
-/// One comment line as shown: whitespace made plain spaces, control and format characters
-/// dropped, trimmed, capped; `None` when nothing is left.
-fn shown(line: &str) -> Option<String> {
+/// One comment line made safe to show: whitespace made plain spaces, control and format
+/// characters dropped, trimmed; empty when nothing is left.
+fn cleaned(line: &str) -> String {
     let spaced: String = line
         .chars()
         .map(|c| if c.is_whitespace() { ' ' } else { c })
         .collect();
-    let safe = crate::text::display_safe(&spaced);
-    let safe = safe.trim();
+    crate::text::display_safe(&spaced).trim().to_owned()
+}
+
+/// One comment line as shown: whitespace made plain spaces, control and format characters
+/// dropped, trimmed, capped; `None` when nothing is left.
+fn shown(line: &str) -> Option<String> {
+    let safe = cleaned(line);
+    let safe = safe.as_str();
     if safe.is_empty() {
         return None;
     }
@@ -114,6 +164,32 @@ mod tests {
     /// The description of `text`.
     fn describe(text: &str) -> Option<String> {
         header_description(text.as_bytes())
+    }
+
+    #[test]
+    fn header_sentence_is_the_first_sentence_of_the_first_paragraph_uncapped() {
+        let long = "Koi pond: a few koi swim in quiet water behind the text, under shifting \
+                    light, and lily";
+        let text = format!("// {long}\n// pads float along its edges. More here.\n//\n// Next.\n");
+        assert_eq!(
+            header_sentence(text.as_bytes()).as_deref(),
+            Some(format!("{long} pads float along its edges.").as_str()),
+            "joined across lines, past the one-line cap, cut after the first sentence"
+        );
+        assert_eq!(
+            header_sentence(b"/* Rain: drops fall\n * slowly. Then more. */").as_deref(),
+            Some("Rain: drops fall slowly.")
+        );
+        assert_eq!(
+            header_sentence(b"// No full stop, v1.2 here\n").as_deref(),
+            Some("No full stop, v1.2 here"),
+            "a dot inside a word ends nothing"
+        );
+        assert_eq!(
+            header_sentence(b"// a\x1b[31mb.\n").as_deref(),
+            Some("a[31mb.")
+        );
+        assert_eq!(header_sentence(b"void main() {}\n"), None);
     }
 
     #[test]

@@ -392,7 +392,7 @@ impl ProfileList {
         if let Some(lead) = lead {
             row.add_prefix(lead);
         }
-        row.add_suffix(&palette_strip(scheme));
+        row.add_suffix(&crate::theme_swatch::swatch(scheme));
         {
             let list = Rc::downgrade(self);
             let name = name.to_string();
@@ -491,85 +491,6 @@ fn size_label(points: f64) -> String {
     let digits = usize::try_from(super::SIZE_DIGITS).unwrap_or(2);
     let fixed = format!("{points:.digits$}");
     fixed.trim_end_matches('0').trim_end_matches('.').to_owned()
-}
-
-/// A swatch of `scheme`: its background as a rounded rectangle,
-/// "Aa" in its foreground, and the eight base ANSI colours as dots.
-fn palette_strip(scheme: &tililix_core::ColorScheme) -> gtk4::DrawingArea {
-    let palette_colors: Vec<(f64, f64, f64)> =
-        scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
-    let bg_color = scheme.background.to_f64();
-    let fg_color = scheme.foreground.to_f64();
-
-    let dot_r = 3.0_f64;
-    let dot_spacing = 10.0_f64;
-    let dot_count = palette_colors.len();
-    let strip_w = (dot_count as f64 * dot_spacing) + 4.0;
-    let strip_h = 18.0_f64;
-
-    let palette_strip = gtk4::DrawingArea::new();
-    palette_strip.set_content_width(strip_w as i32);
-    palette_strip.set_content_height(strip_h as i32);
-    palette_strip.set_valign(gtk4::Align::Center);
-    palette_strip.set_draw_func(move |_da, cr, w, h| {
-        let w = w as f64;
-        let h = h as f64;
-        let radius = 4.0;
-
-        // Rounded rectangle background.
-        cr.new_sub_path();
-        cr.arc(
-            w - radius,
-            radius,
-            radius,
-            -std::f64::consts::FRAC_PI_2,
-            0.0,
-        );
-        cr.arc(
-            w - radius,
-            h - radius,
-            radius,
-            0.0,
-            std::f64::consts::FRAC_PI_2,
-        );
-        cr.arc(
-            radius,
-            h - radius,
-            radius,
-            std::f64::consts::FRAC_PI_2,
-            std::f64::consts::PI,
-        );
-        cr.arc(
-            radius,
-            radius,
-            radius,
-            std::f64::consts::PI,
-            3.0 * std::f64::consts::FRAC_PI_2,
-        );
-        cr.close_path();
-        cr.set_source_rgb(bg_color.0, bg_color.1, bg_color.2);
-        let _ = cr.fill_preserve();
-        // 1px border so the strip is visible on dark backgrounds.
-        cr.set_source_rgba(0.5, 0.5, 0.5, 0.4);
-        cr.set_line_width(1.0);
-        let _ = cr.stroke();
-
-        // Foreground color "Aa" text preview.
-        cr.set_source_rgb(fg_color.0, fg_color.1, fg_color.2);
-        cr.set_font_size(9.0);
-        cr.move_to(3.0, 8.0);
-        let _ = cr.show_text("Aa");
-
-        // 8 ANSI color dots along the bottom.
-        let dot_y = h - dot_r - 2.0;
-        for (i, &(r, g, b)) in palette_colors.iter().enumerate() {
-            let dot_x = (i as f64 * dot_spacing) + dot_r + 2.0;
-            cr.arc(dot_x, dot_y, dot_r, 0.0, 2.0 * std::f64::consts::PI);
-            cr.set_source_rgb(r, g, b);
-            let _ = cr.fill();
-        }
-    });
-    palette_strip
 }
 
 #[cfg(test)]

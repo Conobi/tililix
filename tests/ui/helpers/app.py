@@ -18,6 +18,18 @@ APP_ID = "bi.cono.tililix.Tililix"
 
 _instance_counter = itertools.count()
 
+
+def default_config_home(path):
+    """Prepare `path` as an XDG_CONFIG_HOME with default settings; returns it as a string.
+
+    An empty config.toml reads as the defaults, and with a config file there,
+    Tililix skips its first-run setup, whose dialog would cover the window.
+    """
+    config_dir = os.path.join(path, "tililix")
+    os.makedirs(config_dir, exist_ok=True)
+    open(os.path.join(config_dir, "config.toml"), "a").close()
+    return str(path)
+
 # One directory per test run for the instances' stderr, so a crash leaves its
 # panic message behind instead of looking like a silent disappearance.
 LOG_DIR = os.environ.get("TILILIX_UI_LOG_DIR") or tempfile.mkdtemp(prefix="tililix-ui-")

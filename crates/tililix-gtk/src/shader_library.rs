@@ -15,7 +15,7 @@ use tililix_core::profile::{
 
 use std::collections::HashMap;
 
-use tililix_render::shader::header::{header_description, HEADER_READ_BYTES};
+use tililix_render::shader::header::{header_description, header_sentence, HEADER_READ_BYTES};
 
 use crate::shader_loader::{
     open_stamped, read_prefix_of, read_regular, FileOps, FileStamp, LoadError, SystemFileOps,
@@ -167,6 +167,25 @@ pub(crate) fn describe(paths: &[PathBuf]) -> Vec<Option<String>> {
     paths
         .iter()
         .map(|path| describe_with(&SystemFileOps, &DESCRIPTIONS, path))
+        .collect()
+}
+
+/// The first sentence of each of `paths`' leading comment ([`header_sentence`], not capped),
+/// for the first-run setup's rows; `None` where the file is not a regular one or says
+/// nothing. Read with [`describe_with`]'s rules (stat first, no device ever opened) but not
+/// cached: the setup reads once. Blocking I/O: call it off the main thread.
+pub(crate) fn describe_sentences(paths: &[PathBuf]) -> Vec<Option<String>> {
+    paths
+        .iter()
+        .map(|path| {
+            std::fs::metadata(path)
+                .ok()
+                .filter(std::fs::Metadata::is_file)?;
+            let (fd, _) = open_stamped(&SystemFileOps, path).ok()?;
+            read_prefix_of(&SystemFileOps, &fd, HEADER_READ_BYTES)
+                .ok()
+                .and_then(|bytes| header_sentence(&bytes))
+        })
         .collect()
 }
 

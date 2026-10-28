@@ -1,5 +1,7 @@
-//! The picker dialog: a search entry and the Monospace switch over the font list, the
-//! preview, the Weight and Bold weight drop-downs, Cancel and Select.
+//! The picker: a search entry and the Monospace switch over the font list, the preview, the
+//! Weight and Bold weight drop-downs, Cancel and Select, in a dialog. Embedded in a page of
+//! its own, the same search entry, list, preview and Weight row go without the dialog or the
+//! buttons, and every pick is handed on at once.
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -21,6 +23,26 @@ use crate::subscribers::Subscription;
 /// Runs once, on Select, with what the picker stores.
 type Done = Box<dyn FnOnce(FontChoice)>;
 
+/// Where the picker lives, and the colours its preview draws in.
+#[derive(Clone, Copy)]
+enum Mode<'a> {
+    /// Its own dialog, with Cancel and Select.
+    Dialog(&'a tililix_core::ColorScheme),
+    /// A page of its own: the preview at most `preview_height` logical px, no buttons.
+    Embedded {
+        scheme: &'a tililix_core::ColorScheme,
+        preview_height: i32,
+    },
+}
+
+/// Who gets the picker's choice.
+enum Answer {
+    /// The dialog's Select, once.
+    OnSelect(RefCell<Option<Done>>),
+    /// An embedded picker: every pick (row, weight, Return), at once.
+    Live(Box<dyn Fn(FontChoice)>),
+}
+
 /// The selected row and the weights Select would store with it.
 struct Shown {
     key: RowKey,
@@ -40,10 +62,11 @@ const DIALOG_HEIGHT: i32 = 680;
 /// preview grows.
 const LIST_MIN_HEIGHT: i32 = 160;
 
-/// One open picker. The dialog holds the only strong reference, in its `closed` handler; the
-/// picker holds the dialog weakly, so the picker goes on `closed` or, when the host window is
-/// destroyed with the dialog open (no `closed` then), with the dialog itself. Every signal
-/// handler holds the picker weakly.
+/// One open picker. In a dialog, the dialog holds the only strong reference, in its `closed`
+/// handler; the picker holds the dialog weakly, so the picker goes on `closed` or, when the
+/// host window is destroyed with the dialog open (no `closed` then), with the dialog itself.
+/// Embedded, the caller holds it ([`super::FontBrowser`]) and `dialog` stays empty. Every
+/// signal handler holds the picker weakly.
 pub(super) struct Picker {
     dialog: glib::WeakRef<adw::Dialog>,
     search: gtk4::SearchEntry,
@@ -58,18 +81,25 @@ pub(super) struct Picker {
     list: gtk4::ListView,
     weight: WeightRow,
     bold_weight: WeightRow,
-    preview: FontPreview,
+    /// The preview: always in a dialog; embedded, when the page asked for one.
+    preview: Option<FontPreview>,
+    /// The size the preview draws at instead of the opening profile's, once the page's own
+    /// Size control changed it ([`Self::set_preview_size`]).
+    size: Cell<Option<f64>>,
     /// The preview's parent, height-capped at `PREVIEW_MAX_HEIGHT`.
-    preview_scroller: gtk4::ScrolledWindow,
-    cancel: gtk4::Button,
-    select: gtk4::Button,
+    preview_scroller: Option<gtk4::ScrolledWindow>,
+    /// Cancel and Select, in a dialog only.
+    buttons: Option<(gtk4::Button, gtk4::Button)>,
     profile: tililix_core::Profile,
     source: CatalogSource,
     opening: Opening,
     shown: RefCell<Shown>,
     /// Set while rows are filled or rebuilt: those selection moves are not the user's.
     quiet: Cell<bool>,
-    done: RefCell<Option<Done>>,
+    answer: Answer,
+    /// The choice a live answer last got (first, the opening one, which is not sent): a
+    /// catalogue refresh that keeps it sends nothing.
+    told: RefCell<Option<FontChoice>>,
     /// The catalogue subscription; dropping the picker stops it.
     subscription: RefCell<Option<Subscription>>,
 }
@@ -86,48 +116,22 @@ impl Picker {
         source: CatalogSource,
         done: Box<dyn FnOnce(FontChoice)>,
     ) -> Weak<Self> {
-        let Listing { entries, current } = (source.listing)(&profile.font_family);
-        let (rows, key) = rows::build_rows(&entries, current, &profile.font_family);
-        let weights = rows.iter().find(|row| row.key() == key).map_or_else(
-            || {
-                let w = FaceWeights::resolve(
-                    &profile.font_family,
-                    profile.font_weight,
-                    profile.font_bold_weight,
-                );
-                (w.normal, w.bold)
-            },
-            |row| {
-                opening_weights(
-                    row,
-                    &profile.font_family,
-                    profile.font_weight,
-                    profile.font_bold_weight,
-                )
-            },
-        );
-        let opening = Opening { key, weights };
+        let (rows, opening) = Self::opening(profile, source);
         let mut dialog = None;
         let picker = Rc::new_cyclic(|weak| {
-            let (picker, built) = Self::build(weak, profile, scheme, source, opening, done);
-            dialog = Some(built);
+            let (picker, built) = Self::build(
+                weak,
+                profile,
+                Mode::Dialog(scheme),
+                source,
+                opening,
+                Answer::OnSelect(RefCell::new(Some(done))),
+            );
+            dialog = Some(built.downcast::<adw::Dialog>().expect("a dialog picker"));
             picker
         });
         let dialog = dialog.expect("build returns the dialog");
-        picker.quiet.set(true);
-        let objects: Vec<glib::BoxedAnyObject> =
-            rows.into_iter().map(glib::BoxedAnyObject::new).collect();
-        picker.store.extend_from_slice(&objects);
-        picker.select_key(&picker.opening.key);
-        picker.quiet.set(false);
-        picker.on_selection();
-        let weak = Rc::downgrade(&picker);
-        let subscription = (picker.source.subscribe)(Box::new(move || {
-            if let Some(picker) = weak.upgrade() {
-                picker.refresh();
-            }
-        }));
-        *picker.subscription.borrow_mut() = Some(subscription);
+        picker.fill(rows);
         // The dialog keeps the picker alive while it is shown; closing releases it, and with
         // it the preview's font system, once the dialog is off screen (`closed` comes while
         // it is still mapped). Without a `closed` (the window went first), the handlers and
@@ -148,31 +152,106 @@ impl Picker {
         Rc::downgrade(&picker)
     }
 
-    /// The picker and its dialog, which the caller must keep until it is presented (the
-    /// picker holds it weakly); every signal handler holds `weak`.
-    fn build(
-        weak: &Weak<Self>,
+    /// The search entry, the list (scrolling inside `list_height` logical px) and the preview
+    /// (in `scheme`'s colours, at most `preview_height` logical px) for the draft `profile`,
+    /// outside any dialog; the caller places the Weight row ([`Self::weight_row`]). Each pick
+    /// goes to `changed` at once; the draft's own font, selected on opening, is not sent. The
+    /// caller keeps the picker.
+    pub(super) fn embed(
         profile: &tililix_core::Profile,
         scheme: &tililix_core::ColorScheme,
         source: CatalogSource,
+        (list_height, preview_height): (i32, i32),
+        changed: Box<dyn Fn(FontChoice)>,
+    ) -> (Rc<Self>, gtk4::Box) {
+        let (rows, opening) = Self::opening(profile, source);
+        let mut content = None;
+        let picker = Rc::new_cyclic(|weak| {
+            let (picker, built) = Self::build(
+                weak,
+                profile,
+                Mode::Embedded {
+                    scheme,
+                    preview_height,
+                },
+                source,
+                opening,
+                Answer::Live(changed),
+            );
+            content = Some(built.downcast::<gtk4::Box>().expect("an embedded picker"));
+            picker
+        });
+        let content = content.expect("build returns the content");
+        if let Some(scroller) = picker.list.parent().and_downcast::<gtk4::ScrolledWindow>() {
+            scroller.set_vexpand(false);
+            scroller.set_min_content_height(list_height);
+            scroller.set_max_content_height(list_height);
+        }
+        picker.fill(rows);
+        picker.scroll_to_selected();
+        (picker, content)
+    }
+
+    /// The rows for `profile`'s family and what the picker opens on: the row it resolves to
+    /// and the weights to show with it.
+    fn opening(
+        profile: &tililix_core::Profile,
+        source: CatalogSource,
+    ) -> (Vec<PickerRow>, Opening) {
+        let Listing { entries, current } = (source.listing)(&profile.font_family);
+        let (rows, key) = rows::build_rows(&entries, current, &profile.font_family);
+        let weights = rows.iter().find(|row| row.key() == key).map_or_else(
+            || {
+                let w = FaceWeights::resolve(
+                    &profile.font_family,
+                    profile.font_weight,
+                    profile.font_bold_weight,
+                );
+                (w.normal, w.bold)
+            },
+            |row| {
+                opening_weights(
+                    row,
+                    &profile.font_family,
+                    profile.font_weight,
+                    profile.font_bold_weight,
+                )
+            },
+        );
+        (rows, Opening { key, weights })
+    }
+
+    /// Lists `rows`, selects the opening row and subscribes to catalogue changes. A live
+    /// answer is not sent the opening choice.
+    fn fill(self: &Rc<Self>, rows: Vec<PickerRow>) {
+        self.quiet.set(true);
+        let objects: Vec<glib::BoxedAnyObject> =
+            rows.into_iter().map(glib::BoxedAnyObject::new).collect();
+        self.store.extend_from_slice(&objects);
+        self.select_key(&self.opening.key);
+        self.quiet.set(false);
+        *self.told.borrow_mut() = self.choice();
+        self.on_selection();
+        let weak = Rc::downgrade(self);
+        let subscription = (self.source.subscribe)(Box::new(move || {
+            if let Some(picker) = weak.upgrade() {
+                picker.refresh();
+            }
+        }));
+        *self.subscription.borrow_mut() = Some(subscription);
+    }
+
+    /// The picker and its root: in [`Mode::Dialog`] the dialog, which the caller must keep
+    /// until it is presented (the picker holds it weakly); embedded, the content box. Every
+    /// signal handler holds `weak`.
+    fn build(
+        weak: &Weak<Self>,
+        profile: &tililix_core::Profile,
+        mode: Mode<'_>,
+        source: CatalogSource,
         opening: Opening,
-        done: Box<dyn FnOnce(FontChoice)>,
-    ) -> (Self, adw::Dialog) {
-        let dialog = adw::Dialog::builder()
-            .title("Font")
-            .content_width(DIALOG_WIDTH)
-            .content_height(DIALOG_HEIGHT)
-            .build();
-
-        let cancel = gtk4::Button::with_label("Cancel");
-        let select = gtk4::Button::with_label("Select");
-        select.add_css_class("suggested-action");
-        let header = adw::HeaderBar::new();
-        header.set_show_start_title_buttons(false);
-        header.set_show_end_title_buttons(false);
-        header.pack_start(&cancel);
-        header.pack_end(&select);
-
+        answer: Answer,
+    ) -> (Self, gtk4::Widget) {
         let search = gtk4::SearchEntry::builder()
             .placeholder_text("Search fonts")
             .search_delay(0)
@@ -209,17 +288,6 @@ impl Picker {
         let list_frame = gtk4::Frame::new(None);
         list_frame.set_child(Some(&scroller));
 
-        let preview = FontPreview::new(scheme);
-        let preview_scroller = gtk4::ScrolledWindow::builder()
-            .child(preview.widget())
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(PREVIEW_MAX_HEIGHT)
-            .build();
-        let preview_frame = gtk4::Frame::new(None);
-        preview_frame.set_overflow(gtk4::Overflow::Hidden);
-        preview_frame.set_child(Some(&preview_scroller));
-
         let weight = {
             let weak = weak.clone();
             WeightRow::new("Weight", move |w| {
@@ -239,31 +307,96 @@ impl Picker {
         let weights = gtk4::ListBox::new();
         weights.add_css_class("boxed-list");
         weights.set_selection_mode(gtk4::SelectionMode::None);
-        weights.append(weight.row());
-        weights.append(bold_weight.row());
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        content.set_margin_top(6);
-        content.set_margin_bottom(12);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
+        let spacing = match mode {
+            Mode::Dialog(_) => 12,
+            // A page of its own has less height to spare.
+            Mode::Embedded { .. } => 8,
+        };
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, spacing);
         content.append(&filters);
         content.append(&list_frame);
-        content.append(&preview_frame);
-        content.append(&weights);
-        let toolbar = adw::ToolbarView::new();
-        toolbar.add_top_bar(&header);
-        toolbar.set_content(Some(&content));
-        dialog.set_child(Some(&toolbar));
-        dialog.set_default_widget(Some(&select));
-        dialog.set_focus(Some(&search));
-        search.set_key_capture_widget(Some(&dialog));
+        let (root, dialog, preview, preview_scroller, buttons) = match mode {
+            Mode::Embedded {
+                scheme,
+                preview_height,
+            } => {
+                let preview = FontPreview::new(scheme);
+                let preview_scroller = gtk4::ScrolledWindow::builder()
+                    .child(preview.widget())
+                    .hscrollbar_policy(gtk4::PolicyType::Never)
+                    .vscrollbar_policy(gtk4::PolicyType::External)
+                    .min_content_height(preview_height)
+                    .max_content_height(preview_height)
+                    .build();
+                let preview_frame = gtk4::Frame::new(None);
+                preview_frame.set_overflow(gtk4::Overflow::Hidden);
+                preview_frame.set_child(Some(&preview_scroller));
+                content.append(&preview_frame);
+                (
+                    content.clone().upcast::<gtk4::Widget>(),
+                    None,
+                    Some(preview),
+                    Some(preview_scroller),
+                    None,
+                )
+            }
+            Mode::Dialog(scheme) => {
+                let dialog = adw::Dialog::builder()
+                    .title("Font")
+                    .content_width(DIALOG_WIDTH)
+                    .content_height(DIALOG_HEIGHT)
+                    .build();
+                let cancel = gtk4::Button::with_label("Cancel");
+                let select = gtk4::Button::with_label("Select");
+                select.add_css_class("suggested-action");
+                let header = adw::HeaderBar::new();
+                header.set_show_start_title_buttons(false);
+                header.set_show_end_title_buttons(false);
+                header.pack_start(&cancel);
+                header.pack_end(&select);
+
+                let preview = FontPreview::new(scheme);
+                let preview_scroller = gtk4::ScrolledWindow::builder()
+                    .child(preview.widget())
+                    .hscrollbar_policy(gtk4::PolicyType::Never)
+                    .propagate_natural_height(true)
+                    .max_content_height(PREVIEW_MAX_HEIGHT)
+                    .build();
+                let preview_frame = gtk4::Frame::new(None);
+                preview_frame.set_overflow(gtk4::Overflow::Hidden);
+                preview_frame.set_child(Some(&preview_scroller));
+                weights.append(weight.row());
+                weights.append(bold_weight.row());
+
+                content.set_margin_top(6);
+                content.set_margin_bottom(12);
+                content.set_margin_start(12);
+                content.set_margin_end(12);
+                content.append(&preview_frame);
+                content.append(&weights);
+                let toolbar = adw::ToolbarView::new();
+                toolbar.add_top_bar(&header);
+                toolbar.set_content(Some(&content));
+                dialog.set_child(Some(&toolbar));
+                dialog.set_default_widget(Some(&select));
+                dialog.set_focus(Some(&search));
+                search.set_key_capture_widget(Some(&dialog));
+                (
+                    dialog.clone().upcast(),
+                    Some(dialog),
+                    Some(preview),
+                    Some(preview_scroller),
+                    Some((cancel, select)),
+                )
+            }
+        };
         let search_keys = gtk4::EventControllerKey::new();
         search_keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
         search.add_controller(search_keys.clone());
 
         let picker = Self {
-            dialog: dialog.downgrade(),
+            dialog: dialog.as_ref().map(|d| d.downgrade()).unwrap_or_default(),
             search,
             search_keys,
             monospace,
@@ -276,9 +409,9 @@ impl Picker {
             weight,
             bold_weight,
             preview,
+            size: Cell::new(None),
             preview_scroller,
-            cancel,
-            select,
+            buttons,
             profile: profile.clone(),
             source,
             shown: RefCell::new(Shown {
@@ -287,11 +420,12 @@ impl Picker {
             }),
             opening,
             quiet: Cell::new(false),
-            done: RefCell::new(Some(done)),
+            answer,
+            told: RefCell::new(None),
             subscription: RefCell::new(None),
         };
         picker.connect(weak);
-        (picker, dialog)
+        (picker, root)
     }
 
     /// Wires buttons, selection, search entry (Return selects, Escape cancels, Up/Down move
@@ -305,10 +439,12 @@ impl Picker {
                 }
             }
         };
-        let cancel = on(Self::cancel);
-        self.cancel.connect_clicked(move |_| cancel());
-        let select = on(Self::select);
-        self.select.connect_clicked(move |_| select());
+        if let Some((cancel_button, select_button)) = &self.buttons {
+            let cancel = on(Self::cancel);
+            cancel_button.connect_clicked(move |_| cancel());
+            let select = on(Self::select);
+            select_button.connect_clicked(move |_| select());
+        }
         let moved = on(Self::on_selection);
         self.selection
             .connect_selected_item_notify(move |_| moved());
@@ -337,17 +473,19 @@ impl Picker {
     }
 
     /// The selection moved: weights per `weights_for` (defaults only on a move to another
-    /// row), drop-downs refilled for the row, Select enabled, preview asked for. Nothing
-    /// selected (an empty list): Select off.
+    /// row), drop-downs refilled for the row, Select enabled, preview asked for, a live answer
+    /// told. Nothing selected (an empty list): Select off.
     fn on_selection(&self) {
         if self.quiet.get() {
             return;
         }
-        let Some(row) = self.selected_row() else {
-            self.select.set_sensitive(false);
+        let selected = self.selected_row();
+        if let Some((_, select)) = &self.buttons {
+            select.set_sensitive(selected.is_some());
+        }
+        let Some(row) = selected else {
             return;
         };
-        self.select.set_sensitive(true);
         let weights = {
             let mut shown = self.shown.borrow_mut();
             let weights = weights_for(&self.opening, &shown.key, shown.weights, &row);
@@ -361,6 +499,7 @@ impl Picker {
         self.weight.fill(base.clone(), weights.0);
         self.bold_weight.fill(base, weights.1);
         self.request_preview(&row);
+        self.tell();
     }
 
     /// The user picked a weight in one of the drop-downs.
@@ -376,6 +515,7 @@ impl Picker {
         if let Some(row) = self.selected_row() {
             self.request_preview(&row);
         }
+        self.tell();
     }
 
     /// The search text or the Monospace switch changed: the filter reads them again. A selected row the
@@ -392,13 +532,28 @@ impl Picker {
     /// Asks the preview for `row` at the shown weights and the draft profile's size, feature
     /// switches and ligatures.
     fn request_preview(&self, row: &PickerRow) {
+        let Some(preview) = &self.preview else {
+            return;
+        };
         let (weight, bold_weight) = self.shown.borrow().weights;
-        self.preview.set_request(FontRequest {
+        let mut profile = self.profile.clone();
+        if let Some(points) = self.size.get() {
+            profile.font_size = points;
+        }
+        preview.set_request(FontRequest {
             family: row.family(),
             weight: Some(weight),
             bold_weight: Some(bold_weight),
-            ..FontRequest::from_profile(&self.profile)
+            ..FontRequest::from_profile(&profile)
         });
+    }
+
+    /// The page's Size control changed: the preview draws at `points` from now on.
+    pub(super) fn set_preview_size(&self, points: f64) {
+        self.size.set(Some(points));
+        if let Some(row) = self.selected_row() {
+            self.request_preview(&row);
+        }
     }
 
     /// The selected row, if a row is selected.
@@ -443,23 +598,53 @@ impl Picker {
         }
     }
 
-    /// Hands the selected row's family (the one reaching the normal weight's face) and both
-    /// weights to `done` (once), then closes. A default weight (400, bold 700) is left unset,
-    /// as the config writes defaults, unless the family's style word would change it.
-    fn select(&self) {
-        let Some(row) = self.selected_row() else {
-            return;
-        };
+    /// What the selected row stores: its family (the one reaching the normal weight's face)
+    /// and both weights. A default weight (400, bold 700) is left unset, as the config writes
+    /// defaults, unless the family's style word would change it. `None` with no selection.
+    fn choice(&self) -> Option<FontChoice> {
+        let row = self.selected_row()?;
         let (weight, bold_weight) = self.shown.borrow().weights;
         let family = row.select_family(weight);
         let explicit = style_word_weight(&family).is_some();
-        let choice = FontChoice {
+        Some(FontChoice {
             weight: (explicit || weight != tililix_core::DEFAULT_FONT_WEIGHT).then_some(weight),
             bold_weight: (explicit || bold_weight != tililix_core::DEFAULT_BOLD_WEIGHT)
                 .then_some(bold_weight),
             family,
+        })
+    }
+
+    /// The Weight drop-down; an embedded picker's caller places it.
+    pub(super) fn weight_row(&self) -> &adw::ComboRow {
+        self.weight.row()
+    }
+
+    /// A live answer gets [`Self::choice`] when it differs from the last one it got.
+    fn tell(&self) {
+        let Answer::Live(changed) = &self.answer else {
+            return;
         };
-        let done = self.done.borrow_mut().take();
+        let Some(choice) = self.choice() else {
+            return;
+        };
+        if self.told.borrow().as_ref() == Some(&choice) {
+            return;
+        }
+        *self.told.borrow_mut() = Some(choice.clone());
+        changed(choice);
+    }
+
+    /// Select (or Return, or a row's activation): a dialog hands [`Self::choice`] to `done`
+    /// (once), then closes; an embedded picker tells its live answer.
+    fn select(&self) {
+        let Answer::OnSelect(done) = &self.answer else {
+            self.tell();
+            return;
+        };
+        let Some(choice) = self.choice() else {
+            return;
+        };
+        let done = done.borrow_mut().take();
         if let Some(done) = done {
             done(choice);
         }
@@ -534,7 +719,9 @@ impl Drop for Picker {
     /// deletes the private font system's atlases only once the surface goes.
     /// `font_picker_lives_as_long_as_its_dialog_and_frees_the_preview` fails without this.
     fn drop(&mut self) {
-        self.preview_scroller.set_child(gtk4::Widget::NONE);
+        if let Some(scroller) = &self.preview_scroller {
+            scroller.set_child(gtk4::Widget::NONE);
+        }
     }
 }
 
@@ -583,16 +770,12 @@ impl Picker {
             .set_selected(u32::try_from(position).expect("a list position"));
     }
 
-    pub(super) fn weight_row(&self) -> &adw::ComboRow {
-        self.weight.row()
-    }
-
     pub(super) fn bold_weight_row(&self) -> &adw::ComboRow {
         self.bold_weight.row()
     }
 
     pub(super) fn preview(&self) -> &FontPreview {
-        &self.preview
+        self.preview.as_ref().expect("a dialog picker")
     }
 
     pub(super) fn search(&self) -> &gtk4::SearchEntry {
@@ -600,11 +783,11 @@ impl Picker {
     }
 
     pub(super) fn select_button(&self) -> &gtk4::Button {
-        &self.select
+        &self.buttons.as_ref().expect("a dialog picker").1
     }
 
     pub(super) fn cancel_button(&self) -> &gtk4::Button {
-        &self.cancel
+        &self.buttons.as_ref().expect("a dialog picker").0
     }
 
     pub(super) fn vadjustment(&self) -> gtk4::Adjustment {

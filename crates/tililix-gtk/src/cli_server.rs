@@ -121,6 +121,8 @@ fn dispatch(
             let (opts, caller_cwd) = decode_opts(&params.child_value(0), true)?;
             let request = crate::cli_ops::prepare(app, &opts, caller_cwd.as_deref(), None)?;
             let pane = crate::cli_ops::open_window(app, Some(request));
+            // A remote call that opens the process's first window never shows the setup.
+            crate::first_run::on_first_window(app, crate::first_run::LaunchKind::Remote);
             Ok((crate::cli_ops::number_of(app, pane)?,).to_variant())
         }
         "NewTab" => {

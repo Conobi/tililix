@@ -17,5 +17,10 @@
     <file preprocess="xml-stripblanks">scalable/actions/tililix-progress-error-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-progress-paused-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-shader-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-check-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-switch-panes-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-search-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-back-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-go-next-symbolic.svg</file>
   </gresource>
 </gresources>

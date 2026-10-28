@@ -296,6 +296,43 @@ impl MenuRow {
         row
     }
 
+    /// A choice for the radio `action` (`terminal.profile`, `tab.profile`) naming profile
+    /// `name`: the name, a check when it is `current`, then its theme's swatch
+    /// ([`crate::theme_swatch`]), laid out as the profile picker's rows. Clicking closes the
+    /// menu and runs `action` with the name.
+    pub(crate) fn profile(
+        name: &str,
+        action: &str,
+        scheme: &tililix_core::ColorScheme,
+        current: bool,
+    ) -> Self {
+        let row: Self = glib::Object::builder()
+            .property("action-name", action)
+            .property("action-target", name.to_variant())
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let text = gtk4::Label::builder()
+            .label(name)
+            .halign(gtk4::Align::Start)
+            .hexpand(true)
+            .accessible_role(gtk4::AccessibleRole::Presentation)
+            .build();
+        content.append(&text);
+        let check = gtk4::Image::from_icon_name("object-select-symbolic");
+        // Kept in place when not current, so every row's swatch lines up.
+        check.set_opacity(if current { 1.0 } else { 0.0 });
+        content.append(&check);
+        content.append(&crate::theme_swatch::swatch(scheme));
+        row.set_child(Some(&content));
+        row.update_property(&[gtk4::accessible::Property::Label(name)]);
+        if current {
+            row.update_state(&[gtk4::accessible::State::Checked(
+                gtk4::AccessibleTristate::True,
+            )]);
+        }
+        row
+    }
+
     /// The row's label, as built.
     #[cfg(test)]
     pub(crate) fn label(&self) -> String {

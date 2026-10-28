@@ -1,0 +1,2866 @@
+//! First-run setup: on the first launch without `config.toml`, a dialog over the first window
+//! creates the first profile (name, theme, font and size, shaders), then shows a page of tips.
+//!
+//! Page 1 edits a draft profile kept only in the in-memory config. The draft is applied
+//! through [`Application::replace_config`], the path a reload takes, so the panes and the
+//! light/dark chrome follow it live. Config writes are held meanwhile: closing the window or
+//! quitting writes nothing, and the setup shows again at the next launch. Done writes the
+//! profile and Skip writes [`SKIP_TOML`]. Both create `config.toml` exclusively: when another
+//! instance's file appears first (before or at Done), that file is loaded instead and a toast
+//! says so.
+
+use std::cell::{Cell, RefCell};
+use std::io;
+use std::path::Path;
+use std::rc::Rc;
+
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use tililix_core::cli::SpawnOpts;
+use tililix_core::config::{first_run_toml, FirstRunLook, SKIP_TOML};
+use tililix_core::profile::library_entry_text;
+use tililix_core::{ColorScheme, Profile, ShaderPath, ThemeLibrary, DEFAULT_SCHEME};
+
+use crate::application::Application;
+use crate::preferences::FontChoice;
+use crate::window::Window;
+
+/// The dialog's CSS class; tests find the dialog by it.
+const CSS_CLASS: &str = "first-run";
+/// About 480×520: every step fits without scrolling, and the first window stays visible.
+const DIALOG_SIZE: (i32, i32) = (480, 520);
+/// Each step's side margin, logical px: every step's content sits on one column this far
+/// from both sides of the dialog.
+const SIDE_MARGIN: i32 = 30;
+/// Width of a theme card's preview, logical px: three cards and their padding fit the column.
+const PREVIEW_WIDTH: i32 = 108;
+/// Width of a theme card, so the 3×3 grid's columns line up on the step's column.
+const CARD_WIDTH: i32 = 132;
+/// Navigation tag of the steps, the root page.
+const STEPS_TAG: &str = "steps";
+/// The one profile the setup creates; it can be renamed in Preferences.
+const PROFILE_NAME: &str = "Default";
+/// CSS class of the header's Next button; tests find it by it.
+const FORWARD_CLASS: &str = "first-run-forward";
+/// CSS class of a theme card, styled by [`SETUP_CSS`].
+const CARD_CLASS: &str = "first-run-card";
+/// CSS class of a card's rounded preview (sample and palette strip).
+const PREVIEW_CLASS: &str = "first-run-preview";
+/// Height of a card's three-line sample, logical px.
+const SAMPLE_HEIGHT: i32 = 34;
+/// CSS class of a card's palette strip; tests count its swatches.
+const PALETTE_CLASS: &str = "first-run-palette";
+/// The Light side's themes, in order; those the library holds show.
+const LIGHT_THEMES: [&str; 9] = [
+    "catppuccin-latte",
+    "github-light",
+    "solarized-light",
+    "gruvbox-light",
+    "one-light",
+    "rose-pine-dawn",
+    "tokyo-night-day",
+    "ayu-light",
+    "kanagawa-light",
+];
+/// Most theme cards on one side of the Theme step: a 3×3 grid.
+const THEME_CARDS: usize = 9;
+/// Navigation tag of the More themes… page.
+const MORE_THEMES_TAG: &str = "more-themes";
+/// The setup's icons, all bundled (`resources/`): an icon theme may lack any other name.
+const BACK_ICON: &str = "tililix-back-symbolic";
+const GO_NEXT_ICON: &str = "tililix-go-next-symbolic";
+const SHADER_ICON: &str = "tililix-shader-symbolic";
+const CHECK_ICON: &str = "tililix-check-symbolic";
+const SPLIT_RIGHT_ICON: &str = "tililix-dock-to-left-symbolic";
+const SPLIT_DOWN_ICON: &str = "tililix-dock-to-bottom-symbolic";
+const NEW_TAB_ICON: &str = "tililix-new-window-symbolic";
+const SWITCH_PANES_ICON: &str = "tililix-switch-panes-symbolic";
+const SEARCH_ICON: &str = "tililix-search-symbolic";
+const CLOSE_PANE_ICON: &str = "tililix-close-symbolic";
+/// Height of the Font step's typeface list, logical px (about six rows); it scrolls inside.
+const FONT_LIST_HEIGHT: i32 = 120;
+/// Height of the Font step's preview, logical px.
+const FONT_PREVIEW_HEIGHT: i32 = 64;
+/// CSS class of the two lists that scroll inside their own box: the typefaces and a long
+/// shader list. Nothing else in the steps scrolls.
+const INNER_LIST_CLASS: &str = "first-run-inner-list";
+/// Height past which the Shaders step's list scrolls inside its box (about six rows).
+const SHADER_LIST_HEIGHT: i32 = 300;
+/// Space above and below every step's title and subtitle, logical px.
+const TITLE_SPACE: i32 = 8;
+/// The file the setup creates in the config folder.
+const CONFIG_FILE: &str = "config.toml";
+/// Response ids of the "Skip setup?" alert.
+const CONTINUE: &str = "continue";
+const SKIP: &str = "skip";
+
+/// How the launch that opens the first window was asked for; only `Plain` shows the setup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum LaunchKind {
+    /// Bare `tililix` or a desktop launcher; `--cwd` and `--title` keep it plain.
+    #[default]
+    Plain,
+    /// `-e`/`--`: the user asked for a command.
+    Command,
+    /// `--profile`: the user named a profile.
+    Profile,
+    /// A remote-control call (`OpenWindow`) opened the first window.
+    Remote,
+}
+
+impl LaunchKind {
+    /// The kind of bare `tililix` with `opts`; `-e` wins over `--profile`.
+    pub(crate) fn of(opts: &SpawnOpts) -> Self {
+        if opts.argv.is_some() {
+            Self::Command
+        } else if opts.profile.is_some() {
+            Self::Profile
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+/// Whether the first window shows the setup. The launch must be `Plain`, and the config
+/// file missing (see [`is_missing`]); any other read error is not a first run.
+pub(crate) fn should_show(config_read: &io::Result<String>, launch: &LaunchKind) -> bool {
+    *launch == LaunchKind::Plain && is_missing(config_read, &crate::config_watcher::config_path())
+}
+
+/// The read of `path` gave `NotFound` and not even a link sits there. A dangling symlink
+/// counts as a file: the user put it there, so the setup must not replace it.
+fn is_missing(read: &io::Result<String>, path: &Path) -> bool {
+    matches!(read, Err(e) if e.kind() == io::ErrorKind::NotFound)
+        && std::fs::symlink_metadata(path).is_err()
+}
+
+/// Called after `activate` or `OpenWindow` opens a window. The first call takes what
+/// `startup` read; when [`should_show`] agrees, it shows the setup over the first window.
+/// Every later call finds nothing to take.
+pub(crate) fn on_first_window(app: &Application, launch: LaunchKind) {
+    let Some(read) = app.take_first_run_read() else {
+        return;
+    };
+    if !should_show(&read, &launch) {
+        return;
+    }
+    if let Some(window) = app.known_windows().into_iter().next() {
+        present(app, &window);
+    }
+}
+
+/// The reload path just read a `config.toml`. While page 1 is open, it came from another
+/// instance (the setup writes only after page 1), so the setup ends and that file is kept.
+pub(crate) fn config_file_loaded() {
+    let open = OPEN.with(|open| open.borrow().clone());
+    if let Some(session) = open {
+        if session.stage.get() == Stage::Editing {
+            session.kept_elsewhere(false);
+        }
+    }
+}
+
+/// Where an open setup is; only `Editing` takes edits and reacts to a `config.toml`
+/// appearing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Page 1 is open; the draft is live in memory and writes are held.
+    Editing,
+    /// Done or Skip is writing `config.toml`.
+    Writing,
+    /// The dialog closed or its window went away.
+    Closed,
+}
+
+/// The setup's steps, in order. `Effects` is left out under `--no-shaders` or with no shader.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Welcome,
+    Theme,
+    Font,
+    Look,
+    Effects,
+    Ready,
+}
+
+impl Step {
+    /// The steps that edit the draft show Skip setup in the header.
+    fn skippable(self) -> bool {
+        matches!(self, Self::Theme | Self::Font | Self::Look | Self::Effects)
+    }
+}
+
+/// This setup's steps; `Effects` only when `effects`.
+fn step_list(effects: bool) -> Vec<Step> {
+    [
+        Step::Welcome,
+        Step::Theme,
+        Step::Font,
+        Step::Look,
+        Step::Effects,
+        Step::Ready,
+    ]
+    .into_iter()
+    .filter(|step| effects || *step != Step::Effects)
+    .collect()
+}
+
+/// One open setup: its dialog and the draft profile page 1 edits.
+struct Session {
+    app: Application,
+    window: glib::WeakRef<Window>,
+    dialog: adw::Dialog,
+    nav: adw::NavigationView,
+    draft: RefCell<Profile>,
+    stage: Cell<Stage>,
+    /// The Font step's built-in picker; kept here, as its handlers hold it weakly.
+    font_browser: RefCell<Option<crate::preferences::font_picker::FontBrowser>>,
+    /// The "Skip setup?" alert while it is open; closed with the dialog.
+    alert: RefCell<Option<adw::AlertDialog>>,
+    /// The steps, one carousel page each; never swiped, moved by [`Session::show`].
+    carousel: adw::Carousel,
+    steps: Vec<Step>,
+    /// Index in `steps` of the step on screen (the carousel's target).
+    at: Cell<usize>,
+    /// The header's ‹ back arrow, on the editing steps.
+    back: gtk4::Button,
+    /// The header's Next, on the editing steps: its label, then a forward arrow.
+    forward: gtk4::Button,
+    /// The header's Skip, on the editing steps; it asks first.
+    header_skip: gtk4::Button,
+    /// Drawn in the body's colour, no title; its ✕ shows on Ready only.
+    header: adw::HeaderBar,
+    /// Welcome's Customize quickly, the default widget there.
+    get_started: gtk4::Button,
+    /// Ready's Start Using Tililix, which closes; the default widget there.
+    start: gtk4::Button,
+    /// The Theme step's cards by theme slug, both sides; [`Session::sync_theme_cards`] ticks
+    /// the draft's.
+    theme_cards: RefCell<Vec<(String, gtk4::ToggleButton)>>,
+    /// The global look the Look step edits, applied with the draft profile.
+    look: Cell<FirstRunLook>,
+    /// The Look step's accent chips, redrawn when the draft's theme changes.
+    accent: RefCell<Option<crate::preferences::AccentChips>>,
+}
+
+thread_local! {
+    /// The open setup, for [`config_file_loaded`], which the reload path calls.
+    static OPEN: RefCell<Option<Rc<Session>>> = const { RefCell::new(None) };
+}
+
+impl Session {
+    /// Puts `profile` in the in-memory config as the default profile and applies it like a
+    /// reload; nothing is written.
+    fn apply(&self, profile: &Profile) {
+        let mut config = self.app.config();
+        config
+            .profiles
+            .insert(config.default_profile.clone(), profile.clone());
+        let look = self.look.get();
+        config.appearance.background_opacity = look.background_opacity;
+        config.notifications.accent_color = look.accent_color;
+        self.app.replace_config(config);
+        if let Some(accent) = self.accent.borrow().as_ref() {
+            accent.redraw();
+        }
+    }
+
+    /// Changes the global look with `change` and applies it with the draft; ignored once the
+    /// editing steps are left.
+    fn edit_look(&self, change: impl FnOnce(&mut FirstRunLook)) {
+        if self.stage.get() != Stage::Editing {
+            return;
+        }
+        let mut look = self.look.get();
+        change(&mut look);
+        self.look.set(look);
+        let draft = self.draft.borrow().clone();
+        self.apply(&draft);
+    }
+
+    /// Changes the draft with `change` and applies it; ignored once page 1 is left.
+    fn edit(&self, change: impl FnOnce(&mut Profile)) {
+        if self.stage.get() != Stage::Editing {
+            return;
+        }
+        let draft = {
+            let mut draft = self.draft.borrow_mut();
+            change(&mut draft);
+            draft.clone()
+        };
+        self.apply(&draft);
+    }
+
+    /// Another instance's `config.toml` won: the setup ends without writing, and a save noted
+    /// while writes were held is dropped, so that file is never rewritten. With `load`, this
+    /// reads that file through the reload path; the reload path itself passes false, because
+    /// it loads the file next.
+    fn kept_elsewhere(self: &Rc<Self>, load: bool) {
+        self.stage.set(Stage::Closed);
+        self.detach();
+        // A save noted while held (another window's Preferences) would rewrite that file.
+        self.app.discard_held_config_write();
+        self.app.hold_config_writes(false);
+        if load {
+            self.app.reload_config();
+        }
+        if let Some(alert) = self.alert.take() {
+            alert.force_close();
+        }
+        self.dialog.force_close();
+        if let Some(window) = self.window.upgrade() {
+            show_toast(
+                &self.app,
+                &window,
+                "Settings from another Tililix window were kept",
+                "",
+            );
+        }
+    }
+
+    /// Done (Start Using Tililix, or ✕ or Escape on the last step): writes `config.toml` for
+    /// the draft as the `Default` profile, makes it the live default profile and closes. The
+    /// only write the setup makes besides Skip; moving between steps writes nothing. A file
+    /// another instance wrote first is kept instead.
+    fn done(self: &Rc<Self>) {
+        if self.stage.get() != Stage::Editing {
+            return;
+        }
+        self.stage.set(Stage::Writing);
+        let profile = self.draft.borrow().clone();
+        match write_config(&first_run_toml(PROFILE_NAME, &profile, &self.look.get())) {
+            Ok(()) => {}
+            Err(WriteError::Taken) => return self.kept_elsewhere(true),
+            Err(WriteError::Failed(e)) => return self.failed(e),
+        }
+        let mut config = self.app.config();
+        let previous = std::mem::replace(&mut config.default_profile, PROFILE_NAME.to_owned());
+        config.profiles.remove(&previous);
+        config.profiles.insert(PROFILE_NAME.to_owned(), profile);
+        config.profile_order = vec![PROFILE_NAME.to_owned()];
+        self.app.replace_config(config);
+        self.app.hold_config_writes(false);
+        self.stage.set(Stage::Closed);
+        self.detach();
+        self.dialog.force_close();
+    }
+
+    /// Scrolls to step `index` and sets the header for it: on the editing steps the back
+    /// arrow, Skip and Next; on Welcome nothing; on the last step the back arrow and ✕.
+    fn show(&self, index: usize) {
+        let Some(&step) = self.steps.get(index) else {
+            return;
+        };
+        self.at.set(index);
+        let page = self
+            .carousel
+            .nth_page(u32::try_from(index).unwrap_or(u32::MAX));
+        self.carousel.scroll_to(&page, true);
+        let editing = step.skippable();
+        self.back.set_visible(step != Step::Welcome);
+        self.header_skip.set_visible(editing);
+        self.forward.set_visible(editing);
+        self.header.set_show_end_title_buttons(step == Step::Ready);
+        let default = match step {
+            Step::Welcome => &self.get_started,
+            Step::Ready => &self.start,
+            _ => &self.forward,
+        };
+        self.dialog.set_default_widget(Some(default));
+    }
+
+    /// Ticks the card of the draft's theme, or none when that theme has no card.
+    fn sync_theme_cards(&self) {
+        let current = self.draft.borrow().color_scheme.clone();
+        for (slug, card) in self.theme_cards.borrow().iter() {
+            card.set_active(*slug == current);
+        }
+    }
+
+    /// Next: the next step; nothing is written until the last step is left.
+    fn forward(&self) {
+        let next = self.at.get() + 1;
+        if next < self.steps.len() {
+            self.show(next);
+        }
+    }
+
+    /// A close attempt (✕, Escape): on the last step it does Done; anywhere else it asks
+    /// "Skip setup?".
+    fn close_attempted(self: &Rc<Self>) {
+        if self.steps.get(self.at.get()) == Some(&Step::Ready) {
+            self.done();
+        } else {
+            self.ask_to_skip();
+        }
+    }
+
+    /// The back arrow: the step before.
+    fn back(&self) {
+        if let Some(previous) = self.at.get().checked_sub(1) {
+            self.show(previous);
+        }
+    }
+
+    /// Done or Skip could not create `config.toml`, and no file of another instance is there
+    /// to load instead. The failure is logged and shown as the usual save-failure toast, the
+    /// draft goes back to the default profile, writes resume and the dialog closes; with no
+    /// file, the setup shows again at the next launch.
+    fn failed(self: &Rc<Self>, error: io::Error) {
+        self.stage.set(Stage::Closed);
+        self.detach();
+        self.restore_default();
+        if let Some(alert) = self.alert.take() {
+            alert.force_close();
+        }
+        self.dialog.force_close();
+        let failure = crate::config_save::SaveFailure::Write(error);
+        log::warn!(
+            "not saving settings to {}: {failure}",
+            crate::config_watcher::config_path().display()
+        );
+        if let Some(window) = self.window.upgrade() {
+            show_toast(
+                &self.app,
+                &window,
+                crate::config_save::HEADLINE,
+                &failure.reason(),
+            );
+        }
+    }
+
+    /// Skip: writes [`SKIP_TOML`], puts the default profile back and closes, without asking.
+    /// A file another instance wrote first is kept instead.
+    fn skip(self: &Rc<Self>) {
+        if self.stage.get() != Stage::Editing {
+            return;
+        }
+        self.stage.set(Stage::Writing);
+        match write_config(SKIP_TOML) {
+            Ok(()) => {}
+            Err(WriteError::Taken) => return self.kept_elsewhere(true),
+            Err(WriteError::Failed(e)) => return self.failed(e),
+        }
+        self.restore_default();
+        self.stage.set(Stage::Closed);
+        self.dialog.force_close();
+    }
+
+    /// Puts the default profile back in the draft and the live config, and resumes writes.
+    fn restore_default(&self) {
+        *self.draft.borrow_mut() = Profile::default();
+        self.look.set(FirstRunLook::default());
+        self.apply(&Profile::default());
+        self.app.hold_config_writes(false);
+    }
+
+    /// Skip setup (the header button or Welcome's link) and a close attempt on steps 1–4 (✕,
+    /// Escape, dismissing the bottom sheet) ask first.
+    /// "Continue Setup" (the default, also Escape) keeps the dialog; "Skip" acts as the Skip
+    /// button.
+    fn ask_to_skip(self: &Rc<Self>) {
+        if self.stage.get() != Stage::Editing || self.alert.borrow().is_some() {
+            return;
+        }
+        let alert = adw::AlertDialog::new(
+            Some("Skip setup?"),
+            Some("Tililix will use the default profile. You can change it later in Preferences."),
+        );
+        alert.add_response(CONTINUE, "_Continue Setup");
+        alert.add_response(SKIP, "_Skip");
+        alert.set_default_response(Some(CONTINUE));
+        alert.set_close_response(CONTINUE);
+        let weak = Rc::downgrade(self);
+        alert.connect_response(None, move |_, response| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            session.alert.take();
+            if response == SKIP {
+                session.skip();
+            }
+        });
+        *self.alert.borrow_mut() = Some(alert.clone());
+        alert.present(Some(&self.dialog));
+    }
+
+    /// Page 1 went away without Done or Skip. Nothing is written, so the setup shows again at
+    /// the next launch. `destroyed` is the setup's window when it is being destroyed (closed
+    /// for good, or the app quitting); `None` when only the dialog closed. Writes stay held
+    /// when no window remains or the app is quitting (the other windows are going too, and a
+    /// release would let the shutdown flush write the defaults); otherwise the windows left
+    /// get the default profile back and saves resume.
+    fn abandon(self: &Rc<Self>, destroyed: Option<&Window>) {
+        if self.stage.get() != Stage::Editing {
+            return;
+        }
+        self.stage.set(Stage::Closed);
+        let survivors = match destroyed {
+            None => true,
+            Some(_) if self.app.is_shutting_down() => false,
+            Some(gone) => self.app.known_windows().iter().any(|w| w != gone),
+        };
+        if survivors {
+            self.restore_default();
+        }
+        self.detach();
+    }
+
+    /// Forgets this setup, so [`config_file_loaded`] no longer finds it.
+    fn detach(self: &Rc<Self>) {
+        OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            if open.as_ref().is_some_and(|s| Rc::ptr_eq(s, self)) {
+                *open = None;
+            }
+        });
+    }
+
+    /// The dialog closed: the setup is over for this process. If something outside closed it
+    /// during page 1, the setup is abandoned.
+    fn closed(self: &Rc<Self>) {
+        self.abandon(None);
+        self.stage.set(Stage::Closed);
+        self.detach();
+    }
+}
+
+/// Shows the setup over `window`.
+pub(crate) fn present(app: &Application, window: &Window) {
+    let config = app.config();
+    let draft = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
+        .0
+        .clone();
+    let dialog = adw::Dialog::new();
+    dialog.set_title("Welcome");
+    dialog.set_content_width(DIALOG_SIZE.0);
+    dialog.set_content_height(DIALOG_SIZE.1);
+    dialog.set_can_close(false);
+    dialog.add_css_class(CSS_CLASS);
+    let nav = adw::NavigationView::new();
+    dialog.set_child(Some(&nav));
+    let carousel = adw::Carousel::builder()
+        .interactive(false)
+        .allow_scroll_wheel(false)
+        .vexpand(true)
+        .build();
+    let back = gtk4::Button::builder()
+        .icon_name(BACK_ICON)
+        .tooltip_text("Back")
+        .build();
+    let forward_label = gtk4::Label::new(Some("Next"));
+    let forward_content = gtk4::Box::builder().spacing(6).build();
+    forward_content.append(&forward_label);
+    forward_content.append(&gtk4::Image::from_icon_name(GO_NEXT_ICON));
+    let forward = gtk4::Button::builder()
+        .child(&forward_content)
+        .css_classes(["suggested-action", FORWARD_CLASS])
+        .build();
+    let header = adw::HeaderBar::builder()
+        .show_title(false)
+        .show_start_title_buttons(false)
+        .show_end_title_buttons(false)
+        .build();
+    header.add_css_class("flat");
+    let header_skip = gtk4::Button::builder().label("Skip").build();
+    header_skip.add_css_class("flat");
+    let get_started = gtk4::Button::builder()
+        .label("Customize quickly")
+        .halign(gtk4::Align::Center)
+        .build();
+    let start = gtk4::Button::builder()
+        .label("Start Using Tililix")
+        .halign(gtk4::Align::Center)
+        .build();
+    for button in [&get_started, &start] {
+        button.add_css_class("suggested-action");
+        button.add_css_class("pill");
+    }
+    let effects = effect_names();
+    let session = Rc::new(Session {
+        app: app.clone(),
+        window: window.downgrade(),
+        dialog: dialog.clone(),
+        nav: nav.clone(),
+        draft: RefCell::new(draft),
+        stage: Cell::new(Stage::Editing),
+        font_browser: RefCell::default(),
+        alert: RefCell::new(None),
+        carousel: carousel.clone(),
+        steps: step_list(effects.is_some()),
+        at: Cell::new(0),
+        back: back.clone(),
+        forward: forward.clone(),
+        header_skip: header_skip.clone(),
+        header: header.clone(),
+        get_started: get_started.clone(),
+        start: start.clone(),
+        theme_cards: RefCell::default(),
+        look: Cell::new(FirstRunLook::default()),
+        accent: RefCell::default(),
+    });
+    install_css(&dialog);
+    for step in &session.steps {
+        let page = match step {
+            Step::Welcome => welcome_step(&session),
+            Step::Theme => theme_step(&session),
+            Step::Font => font_step(&session),
+            Step::Look => look_step(&session),
+            Step::Effects => effects_step(&session, effects.clone().unwrap_or_default()),
+            Step::Ready => ready_step(&session),
+        };
+        carousel.append(&page);
+    }
+    let weak = Rc::downgrade(&session);
+    back.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.back();
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    forward.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.forward();
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    header_skip.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.ask_to_skip();
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    start.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.done();
+        }
+    });
+    header.pack_start(&back);
+    header.pack_end(&forward);
+    header.pack_end(&header_skip);
+    let dots = adw::CarouselIndicatorDots::builder()
+        .carousel(&carousel)
+        .margin_top(6)
+        .margin_bottom(12)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&header);
+    toolbar.set_content(Some(&carousel));
+    toolbar.add_bottom_bar(&dots);
+    nav.add(&adw::NavigationPage::with_tag(
+        &toolbar, "Welcome", STEPS_TAG,
+    ));
+    session.show(0);
+    let weak = Rc::downgrade(&session);
+    dialog.connect_closed(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.closed();
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    dialog.connect_close_attempt(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.close_attempted();
+        }
+    });
+    // A close request reaches the dialog first (libadwaita turns it into a close attempt), so
+    // the window goes only when it is destroyed, as quitting does. `destroy` is emitted only
+    // once the last reference drops, but destroying a window always unrealizes it.
+    let weak = Rc::downgrade(&session);
+    window.connect_unrealize(move |leaving| {
+        if let Some(session) = weak.upgrade() {
+            session.abandon(Some(leaving));
+        }
+    });
+    app.hold_config_writes(true);
+    OPEN.with(|open| *open.borrow_mut() = Some(Rc::clone(&session)));
+    dialog.present(Some(window));
+}
+
+/// Shows `title` (and `body` when not empty) as a toast over `window`, placed like every
+/// window toast; no pane sent it, so a click only dismisses it.
+fn show_toast(app: &Application, window: &Window, title: &str, body: &str) {
+    let content = crate::toast::ToastContent {
+        origin: "",
+        dot: None,
+        colors: crate::notifications::window_toast_colors(app, window),
+        title,
+        body,
+        target: None,
+    };
+    window.show_toast(&content, app.notifications_global().toast_position);
+}
+
+/// Why the setup could not create `config.toml`.
+#[derive(Debug)]
+enum WriteError {
+    /// A readable `config.toml` is there: another instance finished first.
+    Taken,
+    /// Nothing loadable is there: the folder could not be made (a file or a dangling link at
+    /// its path), the name is taken by something unreadable (a dangling symlink), or the
+    /// write failed.
+    Failed(io::Error),
+}
+
+/// Creates `config.toml` holding `text` in the config folder (created if missing). It never
+/// replaces anything at that path. Only a name taken by a file that reads is another
+/// instance's config; any other `AlreadyExists` is a failure, since nothing could be loaded.
+fn write_config(text: &str) -> Result<(), WriteError> {
+    let dir = crate::config_watcher::config_dir();
+    crate::shader_library::ensure_dir(&dir).map_err(WriteError::Failed)?;
+    match crate::atomic_file::create_new(&dir, CONFIG_FILE, text.as_bytes()) {
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            match std::fs::read_to_string(dir.join(CONFIG_FILE)) {
+                Ok(_) => Err(WriteError::Taken),
+                Err(unreadable) => Err(WriteError::Failed(unreadable)),
+            }
+        }
+        written => written.map_err(WriteError::Failed),
+    }
+}
+
+/// `action`'s current binding as keycaps, or a dim "No shortcut" while it has none.
+fn shortcut_widget(action: &str) -> gtk4::Widget {
+    match crate::keybinds::display_combo(action) {
+        Some(combo) => crate::kbd::Kbd::new(&combo).upcast(),
+        None => {
+            let label = gtk4::Label::new(Some("No shortcut"));
+            label.add_css_class("dim-label");
+            label.upcast()
+        }
+    }
+}
+
+/// The setup's own style: a theme card's highlight keeps the same padding on every side.
+const SETUP_CSS: &str = "button.first-run-card { padding: 4px; } \
+                         .first-run-preview { border-radius: 6px; }";
+
+/// Loads [`SETUP_CSS`] on `dialog`'s display, once per process.
+fn install_css(dialog: &adw::Dialog) {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    if INSTALLED.with(|installed| installed.replace(true)) {
+        return;
+    }
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(SETUP_CSS);
+    gtk4::style_context_add_provider_for_display(
+        &dialog.display(),
+        &provider,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// A step's frame: one column [`SIDE_MARGIN`] in from both sides, opening on a centred
+/// `title` and one-line `subtitle` with the same space above and below on every step; the
+/// content is appended under them.
+fn step_page(title: &str, subtitle: &str) -> gtk4::Box {
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(8)
+        .hexpand(true)
+        .margin_start(SIDE_MARGIN)
+        .margin_end(SIDE_MARGIN)
+        .build();
+    let heading = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(TITLE_SPACE)
+        .margin_bottom(TITLE_SPACE)
+        .build();
+    heading.append(
+        &gtk4::Label::builder()
+            .label(title)
+            .use_markup(false)
+            .justify(gtk4::Justification::Center)
+            .css_classes(["title-2"])
+            .build(),
+    );
+    heading.append(
+        &gtk4::Label::builder()
+            .label(subtitle)
+            .use_markup(false)
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    page.append(&heading);
+    page
+}
+
+/// Whether `scheme`'s background reads as dark.
+fn is_dark(scheme: &ColorScheme) -> bool {
+    let (r, g, b) = scheme.background.to_f64();
+    tililix_core::color::is_dark_background(r, g, b)
+}
+
+/// The Dark side's cards: the default theme first (the library's file, else the compiled-in
+/// one, as `listed()` does), then the dark featured themes the library holds, in their
+/// curated order; at most [`THEME_CARDS`].
+fn dark_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
+    let default = themes
+        .get(DEFAULT_SCHEME)
+        .unwrap_or_else(|| tililix_core::color_scheme::default_scheme());
+    std::iter::once(default)
+        .chain(
+            themes
+                .featured()
+                .into_iter()
+                .filter(|s| s.name != DEFAULT_SCHEME && is_dark(s)),
+        )
+        .take(THEME_CARDS)
+        .collect()
+}
+
+/// The Light side's cards: [`LIGHT_THEMES`] the library holds, in that order.
+fn light_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
+    LIGHT_THEMES
+        .iter()
+        .filter_map(|slug| themes.get(slug))
+        .take(THEME_CARDS)
+        .collect()
+}
+
+/// Step 2: a Dark | Light switch, opening on the desktop's current style, over that side's
+/// 3×3 grid of theme cards, then a More themes row. Ticking a card puts its theme in the
+/// draft, so the panes and the chrome follow at once.
+fn theme_step(session: &Rc<Session>) -> gtk4::Box {
+    let page = step_page("Choose a Theme", "Colours for your terminal and tabs.");
+    let dark = gtk4::ToggleButton::with_label("Dark");
+    let light = gtk4::ToggleButton::with_label("Light");
+    light.set_group(Some(&dark));
+    let sides = gtk4::Box::builder().halign(gtk4::Align::Center).build();
+    sides.add_css_class("linked");
+    sides.append(&dark);
+    sides.append(&light);
+    page.append(&sides);
+
+    let themes = session.app.themes();
+    let grids = gtk4::Stack::new();
+    let mut leader: Option<gtk4::ToggleButton> = None;
+    for (side, schemes) in [
+        ("dark", dark_themes(&themes)),
+        ("light", light_themes(&themes)),
+    ] {
+        let grid = gtk4::Grid::builder()
+            .row_spacing(6)
+            .column_spacing(6)
+            .column_homogeneous(true)
+            .halign(gtk4::Align::Center)
+            .build();
+        for (index, scheme) in (0..).zip(schemes) {
+            let card = theme_card(scheme);
+            card.set_group(leader.as_ref());
+            if leader.is_none() {
+                leader = Some(card.clone());
+            }
+            let slug = scheme.name.clone();
+            let weak = Rc::downgrade(session);
+            card.connect_toggled(move |card| {
+                if let (true, Some(session)) = (card.is_active(), weak.upgrade()) {
+                    session.edit(|p| p.color_scheme = slug.clone());
+                }
+            });
+            grid.attach(&card, index % 3, index / 3, 1, 1);
+            session
+                .theme_cards
+                .borrow_mut()
+                .push((scheme.name.clone(), card));
+        }
+        grids.add_named(&grid, Some(side));
+    }
+    for (button, side) in [(&dark, "dark"), (&light, "light")] {
+        let grids = grids.downgrade();
+        button.connect_toggled(move |button| {
+            if let (true, Some(grids)) = (button.is_active(), grids.upgrade()) {
+                grids.set_visible_child_name(side);
+            }
+        });
+    }
+    if adw::StyleManager::default().is_dark() {
+        dark.set_active(true);
+    } else {
+        light.set_active(true);
+    }
+    session.sync_theme_cards();
+    page.append(&grids);
+
+    let more = adw::ActionRow::builder()
+        .title("More themes")
+        .use_markup(false)
+        .activatable(true)
+        .build();
+    more.add_suffix(&gtk4::Image::from_icon_name(GO_NEXT_ICON));
+    let weak = Rc::downgrade(session);
+    more.connect_activated(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.nav.push(&more_themes_page(&session));
+        }
+    });
+    let list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    list.add_css_class("boxed-list");
+    list.append(&more);
+    page.append(&list);
+    page
+}
+
+/// A card for `scheme`: a three-line sample in its colours (red and blue among them) and a
+/// strip of its 8 normal palette colours, together in a preview rounded like the card, then
+/// its name (plain text) on up to two centred lines. The highlight keeps equal padding.
+fn theme_card(scheme: &ColorScheme) -> gtk4::ToggleButton {
+    let preview = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .overflow(gtk4::Overflow::Hidden)
+        .build();
+    preview.add_css_class(PREVIEW_CLASS);
+    preview.append(&theme_sample(scheme));
+    preview.append(&palette_strip(scheme));
+    let column = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .build();
+    column.append(&preview);
+    let name = gtk4::Label::builder()
+        .label(scheme.display_name.as_str())
+        .use_markup(false)
+        .wrap(true)
+        .wrap_mode(pango::WrapMode::WordChar)
+        .lines(2)
+        .ellipsize(pango::EllipsizeMode::End)
+        .justify(gtk4::Justification::Center)
+        .max_width_chars(12)
+        .valign(gtk4::Align::Start)
+        .build();
+    name.add_css_class("caption-heading");
+    // Two lines' room on every card, so a one-line name keeps the grid's rows aligned.
+    let metrics = name.pango_context().metrics(None, None);
+    let line = (metrics.ascent() + metrics.descent()) / pango::SCALE;
+    name.set_height_request(2 * line);
+    column.append(&name);
+    let card = gtk4::ToggleButton::builder()
+        .width_request(CARD_WIDTH)
+        .child(&column)
+        .build();
+    card.add_css_class("flat");
+    card.add_css_class(CARD_CLASS);
+    card
+}
+
+/// `$ make`, a red error line and a blue `ls`-style listing in `scheme`'s colours.
+fn theme_sample(scheme: &ColorScheme) -> gtk4::DrawingArea {
+    let area = gtk4::DrawingArea::builder()
+        .content_width(PREVIEW_WIDTH)
+        .content_height(SAMPLE_HEIGHT)
+        .build();
+    let background = scheme.background.to_f64();
+    let (fg, red, green, yellow, blue) = (
+        scheme.foreground.to_f64(),
+        scheme.palette[1].to_f64(),
+        scheme.palette[2].to_f64(),
+        scheme.palette[3].to_f64(),
+        scheme.palette[4].to_f64(),
+    );
+    let lines = [
+        [("$ ", green), ("make", fg)],
+        [("error", red), (": 2 warnings", yellow)],
+        [("src  ", blue), ("docs", blue)],
+    ];
+    area.set_draw_func(move |area, cr, width, height| {
+        cr.set_source_rgb(background.0, background.1, background.2);
+        cr.rectangle(0.0, 0.0, f64::from(width), f64::from(height));
+        let _ = cr.fill();
+        let layout = area.create_pango_layout(None);
+        layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 6.5")));
+        // A fixed step, tighter than the font's line height, fits three lines in the sample.
+        let step = f64::from(SAMPLE_HEIGHT - 4) / 3.0;
+        for (row, line) in lines.iter().enumerate() {
+            let mut x = 6.0;
+            let y = 1.0 + step * row as f64;
+            for (text, (r, g, b)) in line {
+                layout.set_text(text);
+                cr.set_source_rgb(*r, *g, *b);
+                cr.move_to(x, y);
+                pangocairo::functions::show_layout(cr, &layout);
+                x += f64::from(layout.pixel_size().0);
+            }
+        }
+    });
+    area
+}
+
+/// A strip of `scheme`'s 8 normal palette colours, drawn like every theme swatch's strip
+/// ([`crate::theme_swatch::draw_palette_strip`]).
+fn palette_strip(scheme: &ColorScheme) -> gtk4::DrawingArea {
+    let strip = gtk4::DrawingArea::builder()
+        .content_width(PREVIEW_WIDTH)
+        .content_height(6)
+        .build();
+    strip.add_css_class(PALETTE_CLASS);
+    let scheme = scheme.clone();
+    strip.set_draw_func(move |_, cr, width, height| {
+        crate::theme_swatch::draw_palette_strip(
+            cr,
+            &scheme,
+            (0.0, 0.0, f64::from(width), f64::from(height)),
+        );
+    });
+    strip
+}
+
+/// More themes…: every theme, listed as Preferences lists them
+/// ([`crate::preferences::theme_list_factory`]: display name by locale collation, then slug,
+/// each with its swatch), scrollable. Picking one puts it in the draft and goes back.
+fn more_themes_page(session: &Rc<Session>) -> adw::NavigationPage {
+    let themes = session.app.themes();
+    let choices = Rc::new(crate::preferences::scheme_choices(&themes));
+    let labels: Vec<&str> = choices.iter().map(|(_, label)| label.as_str()).collect();
+    let selection = gtk4::SingleSelection::builder()
+        .model(&gtk4::StringList::new(&labels))
+        .autoselect(false)
+        .can_unselect(true)
+        .build();
+    let current = session.draft.borrow().color_scheme.clone();
+    selection.set_selected(
+        choices
+            .iter()
+            .position(|(slug, _)| *slug == current)
+            .and_then(|i| u32::try_from(i).ok())
+            .unwrap_or(gtk4::INVALID_LIST_POSITION),
+    );
+    let list = gtk4::ListView::new(
+        Some(selection.clone()),
+        Some(crate::preferences::theme_list_factory(
+            Rc::clone(&choices),
+            Rc::clone(&themes),
+        )),
+    );
+    list.add_css_class("navigation-sidebar");
+    list.set_single_click_activate(true);
+    let weak = Rc::downgrade(session);
+    list.connect_activate(move |_, position| {
+        let (Some(session), Some((slug, _))) = (weak.upgrade(), choices.get(position as usize))
+        else {
+            return;
+        };
+        let slug = slug.clone();
+        session.edit(|p| p.color_scheme = slug);
+        session.sync_theme_cards();
+        session.nav.pop();
+    });
+    let scrolled = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .child(&list)
+        .build();
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_top_bar(&adw::HeaderBar::new());
+    toolbar.set_content(Some(&scrolled));
+    adw::NavigationPage::with_tag(&toolbar, "All Themes", MORE_THEMES_TAG)
+}
+
+/// Step 1: the app icon, a welcome, what the steps pick, Customize quickly and a Skip setup
+/// link, which asks first.
+fn welcome_step(session: &Rc<Session>) -> gtk4::Box {
+    let page = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(12)
+        .valign(gtk4::Align::Center)
+        .hexpand(true)
+        .build();
+    page.append(
+        &gtk4::Image::builder()
+            .icon_name(tililix_core::APP_ID)
+            .pixel_size(128)
+            .build(),
+    );
+    page.append(
+        &gtk4::Label::builder()
+            .label("Welcome to Tililix")
+            .use_markup(false)
+            .css_classes(["title-1"])
+            .build(),
+    );
+    // Under --no-shaders there is no Add Shaders step to announce.
+    let next = if session.steps.contains(&Step::Effects) {
+        "Pick a theme, a font and a few shaders.\nIt only takes a minute."
+    } else {
+        "Pick a theme and a font.\nIt only takes a minute."
+    };
+    page.append(
+        &gtk4::Label::builder()
+            .label(next)
+            .use_markup(false)
+            .wrap(true)
+            .justify(gtk4::Justification::Center)
+            .css_classes(["dim-label"])
+            .build(),
+    );
+    let weak = Rc::downgrade(session);
+    session.get_started.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.show(1);
+        }
+    });
+    // 36 px from the description with the page's spacing, as AdwStatusPage sets off its child.
+    session.get_started.set_margin_top(24);
+    page.append(&session.get_started);
+    let skip = gtk4::Button::builder()
+        .label("Skip setup")
+        .css_classes(["flat"])
+        .halign(gtk4::Align::Center)
+        .build();
+    let weak = Rc::downgrade(session);
+    skip.connect_clicked(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.ask_to_skip();
+        }
+    });
+    page.append(&skip);
+    page
+}
+
+/// The Ready step's tiles: icon, action, and the action whose current binding shows as
+/// keycaps. Switch panes shows the pane.focus-* family ([`switch_panes_keys`]).
+const READY_TILES: [(&str, &str, &str); 6] = [
+    (SPLIT_RIGHT_ICON, "Split right", "pane.split-right"),
+    (SPLIT_DOWN_ICON, "Split down", "pane.split-down"),
+    (NEW_TAB_ICON, "New tab", "win.new-tab"),
+    (SWITCH_PANES_ICON, "Switch panes", "pane.focus-left"),
+    (SEARCH_ICON, "Search", "terminal.find"),
+    (CLOSE_PANE_ICON, "Close pane", "terminal.close"),
+];
+
+/// The tiles Ready shows: [`READY_TILES`] less Close pane when it has no binding.
+fn ready_tiles() -> Vec<(&'static str, &'static str, &'static str)> {
+    READY_TILES
+        .into_iter()
+        .filter(|(_, _, action)| {
+            *action != "terminal.close" || crate::keybinds::display_combo(action).is_some()
+        })
+        .collect()
+}
+
+/// Switch panes' keycaps: the modifiers the four pane.focus-* actions share, then "Arrows".
+/// When they do not share them (a rebind), Focus Left's own keycaps.
+fn switch_panes_keys() -> gtk4::Widget {
+    let combos: Vec<_> = ["left", "right", "up", "down"]
+        .into_iter()
+        .filter_map(|side| crate::keybinds::display_combo(&format!("pane.focus-{side}")))
+        .collect();
+    let Some(left) = combos.first() else {
+        return shortcut_widget("pane.focus-left");
+    };
+    let kbd = crate::kbd::Kbd::new(left);
+    if combos.len() == 4 && combos.iter().all(|c| c.mods == left.mods) {
+        if let Some(key) = kbd.last_child().and_downcast::<gtk4::Label>() {
+            key.set_label("Arrows");
+        }
+    }
+    kbd.upcast()
+}
+
+/// Step 5: a large check over "You're all set", the shortcut tiles in two columns, one line
+/// on the themes and shaders folder with an Open folder link, and Start Using Tililix,
+/// centred, which closes the dialog.
+fn ready_step(session: &Rc<Session>) -> gtk4::Box {
+    let page = step_page("You're all set", "A few shortcuts to get around.");
+    let check = gtk4::Image::builder()
+        .icon_name(CHECK_ICON)
+        .pixel_size(40)
+        .build();
+    check.add_css_class("success");
+    page.prepend(&check);
+    let tiles = gtk4::Grid::builder()
+        .row_spacing(8)
+        .column_spacing(8)
+        .column_homogeneous(true)
+        .build();
+    for (index, (icon, label, action)) in (0..).zip(ready_tiles()) {
+        let keys = if icon == SWITCH_PANES_ICON {
+            switch_panes_keys()
+        } else {
+            shortcut_widget(action)
+        };
+        keys.set_halign(gtk4::Align::Start);
+        let text = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .build();
+        text.append(
+            &gtk4::Label::builder()
+                .label(label)
+                .use_markup(false)
+                .xalign(0.0)
+                .build(),
+        );
+        text.append(&keys);
+        let tile = gtk4::Box::builder()
+            .spacing(10)
+            .css_classes(["card"])
+            .build();
+        let image = gtk4::Image::from_icon_name(icon);
+        image.set_margin_start(10);
+        tile.append(&image);
+        text.set_margin_top(6);
+        text.set_margin_bottom(6);
+        text.set_margin_end(10);
+        tile.append(&text);
+        tiles.attach(&tile, index % 2, index / 2, 1, 1);
+    }
+    page.append(&tiles);
+    let folder = gtk4::Box::builder()
+        .spacing(6)
+        .halign(gtk4::Align::Center)
+        .margin_top(6)
+        .build();
+    folder.append(
+        &gtk4::Label::builder()
+            .label("Your themes and shaders live in a folder.")
+            .use_markup(false)
+            .wrap(true)
+            .build(),
+    );
+    let open = gtk4::Button::builder()
+        .label("Open folder")
+        .css_classes(["link", "flat"])
+        .build();
+    let weak = Rc::downgrade(session);
+    open.connect_clicked(move |_| {
+        let dir = crate::config_watcher::config_dir();
+        let opened =
+            crate::preferences::open_files_folder(&dir, &crate::preferences::open_with_xdg);
+        if let (Err(reason), Some(session)) = (opened, weak.upgrade()) {
+            log::warn!("could not open {}: {reason}", dir.display());
+            if let Some(window) = session.window.upgrade() {
+                show_toast(&session.app, &window, "Could not open the folder", &reason);
+            }
+        }
+    });
+    folder.append(&open);
+    page.append(&folder);
+    session.start.set_margin_top(6);
+    page.append(&session.start);
+    page
+}
+
+/// Step 3: the font picker's search field and typeface list built into the page (the list
+/// scrolling inside [`FONT_LIST_HEIGHT`]), then the font settings Preferences shows, in one
+/// boxed list: the picker's Weight row and Preferences' own Size row
+/// ([`crate::preferences::font_size_row`]). Each change goes into the draft at once, so the
+/// panes behind preview it.
+fn font_step(session: &Rc<Session>) -> gtk4::Box {
+    let page = step_page(
+        "Choose a Font",
+        "Used in every pane of the default profile.",
+    );
+    let profile = session.draft.borrow().clone();
+    let weak = Rc::downgrade(session);
+    let scheme = {
+        let themes = session.app.themes();
+        tililix_core::resolve_color_scheme(&profile.color_scheme, &themes)
+            .0
+            .clone()
+    };
+    let browser = crate::preferences::font_picker::browser(
+        &profile,
+        &scheme,
+        (FONT_LIST_HEIGHT, FONT_PREVIEW_HEIGHT),
+        Box::new(move |choice: FontChoice| {
+            if let Some(session) = weak.upgrade() {
+                session.edit(|p| {
+                    p.font_family = choice.family.clone();
+                    p.font_weight = choice.weight;
+                    p.font_bold_weight = choice.bold_weight;
+                });
+            }
+        }),
+    );
+    browser.widget().add_css_class(INNER_LIST_CLASS);
+    page.append(browser.widget());
+    let size = crate::preferences::font_size_row(profile.font_size);
+    let weak = Rc::downgrade(session);
+    size.connect_value_notify(move |row| {
+        if let Some(session) = weak.upgrade() {
+            let points = row.value();
+            session.edit(|p| p.font_size = points);
+            if let Some(browser) = session.font_browser.borrow().as_ref() {
+                browser.set_size(points);
+            }
+        }
+    });
+    let settings = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    settings.add_css_class("boxed-list");
+    settings.append(browser.weight_row());
+    settings.append(&size);
+    page.append(&settings);
+    *session.font_browser.borrow_mut() = Some(browser);
+    page
+}
+
+/// The shaders whose switch is on, in the library's file-name order whatever order they were
+/// switched on in; a name the entry rules refuse is left out.
+fn shader_entries(names: &[String], on: &[bool]) -> Vec<ShaderPath> {
+    names
+        .iter()
+        .zip(on)
+        .filter(|(_, on)| **on)
+        .filter_map(|(name, _)| ShaderPath::parse(&library_entry_text(name)).ok())
+        .collect()
+}
+
+/// Step 4: one list, no scrolling, of the look and the sounds. Background opacity and the
+/// accent colour are global; the bell sound, the bell's flash and the notification sound are
+/// the profile's. The opacity, flash and sound rows are Preferences' own; the accent is
+/// offered as chips of the draft theme's colours. Every change is live through the draft.
+fn look_step(session: &Rc<Session>) -> gtk4::Box {
+    use tililix_core::notify::SoundUse;
+    let page = step_page("Look & Notifications", "Transparency, accent and sounds.");
+    let list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .build();
+    list.add_css_class("boxed-list");
+
+    let (opacity, scale) =
+        crate::preferences::background_opacity_row(session.look.get().background_opacity);
+    scale.set_width_request(150);
+    let weak = Rc::downgrade(session);
+    scale.connect_value_changed(move |scale| {
+        if let Some(session) = weak.upgrade() {
+            let value = scale.value();
+            session.edit_look(|look| look.background_opacity = value);
+        }
+    });
+    list.append(&opacity);
+    let accent = accent_chips(session);
+    list.append(accent.row());
+    *session.accent.borrow_mut() = Some(accent);
+
+    let profile = session.draft.borrow().clone();
+    let themes = crate::sound_picker::ThemeList::live();
+    let weak = Rc::downgrade(session);
+    let bell = crate::sound_picker::SoundPicker::new(
+        "Bell Sound",
+        SoundUse::Bell,
+        &profile.notifications.bell.sound,
+        &themes,
+        move |sound| {
+            if let Some(session) = weak.upgrade() {
+                session.edit(|p| p.notifications.bell.sound = sound.clone());
+            }
+        },
+    );
+    list.append(bell.row());
+    let flash = crate::preferences::bell_flash_row(profile.notifications.bell.flash);
+    let weak = Rc::downgrade(session);
+    flash.connect_active_notify(move |row| {
+        if let Some(session) = weak.upgrade() {
+            let on = row.is_active();
+            session.edit(|p| p.notifications.bell.flash = on);
+        }
+    });
+    list.append(&flash);
+    let weak = Rc::downgrade(session);
+    let notification = crate::sound_picker::SoundPicker::new(
+        "Notification Sound",
+        SoundUse::Notification,
+        &profile.notifications.sound,
+        &themes,
+        move |sound| {
+            if let Some(session) = weak.upgrade() {
+                session.edit(|p| p.notifications.sound = sound.clone());
+            }
+        },
+    );
+    list.append(notification.row());
+    page.append(&list);
+    page
+}
+
+/// The shared Accent Colour row, its colours read from the draft's theme.
+fn accent_chips(session: &Rc<Session>) -> crate::preferences::AccentChips {
+    let weak = Rc::downgrade(session);
+    let scheme = Rc::new(move || {
+        let session = weak.upgrade()?;
+        let themes = session.app.themes();
+        let slug = session.draft.borrow().color_scheme.clone();
+        Some(tililix_core::resolve_color_scheme(&slug, &themes).0.clone())
+    });
+    let weak = Rc::downgrade(session);
+    crate::preferences::AccentChips::new(session.look.get().accent_color, scheme, move |accent| {
+        if let Some(session) = weak.upgrade() {
+            session.edit_look(|look| look.accent_color = accent);
+        }
+    })
+}
+
+/// The shader files the Effects step offers, in file-name order. `None` under
+/// `--no-shaders` or when the folder holds none, and then the step is left out.
+fn effect_names() -> Option<Vec<String>> {
+    if crate::shaders::registry().disabled() {
+        return None;
+    }
+    let listing = crate::shader_library::list(&crate::shader_library::library_dir());
+    if let Some(warning) = &listing.warning {
+        log::warn!("{warning}");
+    }
+    (!listing.names.is_empty()).then_some(listing.names)
+}
+
+/// Most words a shader's sentence may name it with before its `: ` ([`shader_title`]).
+const MAX_TITLE_WORDS: usize = 4;
+
+/// A shader row's title and description, from its file `name` and its header's first
+/// `sentence`. A sentence that opens with "<words>: " (a few words, no punctuation) names
+/// the shader, so those words are
+/// the title and the rest, its first letter capitalised, the description; otherwise the
+/// title is the file name and the description the whole sentence.
+fn shader_title(name: &str, sentence: &str) -> (String, String) {
+    match sentence.split_once(": ") {
+        Some((words, rest))
+            if !rest.is_empty()
+                && (1..=MAX_TITLE_WORDS).contains(&words.split_whitespace().count())
+                && !words.contains(['.', ',', ';', '!', '?']) =>
+        {
+            let mut chars = rest.chars();
+            let capitalised = chars
+                .next()
+                .map(|first| first.to_uppercase().chain(chars).collect())
+                .unwrap_or_default();
+            (words.to_owned(), capitalised)
+        }
+        _ => (name.to_owned(), sentence.to_owned()),
+    }
+}
+
+/// Step 4: one row per shader file, in file-name order, each with an icon, its title and the
+/// first sentence of its header (read off the main thread, plain text, wrapped, never cut;
+/// see [`shader_title`])
+/// and a switch, all off. The list scrolls inside its box only once it outgrows
+/// [`SHADER_LIST_HEIGHT`] (about six rows). Switched-on shaders go into the draft in
+/// file-name order.
+fn effects_step(session: &Rc<Session>, names: Vec<String>) -> gtk4::Box {
+    let page = step_page(
+        "Add Shaders",
+        "Animated effects drawn behind and over your text.",
+    );
+    let list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .css_classes(["boxed-list"])
+        .build();
+    let names = Rc::new(names);
+    let switches: Rc<RefCell<Vec<gtk4::Switch>>> = Rc::default();
+    let mut rows = Vec::new();
+    for name in names.iter() {
+        let switch = gtk4::Switch::builder().valign(gtk4::Align::Center).build();
+        let row = adw::ActionRow::builder()
+            .title(name.as_str())
+            .use_markup(false)
+            .subtitle_lines(0)
+            .activatable_widget(&switch)
+            .build();
+        row.add_prefix(&gtk4::Image::from_icon_name(SHADER_ICON));
+        row.add_suffix(&switch);
+        let (weak, names, all) = (
+            Rc::downgrade(session),
+            Rc::clone(&names),
+            Rc::clone(&switches),
+        );
+        switch.connect_active_notify(move |_| {
+            let Some(session) = weak.upgrade() else {
+                return;
+            };
+            let on: Vec<bool> = all.borrow().iter().map(gtk4::Switch::is_active).collect();
+            let entries = shader_entries(&names, &on);
+            session.edit(|p| p.custom_shaders = entries);
+        });
+        switches.borrow_mut().push(switch);
+        rows.push((name.clone(), row.clone()));
+        list.append(&row);
+    }
+    let scroller = gtk4::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(SHADER_LIST_HEIGHT)
+        .css_classes([INNER_LIST_CLASS])
+        .build();
+    page.append(&scroller);
+    let dir = crate::shader_library::library_dir();
+    let paths: Vec<std::path::PathBuf> = names
+        .iter()
+        .map(|name| dir.join(format!("{name}.glsl")))
+        .collect();
+    glib::spawn_future_local(async move {
+        if let Ok(found) =
+            gio::spawn_blocking(move || crate::shader_library::describe_sentences(&paths)).await
+        {
+            for ((name, row), sentence) in rows.iter().zip(found) {
+                if let Some(sentence) = sentence {
+                    let (named, said) = shader_title(name, &sentence);
+                    row.set_title(&named);
+                    row.set_subtitle(&said);
+                }
+            }
+        }
+    });
+    page
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tililix_core::notify::AccentColor;
+
+    use std::os::unix::fs::MetadataExt;
+    use std::time::{Duration, Instant};
+
+    fn missing() -> io::Result<String> {
+        Err(io::ErrorKind::NotFound.into())
+    }
+
+    fn pump(ms: u64) {
+        let ctx = glib::MainContext::default();
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end {
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn pump_until(limit_ms: u64, done: impl Fn() -> bool) -> bool {
+        let ctx = glib::MainContext::default();
+        let end = Instant::now() + Duration::from_millis(limit_ms);
+        while Instant::now() < end {
+            if done() {
+                return true;
+            }
+            ctx.iteration(false);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        done()
+    }
+
+    /// Every `T` under `root`, in document order (`root` itself excluded).
+    fn descendants<T: IsA<gtk4::Widget>>(root: &gtk4::Widget) -> Vec<T> {
+        let mut found = Vec::new();
+        let mut child = root.first_child();
+        while let Some(widget) = child {
+            if let Some(hit) = widget.downcast_ref::<T>() {
+                found.push(hit.clone());
+            }
+            found.extend(descendants::<T>(&widget));
+            child = widget.next_sibling();
+        }
+        found
+    }
+
+    /// A display, libadwaita, a fresh `XDG_CONFIG_HOME` named after `tag`, and an app with
+    /// the shipped themes, the default config and one window. Returns the app, its window and
+    /// the (not yet created) Tililix config folder.
+    fn open_app(tag: &str) -> (Application, Window, std::path::PathBuf) {
+        crate::test_display::init_test_display_with_test_fonts();
+        libadwaita::init().expect("adw init");
+        let home =
+            std::env::temp_dir().join(format!("tililix-first-run-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let app = Application::default();
+        app.set_config_for_test(tililix_core::Config::default());
+        app.set_themes_for_test(ThemeLibrary::from_schemes(
+            tililix_core::color_scheme::bundled_color_schemes()
+                .values()
+                .cloned(),
+        ));
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        let window = app.known_windows().into_iter().next().expect("the window");
+        (app, window, home.join("tililix"))
+    }
+
+    fn setup_dialog(window: &Window) -> Option<adw::Dialog> {
+        window
+            .visible_dialog()
+            .filter(|d| d.has_css_class(CSS_CLASS))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_shows_only_on_the_first_window_of_a_plain_launch"]
+    fn first_run_shows_only_on_the_first_window_of_a_plain_launch() {
+        let (app, window, _) = open_app("first-window");
+        app.set_first_run_read_for_test(missing());
+        on_first_window(&app, LaunchKind::Command);
+        pump(100);
+        assert!(window.visible_dialog().is_none(), "not for -e");
+        app.set_first_run_read_for_test(missing());
+        on_first_window(&app, LaunchKind::Plain);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup over the first window");
+        assert!(
+            shows_text(&dialog, "Welcome to Tililix"),
+            "the Welcome step"
+        );
+        assert!(pump_until(1000, || on_step(&stepper(&dialog), 0)));
+        assert!(!dialog.can_close(), "a close asks first");
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        on_first_window(&app, LaunchKind::Plain);
+        pump(300);
+        let second = app
+            .known_windows()
+            .into_iter()
+            .find(|w| *w != window)
+            .expect("a second window");
+        assert!(second.visible_dialog().is_none(), "only the first window");
+    }
+
+    #[test]
+    fn launch_kind_of_follows_the_flags() {
+        let command = Some(vec![std::ffi::OsString::from("htop")]);
+        let placed = SpawnOpts {
+            cwd: Some("/tmp".into()),
+            title: Some("logs".into()),
+            ..SpawnOpts::default()
+        };
+        let named = SpawnOpts {
+            profile: Some("work".into()),
+            ..SpawnOpts::default()
+        };
+        let both = SpawnOpts {
+            argv: command,
+            profile: Some("work".into()),
+            ..SpawnOpts::default()
+        };
+        assert_eq!(LaunchKind::of(&placed), LaunchKind::Plain);
+        assert_eq!(LaunchKind::of(&named), LaunchKind::Profile);
+        assert_eq!(LaunchKind::of(&both), LaunchKind::Command);
+        for kind in [LaunchKind::Command, LaunchKind::Profile, LaunchKind::Remote] {
+            assert!(!should_show(&missing(), &kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn only_a_not_found_read_with_nothing_at_the_path_is_missing() {
+        let dir =
+            std::env::temp_dir().join(format!("tililix-first-run-unit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(is_missing(&missing(), &path));
+        assert!(!is_missing(&Ok(String::new()), &path), "an empty file");
+        assert!(!is_missing(
+            &Err(io::ErrorKind::PermissionDenied.into()),
+            &path
+        ));
+        std::os::unix::fs::symlink(dir.join("nowhere.toml"), &path).unwrap();
+        assert!(
+            !is_missing(&missing(), &path),
+            "a dangling symlink counts as a file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn scheme(slug: &str, display: &str) -> ColorScheme {
+        let mut scheme = tililix_core::color_scheme::default_scheme().clone();
+        scheme.name = slug.to_owned();
+        scheme.display_name = display.to_owned();
+        scheme
+    }
+
+    fn first_terminal(app: &Application) -> crate::terminal_widget::TerminalWidget {
+        let (tid, pane) = {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let tid = ws.windows()[0].tabs[0];
+            (tid, ws.tab(tid).expect("the tab").layout.focused())
+        };
+        app.tab_widget(tid)
+            .expect("the tab widget")
+            .terminal_for(pane)
+            .expect("the terminal")
+    }
+
+    fn background(term: &crate::terminal_widget::TerminalWidget) -> [u8; 3] {
+        assert!(
+            pump_until(3000, || term.last_frame_params().is_some()),
+            "a frame"
+        );
+        term.last_frame_params().expect("a frame").background.rgb
+    }
+
+    fn chrome() -> adw::ColorScheme {
+        adw::StyleManager::for_display(&gdk4::Display::default().expect("the display"))
+            .color_scheme()
+    }
+
+    fn draft_of(app: &Application) -> Profile {
+        let config = app.config();
+        config.profiles[&config.default_profile].clone()
+    }
+
+    #[test]
+    fn shader_entries_keep_file_name_order() {
+        let names = ["Alpha".to_owned(), "beta".to_owned(), "c.v2".to_owned()];
+        let raws: Vec<String> = shader_entries(&names, &[true, false, true])
+            .into_iter()
+            .map(|e| e.raw)
+            .collect();
+        assert_eq!(raws, ["Alpha", "c.v2"]);
+    }
+
+    const OTHER: &str = "default_profile = \"Other\"\n\n[profiles.Other]\nfont_size = 20.0\n";
+    const KEPT: &str = "Settings from another Tililix window were kept";
+
+    fn shows_text(root: &impl IsA<gtk4::Widget>, text: &str) -> bool {
+        descendants::<gtk4::Label>(root.upcast_ref())
+            .iter()
+            .any(|l| l.label() == text)
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_keeps_another_instance_s_config"]
+    fn first_run_keeps_another_instance_s_config() {
+        let (app, window, config_dir) = open_app("elsewhere");
+        let file = config_dir.join("config.toml");
+        std::fs::create_dir_all(&config_dir).expect("the config folder");
+
+        // Before Done: the file appears while page 1 is open. A save asked for meanwhile (a
+        // close confirmation's "Don't ask again") is held, and must never rewrite that file.
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        app.schedule_config_write();
+        std::fs::write(&file, OTHER).expect("another instance's file");
+        let inode = file.metadata().expect("the file").ino();
+        app.reload_config();
+        pump(1000);
+        assert!(setup_dialog(&window).is_none(), "closed");
+        assert!(shows_text(&window, KEPT), "the toast");
+        assert_eq!(app.config().default_profile, "Other", "that file is loaded");
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("the file"),
+            OTHER,
+            "kept as written"
+        );
+        assert_eq!(
+            file.metadata().expect("the file").ino(),
+            inode,
+            "never replaced"
+        );
+
+        // At Done: the file appeared after page 1 opened, but no reload came yet.
+        std::fs::remove_file(&file).expect("remove the file");
+        present(&app, &window);
+        pump(300);
+        app.schedule_config_write();
+        std::fs::write(&file, OTHER).expect("another instance's file");
+        let inode = file.metadata().expect("the file").ino();
+        let dialog = setup_dialog(&window).expect("the setup");
+        finish(&dialog);
+        pump(1000);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("the file"),
+            OTHER,
+            "not replaced"
+        );
+        assert_eq!(
+            file.metadata().expect("the file").ino(),
+            inode,
+            "never replaced"
+        );
+        assert!(setup_dialog(&window).is_none(), "closed");
+        assert_eq!(app.config().default_profile, "Other", "that file is loaded");
+    }
+
+    fn button_labelled(root: &impl IsA<gtk4::Widget>, label: &str) -> gtk4::Button {
+        descendants::<gtk4::Button>(root.upcast_ref())
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some(label))
+            .unwrap_or_else(|| panic!("no button {label:?}"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_close_asks_and_skip_writes_the_comment"]
+    fn first_run_close_asks_and_skip_writes_the_comment() {
+        let (app, window, config_dir) = open_app("skip");
+        present(&app, &window);
+        pump(300);
+        let term = first_terminal(&app);
+        let before = background(&term);
+        pick_theme("solarized-light");
+        let dialog = setup_dialog(&window).expect("the setup");
+
+        assert!(!dialog.close(), "a close only asks");
+        pump(200);
+        let alert = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the alert");
+        assert_eq!(alert.heading().as_deref(), Some("Skip setup?"));
+        assert_eq!(alert.default_response().as_deref(), Some(CONTINUE));
+        assert_eq!(alert.close_response(), CONTINUE);
+        alert.emit_by_name::<()>("response", &[&CONTINUE]);
+        alert.force_close();
+        pump(200);
+        assert!(setup_dialog(&window).is_some(), "Continue Setup keeps it");
+        assert!(!config_dir.join("config.toml").exists());
+
+        skip_setup(&window, &dialog);
+        pump(300);
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
+            SKIP_TOML
+        );
+        assert!(setup_dialog(&window).is_none(), "closed without asking");
+        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert!(
+            pump_until(2000, || background(&term) == before),
+            "the pane follows back"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_closing_the_window_writes_nothing"]
+    fn first_run_closing_the_window_writes_nothing() {
+        let (app, window, config_dir) = open_app("quit");
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        // Quitting on the last step writes nothing either.
+        to_last_step(&setup_dialog(&window).expect("the setup"));
+        // A save asked for elsewhere (another window's Preferences) while the draft is live.
+        app.schedule_config_write();
+        // A close request goes to the dialog (libadwaita asks it first), so the window
+        // goes away only when it is destroyed, as quitting does.
+        window.destroy();
+        pump(1000);
+        assert!(!config_dir.join("config.toml").exists(), "nothing written");
+        assert!(
+            OPEN.with(|open| open.borrow().is_none()),
+            "the setup is over"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_quitting_with_another_window_writes_nothing"]
+    fn first_run_quitting_with_another_window_writes_nothing() {
+        let (app, window, config_dir) = open_app("quit-two");
+        crate::cli_ops::open_window(&app, None);
+        pump(300);
+        assert_eq!(app.known_windows().len(), 2);
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        // A save asked for in the other window's Preferences while the setup is open.
+        app.schedule_config_write();
+        app.emit_by_name::<()>("shutdown", &[]);
+        window.destroy();
+        pump(1000);
+        assert!(!config_dir.join("config.toml").exists(), "nothing written");
+        assert!(
+            OPEN.with(|open| open.borrow().is_none()),
+            "the setup is over"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_closed_alone_restores_the_default"]
+    fn first_run_dialog_closed_alone_restores_the_default() {
+        let (app, window, config_dir) = open_app("closed-alone");
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        setup_dialog(&window).expect("the setup").force_close();
+        pump(200);
+        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        app.schedule_config_write();
+        assert!(
+            pump_until(2000, || config_dir.join("config.toml").exists()),
+            "writes resume"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_unwritable_config_reverts_with_an_error"]
+    fn first_run_unwritable_config_reverts_with_an_error() {
+        let (app, window, config_dir) = open_app("unwritable");
+        let failed = |window: &Window| shows_text(window, crate::config_save::HEADLINE);
+
+        // The config folder's path is a file.
+        std::fs::write(&config_dir, "not a folder").expect("a file at the folder's path");
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        finish(&setup_dialog(&window).expect("the setup"));
+        pump(300);
+        assert!(setup_dialog(&window).is_none(), "closed");
+        assert!(failed(&window), "the save-failure toast");
+        assert!(
+            !shows_text(&window, KEPT),
+            "nothing was kept from elsewhere"
+        );
+        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert_eq!(
+            std::fs::read_to_string(&config_dir).expect("the file"),
+            "not a folder"
+        );
+
+        // A dangling symlink takes the config file's name after page 1 opened.
+        std::fs::remove_file(&config_dir).expect("remove the file");
+        std::fs::create_dir_all(&config_dir).expect("the config folder");
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        let link = config_dir.join("config.toml");
+        std::os::unix::fs::symlink(config_dir.join("nowhere.toml"), &link).expect("the link");
+        skip_setup(&window, &setup_dialog(&window).expect("the setup"));
+        pump(300);
+        assert!(setup_dialog(&window).is_none(), "closed");
+        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert!(
+            link.symlink_metadata()
+                .expect("the link")
+                .file_type()
+                .is_symlink(),
+            "left alone"
+        );
+        assert!(
+            !config_dir.join("nowhere.toml").exists(),
+            "nothing written through it"
+        );
+    }
+
+    /// Puts `slug` in the open setup's draft, as ticking its card does.
+    fn pick_theme(slug: &str) {
+        let session = OPEN
+            .with(|open| open.borrow().clone())
+            .expect("an open setup");
+        session.edit(|p| p.color_scheme = slug.to_owned());
+        pump(300);
+    }
+
+    fn stepper(dialog: &adw::Dialog) -> adw::Carousel {
+        descendants::<adw::Carousel>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the steps")
+    }
+
+    fn on_step(carousel: &adw::Carousel, index: u32) -> bool {
+        (carousel.position() - f64::from(index)).abs() < 0.01
+    }
+
+    /// The text of `button`'s label, which sits beside its icon.
+    fn label_of(button: &gtk4::Button) -> Option<String> {
+        descendants::<gtk4::Label>(button.upcast_ref())
+            .first()
+            .map(|l| l.label().to_string())
+    }
+
+    fn forward_button(dialog: &adw::Dialog) -> gtk4::Button {
+        descendants::<gtk4::Button>(dialog.upcast_ref())
+            .into_iter()
+            .find(|b| b.has_css_class(FORWARD_CLASS))
+            .expect("the forward button")
+    }
+
+    fn header_skip(dialog: &adw::Dialog) -> gtk4::Button {
+        let header = descendants::<adw::HeaderBar>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the header");
+        button_labelled(&header, "Skip")
+    }
+
+    /// Customize quickly, then Next until the last step, where Next hides.
+    fn to_last_step(dialog: &adw::Dialog) {
+        button_labelled(dialog, "Customize quickly").emit_clicked();
+        pump(300);
+        for _ in 0..6 {
+            let forward = forward_button(dialog);
+            if !forward.is_visible() {
+                return;
+            }
+            forward.emit_clicked();
+            pump(400);
+        }
+        panic!("Next never hid");
+    }
+
+    /// Every step to the last, then Start Using Tililix, which does Done.
+    fn finish(dialog: &adw::Dialog) {
+        to_last_step(dialog);
+        let carousel = stepper(dialog);
+        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        button_labelled(&ready, "Start Using Tililix").emit_clicked();
+        pump(400);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_fit_a_fixed_size_without_scrolling"]
+    fn first_run_steps_fit_a_fixed_size_without_scrolling() {
+        let (app, window, config_dir) = open_app("fixed-size");
+        // More shaders than the Effects step shows, so its cap is measured too.
+        let shaders = config_dir.join("shaders");
+        std::fs::create_dir_all(&shaders).expect("the shaders folder");
+        for n in 0..9 {
+            std::fs::write(
+                shaders.join(format!("s{n}.glsl")),
+                "// A long description of an effect\n",
+            )
+            .expect("a shader");
+        }
+        present(&app, &window);
+        pump(500);
+        let dialog = setup_dialog(&window).expect("the setup");
+        assert_eq!(
+            (dialog.content_width(), dialog.content_height()),
+            DIALOG_SIZE
+        );
+        let nav = descendants::<adw::NavigationView>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("nav");
+        let root = nav.find_page(STEPS_TAG).expect("the steps page");
+        for scroller in descendants::<gtk4::ScrolledWindow>(root.upcast_ref()) {
+            let inner =
+                std::iter::successors(Some(scroller.upcast::<gtk4::Widget>()), |w| w.parent())
+                    .any(|w| w.has_css_class(INNER_LIST_CLASS) || w.is::<gtk4::Popover>());
+            assert!(
+                inner,
+                "only the font list and a long shader list scroll (and drop-downs)"
+            );
+        }
+        let carousel = stepper(&dialog);
+        for index in 0..carousel.n_pages() {
+            let page = carousel.nth_page(index);
+            let (minimum, _, _, _) = page.measure(gtk4::Orientation::Vertical, DIALOG_SIZE.0);
+            assert!(
+                minimum <= carousel.height(),
+                "step {index} fits: {minimum} > {}",
+                carousel.height()
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_navigate_with_back_next_and_dots"]
+    fn first_run_steps_navigate_with_back_next_and_dots() {
+        let (app, window, _) = open_app("navigate");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let carousel = stepper(&dialog);
+        assert!(!carousel.is_interactive(), "no swiping");
+        let dots = descendants::<adw::CarouselIndicatorDots>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the dots");
+        assert_eq!(dots.carousel().as_ref(), Some(&carousel));
+        let forward = forward_button(&dialog);
+        let back = button_with_tooltip(&dialog, "Back");
+        let header = descendants::<adw::HeaderBar>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the header");
+        let chrome = || {
+            (
+                back.is_visible(),
+                header_skip(&dialog).is_visible(),
+                forward.is_visible(),
+                header.shows_end_title_buttons(),
+            )
+        };
+        assert_eq!(
+            chrome(),
+            (false, false, false, false),
+            "Welcome: an empty header"
+        );
+
+        button_labelled(&dialog, "Customize quickly").emit_clicked();
+        assert!(pump_until(5000, || on_step(&carousel, 1)), "Theme");
+        assert_eq!(
+            chrome(),
+            (true, true, true, false),
+            "back, Skip, Next; no close"
+        );
+        assert_eq!(label_of(&forward).as_deref(), Some("Next"));
+        assert!(
+            descendants::<gtk4::Image>(forward.upcast_ref())
+                .iter()
+                .any(|i| i.icon_name().as_deref() == Some(GO_NEXT_ICON)),
+            "a forward arrow after the label"
+        );
+        forward.emit_clicked();
+        assert!(pump_until(5000, || on_step(&carousel, 2)), "Font");
+        back.emit_clicked();
+        assert!(pump_until(5000, || on_step(&carousel, 1)), "back to Theme");
+        back.emit_clicked();
+        assert!(
+            pump_until(5000, || on_step(&carousel, 0)),
+            "back to Welcome"
+        );
+        assert_eq!(chrome(), (false, false, false, false));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_step_shows_shortcuts_and_closes"]
+    fn first_run_ready_step_shows_shortcuts_and_closes() {
+        let (app, window, config_dir) = open_app("ready");
+        present(&app, &window);
+        pump(300);
+        pick_theme("dracula");
+        let dialog = setup_dialog(&window).expect("the setup");
+        to_last_step(&dialog);
+        let file = config_dir.join("config.toml");
+        assert!(
+            !file.exists(),
+            "nothing is written before the last step is left"
+        );
+
+        let carousel = stepper(&dialog);
+        let last = carousel.n_pages() - 1;
+        assert!(pump_until(5000, || on_step(&carousel, last)), "Ready");
+        let ready = carousel.nth_page(last);
+        let tiles: Vec<&str> = ready_tiles().iter().map(|(_, label, _)| *label).collect();
+        assert_eq!(
+            tiles,
+            [
+                "Split right",
+                "Split down",
+                "New tab",
+                "Switch panes",
+                "Search",
+                "Close pane"
+            ],
+            "Close pane has a default binding"
+        );
+        for title in &tiles {
+            assert!(shows_text(&ready, title), "{title}");
+        }
+        assert_eq!(
+            descendants::<crate::kbd::Kbd>(&ready).len(),
+            6,
+            "current bindings as keycaps"
+        );
+        assert!(
+            shows_text(&ready, "Arrows"),
+            "Switch panes: the modifiers, then the arrows"
+        );
+        assert!(
+            !shows_text(&ready, "Preferences: main menu"),
+            "no Preferences hint"
+        );
+        assert!(shows_text(
+            &ready,
+            "Your themes and shaders live in a folder."
+        ));
+        button_labelled(&ready, "Open folder");
+        assert!(
+            descendants::<gtk4::Image>(&ready)
+                .iter()
+                .any(|i| i.icon_name().as_deref() == Some(CHECK_ICON)),
+            "the large check"
+        );
+        assert!(
+            button_with_tooltip(&dialog, "Back").is_visible(),
+            "the way back stays"
+        );
+        assert!(
+            descendants::<adw::HeaderBar>(dialog.upcast_ref())[0].shows_end_title_buttons(),
+            "the last step has the close button"
+        );
+        // Escape or ✕ on the last step: Done, as Start Using Tililix.
+        assert!(!dialog.close(), "a close attempt");
+        pump(400);
+        assert!(setup_dialog(&window).is_none(), "closed without asking");
+        let expected = Profile {
+            color_scheme: "dracula".into(),
+            ..Profile::default()
+        };
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("written"),
+            first_run_toml(PROFILE_NAME, &expected, &FirstRunLook::default())
+        );
+        assert_eq!(app.config().profiles.get(PROFILE_NAME), Some(&expected));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_back_and_forth_writes_once_at_the_end"]
+    fn first_run_back_and_forth_writes_once_at_the_end() {
+        let (app, window, config_dir) = open_app("once");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let file = config_dir.join("config.toml");
+        let carousel = stepper(&dialog);
+        let last = carousel.n_pages() - 1;
+        to_last_step(&dialog);
+        assert!(
+            pump_until(5000, || on_step(&carousel, last)),
+            "the last step"
+        );
+        button_with_tooltip(&dialog, "Back").emit_clicked();
+        assert!(pump_until(5000, || on_step(&carousel, last - 1)), "back");
+        assert!(!file.exists(), "going back writes nothing");
+        forward_button(&dialog).emit_clicked();
+        assert!(
+            pump_until(5000, || on_step(&carousel, last)),
+            "forward again"
+        );
+        assert!(!file.exists(), "arriving writes nothing");
+        let ready = carousel.nth_page(last);
+        button_labelled(&ready, "Start Using Tililix").emit_clicked();
+        pump(400);
+        let text = std::fs::read_to_string(&file).expect("written at the end");
+        assert!(setup_dialog(&window).is_none(), "closed");
+        pump(800);
+        assert_eq!(
+            std::fs::read_to_string(&file).expect("the file"),
+            text,
+            "written once"
+        );
+    }
+
+    #[test]
+    fn the_dark_side_opens_on_tililix_and_the_light_side_lists_light_themes() {
+        let library = ThemeLibrary::from_schemes([
+            scheme("gamma", "Gamma"),
+            scheme("nord", "Nord"),
+            scheme("alpha", "Alpha"),
+            scheme("dracula", "Dracula"),
+        ]);
+        let slugs =
+            |list: Vec<&ColorScheme>| list.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+        assert_eq!(
+            slugs(dark_themes(&library)),
+            ["tililix", "dracula", "nord"],
+            "the default first, compiled-in"
+        );
+        let full = ThemeLibrary::from_schemes(
+            tililix_core::color_scheme::bundled_color_schemes()
+                .values()
+                .cloned(),
+        );
+        let dark = dark_themes(&full);
+        assert_eq!(dark.len(), THEME_CARDS);
+        assert!(dark.iter().all(|s| is_dark(s)), "only dark themes");
+        assert_eq!(
+            slugs(light_themes(&full)),
+            LIGHT_THEMES,
+            "every light theme ships"
+        );
+        assert!(light_themes(&full).iter().all(|s| !is_dark(s)));
+    }
+
+    /// The cards of the Theme step's side on screen.
+    fn shown_cards(dialog: &adw::Dialog) -> Vec<gtk4::ToggleButton> {
+        let stack = descendants::<gtk4::Stack>(&stepper(dialog).nth_page(1))
+            .into_iter()
+            .next()
+            .expect("the two sides");
+        descendants::<gtk4::ToggleButton>(&stack.visible_child().expect("a side"))
+    }
+
+    /// The card whose name label reads `title`.
+    fn card_titled(dialog: &adw::Dialog, title: &str) -> gtk4::ToggleButton {
+        descendants::<gtk4::ToggleButton>(dialog.upcast_ref())
+            .into_iter()
+            .find(|card| shows_text(card, title))
+            .unwrap_or_else(|| panic!("no card {title:?}"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_card_recolours_the_pane_and_the_chrome"]
+    fn first_run_theme_card_recolours_the_pane_and_the_chrome() {
+        let (app, window, config_dir) = open_app("theme-card");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let cards = shown_cards(&dialog);
+        assert_eq!(cards.len(), 9, "a 3×3 grid");
+        for card in &cards {
+            let name = descendants::<gtk4::Label>(card.upcast_ref())
+                .into_iter()
+                .last()
+                .expect("the name");
+            assert!(!name.layout().is_ellipsized(), "{} is cut", name.label());
+        }
+        let heights: Vec<i32> = cards.iter().map(|c| c.height()).collect();
+        assert!(
+            heights.iter().all(|h| *h == heights[0]),
+            "one height: {heights:?}"
+        );
+        assert!(
+            descendants::<gtk4::DrawingArea>(cards[0].upcast_ref())
+                .iter()
+                .any(|a| a.has_css_class(PALETTE_CLASS)),
+            "the palette strip, drawn by the shared swatch code"
+        );
+        let default = app.themes().get("tililix").map_or_else(
+            || {
+                tililix_core::color_scheme::default_scheme()
+                    .display_name
+                    .clone()
+            },
+            |s| s.display_name.clone(),
+        );
+        assert!(
+            card_titled(&dialog, &default).is_active(),
+            "the pane's theme is ticked on arrival"
+        );
+        assert_eq!(cards.iter().filter(|c| c.is_active()).count(), 1);
+        let term = first_terminal(&app);
+        let before = background(&term);
+        let dark = app
+            .themes()
+            .get("dracula")
+            .expect("shipped")
+            .display_name
+            .clone();
+        card_titled(&dialog, &dark).set_active(true);
+        pump(300);
+        assert_eq!(draft_of(&app).color_scheme, "dracula");
+        assert!(
+            pump_until(2000, || background(&term) != before),
+            "the pane follows"
+        );
+        assert_eq!(chrome(), adw::ColorScheme::ForceDark);
+        pump(800);
+        assert!(
+            !config_dir.join("config.toml").exists(),
+            "a draft is never written"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_more_themes_lists_every_theme_as_plain_text"]
+    fn first_run_more_themes_lists_every_theme_as_plain_text() {
+        let (app, window, _) = open_app("more-themes");
+        let mut themes: Vec<ColorScheme> = tililix_core::color_scheme::bundled_color_schemes()
+            .values()
+            .cloned()
+            .collect();
+        themes.push(scheme("odd", "<b>Odd</b> & Co"));
+        app.set_themes_for_test(ThemeLibrary::from_schemes(themes));
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        descendants::<adw::ActionRow>(&stepper(&dialog).nth_page(1))
+            .into_iter()
+            .find(|r| r.title() == "More themes")
+            .expect("the More themes row")
+            .emit_by_name::<()>("activated", &[]);
+        pump(300);
+        let nav = descendants::<adw::NavigationView>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("nav");
+        let page = nav.visible_page().expect("a page");
+        assert_eq!(page.tag().as_deref(), Some(MORE_THEMES_TAG));
+        // Preferences' own theme list: its model lists every theme by display name.
+        let list = descendants::<gtk4::ListView>(page.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the theme list");
+        let model = list
+            .model()
+            .and_downcast::<gtk4::SingleSelection>()
+            .expect("a selection")
+            .model()
+            .and_downcast::<gtk4::StringList>()
+            .expect("the names");
+        let names: Vec<String> = (0..model.n_items())
+            .filter_map(|i| model.string(i).map(|s| s.to_string()))
+            .collect();
+        let themes = app.themes();
+        assert_eq!(
+            names,
+            crate::preferences::scheme_choices(&themes)
+                .into_iter()
+                .map(|(_, label)| label)
+                .collect::<Vec<_>>(),
+            "every theme, in Preferences' order"
+        );
+        assert!(
+            descendants::<gtk4::Label>(page.upcast_ref())
+                .iter()
+                .all(|l| !l.uses_markup()),
+            "display names are plain text"
+        );
+        let odd = names
+            .iter()
+            .position(|n| n == "<b>Odd</b> & Co")
+            .expect("the odd theme");
+        list.emit_by_name::<()>("activate", &[&(odd as u32)]);
+        pump(500);
+        assert_eq!(draft_of(&app).color_scheme, "odd");
+        assert_eq!(
+            nav.visible_page().and_then(|p| p.tag()).as_deref(),
+            Some(STEPS_TAG),
+            "back to the grid"
+        );
+        assert!(
+            descendants::<gtk4::ToggleButton>(&stepper(&dialog).nth_page(1))
+                .iter()
+                .filter(|c| c.has_css_class(CARD_CLASS))
+                .all(|c| !c.is_active()),
+            "no card for it"
+        );
+    }
+
+    fn button_with_tooltip(root: &impl IsA<gtk4::Widget>, tooltip: &str) -> gtk4::Button {
+        descendants::<gtk4::Button>(root.upcast_ref())
+            .into_iter()
+            .find(|b| b.tooltip_text().as_deref() == Some(tooltip))
+            .unwrap_or_else(|| panic!("no button {tooltip:?}"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_font_step_builds_the_picker_in"]
+    fn first_run_font_step_builds_the_picker_in() {
+        let (app, window, _) = open_app("font");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let font = stepper(&dialog).nth_page(2);
+        let search = descendants::<gtk4::SearchEntry>(&font)
+            .into_iter()
+            .find(|e| e.placeholder_text().as_deref() == Some("Search fonts"))
+            .expect("its search field");
+        assert_eq!(
+            descendants::<gtk4::ListView>(&font)
+                .iter()
+                .filter(|l| l.has_css_class("navigation-sidebar"))
+                .count(),
+            1,
+            "its typeface list"
+        );
+        let titles: Vec<String> = descendants::<adw::ComboRow>(&font)
+            .iter()
+            .map(|r| r.title().to_string())
+            .collect();
+        assert_eq!(titles, ["Weight"], "one weight row");
+        assert_eq!(
+            descendants::<crate::pane_surface::PaneSurface>(&font).len(),
+            1,
+            "the picker's own preview"
+        );
+        let settings = descendants::<adw::ComboRow>(&font)[0]
+            .parent()
+            .expect("in a list");
+        assert!(
+            descendants::<adw::SpinRow>(&settings).len() == 1,
+            "Weight and Size in one boxed list"
+        );
+        let list = descendants::<gtk4::ScrolledWindow>(&font)
+            .into_iter()
+            .next()
+            .expect("the list's box");
+        assert_eq!(
+            list.max_content_height(),
+            FONT_LIST_HEIGHT,
+            "scrolls inside its box"
+        );
+        assert_eq!(
+            draft_of(&app),
+            Profile::default(),
+            "opening changes nothing"
+        );
+
+        search.set_text("Fira Mono");
+        pump(300);
+        // The draft's own row stays listed beside the match; a click picks the match.
+        let list = descendants::<gtk4::ListView>(&font)
+            .into_iter()
+            .find(|l| l.has_css_class("navigation-sidebar"))
+            .expect("the typeface list");
+        let selection = list
+            .model()
+            .and_downcast::<gtk4::SingleSelection>()
+            .expect("a single selection");
+        assert_eq!(selection.n_items(), 2, "the match and the draft's own row");
+        selection.set_selected(1 - selection.selected().min(1));
+        assert!(
+            pump_until(2000, || draft_of(&app).font_family == "Fira Mono"),
+            "the only match is picked, and the pane previews it"
+        );
+        let size = descendants::<adw::SpinRow>(&font)
+            .into_iter()
+            .next()
+            .expect("the Size row");
+        assert!(
+            size.has_css_class(crate::preferences::FONT_SIZE_ROW_CLASS),
+            "the Size row Preferences shows"
+        );
+        size.set_value(100.0);
+        pump(200);
+        assert_eq!(draft_of(&app).font_size, 72.0, "clamped");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_shader_rows_wrap_toggle_and_finish_writes_them"]
+    fn first_run_shader_rows_wrap_toggle_and_finish_writes_them() {
+        // Under the reader's 120-character cap, and longer than one line of the column.
+        let long = "A rain of glyphs that falls behind the text, slows near the cursor and settles in puddles";
+        let (app, window, config_dir) = open_app("effects");
+        let shaders = config_dir.join("shaders");
+        std::fs::create_dir_all(&shaders).expect("the shaders folder");
+        std::fs::write(shaders.join("Alpha.glsl"), "// Soft glow\n").expect("a shader");
+        std::fs::write(shaders.join("beta.glsl"), format!("// <b>{long}</b>\n")).expect("a shader");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let carousel = stepper(&dialog);
+        assert_eq!(carousel.n_pages(), 6, "six dots");
+        let shaders_page = carousel.nth_page(4);
+        let whole = format!("<b>{long}</b>");
+        assert!(
+            pump_until(3000, || shows_text(&shaders_page, &whole)),
+            "the whole description, as plain text"
+        );
+        let label = descendants::<gtk4::Label>(&shaders_page)
+            .into_iter()
+            .find(|l| l.label() == whole)
+            .expect("the description");
+        assert!(
+            label.wraps() && label.ellipsize() == pango::EllipsizeMode::None,
+            "wrapped, never cut"
+        );
+        let switches = descendants::<gtk4::Switch>(&shaders_page);
+        assert_eq!(switches.len(), 2, "one row per file");
+        assert!(
+            switches.iter().all(|s| !s.is_active()),
+            "none on by default"
+        );
+        let beta = descendants::<adw::ActionRow>(&shaders_page)
+            .into_iter()
+            .find(|r| r.title() == "beta")
+            .expect("beta's row");
+        adw::prelude::ActionRowExt::activate(&beta);
+        // The switch animates to its new state.
+        assert!(
+            pump_until(3000, || switches[1].is_active()),
+            "activating the row toggles its switch"
+        );
+        pump(200);
+        assert_eq!(
+            draft_of(&app).custom_shaders,
+            vec![ShaderPath::parse("beta").unwrap()]
+        );
+        finish(&dialog);
+        let expected = Profile {
+            custom_shaders: vec![ShaderPath::parse("beta").unwrap()],
+            ..Profile::default()
+        };
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
+            first_run_toml(PROFILE_NAME, &expected, &FirstRunLook::default())
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_no_shaders_skips_the_effects_step"]
+    fn first_run_no_shaders_skips_the_effects_step() {
+        let (app, window, config_dir) = open_app("no-shaders");
+        let shaders = config_dir.join("shaders");
+        std::fs::create_dir_all(&shaders).expect("the shaders folder");
+        std::fs::write(shaders.join("Alpha.glsl"), "// Soft glow\n").expect("a shader");
+        crate::shaders::registry().set_disabled(true);
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        assert_eq!(stepper(&dialog).n_pages(), 5, "five dots");
+        assert!(
+            !descendants::<gtk4::Image>(dialog.upcast_ref())
+                .iter()
+                .any(|i| i.icon_name().as_deref() == Some(SHADER_ICON)),
+            "no shader rows"
+        );
+        button_labelled(&dialog, "Customize quickly").emit_clicked();
+        pump(200);
+        forward_button(&dialog).emit_clicked();
+        pump(200);
+        forward_button(&dialog).emit_clicked();
+        pump(300);
+        assert_eq!(
+            label_of(&forward_button(&dialog)).as_deref(),
+            Some("Next"),
+            "no Finish anywhere: the last step saves"
+        );
+    }
+
+    /// Skip setup in the header, then Skip in the question it asks.
+    fn skip_setup(window: &Window, dialog: &adw::Dialog) {
+        header_skip(dialog).emit_clicked();
+        pump(200);
+        let alert = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("Skip setup asks");
+        alert.emit_by_name::<()>("response", &[&SKIP]);
+        alert.force_close();
+        pump(300);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_skip_asks_first_and_sits_by_next"]
+    fn first_run_skip_asks_first_and_sits_by_next() {
+        let (app, window, config_dir) = open_app("skip-asks");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let header = descendants::<adw::HeaderBar>(dialog.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the header");
+        assert!(
+            header.has_css_class("flat"),
+            "Welcome's header wears the body colour"
+        );
+        let welcome = stepper(&dialog).nth_page(0);
+        button_labelled(&welcome, "Skip setup").emit_clicked();
+        pump(200);
+        let alert = window
+            .visible_dialog()
+            .and_downcast::<adw::AlertDialog>()
+            .expect("the link asks first");
+        assert_eq!(alert.heading().as_deref(), Some("Skip setup?"));
+        alert.emit_by_name::<()>("response", &[&CONTINUE]);
+        alert.force_close();
+        pump(200);
+        assert!(setup_dialog(&window).is_some() && !config_dir.join("config.toml").exists());
+
+        button_labelled(&dialog, "Customize quickly").emit_clicked();
+        pump(500);
+        assert!(
+            header.has_css_class("flat"),
+            "every step's header wears the body colour"
+        );
+        let skip = header_skip(&dialog);
+        let at = skip
+            .compute_point(&header, &gtk4::graphene::Point::new(0.0, 0.0))
+            .expect("inside the header");
+        assert!(
+            at.x() > header.width() as f32 / 2.0,
+            "at the end, by Next: {}",
+            at.x()
+        );
+        skip_setup(&window, &dialog);
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
+            SKIP_TOML
+        );
+        assert!(setup_dialog(&window).is_none(), "closed");
+    }
+
+    #[test]
+    fn every_setup_icon_is_bundled() {
+        gio::resources_register_include!("tililix.gresource").expect("resources register");
+        for name in [
+            BACK_ICON,
+            GO_NEXT_ICON,
+            SHADER_ICON,
+            CHECK_ICON,
+            SPLIT_RIGHT_ICON,
+            SPLIT_DOWN_ICON,
+            NEW_TAB_ICON,
+            SWITCH_PANES_ICON,
+            SEARCH_ICON,
+            CLOSE_PANE_ICON,
+        ] {
+            let path = format!("/tililix/icons/scalable/actions/{name}.svg");
+            gio::resources_lookup_data(&path, gio::ResourceLookupFlags::NONE)
+                .unwrap_or_else(|_| panic!("{name} is not bundled"));
+        }
+    }
+
+    #[test]
+    fn a_sentence_that_names_the_shader_gives_the_row_its_title() {
+        assert_eq!(
+            shader_title("koi-pond", "Koi pond: a few koi swim in quiet water."),
+            (
+                "Koi pond".to_owned(),
+                "A few koi swim in quiet water.".to_owned()
+            )
+        );
+        assert_eq!(
+            shader_title("rain", "Drops fall slowly, then: puddles."),
+            (
+                "rain".to_owned(),
+                "Drops fall slowly, then: puddles.".to_owned()
+            ),
+            "a clause before the colon does not name it"
+        );
+        assert_eq!(
+            shader_title("glow", "A soft glow."),
+            ("glow".to_owned(), "A soft glow.".to_owned())
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_keep_the_side_margins"]
+    fn first_run_steps_keep_the_side_margins() {
+        let (app, window, config_dir) = open_app("margins");
+        let shaders = config_dir.join("shaders");
+        std::fs::create_dir_all(&shaders).expect("the shaders folder");
+        std::fs::write(
+            shaders.join("koi-pond.glsl"),
+            "// Koi pond: a few koi swim in quiet water behind the text, under shifting light,\n\
+             // and lily pads float along its edges.\n",
+        )
+        .expect("a shader");
+        present(&app, &window);
+        pump(800);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let carousel = stepper(&dialog);
+        let room = carousel.width() - 2 * SIDE_MARGIN;
+        for index in 1..carousel.n_pages() {
+            let page = carousel.nth_page(index);
+            let (minimum, ..) = page.measure(gtk4::Orientation::Horizontal, -1);
+            // The measure counts the margins: the column and both margins fit the dialog.
+            assert!(
+                minimum <= carousel.width(),
+                "step {index} needs {minimum}, over {}",
+                carousel.width()
+            );
+            assert!(
+                page.width() <= room,
+                "step {index} is {} wide, over {room}",
+                page.width()
+            );
+            let mut child = page.first_child();
+            while let Some(widget) = child {
+                let bounds = widget.compute_bounds(&page).expect("inside its step");
+                assert!(
+                    bounds.x() >= 0.0 && bounds.x() + bounds.width() <= page.width() as f32,
+                    "step {index}: a {} runs past the column",
+                    widget.type_().name()
+                );
+                child = widget.next_sibling();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_sides_follow_the_desktop_style"]
+    fn first_run_theme_sides_follow_the_desktop_style() {
+        let (app, window, _) = open_app("sides");
+        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
+        pump(100);
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let page = stepper(&dialog).nth_page(1);
+        let side = |label: &str| {
+            descendants::<gtk4::ToggleButton>(&page)
+                .into_iter()
+                .find(|b| b.label().as_deref() == Some(label))
+                .unwrap_or_else(|| panic!("no {label} side"))
+        };
+        assert!(
+            side("Light").is_active(),
+            "opens on the desktop's light style"
+        );
+        let names = |cards: Vec<gtk4::ToggleButton>| {
+            cards
+                .iter()
+                .flat_map(|c| descendants::<gtk4::Label>(c.upcast_ref()))
+                .map(|l| l.label().to_string())
+                .collect::<Vec<_>>()
+        };
+        let themes = app.themes();
+        let light: Vec<String> = light_themes(&themes)
+            .iter()
+            .map(|s| s.display_name.clone())
+            .collect();
+        assert_eq!(names(shown_cards(&dialog)), light, "only light themes");
+        side("Dark").set_active(true);
+        pump(100);
+        let dark: Vec<String> = dark_themes(&themes)
+            .iter()
+            .map(|s| s.display_name.clone())
+            .collect();
+        assert_eq!(names(shown_cards(&dialog)), dark);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_look_step_edits_live_and_finish_writes_it"]
+    fn first_run_look_step_edits_live_and_finish_writes_it() {
+        let (app, window, config_dir) = open_app("look");
+        present(&app, &window);
+        pump(300);
+        let dialog = setup_dialog(&window).expect("the setup");
+        let look = stepper(&dialog).nth_page(3);
+        assert!(shows_text(&look, "Look & Notifications"));
+        let titles: Vec<String> = descendants::<adw::PreferencesRow>(&look)
+            .iter()
+            .map(|r| r.title().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "Background Opacity",
+                "Accent Colour",
+                "Bell Sound",
+                "Flash Header",
+                "Notification Sound"
+            ],
+            "Preferences' own rows, around the accent chips"
+        );
+        let scale = descendants::<gtk4::Scale>(&look)[0].clone();
+        assert_eq!(scale.value(), 0.9, "the 90 % default");
+        assert_eq!(
+            (scale.adjustment().step_increment(), scale.round_digits()),
+            (0.1, 1),
+            "steps of 10 %, so every stored value is reachable"
+        );
+        scale.set_value(0.8);
+        pump(100);
+        assert_eq!(app.config().appearance.background_opacity, 0.8, "live");
+        let chips: Vec<gtk4::ToggleButton> = descendants::<gtk4::ToggleButton>(&look)
+            .into_iter()
+            .filter(|c| c.has_css_class(crate::preferences::ACCENT_CHIP_CLASS))
+            .collect();
+        assert_eq!(chips.len(), 14, "Auto, the twelve ANSI colours and System");
+        assert_eq!(
+            descendants::<gtk4::DrawingArea>(chips[0].upcast_ref()).len(),
+            1,
+            "Auto shows the colour it resolves to"
+        );
+        assert!(chips[0].is_active(), "Auto to begin with");
+        chips
+            .iter()
+            .find(|c| c.tooltip_text().as_deref() == Some("Red"))
+            .expect("the red chip")
+            .set_active(true);
+        pump(100);
+        assert_eq!(
+            app.config().notifications.accent_color,
+            AccentColor::Red,
+            "live"
+        );
+        let flash = descendants::<adw::SwitchRow>(&look)[0].clone();
+        flash.set_active(!flash.is_active());
+        pump(100);
+
+        finish(&dialog);
+        let mut expected = Profile::default();
+        expected.notifications.bell.flash = !expected.notifications.bell.flash;
+        let written_look = FirstRunLook {
+            background_opacity: 0.8,
+            accent_color: AccentColor::Red,
+        };
+        assert_eq!(
+            std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
+            first_run_toml(PROFILE_NAME, &expected, &written_look)
+        );
+    }
+}

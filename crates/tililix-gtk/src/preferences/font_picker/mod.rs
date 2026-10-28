@@ -54,7 +54,7 @@ impl CatalogSource {
 
 /// The Font row's chooser: the picker over Preferences, reading the app's live catalogue.
 /// Select hands the entry's stored family and both weights to `done`.
-pub(super) fn chooser() -> super::FontChooser {
+pub(crate) fn chooser() -> super::FontChooser {
     Rc::new(
         |parent: &gtk4::Widget,
          profile: &tililix_core::Profile,
@@ -64,6 +64,51 @@ pub(super) fn chooser() -> super::FontChooser {
             let _ = dialog::Picker::open(parent, profile, scheme, CatalogSource::live(), done);
         },
     )
+}
+
+/// The picker's search entry, typeface list and preview in a page of its own (the first-run
+/// setup), with its Weight row for the page to place, reading the app's live catalogue.
+pub(crate) struct FontBrowser {
+    widget: gtk4::Box,
+    /// The picker behind the widget; its handlers hold it weakly, so it lives as long as this.
+    picker: Rc<dialog::Picker>,
+}
+
+impl FontBrowser {
+    /// The widget to place in the page.
+    pub(crate) fn widget(&self) -> &gtk4::Box {
+        &self.widget
+    }
+
+    /// The page's Size control changed: the preview draws at `points`.
+    pub(crate) fn set_size(&self, points: f64) {
+        self.picker.set_preview_size(points);
+    }
+
+    /// The Weight drop-down, not yet in any list: the page puts it with its other settings.
+    pub(crate) fn weight_row(&self) -> &libadwaita::ComboRow {
+        self.picker.weight_row()
+    }
+}
+
+/// A [`FontBrowser`] opened on the draft `profile`'s font, its list scrolling inside
+/// `list_height` logical px, then the picker's preview in `scheme`'s colours, at most
+/// `preview_height` logical px. Every pick (row, weight, Return) goes to `changed` at once;
+/// the draft's own font, selected on opening, is not sent.
+pub(crate) fn browser(
+    profile: &tililix_core::Profile,
+    scheme: &tililix_core::ColorScheme,
+    (list_height, preview_height): (i32, i32),
+    changed: Box<dyn Fn(super::FontChoice)>,
+) -> FontBrowser {
+    let (picker, widget) = dialog::Picker::embed(
+        profile,
+        scheme,
+        CatalogSource::live(),
+        (list_height, preview_height),
+        changed,
+    );
+    FontBrowser { widget, picker }
 }
 
 #[cfg(test)]
@@ -226,8 +271,8 @@ mod tests {
     use crate::presenter::test_support::pump_until;
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh font_picker_opens_from_the_font_row"]
-    fn font_picker_opens_from_the_font_row_and_select_edits_the_draft() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh fontpicker_opens_from_the_font_row"]
+    fn fontpicker_opens_from_the_font_row_and_select_edits_the_draft() {
         crate::test_display::init_test_display_with_test_fonts();
         libadwaita::init().expect("adw init");
         let mut config = tililix_core::Config::default();

@@ -2952,12 +2952,16 @@ mod tests {
         let scheme = tililix_core::color_scheme::default_scheme();
         let profile = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
         let active: crate::context_menu::ActiveSpec = Rc::new(|| None);
-        let names = ["Default".to_string(), "Other".to_string()];
+        let names = ["Default", "Other"].map(|name| crate::context_menu::MenuProfile {
+            name: name.to_owned(),
+            scheme: scheme.clone(),
+        });
         let popover = crate::context_menu::build_chrome_popover(
             &anchor,
             &profile,
             active,
             &names,
+            Some("Default"),
             "tab.profile",
             |_| {},
         );

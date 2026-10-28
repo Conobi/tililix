@@ -28,7 +28,7 @@ fn strip_scroll_controller(widget: &gtk4::Scale) {
 use libadwaita::prelude::*;
 
 mod font_features;
-mod font_picker;
+pub(crate) mod font_picker;
 mod profile_list;
 pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
@@ -50,6 +50,8 @@ struct DraftState {
     apply_buttons: RefCell<Vec<gtk4::Button>>,
     /// The sound theme's listing, shared by every sound row of this dialog.
     themes: std::cell::OnceCell<Rc<crate::sound_picker::ThemeList>>,
+    /// The Accent Colour chips, repainted when Apply changes the scheme they read.
+    accent: RefCell<Option<AccentChips>>,
 }
 
 impl DraftState {
@@ -62,6 +64,7 @@ impl DraftState {
             current_profile: RefCell::new(None),
             apply_buttons: RefCell::new(Vec::new()),
             themes: std::cell::OnceCell::new(),
+            accent: RefCell::new(None),
         })
     }
 
@@ -147,7 +150,8 @@ impl DraftState {
         self.refresh_apply_buttons();
     }
 
-    /// Replays workspace renames, commits the draft, resets dirty state.
+    /// Replays workspace renames, commits the draft, resets dirty state, and repaints the
+    /// accent chips for the scheme the commit may have changed.
     ///
     /// Disabling a focused Apply button leaves its window with no focus at
     /// all, and key events then stop at the window: Escape never reaches the
@@ -164,6 +168,9 @@ impl DraftState {
             let _ = app.workspace().borrow_mut().rename_profile(old, new);
         }
         app.apply_and_persist_config(config);
+        if let Some(accent) = self.accent.borrow().as_ref() {
+            accent.redraw();
+        }
         self.dirty.set(false);
         self.renames.borrow_mut().clear();
         for btn in self.apply_buttons() {
@@ -210,10 +217,58 @@ fn current_profile_name(
         .map(str::to_string)
 }
 
+/// The theme list's rows: the display name as plain text, then the theme's swatch
+/// ([`crate::theme_swatch`]). `choices` (from [`scheme_choices`]) gives each position its
+/// theme; `themes` resolves it. Preferences' theme combo and the first-run setup's More
+/// themes page both list themes with it.
+pub(crate) fn theme_list_factory(
+    choices: Rc<Vec<(String, String)>>,
+    themes: Rc<tililix_core::ThemeLibrary>,
+) -> gtk4::SignalListItemFactory {
+    let factory = gtk4::SignalListItemFactory::new();
+    factory.connect_setup(|_, item| {
+        let item = item.downcast_ref::<gtk4::ListItem>().expect("ListItem");
+        let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        hbox.set_margin_start(6);
+        hbox.set_margin_end(6);
+        hbox.set_margin_top(4);
+        hbox.set_margin_bottom(4);
+        let label = gtk4::Label::new(None);
+        label.set_halign(gtk4::Align::Start);
+        label.set_hexpand(true);
+        hbox.append(&label);
+        let swatch = gtk4::DrawingArea::builder()
+            .content_width(crate::theme_swatch::SWATCH_SIZE.0)
+            .content_height(crate::theme_swatch::SWATCH_SIZE.1)
+            .valign(gtk4::Align::Center)
+            .build();
+        hbox.append(&swatch);
+        item.set_child(Some(&hbox));
+    });
+    factory.connect_bind(move |_, item| {
+        let item = item.downcast_ref::<gtk4::ListItem>().expect("ListItem");
+        let Some((slug, shown)) = choices.get(item.position() as usize) else {
+            return;
+        };
+        let Some(hbox) = item.child().and_downcast::<gtk4::Box>() else {
+            return;
+        };
+        if let Some(label) = hbox.first_child().and_downcast::<gtk4::Label>() {
+            // `set_text` also turns `use-markup` off: the title is never markup.
+            label.set_text(shown);
+        }
+        if let Some(swatch) = hbox.last_child().and_downcast::<gtk4::DrawingArea>() {
+            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &themes);
+            crate::theme_swatch::show_on(&swatch, scheme);
+        }
+    });
+    factory
+}
+
 /// The theme combo's entries in display order (locale collation of the display name, then
 /// slug; `tililix` added when the folder lacks it): `(slug, label)`, the label being the
 /// display name, always shown as plain text.
-fn scheme_choices(themes: &tililix_core::ThemeLibrary) -> Vec<(String, String)> {
+pub(crate) fn scheme_choices(themes: &tililix_core::ThemeLibrary) -> Vec<(String, String)> {
     themes
         .listed(|name| glib::CollationKey::from(name))
         .into_iter()
@@ -759,96 +814,7 @@ fn build_profile_editor(
         scheme_row.set_selected(idx as u32);
     }
 
-    // Custom factory for the dropdown popup: scheme name + mini palette.
-    let factory = gtk4::SignalListItemFactory::new();
-    factory.connect_setup(|_, item| {
-        let item = item.downcast_ref::<gtk4::ListItem>().expect("ListItem");
-        let hbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        hbox.set_margin_start(6);
-        hbox.set_margin_end(6);
-        hbox.set_margin_top(4);
-        hbox.set_margin_bottom(4);
-        let label = gtk4::Label::new(None);
-        label.set_halign(gtk4::Align::Start);
-        label.set_hexpand(true);
-        hbox.append(&label);
-        let swatch = gtk4::DrawingArea::new();
-        swatch.set_content_width(60);
-        swatch.set_content_height(14);
-        swatch.set_valign(gtk4::Align::Center);
-        hbox.append(&swatch);
-        item.set_child(Some(&hbox));
-    });
-    let bind_choices = choices.clone();
-    let bind_themes = themes.clone();
-    factory.connect_bind(move |_, item| {
-        let item = item.downcast_ref::<gtk4::ListItem>().expect("ListItem");
-        let Some((slug, shown)) = bind_choices.get(item.position() as usize) else {
-            return;
-        };
-        let Some(hbox) = item.child().and_downcast::<gtk4::Box>() else {
-            return;
-        };
-        if let Some(label) = hbox.first_child().and_downcast::<gtk4::Label>() {
-            // `set_text` also turns `use-markup` off: the title is never markup.
-            label.set_text(shown);
-        }
-        if let Some(swatch) = hbox.last_child().and_downcast::<gtk4::DrawingArea>() {
-            let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme(slug, &bind_themes);
-            let bg = scheme.background.to_f64();
-            let palette: Vec<(f64, f64, f64)> =
-                scheme.palette[0..8].iter().map(|c| c.to_f64()).collect();
-            swatch.set_draw_func(move |_da, cr, w, h| {
-                let w = w as f64;
-                let h = h as f64;
-                let radius = 3.0;
-                cr.new_sub_path();
-                cr.arc(
-                    w - radius,
-                    radius,
-                    radius,
-                    -std::f64::consts::FRAC_PI_2,
-                    0.0,
-                );
-                cr.arc(
-                    w - radius,
-                    h - radius,
-                    radius,
-                    0.0,
-                    std::f64::consts::FRAC_PI_2,
-                );
-                cr.arc(
-                    radius,
-                    h - radius,
-                    radius,
-                    std::f64::consts::FRAC_PI_2,
-                    std::f64::consts::PI,
-                );
-                cr.arc(
-                    radius,
-                    radius,
-                    radius,
-                    std::f64::consts::PI,
-                    3.0 * std::f64::consts::FRAC_PI_2,
-                );
-                cr.close_path();
-                cr.set_source_rgb(bg.0, bg.1, bg.2);
-                let _ = cr.fill_preserve();
-                cr.set_source_rgba(0.5, 0.5, 0.5, 0.3);
-                cr.set_line_width(0.5);
-                let _ = cr.stroke();
-                let dot_r = 2.0;
-                let dot_y = h / 2.0;
-                let spacing = (w - 4.0) / 8.0;
-                for (i, &(r, g, b)) in palette.iter().enumerate() {
-                    let x = (i as f64 * spacing) + spacing / 2.0 + 2.0;
-                    cr.arc(x, dot_y, dot_r, 0.0, 2.0 * std::f64::consts::PI);
-                    cr.set_source_rgb(r, g, b);
-                    let _ = cr.fill();
-                }
-            });
-        }
-    });
+    let factory = theme_list_factory(Rc::new(choices.clone()), Rc::clone(&themes));
     scheme_row.set_list_factory(Some(&factory));
 
     {
@@ -1237,15 +1203,15 @@ fn profile_editor(current_name: &Rc<RefCell<String>>, draft: &Rc<DraftState>) ->
 /// What a font chooser picked. A `None` weight leaves the profile's normal weight to its
 /// family's style word (else 400), and its bold weight at 700.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct FontChoice {
-    pub(super) family: String,
-    pub(super) weight: Option<u16>,
-    pub(super) bold_weight: Option<u16>,
+pub(crate) struct FontChoice {
+    pub(crate) family: String,
+    pub(crate) weight: Option<u16>,
+    pub(crate) bold_weight: Option<u16>,
 }
 
 /// Opens a chooser over `parent` for the draft `profile`, previewed with `scheme`; calls
 /// `done` once on Select, never on Cancel.
-pub(super) type FontChooser = Rc<
+pub(crate) type FontChooser = Rc<
     dyn Fn(
         &gtk4::Widget,
         &tililix_core::Profile,
@@ -1376,19 +1342,7 @@ fn build_font_group(
     show_font();
     group.add(&font_row);
 
-    let size_row = adw::SpinRow::builder()
-        .title("Size")
-        .adjustment(&gtk4::Adjustment::new(
-            profile.font_size,
-            tililix_core::MIN_FONT_SIZE,
-            tililix_core::MAX_FONT_SIZE,
-            0.5,
-            1.0,
-            0.0,
-        ))
-        // Two digits: one would round a stored 10.25 the first time GTK re-reads the field.
-        .digits(SIZE_DIGITS)
-        .build();
+    let size_row = font_size_row(profile.font_size);
     {
         let (edit, draft, current_name) =
             (Rc::clone(&edit), Rc::clone(draft), Rc::clone(current_name));
@@ -1428,6 +1382,31 @@ fn build_font_group(
 
 /// Decimals the Size field shows.
 const SIZE_DIGITS: u32 = 2;
+
+/// CSS class of [`font_size_row`]'s row, so tests can tell it apart.
+pub(crate) const FONT_SIZE_ROW_CLASS: &str = "tililix-font-size";
+
+/// The font Size row, shared by Preferences and the first-run setup so both look and behave
+/// alike: points within the config's bounds, half-point steps, [`SIZE_DIGITS`] decimals
+/// (one would round a stored 10.25 the first time GTK re-reads the field). The caller
+/// connects `value` and adds it to a boxed list.
+pub(crate) fn font_size_row(points: f64) -> adw::SpinRow {
+    let row = adw::SpinRow::builder()
+        .title("Size")
+        .adjustment(&gtk4::Adjustment::new(
+            points,
+            tililix_core::MIN_FONT_SIZE,
+            tililix_core::MAX_FONT_SIZE,
+            0.5,
+            1.0,
+            0.0,
+        ))
+        .digits(SIZE_DIGITS)
+        .build();
+    // Added, not set: setting `css-classes` would drop the row's own classes.
+    row.add_css_class(FONT_SIZE_ROW_CLASS);
+    row
+}
 
 /// Whether the Size field's value `shown` edits the `stored` size. GTK re-reads the field
 /// (focus out, Enter) and parses what it shows, so a stored size finer than the shown
@@ -1570,11 +1549,7 @@ fn build_bell_group(
     };
     group.add(sound.row());
 
-    let flash_row = adw::SwitchRow::builder()
-        .title("Flash Header")
-        .subtitle("Briefly flash the pane’s header when it rings.")
-        .active(bell.flash)
-        .build();
+    let flash_row = bell_flash_row(bell.flash);
     {
         let edit = Rc::clone(&edit);
         flash_row.connect_active_notify(move |row| {
@@ -1708,6 +1683,11 @@ const ACCENT_LABELS: [&str; 14] = [
     "System",
 ];
 
+/// The label Preferences' Accent Colour combo gives `accent`.
+pub(crate) fn accent_label(accent: tililix_core::notify::AccentColor) -> &'static str {
+    ACCENT_LABELS[combo_index(&tililix_core::notify::AccentColor::ALL, &accent) as usize]
+}
+
 /// Where `value` sits in `all`, as a combo index (0 when absent).
 fn combo_index<T: PartialEq>(all: &[T], value: &T) -> u32 {
     all.iter().position(|v| v == value).map_or(0, |i| i as u32)
@@ -1733,7 +1713,7 @@ fn build_global_notifications_group(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    use tililix_core::notify::{AccentColor, GlobalNotificationSettings, Routing, ToastPosition};
+    use tililix_core::notify::{GlobalNotificationSettings, Routing, ToastPosition};
     let current = draft.config.borrow().notifications;
     let group = adw::PreferencesGroup::builder()
         .title("Notifications")
@@ -1753,12 +1733,24 @@ fn build_global_notifications_group(
         .model(&gtk4::StringList::new(&ROUTING_LABELS))
         .selected(routing_index)
         .build();
-    let accent_row = adw::ComboRow::builder()
-        .title("Accent Colour")
-        .subtitle("Colours notification marks, progress, selected text and buttons. A pane's context colour overrides it.")
-        .model(&gtk4::StringList::new(&ACCENT_LABELS))
-        .selected(combo_index(&AccentColor::ALL, &current.accent_color))
-        .build();
+    let accent = {
+        let (app, draft) = (app.downgrade(), Rc::clone(draft));
+        let scheme_app = app.clone();
+        AccentChips::new(
+            current.accent_color,
+            Rc::new(move || scheme_app.upgrade().and_then(|app| shown_scheme(&app))),
+            move |accent_color| {
+                let Some(app) = app.upgrade() else {
+                    return;
+                };
+                let settings = GlobalNotificationSettings {
+                    accent_color,
+                    ..app.notifications_global()
+                };
+                store_global_notifications(&app, &draft, settings);
+            },
+        )
+    };
 
     {
         let (app, draft) = (app.downgrade(), Rc::clone(draft));
@@ -1792,26 +1784,257 @@ fn build_global_notifications_group(
         });
     }
 
-    {
-        let (app, draft) = (app.downgrade(), Rc::clone(draft));
-        accent_row.connect_selected_notify(move |row| {
-            let (Some(app), Some(&accent_color)) =
-                (app.upgrade(), AccentColor::ALL.get(row.selected() as usize))
-            else {
-                return;
-            };
-            let settings = GlobalNotificationSettings {
-                accent_color,
-                ..app.notifications_global()
-            };
-            store_global_notifications(&app, &draft, settings);
-        });
-    }
-
     group.add(&position_row);
     group.add(&routing_row);
-    group.add(&accent_row);
+    group.add(accent.row());
+    *draft.accent.borrow_mut() = Some(accent);
     group
+}
+
+/// The scheme an Auto accent reads in Preferences: the active window's (its focused pane's,
+/// as the window chrome uses), else the default profile's.
+fn shown_scheme(app: &crate::application::Application) -> Option<tililix_core::ColorScheme> {
+    let window = app
+        .active_window()
+        .and_downcast::<crate::window::Window>()
+        .or_else(|| app.known_windows().into_iter().next());
+    if let Some(scheme) = window.and_then(|w| w.chrome_scheme()) {
+        return Some(scheme);
+    }
+    let config = app.config();
+    let (profile, _) =
+        tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
+    let themes = app.themes();
+    Some(
+        tililix_core::resolve_color_scheme(&profile.color_scheme, &themes)
+            .0
+            .clone(),
+    )
+}
+
+/// CSS class of an accent chip.
+pub(crate) const ACCENT_CHIP_CLASS: &str = "tililix-accent-chip";
+
+/// The chips' look: compact, unfilled until ticked, and a ticked one ringed so the choice
+/// shows on a colour dot as on a pill.
+const ACCENT_CSS: &str = "\
+button.tililix-accent-chip { padding: 2px 6px; min-width: 16px; min-height: 16px; \
+background: none; box-shadow: none; } \
+button.tililix-accent-chip.circular { padding: 2px; } \
+button.tililix-accent-chip:hover { background: alpha(currentColor, 0.08); } \
+button.tililix-accent-chip:checked { background: alpha(currentColor, 0.12); \
+box-shadow: inset 0 0 0 2px alpha(currentColor, 0.7); }";
+
+/// Loads [`ACCENT_CSS`] on the default display, once per process.
+fn install_accent_css() {
+    thread_local! {
+        static INSTALLED: Cell<bool> = const { Cell::new(false) };
+    }
+    if INSTALLED.with(|installed| installed.replace(true)) {
+        return;
+    }
+    let Some(display) = gdk4::Display::default() else {
+        return;
+    };
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(ACCENT_CSS);
+    gtk4::style_context_add_provider_for_display(
+        &display,
+        &provider,
+        gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+    );
+}
+
+/// The Accent Colour row, shared by Preferences and the first-run setup: one chip per
+/// [`AccentColor`] in its order, each showing the colour it gives in the scheme `scheme`
+/// returns (Auto and System with their name and a pin of that colour), the current one
+/// ticked. `on_change` gets each new choice; [`Self::redraw`] repaints the colours after the
+/// scheme changed.
+pub(crate) struct AccentChips {
+    row: adw::PreferencesRow,
+    dots: Vec<gtk4::DrawingArea>,
+}
+
+impl AccentChips {
+    /// The row with `current` ticked.
+    pub(crate) fn new(
+        current: tililix_core::notify::AccentColor,
+        scheme: Rc<dyn Fn() -> Option<tililix_core::ColorScheme>>,
+        on_change: impl Fn(tililix_core::notify::AccentColor) + 'static,
+    ) -> Self {
+        use tililix_core::notify::AccentColor;
+        let column = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(4)
+            .margin_top(6)
+            .margin_bottom(6)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+        column.append(
+            &gtk4::Label::builder()
+                .label("Accent Colour")
+                .use_markup(false)
+                .xalign(0.0)
+                .build(),
+        );
+        let subtitle = gtk4::Label::builder()
+            .label("Marks, progress, selection and buttons.")
+            .use_markup(false)
+            .wrap(true)
+            .xalign(0.0)
+            .build();
+        subtitle.add_css_class("dim-label");
+        subtitle.add_css_class("caption");
+        column.append(&subtitle);
+        install_accent_css();
+        // One fixed line: Auto, the twelve colours spread evenly between, then System.
+        // Its own top margin: the column's spacing suits title and description, but the
+        // chips read as glued to the description without more room.
+        let line = gtk4::Box::builder().spacing(4).margin_top(8).build();
+        let colour_line = gtk4::Box::builder().homogeneous(true).hexpand(true).build();
+        let mut system_chip = None;
+        let on_change = Rc::new(on_change);
+        let mut dots = Vec::new();
+        let mut leader: Option<gtk4::ToggleButton> = None;
+        for accent in AccentColor::ALL {
+            let named = matches!(accent, AccentColor::Auto | AccentColor::System);
+            let size = if named { 8 } else { 12 };
+            let dot = gtk4::DrawingArea::builder()
+                .content_width(size)
+                .content_height(size)
+                .valign(gtk4::Align::Center)
+                .build();
+            let scheme = Rc::clone(&scheme);
+            dot.set_draw_func(move |_, cr, width, height| {
+                let Some(rgb) = accent_rgb(accent, scheme().as_ref()) else {
+                    return;
+                };
+                cr.set_source_rgb(
+                    f64::from(rgb.0) / 255.0,
+                    f64::from(rgb.1) / 255.0,
+                    f64::from(rgb.2) / 255.0,
+                );
+                let (w, h) = (f64::from(width), f64::from(height));
+                cr.arc(w / 2.0, h / 2.0, w.min(h) / 2.0, 0.0, std::f64::consts::TAU);
+                let _ = cr.fill();
+            });
+            let chip = gtk4::ToggleButton::builder()
+                .tooltip_text(accent_label(accent))
+                .active(accent == current)
+                .build();
+            // A colour chip shows only a dot: without a label it has no name to read out.
+            chip.update_property(&[gtk4::accessible::Property::Label(accent_label(accent))]);
+            chip.add_css_class(ACCENT_CHIP_CLASS);
+            chip.add_css_class(if named { "pill" } else { "circular" });
+            if named {
+                let content = gtk4::Box::builder().spacing(4).build();
+                let name = if accent == AccentColor::Auto {
+                    "Auto"
+                } else {
+                    "System"
+                };
+                let label = gtk4::Label::new(Some(name));
+                label.add_css_class("caption");
+                content.append(&label);
+                content.append(&dot);
+                chip.set_child(Some(&content));
+            } else {
+                chip.set_child(Some(&dot));
+            }
+            chip.set_group(leader.as_ref());
+            if leader.is_none() {
+                leader = Some(chip.clone());
+            }
+            let on_change = Rc::clone(&on_change);
+            chip.connect_toggled(move |chip| {
+                if chip.is_active() {
+                    on_change(accent);
+                }
+            });
+            match accent {
+                AccentColor::Auto => line.append(&chip),
+                AccentColor::System => system_chip = Some(chip),
+                _ => {
+                    chip.set_halign(gtk4::Align::Center);
+                    colour_line.append(&chip);
+                }
+            }
+            dots.push(dot);
+        }
+        line.append(&colour_line);
+        if let Some(system) = system_chip {
+            line.append(&system);
+        }
+        column.append(&line);
+        let row = adw::PreferencesRow::builder()
+            .title("Accent Colour")
+            .activatable(false)
+            .child(&column)
+            .build();
+        Self { row, dots }
+    }
+
+    /// The row to add to a boxed list.
+    pub(crate) fn row(&self) -> &adw::PreferencesRow {
+        &self.row
+    }
+
+    /// Repaints every chip's colour, after the scheme the chips read changed.
+    pub(crate) fn redraw(&self) {
+        for dot in &self.dots {
+            dot.queue_draw();
+        }
+    }
+}
+
+/// The colour `accent` gives in `scheme`; System's is the desktop's accent. `None` without a
+/// scheme for a scheme-derived accent.
+fn accent_rgb(
+    accent: tililix_core::notify::AccentColor,
+    scheme: Option<&tililix_core::ColorScheme>,
+) -> Option<(u8, u8, u8)> {
+    if accent == tililix_core::notify::AccentColor::System {
+        let rgba = adw::StyleManager::default().accent_color_rgba();
+        let byte = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        return Some((byte(rgba.red()), byte(rgba.green()), byte(rgba.blue())));
+    }
+    accent.scheme_accent(scheme?).map(|a| a.fill)
+}
+
+/// The Background Opacity row, shared by Preferences and the first-run setup: a slider from
+/// 0 to 100 % in steps of 10 % (shown as a percentage) as its suffix, which ignores the scroll wheel so a
+/// scrolling page never changes it. The caller connects the slider, returned too.
+pub(crate) fn background_opacity_row(opacity: f64) -> (adw::ActionRow, gtk4::Scale) {
+    let row = adw::ActionRow::builder()
+        .title("Background Opacity")
+        .subtitle("How transparent the window is.")
+        .build();
+    let scale = gtk4::Scale::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .width_request(200)
+        .draw_value(true)
+        .value_pos(gtk4::PositionType::Right)
+        .build();
+    scale.set_range(0.0, 1.0);
+    // Steps of 10 %: the slider rounds what it sets to one decimal, so the default (0.90)
+    // and every value it stores are reachable again.
+    scale.set_increments(0.1, 0.1);
+    scale.set_round_digits(1);
+    scale.set_value(opacity);
+    scale.set_format_value_func(|_, value| format!("{:.0} %", value * 100.0));
+    strip_scroll_controller(&scale);
+    row.add_suffix(&scale);
+    (row, scale)
+}
+
+/// The bell's Flash Header switch, shared by Preferences and the first-run setup.
+pub(crate) fn bell_flash_row(active: bool) -> adw::SwitchRow {
+    adw::SwitchRow::builder()
+        .title("Flash Header")
+        .subtitle("Briefly flash the pane’s header when it rings.")
+        .active(active)
+        .build()
 }
 
 /// Labels of [`tililix_core::clipboard::ClipboardPolicy::ALL`], in its order.
@@ -1882,22 +2105,7 @@ fn build_general_page(
     // --- Window group ---
     let window_group = adw::PreferencesGroup::builder().title("Window").build();
 
-    // Fix #7: add subtitle.
-    let opacity_row = adw::ActionRow::builder()
-        .title("Background Opacity")
-        .subtitle("How transparent the window is.")
-        .build();
-
-    let scale = gtk4::Scale::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .width_request(200)
-        .draw_value(true)
-        .value_pos(gtk4::PositionType::Right)
-        .build();
-    scale.set_range(0.0, 1.0);
-    scale.set_increments(0.01, 0.1);
-    scale.set_value(config.appearance.background_opacity);
-    strip_scroll_controller(&scale);
+    let (opacity_row, scale) = background_opacity_row(config.appearance.background_opacity);
 
     // Blur only acts on a translucent window, so it greys out at full opacity.
     let blur_row = adw::SwitchRow::builder()
@@ -1938,7 +2146,6 @@ fn build_general_page(
         });
     }
 
-    opacity_row.add_suffix(&scale);
     window_group.add(&opacity_row);
     window_group.add(&blur_row);
     page.add(&window_group);
@@ -2124,7 +2331,7 @@ fn restore_result(written: usize, errors: &[std::io::Error]) -> String {
 type FolderOpener = Rc<dyn Fn(&std::path::Path) -> Result<(), String>>;
 
 /// The app's opener: `xdg-open` with the user's own `GDK_DEBUG`.
-fn open_with_xdg(dir: &std::path::Path) -> Result<(), String> {
+pub(crate) fn open_with_xdg(dir: &std::path::Path) -> Result<(), String> {
     crate::launcher_env::xdg_open(dir.as_os_str())
         .map(|_| ())
         .map_err(|error| error.to_string())
@@ -2132,7 +2339,7 @@ fn open_with_xdg(dir: &std::path::Path) -> Result<(), String> {
 
 /// Creates `dir` when missing, then hands it to `open`. A relative `dir` is refused before
 /// anything is created: it would land in the working directory and could read as an option.
-fn open_files_folder(
+pub(crate) fn open_files_folder(
     dir: &std::path::Path,
     open: &dyn Fn(&std::path::Path) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -3158,6 +3365,10 @@ mod tests {
         assert!(order.is_sorted(), "rows out of order: {order:?}");
 
         let size = row_titled::<adw::SpinRow>(&group, "Size");
+        assert!(
+            size.has_css_class(FONT_SIZE_ROW_CLASS),
+            "the shared Size row, which the first-run setup shows too"
+        );
         let range = size.adjustment();
         assert_eq!(
             (range.lower(), range.upper(), range.step_increment()),
@@ -3438,10 +3649,19 @@ mod tests {
         let group = build_global_notifications_group(&app, &draft);
         let position = row_titled::<adw::ComboRow>(&group, "Notification Position");
         let routing = row_titled::<adw::ComboRow>(&group, "Notification Destination");
-        let accent = row_titled::<adw::ComboRow>(&group, "Accent Colour");
+        let chips: Vec<gtk4::ToggleButton> = all_of::<gtk4::ToggleButton>(group.upcast_ref())
+            .into_iter()
+            .filter(|c| c.has_css_class(ACCENT_CHIP_CLASS))
+            .collect();
+        assert_eq!(chips.len(), 14, "one chip per accent, as the setup shows");
+        assert!(draft.accent.borrow().is_some(), "kept for Apply's repaint");
         assert_eq!(
-            (position.selected(), routing.selected(), accent.selected()),
-            (2, 0, 0),
+            (
+                position.selected(),
+                routing.selected(),
+                chips[0].is_active()
+            ),
+            (2, 0, true),
             "the defaults: top right, automatic, theme"
         );
         assert!(position.subtitle().is_some_and(|s| !s.is_empty()));
@@ -3449,7 +3669,11 @@ mod tests {
 
         position.set_selected(4);
         routing.set_selected(1);
-        accent.set_selected(4);
+        chips
+            .iter()
+            .find(|c| c.tooltip_text().as_deref() == Some("Blue"))
+            .expect("the blue chip")
+            .set_active(true);
         let want = GlobalNotificationSettings {
             toast_position: ToastPosition::BottomCenter,
             routing: Routing::PreferInWindow,
@@ -3477,7 +3701,7 @@ mod tests {
         // Back to the defaults: the table goes, nothing else does.
         position.set_selected(2);
         routing.set_selected(0);
-        accent.set_selected(0);
+        chips[0].set_active(true);
         pump(800);
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
