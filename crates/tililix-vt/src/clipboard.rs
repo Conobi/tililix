@@ -197,10 +197,20 @@ impl ClipboardShared {
 
     /// One queued read was answered; the count never goes below zero.
     pub fn read_answered(&self) {
-        // `Err` only when the count is already zero, which leaves it there.
-        let _ = self
-            .pending_reads
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+        // A plain compare-exchange loop: `fetch_update` is deprecated on newer toolchains and
+        // its replacement is not available at the minimum supported Rust version.
+        let mut current = self.pending_reads.load(Ordering::Acquire);
+        while let Some(lower) = current.checked_sub(1) {
+            match self.pending_reads.compare_exchange_weak(
+                current,
+                lower,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(seen) => current = seen,
+            }
+        }
     }
 
     /// A read was queued as an event; [`Self::read_answered`] lowers it again.
