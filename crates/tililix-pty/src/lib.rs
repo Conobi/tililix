@@ -190,21 +190,18 @@ mod tests {
     }
 
     /// The child sees exactly the environment it was given: nothing inherited, nothing added.
+    /// `env -0` because coreutils 9.12 quotes values with spaces when writing to a terminal.
     #[test]
     fn child_gets_exactly_the_given_env() {
-        let launch =
-            Launch::command(&["env".into()], std::path::Path::new("/")).expect("env is on PATH");
+        let launch = Launch::command(&["env".into(), "-0".into()], std::path::Path::new("/"))
+            .expect("env is on PATH");
         let env: Vec<(std::ffi::OsString, std::ffi::OsString)> = vec![
             ("TILILIX_A".into(), "1".into()),
             ("TILILIX_B".into(), "two words".into()),
         ];
         let process = spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn env");
         let out = read_until(&process, Duration::from_secs(5), |_| false);
-        let mut lines: Vec<&str> = out
-            .lines()
-            .map(str::trim_end)
-            .filter(|l| !l.is_empty())
-            .collect();
+        let mut lines: Vec<&str> = out.split('\0').filter(|l| !l.is_empty()).collect();
         lines.sort_unstable();
         assert_eq!(lines, ["TILILIX_A=1", "TILILIX_B=two words"]);
     }
