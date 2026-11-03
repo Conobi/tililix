@@ -697,23 +697,21 @@ vec3 wordCircle(Word w, Shape s) {
 }
 
 // Deep circles are far below fp32's resolution in the plane, so a view of one is drawn by
-// pulling its pixels back through the word. chain[k] is the circle's centre pulled back
+// pulling its pixels back through the word. Chain point k is the circle's centre pulled back
 // through the word's first k letters; the last one, x0, sits at an ordinary scale next to the
 // word's last mirror. Each is computed as the image of the next (images shrink, so they are
 // well conditioned) from x0 = R_j(M^-1(infinity)), with M the word without its last letter j.
-void wordChain(Word w, Shape s, out vec2 chain[PEARLS_LEVELS]) {
+// No array of the points: on iris each runtime-indexed access becomes an if-else tree, copied
+// at every inlined call site, so a point is recomputed instead.
+vec2 wordPoint(Word w, Shape s, int k) {
     vec2 z = mirror(s, letterAt(w, 0)).xy;
-    if (w.length == 1) {
-        chain[0] = z;
-        return;
+    for (int i = 1; i < w.length; ++i) {
+        z = invertPoint(z, mirror(s, letterAt(w, i)));
     }
-    for (int k = 1; k <= w.length - 2; ++k) {
-        z = invertPoint(z, mirror(s, letterAt(w, k)));
+    for (int i = w.length - 2; i >= k; --i) {
+        z = invertPoint(z, mirror(s, letterAt(w, i)));
     }
-    chain[w.length - 1] = invertPoint(z, mirror(s, letterAt(w, w.length - 1)));
-    for (int k = w.length - 2; k >= 0; --k) {
-        chain[k] = invertPoint(chain[k + 1], mirror(s, letterAt(w, k)));
-    }
+    return z;
 }
 
 // The settled camera of word `w`'s folder, pulled back through its first `frame` letters
@@ -722,14 +720,14 @@ Camera wordCamera(Word w, int frame, Shape s) {
     if (w.length == 0) {
         return Camera(vec2(0.0), pearlsRootWidth(), s.rotation);
     }
-    vec2 chain[PEARLS_LEVELS];
-    wordChain(w, s, chain);
     float width = 2.0 * wordCircle(w, s).z * PEARL_MARGIN;
     vec2 e = width * vec2(cos(s.rotation), sin(s.rotation));
-    for (int k = 0; k < frame; ++k) {
-        e = carryTangent(e, chain[k], mirror(s, letterAt(w, k)));
+    vec2 at;
+    for (int k = 0; k <= frame; ++k) {
+        at = wordPoint(w, s, k);
+        e = k < frame ? carryTangent(e, at, mirror(s, letterAt(w, k))) : e;
     }
-    return Camera(chain[frame], length(e), atan(e.y, e.x));
+    return Camera(at, length(e), atan(e.y, e.x));
 }
 
 // A camera moves between a circle and its child pulled back through the parent's word
@@ -841,10 +839,8 @@ Shot pearlsShot(Word w, Shape s, float glow, float palette) {
         return Shot(PEARLS, glow, palette, detail, vec2(0.0), pearlsRootWidth(), s.rotation,
                     vec2(0.0), w);
     }
-    vec2 chain[PEARLS_LEVELS];
-    wordChain(w, s, chain);
     float width = 2.0 * wordCircle(w, s).z * PEARL_MARGIN;
-    return Shot(PEARLS, glow, palette, detail, chain[w.length - 1], width, s.rotation, vec2(0.0),
+    return Shot(PEARLS, glow, palette, detail, wordPoint(w, s, w.length - 1), width, s.rotation, vec2(0.0),
                 truncated(w, w.length - 1));
 }
 
@@ -869,12 +865,13 @@ Shot shotOf(View v, Shape s) {
                 vec2(0.0), frame);
 }
 
-// The current folder's view, once known: buffer A's walk for the Mandelbrot world.
-View targetView(Shape s) {
+// The current folder's view, once known (`target`: its pearls word): buffer A's walk for the
+// Mandelbrot world.
+View targetView(Word target, Shape s) {
     uint h = routeHash();
     float palette = PALETTE_SIZE * random(h ^ 0x165667b1u);
     if (inPearls()) {
-        return pearlsView(pearlsWord(), s, palette);
+        return pearlsView(target, s, palette);
     }
     vec4 walked = texelFetch(BufferA, ivec2(WALK, 0), 0);
     vec2 drifting = vec2(driftRadius(walked.z), TAU * random(h ^ 0x5bd1e995u));
@@ -882,18 +879,10 @@ View targetView(Shape s) {
                 Word(0u, 0));
 }
 
-// The settled shot of the current folder's view `v`.
-Shot targetShot(View v, Shape s) {
-    if (v.world == PEARLS) {
-        return pearlsShot(pearlsWord(), s, v.glow, v.palette);
-    }
-    return shotOf(v, s);
-}
-
 // ---- Transitions ----
 
-View mandelbrotFlight(View from, View to, float t) {
-    Camera c = cameraBetween(from.camera, to.camera, pathBetween(from.camera, to.camera), t);
+View mandelbrotFlight(View from, View to, Path path, float t) {
+    Camera c = cameraBetween(from.camera, to.camera, path, t);
     vec2 drifting = vec2(mix(from.drift.x, to.drift.x, t), mixAround(from.drift.y, to.drift.y, t, TAU));
     return View(MANDELBROT, mix(from.glow, to.glow, t), mixAround(from.palette, to.palette, t, PALETTE_SIZE),
                 0.0, c, drifting, to.word);
@@ -924,47 +913,48 @@ int stageCount(View v, Word target) {
 
 Stage stageAt(View v, Word target, int i, Shape s) {
     Word first = firstStop(v, target);
-    if (i == 0) {
-        Camera to = wordCamera(first, frameLength(v.word), s);
-        return Stage(v.word, v.camera, to, v.detail, float(first.length) + PEARL_DETAIL);
-    }
     int overlap = sharedLength(first, target);
     int climb = first.length - overlap;
     bool climbing = i <= climb;
     Word a = climbing ? truncated(first, first.length - i + 1) : truncated(target, overlap + i - climb - 1);
     Word b = climbing ? truncated(first, first.length - i) : truncated(target, overlap + i - climb);
-    Word deeper = climbing ? a : b;
-    return Stage(deeper, wordCamera(a, frameLength(deeper), s), wordCamera(b, frameLength(deeper), s),
-                 float(a.length) + PEARL_DETAIL, float(b.length) + PEARL_DETAIL);
-}
-
-// The flight's length: its stages' path lengths added up.
-float pearlsFlightLength(View from, Word target, Shape s) {
-    float total = 0.0;
-    int stages = stageCount(from, target);
-    for (int i = 0; i < stages; ++i) {
-        Stage st = stageAt(from, target, i, s);
-        total += abs(pathBetween(st.from, st.to).length);
+    Word deeper = i == 0 ? v.word : climbing ? a : b;
+    Camera from = v.camera, to;  // stage 0 leaves v's own camera; its b is `first` itself
+    for (int end = i == 0 ? 1 : 0; end < 2; ++end) {  // one inlined wordCamera(), not three
+        to = wordCamera(end == 0 ? a : b, frameLength(deeper), s);
+        from = end == 0 ? to : from;
     }
-    return total;
+    return Stage(deeper, from, to, i == 0 ? v.detail : float(a.length) + PEARL_DETAIL,
+                 float(b.length) + PEARL_DETAIL);
 }
 
-// A fraction `t` of the way along the flight, at an even pace through its stages.
-View pearlsFlight(View from, View to, Word target, float t, Shape s) {
-    float along = t * pearlsFlightLength(from, target, s);
+// The pearls flight `age` seconds in, and its length `flight`. One loop walks the stages twice,
+// so stageAt() is inlined once: the first pass adds up their path lengths, the second stops a
+// fraction t of the way along, at an even pace through them.
+View pearlsFlight(View from, View to, Word target, float age, Shape s, out float flight) {
     int stages = stageCount(from, target);
     Stage st;
-    float u = 1.0;
-    for (int i = 0; i < stages; ++i) {
-        st = stageAt(from, target, i, s);
-        float stage = abs(pathBetween(st.from, st.to).length);
-        if (along <= stage || i == stages - 1) {
+    Path path;
+    float t = 0.0, along = 0.0, u = 1.0;
+    flight = 0.0;
+    for (int i = 0; i < 2 * stages; ++i) {
+        if (i == stages) {
+            t = easeInOutCubic(max(age, 0.0) / flightSeconds(flight));
+            along = t * flight;
+        }
+        st = stageAt(from, target, i < stages ? i : i - stages, s);
+        path = pathBetween(st.from, st.to);
+        float stage = abs(path.length);
+        if (i < stages) {
+            flight += stage;
+        } else if (along <= stage || i == 2 * stages - 1) {
             u = stage > 0.0 ? clamp(along / stage, 0.0, 1.0) : 1.0;
             break;
+        } else {
+            along -= stage;
         }
-        along -= stage;
     }
-    Camera c = cameraBetween(st.from, st.to, pathBetween(st.from, st.to), u);
+    Camera c = cameraBetween(st.from, st.to, path, u);
     return View(PEARLS, mix(from.glow, to.glow, t), mixAround(from.palette, to.palette, t, PALETTE_SIZE),
                 mix(st.fromDetail, st.toDetail, u), c, vec2(0.0), st.deeper);
 }
@@ -986,9 +976,10 @@ View transition(View from, View to, Word target, float age, Shape s, out bool se
         return to;
     }
     bool fly = from.world == to.world;
-    float seconds = !fly ? FADE_SECONDS
-                  : to.world == PEARLS ? flightSeconds(pearlsFlightLength(from, target, s))
-                  : flightSeconds(abs(pathBetween(from.camera, to.camera).length));
+    Path path = pathBetween(from.camera, to.camera);  // the Mandelbrot flight's
+    float flight = abs(path.length);
+    View flown = fly && to.world == PEARLS ? pearlsFlight(from, to, target, age, s, flight) : to;
+    float seconds = fly ? flightSeconds(flight) : FADE_SECONDS;
     if (age >= seconds) {
         return to;
     }
@@ -1002,7 +993,7 @@ View transition(View from, View to, Word target, float age, Shape s, out bool se
     if (!fly) {
         return fadeOut(from, t);
     }
-    return to.world == PEARLS ? pearlsFlight(from, to, target, t, s) : mandelbrotFlight(from, to, t);
+    return to.world == PEARLS ? flown : mandelbrotFlight(from, to, path, t);
 }
 
 // ---- Buffer A: the view's memory ----
@@ -1118,7 +1109,8 @@ Memory remember() {
     }
     float t = driftTime();
     Shape s = pearlShape(t);
-    View to = targetView(s);
+    Word target = pearlsWord();
+    View to = targetView(target, s);
     View from = readView(FROM);
     vec4 clock = texelFetch(BufferA, ivec2(CLOCK, 0), 0);
     float age = tililixDirectoryAge;
@@ -1130,8 +1122,9 @@ Memory remember() {
         clock = vec4(age, 0.0, 1.0, 0.0);
     }
     bool settled;
-    View shown = transition(from, to, pearlsWord(), age - clock.x, s, settled);
-    Shot drawn = settled ? targetShot(shown, s) : shotOf(shown, s);
+    View shown = transition(from, to, target, age - clock.x, s, settled);
+    Shot drawn = settled && shown.world == PEARLS ? pearlsShot(target, s, shown.glow, shown.palette)
+                                                  : shotOf(shown, s);
     bool redraw = !sameShot(drawn, DRAWN) || pane.xy != iResolution.xy || pane.w != t;
     return Memory(from, shown, drawn, clock, t, redraw);
 }
@@ -1191,23 +1184,23 @@ Block mandelbrotBlock(Shot v, vec2 offset, float t, float block) {
 // u = chain point - mirror centre, so offsets far below fp32's resolution of the plane survive.
 Block pearlsBlock(Shot v, vec2 offset, Shape s, float block) {
     int frame = v.frame.length;
-    vec2 chain[PEARLS_LEVELS];
-    chain[frame] = v.centre;
-    for (int k = frame - 1; k >= 0; --k) {
-        chain[k] = invertPoint(chain[k + 1], mirror(s, letterAt(v.frame, k)));
-    }
     int full = int(v.detail);
     int most = full + 1;
     vec2 d = offset;
     float scale = 1.0;
     int k = 0;
-    for (; k < frame; ++k) {
+    vec2 at;  // chain point k, recomputed (see wordPoint())
+    for (; k <= frame; ++k) {
+        at = v.centre;
+        for (int i = frame - 1; i >= k; --i) {
+            at = invertPoint(at, mirror(s, letterAt(v.frame, i)));
+        }
         vec3 m = mirror(s, letterAt(v.frame, k));
-        vec2 u = chain[k] - m.xy;
+        vec2 u = at - m.xy;
         vec2 w = u + d;
         float w2 = dot(w, w);
-        if (w2 >= m.z * m.z) {
-            break;  // not in the expected mirror: carry on from the plain point
+        if (k == frame || w2 >= m.z * m.z) {
+            break;  // past the frame, or not in the expected mirror: carry on from the plain point
         }
         float u2 = dot(u, u);
         float r2 = m.z * m.z;
@@ -1215,7 +1208,7 @@ Block pearlsBlock(Shot v, vec2 offset, Shape s, float block) {
         d = r2 / (w2 * u2) * (d * u2 - u * ud);
         scale = min(scale * r2 / w2, MAX_SCALE);
     }
-    Reflected r = reflectOut(chain[k] + d, k, scale, s, most);
+    Reflected r = reflectOut(at + d, k, scale, s, most);
     float fading = r.reflections == full ? fract(v.detail) : 1.0;
     return Block(r.count, fading * glowWeight(r.distance, block));
 }
