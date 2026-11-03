@@ -1100,7 +1100,7 @@ const float CAUSTIC_RANDOMNESS = 0.4;        // Blender's Voronoi Randomness: a 
                                              // CAUSTIC_WANDER apart; nearer, the ripples
                                              // light their two cells whole
 const float CAUSTIC_WANDER = 0.08;            // how far a seed strays from its place, in cells
-                                             // (see causticRipples() for the bound)
+                                             // (see causticField() for the bound)
 const float CAUSTIC_WANDER_RATE = 0.04;      // its loops a second, give or take a quarter:
                                              // about 25 s each
 const float CAUSTIC_CORE_LOW = 0.0738;       // the core's ramp, from its outer edge
@@ -1288,6 +1288,8 @@ float fineWaves(vec2 p, float shift) {
     return boilNoise(CAUSTIC_RIPPLE_FREQ * p + shift, boilTime(CAUSTIC_BOIL_FINE * CAUSTIC_BOIL));
 }
 
+int lilyKeep();
+
 // The network around one point, from one Voronoi pass: the point after the wobble, its
 // ripples, its six nearest seeds, which place the details drawn on the network (see
 // causticLight()), and every seed the pass visited, which tells the network's real junctions
@@ -1342,8 +1344,8 @@ CausticField causticField(vec2 p, float fine) {
     f.s = vec2[6](vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0), vec2(0.0));
     f.id = uint[6](0u, 0u, 0u, 0u, 0u, 0u);
     float smoothF1 = 0.0;
-    for (int j = 0; j < 4; ++j) {
-        for (int i = 0; i < 4; ++i) {
+    for (int j = 0; j < 4 + lilyKeep(); ++j) {
+        for (int i = 0; i < 4 + lilyKeep(); ++i) {
             uint id;
             vec2 s = causticSeedAt(corner + vec2(i, j), from, id);
             float d = distance(s, q);
@@ -1375,27 +1377,6 @@ float causticPresence(vec2 p) {
     }
     float n = boilNoise(CAUSTIC_MAP_FREQ * p + 71.0, boilTime(CAUSTIC_MAP_BOIL));
     return mix(CAUSTIC_MAP_FLOOR, 1.0, smoothstep(CAUSTIC_MAP_LOW, CAUSTIC_MAP_HIGH, n));
-}
-
-// The ripples alone at pattern point `p`, as causticField() gives them, from the same pass
-// with no seeds kept: F1 is the nearest distance, which the insertion there keeps first.
-float causticRipples(vec2 p, float fine) {
-    const float K = 0.5 * CAUSTIC_SMOOTHNESS;
-    vec2 q = causticWarp(p, fine);
-    vec2 corner = floor(q - 0.5) - 1.0;
-    vec2 from = texelFetch(BufferB, ivec2(0, CAUSTIC_SEED_SIDE), 0).xy;
-    float f1 = 1e9;
-    float smoothF1 = 0.0;
-    for (int j = 0; j < 4; ++j) {
-        for (int i = 0; i < 4; ++i) {
-            uint id;
-            float d = distance(causticSeedAt(corner + vec2(i, j), from, id), q);
-            float h = i + j == 0 ? 1.0 : smoothstep(0.0, 1.0, 0.5 + 0.5 * (smoothF1 - d) / K);
-            smoothF1 = mix(smoothF1, d, h) - K * h * (1.0 - h);
-            f1 = min(f1, d);
-        }
-    }
-    return f1 - smoothF1;
 }
 
 // Seed `k` (4 j + i) of field `f`'s pass, that of cell f.corner + (i, j).
@@ -1485,7 +1466,7 @@ bool causticJunction(CausticField f, ivec3 t, vec2 centre, out CausticJunction j
     COST(1);
     vec2 toA = f.s[t.x] - centre;
     float inside = (1.0 - 1e-3) * dot(toA, toA);
-    for (int k = 0; k < 16; ++k) {
+    for (int k = 0; k < 16 + lilyKeep(); ++k) {
         vec2 v = causticFieldSeed(f, k) - centre;
         if (dot(v, v) < inside) {
             return false;
@@ -1507,7 +1488,7 @@ float causticWallLength(CausticField f, CausticJunction j, vec2 a, vec2 along) {
     vec2 toA = a - j.centre;
     float r2 = dot(toA, toA);
     float far = 9.0;
-    for (int k = 0; k < 16; ++k) {
+    for (int k = 0; k < 16 + lilyKeep(); ++k) {
         vec2 y = causticFieldSeed(f, k);
         float ahead = dot(along, y - a);
         if (ahead > 1e-3) {
@@ -1636,7 +1617,7 @@ float causticDots(CausticField f, CausticJunction j, float px) {
             float r = CAUSTIC_DOT_RADIUS * UNIT;
             // The distance from `at` to the wall between the cell and that of seed y.
             float clear = 9.0;
-            for (int n = 0; n < 16; ++n) {
+            for (int n = 0; n < 16 + lilyKeep(); ++n) {
                 vec2 y = causticFieldSeed(f, n);
                 vec2 across = y - j.s[k];
                 float apart = length(across);
@@ -1681,7 +1662,7 @@ vec2 causticLight(CausticField f, float pixel) {
         ivec3 near[4];
         vec2 centres[4];
         int count = 0;
-        for (int t = 0; t < 20 && count < 4; ++t) {
+        for (int t = 0; t < 20 + lilyKeep() && count < 4; ++t) {
             if (f.d[TRIPLES[t].z] - f.d[TRIPLES[t].x] <= SPREAD
                 && causticNearJunction(f, TRIPLES[t], centres[count])) {
                 near[count++] = TRIPLES[t];
@@ -2207,8 +2188,6 @@ float sunBeamBin(vec2 p) {
     vec2 span = sunBeamSpan();
     return float(SUN_BEAM_BINS) * (dot(p, sunBeamAcross()) - span.x) / max(span.y - span.x, 1.0);
 }
-
-int lilyKeep();
 
 // The pane's extent along the beams, in px along SUN_RAYS_SLANT: its corners' least and most.
 vec2 sunBeamLength() {
@@ -2854,11 +2833,16 @@ vec4 bufferB(vec2 fragCoord) {
     if (slot.y < CAUSTIC_SEED_SIDE) {
         return causticSeedSlot(slot);
     }
-    if (slot.y == CAUSTIC_SEED_SIDE) {
-        return slot.x == 0 ? vec4(causticSeedsFrom(), 0.0, 0.0) : slot.x == 1 ? koiSlot(-1, 0) : vec4(0.0);
+    if (slot == ivec2(0, CAUSTIC_SEED_SIDE)) {
+        return vec4(causticSeedsFrom(), 0.0, 0.0);
     }
+    // One koiSlot() call site: texel (1, 64) counts the koi (j -1), the rows above hold them.
+    bool counting = slot.y == CAUSTIC_SEED_SIDE;
     int field = slot.x % 8;
-    return field < 7 ? koiSlot(8 * (slot.y - KOI_ROW) + slot.x / 8, field) : vec4(0.0);
+    if (counting ? slot.x != 1 : field == 7) {
+        return vec4(0.0);
+    }
+    return koiSlot(counting ? -1 : 8 * (slot.y - KOI_ROW) + slot.x / 8, field);
 }
 
 // Keeps each lily pad's fade under the text from frame to frame, the recent clicks, and works
@@ -3304,21 +3288,28 @@ vec4 causticLayer(vec2 fragCoord, float block) {
     vec2 pond = pondPoint(tabPixel);
     float pixel = block * pondPixel(tabPixel);
     vec2 surface = causticSpace(pond);
-    float shown = causticPresence(surface);
-    CausticField f = causticField(surface, fineWaves(surface, 17.0));
-    vec2 caustic = causticLight(f, pixel) * shown;
+    vec2 caustic = vec2(0.0);
     vec2 bend = vec2(0.0);
-    if (REFRACTION_ON) {
-        mat2 toPattern = mat2(dFdx(f.q), dFdy(f.q)) / block * inverse(pondJacobian(tabPixel));
-        bend = (causticRefraction(f, toPattern) + surfaceWaves(pond)) * shown;
+    float shade = 0.0;
+    // One Voronoi pass, written once (each call would be compiled apart): the surface's, then
+    // the shadow's. Where a shadow falls, what casts it lies up and to the right on the pond
+    // (y grows upward), by SHADOW_OFFSET. Squared, so the shadow fades ahead of the light: the
+    // network never shows as dark lines where its light is faint. A bubble shows the water as
+    // it is round the network, not a shadow.
+    for (int pass = 0; pass < 2 + lilyKeep(); ++pass) {
+        float shown = causticPresence(surface);
+        CausticField f = causticField(surface, fineWaves(surface, 17.0));
+        if (pass == 1) {
+            shade = causticShadow(f.ripples) * shown * shown;
+        } else {
+            caustic = causticLight(f, pixel) * shown;
+            if (REFRACTION_ON) {
+                mat2 toPattern = mat2(dFdx(f.q), dFdy(f.q)) / block * inverse(pondJacobian(tabPixel));
+                bend = (causticRefraction(f, toPattern) + surfaceWaves(pond)) * shown;
+            }
+            surface = causticSpace(pond + bend + vec2(SHADOW_OFFSET * pondUnit()));
+        }
     }
-    // Where a shadow falls, what casts it lies up and to the right on the pond (y grows
-    // upward), by SHADOW_OFFSET. Squared, so the shadow fades ahead of the light: the network
-    // never shows as dark lines where its light is faint. A bubble shows the water as it is
-    // round the network, not a shadow.
-    vec2 above = causticSpace(pond + bend + vec2(SHADOW_OFFSET * pondUnit()));
-    float presence = causticPresence(above);
-    float shade = causticShadow(causticRipples(above, fineWaves(above, 17.0))) * presence * presence;
     return vec4(caustic.x, shade * (1.0 - caustic.y), bend);
 }
 
