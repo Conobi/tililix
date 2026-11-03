@@ -3642,8 +3642,9 @@ impl TabWidget {
 
     /// Measures the shown panes in this tab's area (logical px), header strips included as
     /// shaders draw on them, and hands each its layout; a change is a `Layout` event for every
-    /// pane. A maximised tab measures its one pane; a
-    /// tab with no shown pane keeps the last layout.
+    /// pane, but the first measure only records (its wake would burst an unfocused pane as a
+    /// shader becomes ready). A maximised tab measures its one pane; a tab with no shown pane
+    /// keeps the last layout.
     fn push_shader_layout(&self) {
         use tililix_core::shader_inputs::{tab_layout, Rect};
         use tililix_render::shader::inputs::PaneLayout;
@@ -3715,14 +3716,20 @@ impl TabWidget {
                 )
             })
             .collect();
-        if *self.imp().shader_layouts.borrow() == layouts {
-            return;
-        }
+        let first = {
+            let last = self.imp().shader_layouts.borrow();
+            if *last == layouts {
+                return;
+            }
+            last.is_empty()
+        };
         for ((_, terminal, _), (_, layout)) in panes.iter().zip(&layouts) {
             terminal.set_shader_layout(*layout);
         }
         *self.imp().shader_layouts.borrow_mut() = layouts;
-        self.note_tab_event(crate::shader_inputs::ShaderEvent::Layout);
+        if !first {
+            self.note_tab_event(crate::shader_inputs::ShaderEvent::Layout);
+        }
     }
 
     /// The pane the model shows alone (`tab.maximized`), if any.

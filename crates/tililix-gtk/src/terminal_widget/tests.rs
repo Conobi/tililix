@@ -2925,8 +2925,9 @@ mod shader_tests {
     }
 
     /// One tab split in two on profile "fx" (`uniform_probe.glsl`, `animation`) in an active
-    /// window: the first pane focused, the second not, both shaded. Returns the app (keep it
-    /// alive), the window, the focused pane and the unfocused one.
+    /// window: the first pane focused, the second not, both shaded, the layout measured and no
+    /// burst left on the second. Returns the app (keep it alive), the window, the focused pane
+    /// and the unfocused one.
     fn two_shader_panes(
         animation: ShaderAnimation,
     ) -> (
@@ -2965,12 +2966,28 @@ mod shader_tests {
             .leaves();
         let second = *leaves.iter().find(|p| **p != first).expect("a second pane");
         let (a, b) = (pane(&app, tid, first), pane(&app, tid, second));
+        let tab = app.tab_widget(tid).expect("tab widget");
+        assert!(until_shaded(&a) && until_shaded(&b));
+        assert!(
+            pump_until(Duration::from_secs(5), || !tab
+                .shader_layout_queued_for_test()),
+            "the layout measured"
+        );
         for term in [&a, &b] {
             term.imp().force_toplevel_for_test(Some(true), Some(false));
         }
         a.imp().on_focus_change(true);
         b.imp().on_focus_change(false);
-        assert!(until_shaded(&a) && until_shaded(&b));
+        // A wake during setup (a focus change, a layout) may have started a burst on b.
+        assert!(
+            pump_until(crate::shaders::BURST + Duration::from_millis(500), || b
+                .imp()
+                .frame
+                .burst
+                .borrow()
+                .is_none()),
+            "b's setup burst ends"
+        );
         let window = b
             .root()
             .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
