@@ -3,14 +3,22 @@
 //! its file defines, each linked with `Globals`, `TililixPane` and `TililixShader` at their
 //! bindings and its samplers at fixed texture units.
 //!
-//! Compiles never run inside a frame. With `KHR_parallel_shader_compile` (or its ARB alias)
-//! `request` only starts them and `poll` reads `GL_COMPLETION_STATUS` before any status query
-//! that could wait; without it `request` compiles and links at once, so call it from an idle.
-//! Owner thread; the context is current for every call taking `&Gl`. No `Drop`: `release`
-//! frees, `context_lost` forgets.
+//! Compiles never run inside a frame. On an EGL context the first start makes a worker thread
+//! (`worker`) whose own library, on a context sharing this one, compiles, links and warms each
+//! shader off the main thread; `poll` installs what it hands back. Without a worker (GLX, or
+//! one that could not start or died), with `KHR_parallel_shader_compile` (or its ARB alias)
+//! `request` only starts the compiles and `poll` reads `GL_COMPLETION_STATUS` before any
+//! status query that could wait; without either `request` compiles and links at once, so call
+//! it from an idle. Owner thread; the context is current for every call taking `&Gl`. No GL
+//! call on drop: `release` frees, `context_lost` forgets. Retiring a worker never waits; the
+//! library's drop closes every channel and joins every worker it started (after a link in
+//! progress), so each tears down its EGL context while EGL is alive.
+
+mod worker;
 
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
+use std::sync::mpsc::TryRecvError;
 use std::sync::Arc;
 
 use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
@@ -164,6 +172,8 @@ enum ProgramState {
     Failed(Vec<String>),
     /// No GL object yet: requested while the context was lost; the restart starts it.
     Unstarted,
+    /// Sent to the worker as this ticket; its result replaces the state.
+    Preparing(u64),
 }
 
 /// The driver's log as lines, blank lines dropped, at most `MAX_LOG_BYTES` in total: the line
@@ -207,7 +217,9 @@ fn entry_status<'a>(
                 })
             }
             ProgramState::Linked(_) => {}
-            ProgramState::Pending { .. } | ProgramState::Unstarted => linked = false,
+            ProgramState::Pending { .. } | ProgramState::Unstarted | ProgramState::Preparing(_) => {
+                linked = false
+            }
         }
     }
     match (linked, builtin) {
@@ -331,6 +343,17 @@ impl Warmup {
     }
 }
 
+/// This library's worker thread on the current context.
+enum WorkerSlot {
+    /// Not tried on this context yet: its first start tries.
+    Untried,
+    Running(worker::Worker),
+    /// Could not be made, or died: today's path until the context is replaced.
+    Off,
+    /// This library is a worker's own: it never makes a worker nor builds the built-ins.
+    Inside,
+}
+
 /// Programs keyed by source content, refcounted. Owner thread; the context is current for
 /// every call taking `&Gl`.
 pub struct ShaderLibrary {
@@ -350,6 +373,9 @@ pub struct ShaderLibrary {
     next_id: u32,
     warmup: Option<Warmup>,
     to_warm: Vec<PassProgram>,
+    worker: WorkerSlot,
+    /// Retired workers, joined on drop; finished ones are pruned at each retirement.
+    retired: Vec<std::thread::JoinHandle<()>>,
     _owner_thread: PhantomData<*const ()>,
 }
 
@@ -369,15 +395,17 @@ impl ShaderLibrary {
             next_id: 0,
             warmup: None,
             to_warm: Vec::new(),
+            worker: WorkerSlot::Untried,
+            retired: Vec::new(),
             _owner_thread: PhantomData,
         }
     }
 
     /// One id per source content; refcounted (each call takes a reference). Starts the
-    /// compiles: with parallel compile only issued, else compiled and linked here, so call it
-    /// from an idle, never inside a frame. A `Failed` entry whose programs failed compiles
-    /// again on request (holders see `Compiling` until it settles); refusals and built-in
-    /// failures do not change by asking again.
+    /// compiles: sent to the worker, else only issued with parallel compile, else compiled and
+    /// linked here, so call it from an idle, never inside a frame. A `Failed` entry whose
+    /// programs failed compiles again on request (holders see `Compiling` until it settles);
+    /// refusals and built-in failures do not change by asking again.
     pub fn request(&mut self, gl: &Gl, source: &Arc<ShaderSource>) -> ShaderId {
         let sha = source.sha256();
         if let Some(&id) = self.by_sha.get(&sha) {
@@ -433,24 +461,20 @@ impl ShaderLibrary {
             self.by_sha.remove(&entry.source.sha256());
         }
         if !self.lost {
-            for (_, state) in entry.programs {
-                self.delete_state(gl.raw(), state);
-            }
-            for texture in entry.images {
-                gl.raw().texture_delete(texture);
-            }
+            self.delete_objects(gl.raw(), entry);
         }
     }
 
-    /// Never blocks when parallel compile is available. Settles finished compiles, runs the
-    /// 1×1 warm-up draw of newly linked programs, builds the built-ins a newly ready shader
-    /// needs, and returns the shaders whose status moved since the last poll. After
-    /// `context_lost`, first restarts every entry on `gl`'s context (its caps pick the dialect
-    /// and float support again).
+    /// Never blocks with a worker or parallel compile. Installs the worker's results (deleting
+    /// those nobody waits for), settles finished compiles, runs the 1×1 warm-up draw of newly
+    /// linked programs, builds the built-ins a newly ready shader needs, and returns the
+    /// shaders whose status moved since the last poll. After `context_lost`, first restarts
+    /// every entry on `gl`'s context (its caps pick the dialect and float support again).
     pub fn poll(&mut self, gl: &Gl) -> Vec<(ShaderId, ShaderStatus)> {
         if self.lost {
             self.restart(gl);
         }
+        self.drain(gl);
         let raw = gl.raw();
         let parallel = self.parallel;
         for entry in self.entries.values_mut() {
@@ -554,9 +578,11 @@ impl ShaderLibrary {
         }
     }
 
-    /// True while any shader waits for a compile or a restart (the caller keeps a poll tick).
+    /// True while any shader waits for a compile or a restart, or any sent job for its result,
+    /// released ones included (the caller keeps a poll tick, which drains late results).
     pub fn is_compiling(&self) -> bool {
         self.lost
+            || matches!(&self.worker, WorkerSlot::Running(running) if running.in_flight > 0)
             || self.entries.values().any(|entry| {
                 entry.held
                     || entry.programs.iter().any(|(_, state)| {
@@ -568,10 +594,12 @@ impl ShaderLibrary {
             })
     }
 
-    /// The context is gone: forgets every GL handle without a GL call; entries keep their
+    /// The context is gone: forgets every GL handle without a GL call and drops the worker
+    /// (its channels close, so no result from before the loss is read); entries keep their
     /// sources, ids and references and report `Compiling` until a `poll` on the new context
-    /// restarts them.
+    /// restarts them, on a new worker.
     pub fn context_lost(&mut self) {
+        self.set_worker(WorkerSlot::Untried);
         for entry in self.entries.values_mut() {
             entry.programs.clear();
             entry.images.clear();
@@ -592,7 +620,31 @@ impl ShaderLibrary {
         }
     }
 
-    /// Test seam: programs holding a GL object (compiling or linked).
+    /// Test seam: a worker thread prepares this library's programs.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn worker_running(&self) -> bool {
+        matches!(self.worker, WorkerSlot::Running(_))
+    }
+
+    /// Test seam: state the worker thread holds until it ends (no strong reference after).
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn worker_probe(&self) -> Option<std::sync::Weak<impl Sized>> {
+        match &self.worker {
+            WorkerSlot::Running(running) => Some(Arc::downgrade(&running.cancelled)),
+            _ => None,
+        }
+    }
+
+    /// Test seam: no worker on this context, as under GLX; call before the first request.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn refuse_worker(&mut self) {
+        self.worker = WorkerSlot::Off;
+    }
+
+    /// Test seam: programs holding a GL object (compiling, preparing or linked).
     #[cfg(feature = "test-egl")]
     #[doc(hidden)]
     pub fn live_programs(&self) -> usize {
@@ -602,7 +654,9 @@ impl ShaderLibrary {
             .filter(|(_, state)| {
                 matches!(
                     state,
-                    ProgramState::Pending { .. } | ProgramState::Linked(_)
+                    ProgramState::Pending { .. }
+                        | ProgramState::Linked(_)
+                        | ProgramState::Preparing(_)
                 )
             })
             .count()
@@ -636,9 +690,11 @@ impl ShaderLibrary {
     }
 
     /// (Re)starts every program of entry `id`: old GL objects are deleted (unless the context
-    /// is lost), the layout is checked against the context's float support, the images are
-    /// uploaded, and one program per function (or the single Ghostty pass) starts compiling.
-    /// A failed upload fails the shader as `Compile`, so a new request tries again.
+    /// is lost) or its job on the worker cancelled, and the layout is checked against the
+    /// context's float support. With a worker, the worker uploads the images and builds the
+    /// programs, which wait as `Preparing`; else the images are uploaded and one program per
+    /// function (or the single Ghostty pass) starts compiling here. A failed upload fails the
+    /// shader as `Compile`, so a new request tries again.
     fn start_entry(&mut self, gl: &Gl, id: u32) {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
@@ -661,6 +717,23 @@ impl ShaderLibrary {
                 kind: FailureKind::NeedsFloatBuffers,
                 log: vec![NEEDS_FLOAT_TARGETS.to_owned()],
             });
+        let functions: Vec<Option<TililixFunction>> = match layout {
+            None => vec![None],
+            Some(layout) => layout.functions.iter().map(Some).collect(),
+        };
+        let ticket = if refused.is_none() && !self.lost {
+            self.send_job(gl, &source)
+        } else {
+            None
+        };
+        if let (Some(ticket), Some(entry)) = (ticket, self.entries.get_mut(&id)) {
+            entry.programs = functions
+                .into_iter()
+                .map(|function| (function, ProgramState::Preparing(ticket)))
+                .collect();
+            entry.refused = None;
+            return;
+        }
         let mut images = Vec::new();
         if refused.is_none() && !self.lost {
             match upload_images(gl.raw(), source.images()) {
@@ -673,10 +746,6 @@ impl ShaderLibrary {
                 }
             }
         }
-        let functions: Vec<Option<TililixFunction>> = match layout {
-            None => vec![None],
-            Some(layout) => layout.functions.iter().map(Some).collect(),
-        };
         let programs = if refused.is_some() {
             Vec::new()
         } else {
@@ -689,6 +758,85 @@ impl ShaderLibrary {
             entry.programs = programs;
             entry.refused = refused;
             entry.images = images;
+        }
+    }
+
+    /// `source`'s ticket on this context's worker, which the context's first start tries to
+    /// make; None without a worker.
+    fn send_job(&mut self, gl: &Gl, source: &Arc<ShaderSource>) -> Option<u64> {
+        if matches!(self.worker, WorkerSlot::Untried) {
+            self.worker =
+                worker::start(gl, self.dialect).map_or(WorkerSlot::Off, WorkerSlot::Running);
+        }
+        let WorkerSlot::Running(running) = &mut self.worker else {
+            return None;
+        };
+        let ticket = running.next_ticket;
+        running.next_ticket = ticket.wrapping_add(1);
+        running.in_flight += 1;
+        // Fails only if the worker died: `drain` then finds the results disconnected.
+        let _ = running.jobs.send((ticket, Arc::clone(source)));
+        Some(ticket)
+    }
+
+    /// Installs each worker result whose entry still waits for its ticket and deletes any
+    /// other (its entry released or restarted); a skipped job its entry still waits on
+    /// restarts that entry. Never waits; a worker found gone is retired.
+    fn drain(&mut self, gl: &Gl) {
+        loop {
+            let WorkerSlot::Running(running) = &mut self.worker else {
+                return;
+            };
+            let (ticket, prepared) = match running.results.try_recv() {
+                Ok(result) => result,
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => return self.worker_gone(gl),
+            };
+            running.in_flight = running.in_flight.saturating_sub(1);
+            let cancelled = Arc::clone(&running.cancelled);
+            let waiting = self.entries.iter().find(|(_, entry)| {
+                matches!(entry.programs.first(),
+                    Some((_, ProgramState::Preparing(t))) if *t == ticket)
+            });
+            match (prepared, waiting.map(|(&id, _)| id)) {
+                (Some(done), Some(id)) => {
+                    if let Some(entry) = self.entries.get_mut(&id) {
+                        entry.programs = done.programs;
+                        entry.images = done.images;
+                        entry.refused = done.refused;
+                    }
+                }
+                (Some(done), None) => self.delete_objects(gl.raw(), done),
+                // Skipped, yet its entry still waits on it: never left preparing.
+                (None, Some(id)) => self.start_entry(gl, id),
+                (None, None) => {}
+            }
+            worker::lock(&cancelled).remove(&ticket);
+        }
+    }
+
+    /// Replaces the worker slot without waiting: a running worker's channels close and its
+    /// thread joins the retired ones.
+    fn set_worker(&mut self, next: WorkerSlot) {
+        if let WorkerSlot::Running(old) = std::mem::replace(&mut self.worker, next) {
+            self.retired.retain(|thread| !thread.is_finished());
+            self.retired.push(old.thread);
+        }
+    }
+
+    /// The worker died: logged, and every entry it was preparing starts again on this
+    /// thread, today's path until the context is replaced.
+    fn worker_gone(&mut self, gl: &Gl) {
+        log::warn!("the shader worker stopped; custom shaders link on the main thread");
+        self.set_worker(WorkerSlot::Off);
+        let waiting: Vec<u32> = self
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e.programs.first(), Some((_, ProgramState::Preparing(_)))))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.start_entry(gl, id);
         }
     }
 
@@ -730,7 +878,8 @@ impl ShaderLibrary {
         state
     }
 
-    /// Deletes the GL objects of `state`; the context must be current.
+    /// Deletes the GL objects of `state`, or cancels its job on the worker; the context must be
+    /// current.
     fn delete_state(&mut self, raw: &RawGl, state: ProgramState) {
         match state {
             ProgramState::Pending {
@@ -746,8 +895,32 @@ impl ShaderLibrary {
                 self.to_warm.retain(|p| *p != pass);
                 raw.program_delete(pass.program);
             }
+            ProgramState::Preparing(ticket) => {
+                if let WorkerSlot::Running(running) = &self.worker {
+                    worker::lock(&running.cancelled).insert(ticket);
+                }
+            }
             ProgramState::Failed(_) | ProgramState::Unstarted => {}
         }
+    }
+
+    /// Deletes `entry`'s programs and images (or cancels its job); the context must be
+    /// current.
+    fn delete_objects(&mut self, raw: &RawGl, entry: Entry) {
+        for (_, state) in entry.programs {
+            self.delete_state(raw, state);
+        }
+        for texture in entry.images {
+            raw.texture_delete(texture);
+        }
+    }
+
+    /// Worker side: forgets `shader` without deleting anything; its programs, images and
+    /// refusal are the caller's from now on.
+    fn surrender(&mut self, shader: ShaderId) -> Option<Entry> {
+        let entry = self.entries.remove(&shader.0)?;
+        self.by_sha.remove(&entry.source.sha256());
+        Some(entry)
     }
 
     /// After a loss: the dialect, compile path and float support of the new context, then
@@ -769,6 +942,9 @@ impl ShaderLibrary {
     /// shader, the stack programs) outside any frame; a failure is kept and fails every ready
     /// shader that needs it.
     fn check_builtins(&mut self, gl: &Gl) {
+        if matches!(self.worker, WorkerSlot::Inside) {
+            return;
+        }
         let any = self.entries.values().any(Entry::linked);
         let any_tililix = self
             .entries
@@ -848,6 +1024,16 @@ impl ShaderLibrary {
         raw.bind_framebuffer(None);
         if let Err(err) = gl.check_error() {
             log::debug!("shader warm-up: {err}");
+        }
+    }
+}
+
+impl Drop for ShaderLibrary {
+    /// Closes every worker's channels and joins each worker; no GL call on this thread.
+    fn drop(&mut self) {
+        self.set_worker(WorkerSlot::Off);
+        for _panicked in self.retired.drain(..).filter_map(|t| t.join().err()) {
+            log::debug!("a shader worker panicked");
         }
     }
 }

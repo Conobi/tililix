@@ -348,6 +348,12 @@ pub(crate) fn app_gl() -> Option<Rc<AppGl>> {
     APP_GL.with(|slot| slot.borrow().clone())
 }
 
+/// After `run` returns: drops the app's GL state (so the shader worker's join) while GDK and
+/// EGL are alive and no exit handler has started; the windows are gone.
+pub(crate) fn drop_app_gl() {
+    drop(APP_GL.with(RefCell::take));
+}
+
 /// A frame is about to render through a custom shader (the presenter, before every shaded
 /// frame, whatever its outcome): from now on the fatal-loss alert names custom shaders.
 pub(crate) fn note_shaders_ran() {
@@ -509,6 +515,28 @@ mod tests {
         assert_eq!(app.generation(), 0);
         init(&display).expect("a second init is a no-op");
         assert!(Rc::ptr_eq(&app, &app_gl().expect("still stored")));
+    }
+
+    /// The shader worker's context: made sharing GDK's context while it is current, then made
+    /// current on another thread with every entry point the renderer needs (EGL on X11;
+    /// Wayland is checked in a hand-over build).
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_worker_context"]
+    fn shader_worker_context_shares_gdks() {
+        crate::test_display::init_test_display();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        init(&display).unwrap_or_else(|e| panic!("{}", e.user_message(false)));
+        let app = app_gl().expect("init stores the AppGl");
+        app.make_current();
+        let gl = app.gl();
+        let renderer = gl
+            .probe_shared_context()
+            .unwrap_or_else(|e| panic!("no shader worker context on GDK's: {e}"));
+        assert_eq!(
+            renderer,
+            gl.caps().renderer,
+            "the worker runs on the app's driver"
+        );
     }
 
     #[test]

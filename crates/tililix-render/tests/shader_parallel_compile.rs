@@ -1,5 +1,6 @@
 //! The shader library on a real context: caps, parallel and synchronous compiles, one counted
-//! id per content, release, failures, context loss and the held-compiling seam.
+//! id per content, release, failures, context loss, the held-compiling seam, and the worker
+//! thread (a loss or a release while it prepares a shader, the drop joining it).
 
 #[path = "gl_runner/fixture.rs"]
 mod fixture;
@@ -10,7 +11,7 @@ mod shaded;
 
 use std::time::{Duration, Instant};
 
-use shaded::{inline, settle_shader, without_parallel, BROKEN, HALVES, PASSTHROUGH};
+use shaded::{corpus, inline, settle_shader, without_parallel, BROKEN, HALVES, PASSTHROUGH};
 use tililix_render::gl::GlApi;
 use tililix_render::shader::library::{
     FailureKind, ShaderFailure, ShaderLibrary, ShaderStatus, StackProgram,
@@ -74,6 +75,7 @@ fn without_parallel_compile_the_request_links_at_once() {
     for api in apis_under_test() {
         let h = harness(api);
         let mut lib = ShaderLibrary::new(&without_parallel(h.gl().caps()));
+        lib.refuse_worker();
         let a = lib.request(h.gl(), &inline(PASSTHROUGH));
         let b = lib.request(h.gl(), &inline(HALVES));
         assert_eq!(lib.status(a), ShaderStatus::Ready, "{api:?}");
@@ -137,6 +139,7 @@ fn a_broken_shader_fails_with_the_driver_log() {
             ),
             other => panic!("{api:?}: {other:?}"),
         }
+        assert!(lib.worker_running(), "{api:?}: it failed on the worker");
         assert!(lib.program(id).is_none());
         assert_eq!(
             lib.live_programs(),
@@ -210,7 +213,11 @@ fn a_held_shader_reports_compiling_until_released() {
         assert!(lib.program(id).is_none());
         assert!(lib.is_compiling());
         lib.hold_compiling(id, false);
-        assert_eq!(lib.poll(h.gl()), vec![(id, ShaderStatus::Ready)], "{api:?}");
+        assert_eq!(
+            settle_shader(&mut lib, h.gl(), id),
+            ShaderStatus::Ready,
+            "{api:?}"
+        );
         assert!(!lib.is_compiling());
     }
 }
@@ -239,5 +246,92 @@ fn a_shader_requested_while_the_context_is_lost_compiles_and_releases() {
         lib.release(h.gl(), old);
         assert_eq!(lib.live_programs(), 0, "{api:?}: every reference released");
         h.gl().check_error().expect("no GL error");
+    }
+}
+
+#[test]
+fn a_context_loss_while_a_job_runs_installs_nothing_from_before_it() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let mut lib = ShaderLibrary::new(h.gl().caps());
+        let id = lib.request(h.gl(), &corpus("image_probe.glsl"));
+        assert!(lib.worker_running(), "{api:?}");
+        lib.context_lost();
+        assert!(
+            !lib.worker_running(),
+            "{api:?}: the worker and its channels are dropped"
+        );
+        assert_eq!((lib.live_programs(), lib.live_images()), (0, 0), "{api:?}");
+        assert_eq!(
+            settle_shader(&mut lib, h.gl(), id),
+            ShaderStatus::Ready,
+            "{api:?}"
+        );
+        assert!(lib.worker_running(), "{api:?}: a new worker prepared it");
+        assert_eq!((lib.live_programs(), lib.live_images()), (1, 1), "{api:?}");
+        lib.release(h.gl(), id);
+    }
+}
+
+#[test]
+fn a_release_while_a_job_runs_deletes_its_late_result() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let mut lib = ShaderLibrary::new(h.gl().caps());
+        let warm = lib.request(h.gl(), &inline(HALVES));
+        assert_eq!(
+            settle_shader(&mut lib, h.gl(), warm),
+            ShaderStatus::Ready,
+            "{api:?}"
+        );
+        let before = h.live_names();
+        let id = lib.request(h.gl(), &corpus("image_probe.glsl"));
+        let deadline = Instant::now() + Duration::from_secs(30);
+        // Its first object exists, so the worker started the job: it can no longer skip it.
+        while h.live_names() == before {
+            assert!(
+                Instant::now() < deadline,
+                "{api:?}: the worker made nothing"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        lib.release(h.gl(), id);
+        assert!(lib.is_compiling(), "{api:?}: its late result is awaited");
+        while lib.is_compiling() {
+            assert!(
+                Instant::now() < deadline,
+                "{api:?}: the late result never came"
+            );
+            lib.poll(h.gl());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            h.live_names(),
+            before,
+            "{api:?}: its programs and image are deleted"
+        );
+        assert_eq!((lib.live_programs(), lib.live_images()), (1, 0), "{api:?}");
+        lib.release(h.gl(), warm);
+    }
+}
+
+#[test]
+fn dropping_the_library_joins_every_worker_it_started() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let mut lib = ShaderLibrary::new(h.gl().caps());
+        lib.request(h.gl(), &corpus("image_probe.glsl"));
+        let retired = lib.worker_probe().expect("a worker");
+        lib.context_lost();
+        lib.poll(h.gl());
+        let current = lib
+            .worker_probe()
+            .expect("a new worker restarted the shader");
+        drop(lib);
+        assert_eq!(
+            (retired.strong_count(), current.strong_count()),
+            (0, 0),
+            "{api:?}: both threads ended before the drop returned"
+        );
     }
 }

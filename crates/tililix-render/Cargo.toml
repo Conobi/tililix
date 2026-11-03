@@ -21,7 +21,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 libc = { workspace = true }
 sha2 = { workspace = true }
-khronos-egl = { workspace = true, optional = true }
+khronos-egl = { workspace = true }
 
 [features]
 default = ["bundled-nerd-symbols"]
@@ -29,7 +29,7 @@ default = ["bundled-nerd-symbols"]
 # Off: an installed "Symbols Nerd Font Mono" is used by name.
 bundled-nerd-symbols = []
 # Surfaceless-EGL harness (`testing`) for GL image/counter tests and benches.
-test-egl = ["dep:khronos-egl"]
+test-egl = []
 
 [dev-dependencies]
 # The profile's weight bounds and defaults, which the renderer's own constants must equal.

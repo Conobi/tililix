@@ -4,10 +4,10 @@
 //! stack of slots, one per loaded shader of its profile's list; a new list (an edit, a profile
 //! switch, a reload) replaces the stack once every file of it has loaded or failed, and a
 //! shader that is the same file with the same code keeps its slot (buffers, load time, skip).
-//! Programs compile per shader in the app context's `ShaderLibrary` from idles and a poll
-//! timer, never inside a frame. A compile failure skips the shader in every pane listing it;
-//! a failure while running skips it in one pane. Under `--no-shaders` nothing is read,
-//! compiled or run.
+//! Programs compile per shader in the app context's `ShaderLibrary` (on its worker thread
+//! when it has one), requested from idles and collected by a poll timer, never inside a
+//! frame. A compile failure skips the shader in every pane listing it; a failure while
+//! running skips it in one pane. Under `--no-shaders` nothing is read, compiled or run.
 
 mod rules;
 
@@ -136,9 +136,16 @@ fn with_library<T>(f: impl FnOnce(&Gl, &mut ShaderLibrary) -> T) -> Option<T> {
     Some(f(&gl, &mut library))
 }
 
-/// Gives up one library reference.
+/// Gives up one library reference. A job still in flight on the worker keeps the poll timer
+/// running, so its late result is drained and deleted.
 fn release(shader: ShaderId) {
-    with_library(|gl, library| library.release(gl, shader));
+    let in_flight = with_library(|gl, library| {
+        library.release(gl, shader);
+        library.is_compiling()
+    });
+    if in_flight == Some(true) {
+        registry().ensure_polling();
+    }
 }
 
 /// An entry's file: library names in the config's shader folder, `~/` against `$HOME`,

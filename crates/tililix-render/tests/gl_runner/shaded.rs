@@ -113,7 +113,7 @@ pub fn inline(text: &str) -> Arc<ShaderSource> {
     Arc::new(validate(text.as_bytes().to_vec()).expect("valid inline shader"))
 }
 
-/// `caps` with parallel compile off: `request_chain` compiles and links at once.
+/// `caps` with parallel compile off: without a worker, `request_chain` compiles and links at once.
 pub fn without_parallel(caps: &GlCaps) -> GlCaps {
     GlCaps {
         shader_extensions: ShaderExtensions {
@@ -217,10 +217,11 @@ pub fn steps(lib: &ShaderLibrary, chain: &Chain) -> Option<Vec<StackStep>> {
         .collect()
 }
 
-/// Polls until `shader` leaves `Compiling`; fails the test after 20 s (a hang, not a slow
-/// compile).
+/// Polls until `shader` leaves `Compiling`, as the app's poll timer would; fails the test
+/// with the status after 5 min, a hang guard only: with a cold Mesa cache, koi-pond's tests
+/// running side by side on llvmpipe take over 30 s each.
 pub fn settle_shader(lib: &mut ShaderLibrary, gl: &Gl, shader: ShaderId) -> ShaderStatus {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(300);
     loop {
         lib.poll(gl);
         let status = lib.status(shader);
@@ -229,7 +230,7 @@ pub fn settle_shader(lib: &mut ShaderLibrary, gl: &Gl, shader: ShaderId) -> Shad
         }
         assert!(
             Instant::now() < deadline,
-            "shader still compiling after 20 s"
+            "shader {shader:?} still {status:?} after 5 min"
         );
         std::thread::sleep(Duration::from_millis(2));
     }

@@ -18,7 +18,7 @@ mod shaded;
 use fixture::px;
 use shaded::ChainStatus;
 use shaded::{at, inline, scene, without_parallel, worst_diff, HALVES};
-use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
+use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::testing::apis_under_test;
 
 #[test]
@@ -51,10 +51,11 @@ fn a_chain_held_compiling_leaves_frames_unshaded() {
 
         shaded::hold_chain(&mut lib, &chain, false);
         assert_eq!(
-            lib.poll(fx.gl()),
-            vec![(chain.shaders[0], ShaderStatus::Ready)],
+            shaded::settle(&mut lib, fx.gl(), &chain),
+            ChainStatus::Ready,
             "{api:?}"
         );
+        assert!(lib.worker_running(), "{api:?}: prepared on the worker");
         let (stats, shaded) =
             fx.draw_shaded(&snap, &p, &shaded::steps(&lib, &chain).expect("ready"));
         assert_eq!(stats.shader_passes, 1, "{api:?}");

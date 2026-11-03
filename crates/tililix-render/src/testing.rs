@@ -79,6 +79,19 @@ impl EglHarness {
         raw.framebuffer_delete(framebuffer);
         pixels
     }
+
+    /// The live program and texture names among the first 512 of each, to compare before and
+    /// after: equal sets mean nothing was left behind.
+    pub fn live_names(&self) -> (Vec<u32>, Vec<u32>) {
+        let raw = self.gl.raw();
+        let names = || (1..=512).filter_map(NonZeroU32::new);
+        let programs = names().filter(|n| raw.is_program(glow::NativeProgram(*n)));
+        let textures = names().filter(|n| raw.is_texture(glow::NativeTexture(*n)));
+        (
+            programs.map(NonZeroU32::get).collect(),
+            textures.map(NonZeroU32::get).collect(),
+        )
+    }
 }
 
 /// [Gles30, Gl33Core], in that order: image tests run under both, GLES first so an update

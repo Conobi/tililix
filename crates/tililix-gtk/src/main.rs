@@ -282,6 +282,7 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
             glib_unix::unix_signal_add_local_once(libc::SIGTERM, move || quitting.quit());
     }
     let code = app.run_with_args(&["tililix"]);
+    gl_context::drop_app_gl();
     #[cfg(feature = "bench")]
     bench::flush();
     ExitCode::from(exit_status(&app, code))

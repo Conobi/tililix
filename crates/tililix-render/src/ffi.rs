@@ -1884,8 +1884,7 @@ pub(crate) mod epoxy_gl {
             Ok(fence.0 as usize)
         }
 
-        /// Blocks until every submitted command finished (test readback only).
-        #[cfg(feature = "test-egl")]
+        /// Blocks until every submitted command finished (shader worker hand-back, test readback).
         pub(crate) fn finish(&self) {
             // SAFETY: context current.
             unsafe { self.ctx.finish() }
@@ -2005,10 +2004,17 @@ pub(crate) mod epoxy_gl {
         }
 
         /// Whether `texture` names a live texture object of the current context.
-        #[cfg(all(test, feature = "test-egl"))]
+        #[cfg(feature = "test-egl")]
         pub(crate) fn is_texture(&self, texture: glow::NativeTexture) -> bool {
             // SAFETY: context current; glIsTexture only queries.
             unsafe { self.ctx.is_texture(texture) }
+        }
+
+        /// Whether `program` names a live program object of the current context.
+        #[cfg(feature = "test-egl")]
+        pub(crate) fn is_program(&self, program: glow::NativeProgram) -> bool {
+            // SAFETY: context current; glIsProgram only queries.
+            unsafe { self.ctx.is_program(program) }
         }
     }
 
@@ -2541,6 +2547,126 @@ mod fc_list {
             );
             let bad = pattern(&[b"Good", b"Bad\xff"]);
             assert_eq!(face(Pattern::of(&bad), &[]), None);
+        }
+    }
+}
+
+// == egl share ==
+
+pub(crate) use egl_share::{share_current, WorkerContext};
+
+/// The shader worker's context: a raw EGL context in the app context's share group, made on
+/// the main thread and current only on the worker. The display and the app context belong to
+/// GDK (or the test harness): they are only read here, never made current elsewhere nor
+/// terminated.
+mod egl_share {
+    use std::ffi::c_void;
+
+    use khronos_egl as egl;
+
+    use super::epoxy_gl::RawGl;
+    use crate::gl::{GlApi, GlCaps};
+    use crate::types::GlError;
+
+    /// libEGL with the EGL 1.4 entry points.
+    type Egl = egl::DynamicInstance<egl::EGL1_4>;
+
+    /// A context sharing the app's, current nowhere until `run`. One never run (its thread
+    /// could not start) is leaked until the display goes.
+    pub(crate) struct WorkerContext {
+        egl: Egl,
+        display: egl::Display,
+        context: egl::Context,
+        /// The client API it was made for, bound again on the worker thread.
+        api: egl::Enum,
+    }
+
+    // SAFETY: EGL display and context handles name process-wide objects any thread may pass
+    // to EGL; this context is current on no thread until `run` makes it current on the one
+    // that owns it.
+    unsafe impl Send for WorkerContext {}
+
+    /// A context sharing the one current on this thread, made here so a failure is known at
+    /// once: the API bound here (the app context's, else EGL refuses the share), the app
+    /// context's config, `caps`' version and, for desktop GL, the app context's profile. No
+    /// robustness, no-error or priority attribute: GDK never sets them and Mesa refuses a
+    /// mismatch with the share context. Err without a current EGL context (GLX) or without
+    /// `EGL_KHR_get_all_proc_addresses`, as the worker resolves core GL through it.
+    pub(crate) fn share_current(caps: &GlCaps, raw: &RawGl) -> Result<WorkerContext, GlError> {
+        // SAFETY: loads libEGL.so.1 and resolves the EGL 1.4 entry points; nothing else runs.
+        let egl = unsafe { Egl::load_required() }
+            .map_err(|e| GlError::Load(format!("libEGL.so.1: {e}")))?;
+        let (Some(display), Some(share)) = (egl.get_current_display(), egl.get_current_context())
+        else {
+            return Err(GlError::Other("no current EGL context".to_owned()));
+        };
+        let listed = |display, name: &str| {
+            let list = egl.query_string(display, egl::EXTENSIONS);
+            list.is_ok_and(|list| list.to_string_lossy().split(' ').any(|n| n == name))
+        };
+        if !listed(Some(display), "EGL_KHR_get_all_proc_addresses")
+            && !listed(None, "EGL_KHR_client_get_all_proc_addresses")
+        {
+            return Err(GlError::Other("no EGL get_all_proc_addresses".to_owned()));
+        }
+        let config = match egl.query_context(display, share, egl::CONFIG_ID) {
+            Err(e) => return Err(GlError::Other(format!("eglQueryContext: {e}"))),
+            // SAFETY: EGL_NO_CONFIG_KHR is the null config; a context reports config id 0 only
+            // when it was made with it (EGL_KHR_no_config_context).
+            Ok(0) => unsafe { egl::Config::from_ptr(std::ptr::null_mut()) },
+            Ok(id) => egl
+                .choose_first_config(display, &[egl::CONFIG_ID, id, egl::NONE])
+                .map_err(|e| GlError::Other(format!("eglChooseConfig: {e}")))?
+                .ok_or_else(|| GlError::Other(format!("no EGL config {id}")))?,
+        };
+        let (major, minor) = caps.version;
+        let mut attributes = vec![
+            egl::CONTEXT_MAJOR_VERSION,
+            major as egl::Int,
+            egl::CONTEXT_MINOR_VERSION,
+            minor as egl::Int,
+        ];
+        if caps.api == GlApi::Gl33Core {
+            let profile = raw.integer(glow::CONTEXT_PROFILE_MASK);
+            attributes.extend([egl::CONTEXT_OPENGL_PROFILE_MASK, profile]);
+        }
+        attributes.push(egl::NONE);
+        let context = egl
+            .create_context(display, config, Some(share), &attributes)
+            .map_err(|e| GlError::Other(format!("eglCreateContext(shared): {e}")))?;
+        let api = egl.query_api();
+        Ok(WorkerContext {
+            egl,
+            display,
+            context,
+            api,
+        })
+    }
+
+    impl WorkerContext {
+        /// On the worker thread: makes the context current without a surface (GDK requires
+        /// `EGL_KHR_surfaceless_context`), runs `work` with an `eglGetProcAddress` lookup, then
+        /// unbinds and destroys the context and frees the thread's EGL state. Never
+        /// `eglTerminate`: the display is its owner's.
+        pub(crate) fn run<R>(
+            self,
+            work: impl FnOnce(&mut dyn FnMut(&str) -> *const c_void) -> R,
+        ) -> Result<R, GlError> {
+            let current = self.egl.bind_api(self.api).and_then(|()| {
+                self.egl
+                    .make_current(self.display, None, None, Some(self.context))
+            });
+            let done = current.map(|()| {
+                work(&mut |name| {
+                    self.egl
+                        .get_proc_address(name)
+                        .map_or(std::ptr::null(), |entry| entry as *const c_void)
+                })
+            });
+            let _ = self.egl.make_current(self.display, None, None, None);
+            let _ = self.egl.destroy_context(self.display, self.context);
+            let _ = self.egl.release_thread();
+            done.map_err(|e| GlError::Other(format!("eglMakeCurrent(shared): {e}")))
         }
     }
 }

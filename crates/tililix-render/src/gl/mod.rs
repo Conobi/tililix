@@ -123,8 +123,8 @@ impl Gl {
         Self::build(api, raw, version)
     }
 
-    /// Test seam. `lookup` must return the named entry point of the current context, or null.
-    #[doc(hidden)]
+    /// `load` with the entry points of `lookup`, which must return the named entry point of
+    /// the current context, or null: the shader worker's `eglGetProcAddress`, test harnesses.
     pub fn load_with(
         api: GlApi,
         lookup: &mut dyn FnMut(&str) -> *const c_void,
@@ -262,6 +262,20 @@ impl Gl {
     /// Deletes a fence GDK no longer needs (consumes the handle).
     pub fn delete_fence(&self, fence: FenceHandle) {
         self.raw.delete_fence(fence.raw());
+    }
+
+    /// Test seam: makes a context sharing this one (current here) as the shader worker does,
+    /// loads a `Gl` on it on another thread and returns that `Gl`'s renderer.
+    #[cfg(feature = "test-egl")]
+    #[doc(hidden)]
+    pub fn probe_shared_context(&self) -> Result<String, GlError> {
+        let context = crate::ffi::share_current(&self.caps, &self.raw)?;
+        let api = self.caps.api;
+        std::thread::spawn(move || {
+            context.run(|lookup| Gl::load_with(api, lookup).map(|gl| gl.caps().renderer.clone()))
+        })
+        .join()
+        .map_err(|_| GlError::Other("the probe thread panicked".to_owned()))??
     }
 
     /// The function table, for the other `gl` modules and the test harness.
