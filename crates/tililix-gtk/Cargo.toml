@@ -67,6 +67,8 @@ criterion = { workspace = true }
 proptest = "1"
 # Test-only PTY hooks for the widget tests.
 tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
+# Test-only renderer seams (shader library, shared context) for the display tests.
+tililix-render = { path = "../tililix-render", default-features = false, features = ["test-egl"] }
 
 [[bench]]
 name = "url"

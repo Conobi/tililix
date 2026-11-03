@@ -584,6 +584,7 @@ impl ShaderLibrary {
     }
 
     /// Test seam: keeps `shader` reported as `Compiling` whatever the driver says.
+    #[cfg(feature = "test-egl")]
     #[doc(hidden)]
     pub fn hold_compiling(&mut self, shader: ShaderId, hold: bool) {
         if let Some(entry) = self.entries.get_mut(&shader.0) {
@@ -592,6 +593,7 @@ impl ShaderLibrary {
     }
 
     /// Test seam: programs holding a GL object (compiling or linked).
+    #[cfg(feature = "test-egl")]
     #[doc(hidden)]
     pub fn live_programs(&self) -> usize {
         self.entries

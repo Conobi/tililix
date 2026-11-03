@@ -654,7 +654,9 @@ fn shader_gl_signatures() {
     let _: fn(&ShaderLibrary, ShaderId) -> Option<StackProgram> = ShaderLibrary::program;
     let _: fn(&ShaderLibrary) -> bool = ShaderLibrary::is_compiling;
     let _: fn(&mut ShaderLibrary) = ShaderLibrary::context_lost;
+    #[cfg(feature = "test-egl")]
     let _: fn(&mut ShaderLibrary, ShaderId, bool) = ShaderLibrary::hold_compiling;
+    #[cfg(feature = "test-egl")]
     let _: fn(&ShaderLibrary) -> usize = ShaderLibrary::live_programs;
     let _: fn(&ShaderLibrary) -> usize = ShaderLibrary::live_images;
     let _: fn(&TililixProgram) -> &TililixLayout = TililixProgram::layout;
