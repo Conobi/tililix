@@ -8,6 +8,9 @@ from pathlib import Path
 
 import pytest
 
+from i18nlib.languages import parse_languages
+from i18nlib.validate import check_forms
+
 ROOT = Path(__file__).resolve().parents[3]
 LANGUAGES = ROOT / "po" / "languages.toml"
 CODES = sorted(
@@ -54,3 +57,50 @@ def test_plural_forms_resolve(code, tmp_path):
     ).stdout
     header = re.search(r"Plural-Forms: ([^\\]*)\\n", out)
     assert header and "INTEGER" not in header.group(1), f"{code}: msginit gives no Plural-Forms; set plural_forms"
+
+
+NERD_NOTE = ("Translators: [label] Font dialog › Font list › Badge after a font's name. Keep “Nerd” as written: "
+             "short for Nerd Fonts, a project that adds icons to fonts. Max 12 chars.")
+RETINA_NOTE = ("Translators: [option] Font dialog › Weight lists. Font weight 450, named after Fira Code's face for "
+               "high-density screens. Keep it as written unless your language has a usual term for it. Max 20 chars.")
+
+
+def _shipped_policy(code):
+    """The validation policy translate.py builds for `code` from the shipped file (singular entries only)."""
+    import translate
+    from types import SimpleNamespace
+
+    with LANGUAGES.open("rb") as f:
+        langs = parse_languages(tomllib.load(f))
+    return translate.language_policy(langs, langs.langs[code], SimpleNamespace(nplurals=1))
+
+
+def _check_shipped(code, msgid, note, form):
+    """check_forms for one answer under the shipped policy of `code`."""
+    from rule_fixtures import Fixture
+
+    return check_forms(Fixture("t", code, msgid, note, []).entry(), [form], _shipped_policy(code))
+
+
+@pytest.mark.parametrize("code", ["ja", "ar", "ru", "zh_CN"])
+@pytest.mark.parametrize("msgid, note", [("Nerd", NERD_NOTE), ("Retina", RETINA_NOTE)])
+def test_font_project_names_kept_as_written_pass_with_a_warning(code, msgid, note):
+    assert _check_shipped(code, msgid, note, msgid) == ([], ["form 0: identical to the source"])
+
+
+def test_retina_may_take_the_languages_own_term():
+    assert _check_shipped("ja", "Retina", RETINA_NOTE, "レティナ") == ([], [])
+
+
+def test_nerd_must_stay_as_written():
+    errors, _ = _check_shipped("ja", "Nerd", NERD_NOTE, "ナード")
+    assert errors == ["form 0: must keep 'Nerd' untranslated"]
+
+
+@pytest.mark.parametrize("code, msgid, form, leaked", [
+    ("ja", "Close", "Close", ["Close"]),
+    ("ar", "Retina", "Retinaها", ["Retina"]),
+])
+def test_other_untranslated_or_glued_words_still_leak(code, msgid, form, leaked):
+    errors, _ = _check_shipped(code, msgid, RETINA_NOTE, form)
+    assert f"form 0: Latin-script words that are not names or code from the source: {leaked}" in errors

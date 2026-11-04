@@ -5,7 +5,11 @@
 [defaults]
 reference_domains = ["gtk40", "libadwaita", "vte-2.91", "nautilus", "gnome-terminal", "ptyxis"]
 max_length_ratio = 2.0
-do_not_translate = ["Tililix", "GTK", "OSC", "GLSL", "Pango"]
+do_not_translate = ["Tililix", "GTK", "OSC", "GLSL", "Pango", "Nerd Fonts", "Nerd"]
+# Names a translation may keep in Latin script or replace with the language's
+# usual term (the translator note says which); unlike do_not_translate,
+# keeping them is not required. Retina is Fira Code's name for weight 450.
+may_keep = ["Retina"]
 
 [lang.ar]
 name = "Arabic"

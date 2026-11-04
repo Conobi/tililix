@@ -31,6 +31,12 @@ def test_spec_example_parses():
     assert (fr.name, fr.formality, fr.direction, fr.strict_glossary) == ("French", "formal", "ltr", False)
     assert fr.glossary == (("pane", "panneau"), ("tab", "onglet"))
     assert langs.do_not_translate[0] == "Tililix"
+    assert langs.may_keep == ()
+
+
+def test_may_keep_names_parse_apart_from_do_not_translate():
+    langs = parse_languages(tomllib.loads('[defaults]\ndo_not_translate = ["Nerd"]\nmay_keep = ["Retina"]\n'))
+    assert (langs.do_not_translate, langs.may_keep) == (("Nerd",), ("Retina",))
 
 
 def test_defaults_fill_optional_keys():
@@ -46,6 +52,8 @@ def test_defaults_fill_optional_keys():
     ('[lang.fr]\nname="F"\nformality="formal"\nconfidence="normal"\ndirection="ltr"\ncolour="x"', "unknown"),
     ('[lang."../x"]\nname="F"\nformality="formal"\nconfidence="normal"\ndirection="ltr"', "invalid language code"),
     ('[defaults]\nfoo = 1', "unknown keys"),
+    ('[defaults]\nmay_keep = "Retina"', "may_keep: expected list"),
+    ('[defaults]\nmay_keep = [1]', "may_keep\\[\\]: expected str"),
     ('[defaults]\nmax_length_ratio = 0', "positive"),
     ('[lang.fr]\nname="F"\nformality="formal"\nconfidence="normal"\ndirection="ltr"\nstrict_glossary=1', "bool"),
     ("extra = 1", "top-level"),

@@ -26,7 +26,8 @@ RATIO_MIN_SOURCE = 15
 
 @dataclass(frozen=True)
 class Policy:
-    """Per-language validation settings (from `languages.toml` and the po header)."""
+    """Per-language validation settings (from `languages.toml` and the po header);
+    `may_keep` names pass the script check without being required."""
 
     code: str
     nplurals: int
@@ -34,6 +35,7 @@ class Policy:
     glossary: tuple[tuple[str, str], ...] = ()
     strict_glossary: bool = False
     max_length_ratio: float = 2.0
+    may_keep: tuple[str, ...] = ()
 
 
 @dataclass
@@ -55,17 +57,17 @@ def entry_flags(entry: dict) -> set[str]:
     return {flag for note in entry["notes"] for flag in note["flags"]}
 
 
-def script_problems(code: str, form: str, source: str, do_not_translate: tuple[str, ...]) -> list[str]:
+def script_problems(code: str, form: str, source: str, names: tuple[str, ...]) -> list[str]:
     """A translation mostly outside the language's script, or one into a
     non-Latin-script language with Latin words that are neither names nor code
-    copied from the source, nor protected names (an English leak such as "mosaic")."""
+    copied from the source, nor the protected `names` (an English leak such as "mosaic")."""
     problems = []
-    if leaked := foreign_words(code, form, source, do_not_translate):
+    if leaked := foreign_words(code, form, source, names):
         problems.append(f"Latin-script words that are not names or code from the source: {leaked}")
-    copied = latin_words(strip_placeholders(source)) | {w.casefold() for w in do_not_translate}
+    copied = latin_words(strip_placeholders(source)) | {w.casefold() for w in names}
     prose = strip_placeholders(form)
     native = re.sub(r"[A-Za-z]+", lambda m: " " if m.group().casefold() in copied else m.group(), prose)
-    share = script_share(code, remove_words(native, do_not_translate))
+    share = script_share(code, remove_words(native, names))
     if share is not None and share < 0.5:
         problems.append(f"mostly not in the {code} script (wrong language?)")
     return problems
@@ -138,7 +140,7 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
         if "semicolon-list" in flags:
             errors.extend(f"form {index}: {p}" for p in keyword_problems(form))
         else:
-            problems = script_problems(policy.code, form, sources, policy.do_not_translate)
+            problems = script_problems(policy.code, form, sources, policy.do_not_translate + policy.may_keep)
             errors.extend(f"form {index}: {p}" for p in problems)
         errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):

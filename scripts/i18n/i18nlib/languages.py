@@ -10,7 +10,7 @@ GLOSSARY_TERMS = (
     "session", "context colour", "bell", "notification", "clipboard", "paste", "preferences",
     "shortcut",
 )
-_DEFAULT_KEYS = {"reference_domains", "max_length_ratio", "do_not_translate"}
+_DEFAULT_KEYS = {"reference_domains", "max_length_ratio", "do_not_translate", "may_keep"}
 _REQUIRED = {"name", "formality", "confidence", "direction"}
 _OPTIONAL = {"plural_forms", "max_length_ratio", "strict_glossary", "notes", "glossary"}
 
@@ -37,11 +37,17 @@ class Language:
 
 @dataclass(frozen=True)
 class Languages:
-    """The whole file: shared defaults and every language by code."""
+    """The whole file: shared defaults and every language by code.
+
+    `do_not_translate` names must stay as written; `may_keep` names may stay
+    in Latin script or take a language's own term, so the validator accepts
+    them without requiring them.
+    """
 
     reference_domains: tuple[str, ...]
     do_not_translate: tuple[str, ...]
     langs: dict[str, Language]
+    may_keep: tuple[str, ...] = ()
 
 
 def _expect(value, kind, where: str):
@@ -116,4 +122,5 @@ def parse_languages(data: dict) -> Languages:
         reference_domains=domains,
         do_not_translate=_strings(defaults.get("do_not_translate", []), "defaults.do_not_translate"),
         langs=langs,
+        may_keep=_strings(defaults.get("may_keep", []), "defaults.may_keep"),
     )

@@ -319,11 +319,11 @@ def _syntax_spans(form: str, source: str) -> list[tuple[int, int]]:
     return spans
 
 
-def foreign_words(code: str, form: str, source: str, do_not_translate: tuple[str, ...] | list[str] = ()) -> list[str]:
+def foreign_words(code: str, form: str, source: str, names: tuple[str, ...] | list[str] = ()) -> list[str]:
     """Latin-script words (two letters or more) a translation into a
     non-Latin-script language may not hold; empty for Latin-script languages.
 
-    A Latin word passes when it is in `do_not_translate`, inside backticks or
+    A Latin word passes when it is one of the protected `names`, inside backticks or
     a placeholder, part of a code-like token copied from `source` (digits,
     `_ # . / ( )`, a leading `-`, mixedCase, ALL CAPS) or of a syntax line
     copied from it (`_syntax_spans`), or a name `source` capitalises
@@ -339,7 +339,7 @@ def foreign_words(code: str, form: str, source: str, do_not_translate: tuple[str
     source = _BACKTICK_RE.sub(" ", _PLACEHOLDER_RE.sub("_", source))
     copied = latin_words(source)
     syntax = _syntax_spans(form, source)
-    protected = {w.casefold() for w in do_not_translate}
+    protected = {w.casefold() for w in names}
     names = _source_names(source)
 
     def glued(start: int, end: int) -> bool:
