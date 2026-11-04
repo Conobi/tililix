@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import re
 import ssl
 import sys
 import time
@@ -16,6 +17,7 @@ from . import BackendError, BackendUnavailable, redact
 RETRIES = 3
 MAX_DELAY = 60.0
 _FATAL = (401, 403, 404)
+_SECONDS_RE = re.compile(r"[0-9]{1,6}")
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -37,8 +39,9 @@ def opener() -> urllib.request.OpenerDirector:
 
 
 def retry_delay(retry_after: str | None, attempt: int) -> float:
-    """`Retry-After` seconds when given (capped at 60 s), else 1, 2, 4… s."""
-    if retry_after and retry_after.strip().isdigit():
+    """`Retry-After` seconds when given as 1–6 ASCII digits (capped at 60 s),
+    else 1, 2, 4… s; `str.isdigit` would accept "²", which `float` refuses."""
+    if retry_after and _SECONDS_RE.fullmatch(retry_after.strip()):
         return min(MAX_DELAY, float(retry_after.strip()))
     return min(MAX_DELAY, float(2**attempt))
 

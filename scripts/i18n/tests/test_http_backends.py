@@ -362,3 +362,15 @@ def test_environment_proxies_are_never_used(server, monkeypatch):
         assert proxy.seen == [] and len(server.seen) == 1
     finally:
         proxy.httpd.shutdown()
+
+
+@pytest.mark.parametrize("header", ["²", "٣", "７", "1234567", "-1", "1e3", "3.5", ""])
+def test_retry_after_honours_only_ascii_seconds(header):
+    assert retry_delay(header, 1) == 2.0
+
+
+def test_retry_after_with_a_superscript_digit_still_retries(server):
+    server.reply(429, b"", **{"Retry-After": "²"})
+    server.reply(200, {"ok": 1})
+    sleeps = []
+    assert _post(server.url, sleeps) == {"ok": 1} and sleeps == [1.0]
