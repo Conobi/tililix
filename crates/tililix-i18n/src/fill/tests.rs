@@ -103,6 +103,62 @@ fn fill_asserts_on_a_duplicate_name_in_debug_builds() {
 }
 
 #[test]
+fn a_fitting_translation_is_filled() {
+    let args: Args = &[("name", &"x")];
+    let msgid = "Delete {name}?";
+    assert_eq!(
+        fill_translated("Supprimer {name} ?", msgid, msgid, None, args),
+        "Supprimer x ?"
+    );
+}
+
+/// Adversary: a translation renaming, dropping or adding a placeholder gives the
+/// English text, filled, in every build (no debug panic, no raw `{nom}`).
+#[test]
+fn a_translation_with_other_placeholders_gives_the_english_text() {
+    let args: Args = &[("name", &"x"), ("n", &2)];
+    let msgid = "Delete {name}?";
+    for translated in [
+        "Supprimer {nom} ?",
+        "Supprimer ?",
+        "Supprimer {name} ({n}) ?",
+        "{name}{name}{nom}",
+    ] {
+        assert_eq!(
+            fill_translated(translated, msgid, msgid, None, args),
+            "Delete x?",
+            "{translated:?}"
+        );
+    }
+}
+
+/// A plural form may leave `{n}` out ("one file"), never another name, and may
+/// only use the names of the two msgids.
+#[test]
+fn a_plural_form_may_leave_out_only_n() {
+    let args: Args = &[("n", &1), ("dir", &"d")];
+    let (one, many) = ("{n} file in {dir}", "{n} files in {dir}");
+    let fill_form = |form| fill_translated(form, one, one, Some(many), args);
+    assert_eq!(fill_form("un fichier dans {dir}"), "un fichier dans d");
+    assert_eq!(fill_form("{n} fichier dans {dir}"), "1 fichier dans d");
+    assert_eq!(fill_form("{n} fichier"), "1 file in d");
+    assert_eq!(fill_form("{n} fichier dans {dossier}"), "1 file in d");
+}
+
+#[test]
+fn the_english_fallback_warns_once_per_msgid() {
+    assert!(warn_once("a msgid only this test uses"));
+    assert!(!warn_once("a msgid only this test uses"));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "MissingName")]
+fn a_placeholder_missing_from_the_english_msgid_still_asserts() {
+    fill_translated("{m}", "{m}", "{m}", None, &[]);
+}
+
+#[test]
 fn isolate_wraps_in_fsi_and_pdi() {
     assert_eq!(isolate("a.txt"), "\u{2068}a.txt\u{2069}");
 }

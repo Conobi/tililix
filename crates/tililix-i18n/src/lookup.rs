@@ -3,10 +3,12 @@
 //! Every function here returns the msgid (filled, for `_f`) when there is no
 //! translation: no [`init`](crate::init), the `C` locale, no catalogue, an
 //! untranslated or fuzzy entry, a msgid or context holding a NUL byte, or a
-//! catalogue result that is not UTF-8. None of them panics in release builds.
+//! catalogue result that is not UTF-8; `_f` also when the translation's
+//! placeholders differ from the msgid's. None of them panics in release
+//! builds, nor on a bad translation in debug builds.
 
 use crate::ffi;
-use crate::fill::{fill, Args};
+use crate::fill::{fill, fill_translated, Args};
 
 /// The gettext domain: catalogues are `<dir>/<lang>/LC_MESSAGES/tililix.mo`.
 pub const DOMAIN: &str = "tililix";
@@ -45,24 +47,32 @@ pub fn npgettext(msgctxt: &str, msgid: &str, msgid_plural: &str, n: u32) -> Stri
     lookup_plural(Some(msgctxt), msgid, msgid_plural, n)
 }
 
-/// [`gettext`], then [`fill`] with `args`.
+/// [`gettext`], then [`fill`] with `args`; the msgid instead of a translation
+/// whose placeholders differ from the msgid's (a warning is logged once).
 pub fn gettext_f(msgid: &str, args: Args) -> String {
-    fill(&gettext(msgid), args)
+    fill_translated(&gettext(msgid), msgid, msgid, None, args)
 }
 
-/// [`pgettext`], then [`fill`] with `args`.
+/// [`pgettext`], then [`fill`] with `args`; placeholders checked as in [`gettext_f`].
 pub fn pgettext_f(msgctxt: &str, msgid: &str, args: Args) -> String {
-    fill(&pgettext(msgctxt, msgid), args)
+    fill_translated(&pgettext(msgctxt, msgid), msgid, msgid, None, args)
 }
 
-/// [`ngettext`], then [`fill`] with `args`; `n` is not added to `args`.
+/// [`ngettext`], then [`fill`] with `args`; `n` is not added to `args`. A form
+/// using names the msgids lack, or leaving out one other than `{n}`, gives
+/// English's form instead (a warning is logged once).
 pub fn ngettext_f(msgid: &str, msgid_plural: &str, n: u32, args: Args) -> String {
-    fill(&ngettext(msgid, msgid_plural, n), args)
+    let english = english_form(msgid, msgid_plural, n);
+    let form = ngettext(msgid, msgid_plural, n);
+    fill_translated(&form, english, msgid, Some(msgid_plural), args)
 }
 
-/// [`npgettext`], then [`fill`] with `args`; `n` is not added to `args`.
+/// [`npgettext`], then [`fill`] with `args`; `n` is not added to `args`;
+/// placeholders checked as in [`ngettext_f`].
 pub fn npgettext_f(msgctxt: &str, msgid: &str, msgid_plural: &str, n: u32, args: Args) -> String {
-    fill(&npgettext(msgctxt, msgid, msgid_plural, n), args)
+    let english = english_form(msgid, msgid_plural, n);
+    let form = npgettext(msgctxt, msgid, msgid_plural, n);
+    fill_translated(&form, english, msgid, Some(msgid_plural), args)
 }
 
 /// `msgid` translated for `Lang::Ui`; for `Lang::English` the msgid itself,
@@ -74,9 +84,13 @@ pub fn gettext_in(lang: Lang, msgid: &str) -> String {
     }
 }
 
-/// [`gettext_in`], then [`fill`] with `args`.
+/// [`gettext_f`] for `Lang::Ui`; for `Lang::English` the msgid filled,
+/// without any catalogue access (pure).
 pub fn gettext_in_f(lang: Lang, msgid: &str, args: Args) -> String {
-    fill(&gettext_in(lang, msgid), args)
+    match lang {
+        Lang::Ui => gettext_f(msgid, args),
+        Lang::English => fill(msgid, args),
+    }
 }
 
 /// [`ngettext_f`] for `Lang::Ui`; for `Lang::English` English's rule

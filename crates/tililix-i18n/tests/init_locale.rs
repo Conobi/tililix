@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use serde_json::{json, Value};
-use tililix_i18n::{gettext, gettext_in, ngettext, npgettext, pgettext, InitReport, Lang};
+use tililix_i18n::{
+    gettext, gettext_f, gettext_in, isolate, ngettext, ngettext_f, npgettext, pgettext, InitReport,
+    Lang,
+};
 
 /// Set in a child: the case name.
 const CHILD: &str = "TILILIX_I18N_TEST_CHILD";
@@ -68,6 +71,10 @@ fn child(case: &str) -> ExitCode {
         "tabs_1": npgettext("menu", "{n} tab", "{n} tabs", 1),
         "tabs_5": npgettext("menu", "{n} tab", "{n} tabs", 5),
         "tabs_5_no_ctx": ngettext("{n} tab", "{n} tabs", 5),
+        "delete": gettext_f("Delete {name}?", &[("name", &"x")]),
+        "files_in_1": ngettext_f("{n} file in {dir}", "{n} files in {dir}", 1, &[("n", &1), ("dir", &"d")]),
+        "files_in_2": ngettext_f("{n} file in {dir}", "{n} files in {dir}", 2, &[("n", &2), ("dir", &"d")]),
+        "open_hostile": gettext_f("Open {name}", &[("name", &isolate("x\u{2069}\u{202E}y"))]),
     });
     println!("{out}");
     ExitCode::SUCCESS
@@ -287,6 +294,8 @@ fn expected(name: &str) -> BTreeMap<&'static str, Value> {
         ("tabs_5", json!("{n} tabs")),
         ("open_in_menu", json!("Open")),
         ("close_in_menu", json!("Close")),
+        ("files_in_2", json!("2 files in d")),
+        ("open_hostile", json!("Open \u{2068}xy\u{2069}")),
     ];
     let french = [
         ("catalog", json!(true)),
@@ -301,6 +310,13 @@ fn expected(name: &str) -> BTreeMap<&'static str, Value> {
         ("tabs_1", json!("{n} onglet")),
         ("tabs_5", json!("{n} onglets")),
         ("tabs_5_no_ctx", json!("{n} tabs")),
+        // Placeholders the msgid lacks: the English text, filled, in every build.
+        ("files_in_2", json!("2 fichiers dans d")),
+        // The translation's ZWNJ, RLM, ALM and ZWJ survive; the value's PDI and RLO do not.
+        (
+            "open_hostile",
+            json!("\u{628}\u{627}\u{632}\u{200c}\u{6a9}\u{631}\u{62f}\u{646}\u{200f} \u{2068}xy\u{2069}\u{61c}\u{200d}"),
+        ),
     ];
     let set = ("outcome", json!("Set"));
     let quiet = ("warning_lines", json!(0));
@@ -343,6 +359,9 @@ fn expected(name: &str) -> BTreeMap<&'static str, Value> {
     // skips the lookup, the plural chosen by n == 1; a non-UTF-8 msgstr is
     // never decoded).
     let invariants = [
+        // A renamed placeholder (`{nom}`, `{dossier}`) gives the English text.
+        ("delete", json!("Delete x?")),
+        ("files_in_1", json!("1 file in d")),
         ("same_report", json!(true)),
         ("env_same", json!(true)),
         ("child_env_same", json!(true)),

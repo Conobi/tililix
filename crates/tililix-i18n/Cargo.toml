@@ -8,6 +8,7 @@ description = "GUI translation for Tililix: gettext lookups, placeholders, local
 
 [dependencies]
 libc = { workspace = true }
+log = { workspace = true }
 
 [dev-dependencies]
 proptest = "1"

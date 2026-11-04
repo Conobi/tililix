@@ -4,7 +4,9 @@
 //! into the output and never scanned, so a value holding `{name}` or `{{`
 //! stays literal text (a translated string can never re-expand user data).
 
+use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::sync::{Mutex, PoisonError};
 
 /// Named placeholder values; each name appears at most once.
 pub type Args<'a> = &'a [(&'a str, &'a dyn std::fmt::Display)];
@@ -23,12 +25,85 @@ pub(crate) enum Problem {
 /// is kept verbatim. Unused args are ignored.
 ///
 /// Debug builds panic on a name missing from `args` or given twice: both are
-/// programming errors the `check.py` lint and the translation validator
-/// should have caught. Release builds keep the text verbatim / the first value.
+/// programming errors in Tililix's own text, which the `check.py` lint should
+/// have caught. Release builds keep the text verbatim / the first value. Give
+/// it trusted templates only: the `_f` lookups check a translation's
+/// placeholders first ([`fill_translated`]).
 pub fn fill(template: &str, args: Args) -> String {
     let (out, problem) = substitute(template, args);
     debug_assert!(problem.is_none(), "fill: {problem:?} in {template:?}");
     out
+}
+
+/// `translated` filled with `args`, unless its placeholders break the
+/// translation validator's rule for `msgid` (and `msgid_plural`, for a plural
+/// form): then `english`, the English text for the same count, filled
+/// instead, in every build, with a warning logged once per msgid.
+///
+/// Translations are untrusted: a `.po` writing `{nom}` for `{name}` must
+/// neither show a raw placeholder nor trip [`fill`]'s debug assertion inside
+/// a GTK callback. The assertion still guards the English text.
+pub(crate) fn fill_translated(
+    translated: &str,
+    english: &str,
+    msgid: &str,
+    msgid_plural: Option<&str>,
+    args: Args,
+) -> String {
+    if translated != english && !placeholders_fit(translated, msgid, msgid_plural) {
+        warn_once(msgid);
+        return fill(english, args);
+    }
+    fill(translated, args)
+}
+
+/// The validator's rule: `form` uses only the msgids' names, and all of them,
+/// except `n`, which a plural form may leave out ("one file").
+fn placeholders_fit(form: &str, msgid: &str, msgid_plural: Option<&str>) -> bool {
+    let allowed: BTreeSet<&str> = names(msgid)
+        .into_iter()
+        .chain(msgid_plural.map(names).unwrap_or_default())
+        .collect();
+    let used: BTreeSet<&str> = names(form).into_iter().collect();
+    used.is_subset(&allowed)
+        && allowed
+            .iter()
+            .all(|name| used.contains(name) || (msgid_plural.is_some() && *name == "n"))
+}
+
+/// The `{name}` placeholders of `template`, read as [`substitute`] reads them.
+fn names(template: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let mut rest = template;
+    while let Some(at) = rest.find(['{', '}']) {
+        let tail = &rest[at..];
+        if tail.starts_with("{{") || tail.starts_with("}}") {
+            rest = &tail[2..];
+        } else if let Some((name, len)) = placeholder(tail) {
+            found.push(name);
+            rest = &tail[len..];
+        } else {
+            rest = &tail[1..];
+        }
+    }
+    found
+}
+
+/// Logs that `msgid`'s translation was replaced by English, the first time
+/// only; true when it logged. The translation itself is never logged.
+pub(crate) fn warn_once(msgid: &str) -> bool {
+    static WARNED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
+    let first = WARNED
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(msgid.to_owned());
+    if first {
+        log::warn!(
+            "i18n: the translation of {msgid:?} has other placeholders than the English text; \
+             showing English"
+        );
+    }
+    first
 }
 
 /// [`fill`] without the debug assertion, reporting the first problem met.

@@ -33,3 +33,14 @@ msgid "{n} tab"
 msgid_plural "{n} tabs"
 msgstr[0] ""
 msgstr[1] ""
+
+msgid "Delete {name}?"
+msgstr ""
+
+msgid "{n} file in {dir}"
+msgid_plural "{n} files in {dir}"
+msgstr[0] ""
+msgstr[1] ""
+
+msgid "Open {name}"
+msgstr ""

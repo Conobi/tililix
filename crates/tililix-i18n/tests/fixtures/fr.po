@@ -38,3 +38,17 @@ msgid "{n} tab"
 msgid_plural "{n} tabs"
 msgstr[0] "{n} onglet"
 msgstr[1] "{n} onglets"
+
+# A renamed placeholder: the English text is shown instead.
+msgid "Delete {name}?"
+msgstr "Supprimer {nom} ?"
+
+# Form 0 renames {dir}, form 1 is right.
+msgid "{n} file in {dir}"
+msgid_plural "{n} files in {dir}"
+msgstr[0] "{n} fichier dans {dossier}"
+msgstr[1] "{n} fichiers dans {dir}"
+
+# ZWNJ, RLM, ALM and ZWJ that the translation needs, around a placeholder.
+msgid "Open {name}"
+msgstr "باز‌کردن‏ {name}؜‍"
