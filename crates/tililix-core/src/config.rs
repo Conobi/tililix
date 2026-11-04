@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use tililix_i18n::{gettext_f, gettext_in, gettext_in_f, Lang};
 
+use crate::text::{escape_for_display, EscapeMode};
+
 use crate::profile::{
     FeatureTag, ShaderAnimation, ShaderPath, MAX_FONT_FEATURES, MAX_FONT_SIZE, MAX_FONT_WEIGHT,
     MAX_SHADERS, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
@@ -1511,8 +1513,10 @@ pub enum RenameProfileError {
 }
 
 impl RenameProfileError {
-    /// The sentence the Preferences dialog shows above the name field, in `lang`.
-    pub fn message(&self, lang: Lang) -> String {
+    /// The sentence the Preferences dialog shows above the name field, in `lang`. `shown`
+    /// turns the stored name, untrusted user text, into what the sentence may hold: the GUI
+    /// passes its clean-then-bidi-isolate helper, [`Display`](fmt::Display) escapes it.
+    pub fn message(&self, lang: Lang, shown: impl Fn(&str) -> String) -> String {
         match self {
             // Translators: [error] Preferences › Profile › Name. Shown above the name field while it is empty.
             Self::Empty => gettext_in(lang, "A profile needs a name."),
@@ -1520,13 +1524,13 @@ impl RenameProfileError {
                 lang,
                 // Translators: [error] Preferences › Profile › Name. The typed name is already another profile's. {name}: the typed name, e.g. `work`.
                 "Another profile is already called “{name}”.",
-                &[("name", name)],
+                &[("name", &shown(name))],
             ),
             Self::NotFound(name) => gettext_in_f(
                 lang,
                 // Translators: [error] Preferences › Profile › Name. The profile was deleted while being renamed. {name}: its old name, e.g. `work`.
                 "There is no profile called “{name}”.",
-                &[("name", name)],
+                &[("name", &shown(name))],
             ),
         }
     }
@@ -1534,7 +1538,8 @@ impl RenameProfileError {
 
 impl fmt::Display for RenameProfileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message(Lang::English))
+        let escaped = |name: &str| escape_for_display(name, EscapeMode::Inline);
+        f.write_str(&self.message(Lang::English, escaped))
     }
 }
 
@@ -2698,10 +2703,32 @@ mod tests {
         );
         let taken = RenameProfileError::Taken("home".into());
         assert_eq!(
-            taken.message(Lang::English),
+            taken.message(Lang::English, str::to_owned),
             "Another profile is already called “home”."
         );
-        assert_eq!(taken.message(Lang::Ui), taken.to_string());
+        assert_eq!(taken.message(Lang::Ui, str::to_owned), taken.to_string());
+    }
+
+    /// Adversary: a name with an override, an embedded PDI and an escape sequence goes
+    /// through the caller's `shown`, never raw, and the English Display escapes it.
+    #[test]
+    fn rename_errors_never_show_the_raw_name() {
+        let hostile = "a\u{202E}b\u{2069}c\u{1b}[31m";
+        let marked = |name: &str| format!("<{}>", name.len());
+        for error in [
+            RenameProfileError::Taken(hostile.into()),
+            RenameProfileError::NotFound(hostile.into()),
+        ] {
+            let message = error.message(Lang::Ui, marked);
+            assert!(message.contains(&marked(hostile)), "{message:?}");
+            assert!(!message.contains(hostile), "{message:?}");
+            let english = error.to_string();
+            assert!(
+                english.contains("a\\u{202E}b\\u{2069}c\\u{001B}[31m"),
+                "{english:?}"
+            );
+            assert!(!english.chars().any(|c| c.is_control()), "{english:?}");
+        }
     }
 
     // -----------------------------------------------------------------------

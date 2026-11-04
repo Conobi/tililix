@@ -107,6 +107,30 @@ fn isolate_wraps_in_fsi_and_pdi() {
     assert_eq!(isolate("a.txt"), "\u{2068}a.txt\u{2069}");
 }
 
+/// Adversary: a PDI that would close the isolation early, an override, an
+/// embedding and nested isolates.
+#[test]
+fn isolate_cannot_be_broken_out_of() {
+    assert_eq!(
+        isolate("a\u{2069}b\u{202E}c\u{202A}d\u{2066}e\u{2067}f\u{2068}g\u{202C}"),
+        "\u{2068}abcdefg\u{2069}"
+    );
+    let wrapped = isolate("\u{2069}\u{2069}x");
+    assert_eq!(wrapped.matches('\u{2069}').count(), 1, "{wrapped:?}");
+}
+
+/// What translators need stays: ZWNJ/ZWJ (Persian, Indic) and LRM/RLM/ALM in
+/// the template, around an isolated hostile value.
+#[test]
+fn a_template_keeps_its_joiners_and_marks_around_an_isolated_value() {
+    let template = "\u{645}\u{6CC}\u{200C}\u{634}\u{648}\u{62F} {v}\u{200F}\u{61C}\u{200E}\u{200D}";
+    let value = isolate("x\u{2069}\u{202E}y");
+    assert_eq!(
+        fill(template, &[("v", &value)]),
+        "\u{645}\u{6CC}\u{200C}\u{634}\u{648}\u{62F} \u{2068}xy\u{2069}\u{200F}\u{61C}\u{200E}\u{200D}"
+    );
+}
+
 /// Reference grammar: split the template into tokens first, then map each.
 fn reference(template: &str, args: Args) -> String {
     let token = regex::Regex::new(r"\{\{|\}\}|\{[A-Za-z_][A-Za-z0-9_]*\}|[^{}]+|[{}]")

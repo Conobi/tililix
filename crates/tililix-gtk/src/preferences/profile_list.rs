@@ -494,7 +494,7 @@ fn chevron() -> gtk4::Image {
 /// the list stays cheap to build. Config text loses its control and format characters (then
 /// is bidi-isolated in a right-to-left UI); show the result as plain text.
 fn profile_subtitle(name: &str, profile: &tililix_core::Profile, theme: &str) -> String {
-    let user = |text: &str| crate::bidi::user_text(&tililix_render::text::display_safe(text));
+    let user = crate::bidi::user_text;
     let font_info = gettext_f(
         // Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
         "{family} · {size} pt",

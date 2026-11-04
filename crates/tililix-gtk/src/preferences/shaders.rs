@@ -331,7 +331,7 @@ impl ShaderLibrarySource for DiskLibrary {
             Some(&gettext_f(
                 // Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
                 "Replace “{name}”?",
-                &[("name", &crate::bidi::user_text(&display_safe(name)))],
+                &[("name", &crate::bidi::user_text(name))],
             )),
             Some(&gettext(
                 // Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.

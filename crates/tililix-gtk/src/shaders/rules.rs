@@ -108,7 +108,7 @@ impl Failure {
 /// `label` as the `{file}` value of a notice in `lang`: without control or bidi characters,
 /// then isolated in a right-to-left UI (never in English, so the log stays byte-identical).
 fn file_arg(lang: Lang, label: &str) -> String {
-    user_text_in(lang, &display_safe(label))
+    user_text_in(lang, label)
 }
 
 /// The last component of `path`, without control or bidi characters.

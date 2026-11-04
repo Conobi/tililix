@@ -17,6 +17,7 @@ use tililix_i18n::{gettext_in, gettext_in_f, Lang};
 use std::collections::HashMap;
 
 use tililix_render::shader::header::{header_description, header_sentence, HEADER_READ_BYTES};
+use tililix_render::text::display_safe;
 
 use crate::shader_loader::{
     open_stamped, read_prefix_of, read_regular, FileOps, FileStamp, LoadError, SystemFileOps,
@@ -121,11 +122,14 @@ pub(crate) enum Imported {
     AlreadyThere(String),
 }
 
-/// The name `source` gets in the library: its file name without `.glsl` (the whole file name
-/// when it lacks one, `.glsl` then being added), under the name rules.
+/// The name `source` gets in the library: its file name without control or format characters
+/// ([`display_safe`]) and without `.glsl` (the whole file name when it lacks one, `.glsl` then
+/// being added), under the name rules. Cleaned here once, so the library file, the notes, the
+/// replace dialog and the log all get the same safe name.
 pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
     let file_name = source.file_name().unwrap_or_default();
-    let text = file_name.to_str().ok_or(ImportError::NotUtf8Name)?;
+    let text = display_safe(file_name.to_str().ok_or(ImportError::NotUtf8Name)?);
+    let text = text.as_str();
     if text.starts_with('.') {
         // A hidden file, `.glsl` itself included.
         return Err(ShaderPathError::HiddenName.into());
@@ -755,6 +759,28 @@ mod tests {
             Err(ImportError::NotUtf8Name)
         );
         assert_eq!(name("/"), Err(ImportError::BadName(ShaderPathError::Empty)));
+    }
+
+    /// Adversary: the name loses its control and format characters before the rules and every
+    /// consumer (the library file, notes, the replace dialog, the log) see it.
+    #[test]
+    fn shader_library_adversary_import_names_are_display_safe() {
+        let name = |p: &str| import_name(Path::new(p));
+        assert_eq!(
+            name("/x/a\u{202E}b\u{2069}c\u{1b}[31md\u{9b}e\u{200B}.glsl"),
+            Ok("abc[31mde".into())
+        );
+        assert_eq!(
+            name("/x/\u{200B}.hidden.glsl"),
+            Err(ImportError::BadName(ShaderPathError::HiddenName)),
+            "an invisible first character cannot hide a dot file"
+        );
+        assert_eq!(
+            name("/x/\u{202E}\u{7}"),
+            Err(ImportError::BadName(ShaderPathError::Empty))
+        );
+        let exists = ImportError::Exists("crt".into()).message(Lang::English);
+        assert_eq!(exists, "the library already has a shader named crt");
     }
 
     /// A name that appears between the existence check and the publish is never overwritten

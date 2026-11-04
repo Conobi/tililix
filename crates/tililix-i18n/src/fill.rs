@@ -98,8 +98,19 @@ fn duplicate_name(args: Args) -> Option<String> {
 /// or tab name) keeps its own direction inside right-to-left text. Callers
 /// apply it only under an RTL default direction, so English output and
 /// accessible names are unchanged in LTR.
+///
+/// The embeddings, overrides and isolates (U+202A–U+202E, U+2066–U+2069) are
+/// dropped from `value` first: a PDI in it would end the isolation early, and
+/// an unclosed override would reorder the translated text after it. Other
+/// controls are the caller's to drop (`display_safe` in the GUI).
 pub fn isolate(value: &str) -> String {
-    format!("\u{2068}{value}\u{2069}")
+    let inner: String = value.chars().filter(|&c| !is_bidi_control(c)).collect();
+    format!("\u{2068}{inner}\u{2069}")
+}
+
+/// An explicit bidi embedding, override or isolate character.
+fn is_bidi_control(c: char) -> bool {
+    matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
 
 #[cfg(test)]

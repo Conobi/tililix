@@ -756,7 +756,10 @@ fn build_general_group(
                 .config
                 .borrow_mut()
                 .rename_profile_config(&old_name, &new_name);
-            let reason = renamed.as_ref().err().map(|e| e.message(Lang::Ui));
+            let reason = renamed
+                .as_ref()
+                .err()
+                .map(|e| e.message(Lang::Ui, crate::bidi::user_text));
             if let Some(group) = group_weak.upgrade() {
                 group.set_description(reason.as_deref().map(glib::markup_escape_text).as_deref());
             }
