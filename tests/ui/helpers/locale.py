@@ -7,13 +7,15 @@ TililixApp.extra_env) so that LANG decides the locale.
 
 import gettext
 import json
+import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-PSEUDO_INFO = ROOT / "target" / "i18n" / "pseudo.json"
+# Where scripts/i18n/pseudo.py writes it: Cargo's target dir, `$CARGO_TARGET_DIR` else `<repo>/target`.
+PSEUDO_INFO = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "i18n" / "pseudo.json"
 
 
 def _available():

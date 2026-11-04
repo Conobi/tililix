@@ -39,7 +39,7 @@ command -v xvfb-run >/dev/null 2>&1 || fail "xvfb-run not found (install xorg-se
 command -v dbus-run-session >/dev/null 2>&1 || fail "dbus-run-session not found (install dbus)"
 command -v eglinfo >/dev/null 2>&1 || fail "eglinfo not found (install mesa-utils)"
 
-export TILILIX_BIN="${TILILIX_BIN:-$ROOT/target/release/tililix}"
+export TILILIX_BIN="${TILILIX_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/tililix}"
 [ -x "$TILILIX_BIN" ] || fail "no binary at $TILILIX_BIN — run: cargo build --release"
 
 export TILILIX_TEST_DISPLAY=1
