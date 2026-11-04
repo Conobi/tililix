@@ -34,8 +34,9 @@ const NO_VALUE: i32 = -1;
 pub(crate) const COPY_TOAST_TITLE: &str = gettext_noop("Copied to clipboard");
 
 /// The title of the toast refusing a split that would leave a terminal
-/// under [`tililix_core::MIN_SPLIT_CELLS`].
-pub(crate) const NO_ROOM_TOAST_TITLE: &str = "Not enough room to split";
+/// under [`tililix_core::MIN_SPLIT_CELLS`] (a msgid: translate at use).
+// Translators: [toast] Refused split notification › Title. The pane is too small to be split in two. Max 40 chars.
+pub(crate) const NO_ROOM_TOAST_TITLE: &str = gettext_noop("Not enough room to split");
 
 /// The attention state the application owns: the core notifier, plus what
 /// the view keeps for it.
