@@ -154,3 +154,14 @@ def test_render_keeps_header_comment():
     po = polib.POFile(wrapwidth=0)
     po.header = "French translations for tililix."
     assert render_po(po).startswith("# French translations for tililix.\n")
+
+
+def test_commit_checks_accelerators_like_check_py(po_dir):
+    import polib
+    path = po_dir / "fr.po"
+    before = path.read_bytes()
+    po = load_po(path)
+    po.append(polib.POEntry(msgid="_Quit", msgstr="Quitter"))
+    with pytest.raises(ToolError, match="accelerator"):
+        commit_po(po, path)
+    assert path.read_bytes() == before

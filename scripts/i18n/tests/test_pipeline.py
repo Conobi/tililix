@@ -220,3 +220,30 @@ def test_a_rejected_lone_surrogate_is_fed_back_as_encodable_text():
     assert any("\\ud800" in f for f in retry["entries"][0]["feedback"])
     for mode in ("prompt", "request-json"):
         stdin_text(mode, "Translate.", retry).encode("utf-8")
+
+
+def test_a_merge_msgfmt_rejects_fails_only_the_offending_entries():
+    from i18nlib.pofile import ToolError
+    a, b, s = A.entry()["key"], B.entry()["key"], S.entry()["key"]
+    calls = []
+
+    def commit(accepted):
+        calls.append(sorted(accepted))
+        if a in accepted:
+            raise ToolError("msgfmt failed: msgstr lacks the keyboard accelerator mark")
+        return MergeResult(applied=list(accepted))
+    report = run_language(job(A, B, S), Stub(ok()), Options(retries=0), commit)
+    assert sorted(report.translated) == sorted([b, s]) and list(report.untranslated) == [a]
+    assert report.untranslated[a]["reasons"] == ["merge failed: msgfmt failed: msgstr lacks the keyboard accelerator mark"]
+    assert report.untranslated[a]["rejected"] == ["≈ New Tab"]
+    assert len(calls) <= 5
+
+
+def test_a_disk_failure_still_fails_the_whole_batch_at_once():
+    calls = []
+
+    def commit(accepted):
+        calls.append(accepted)
+        raise OSError("disk full")
+    report = run_language(job(A, B), Stub(ok()), Options(retries=0), commit)
+    assert len(calls) == 1 and len(report.untranslated) == 2

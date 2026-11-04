@@ -29,6 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import polib  # noqa: E402
 
+from i18nlib.pofile import MSGFMT_CHECKS  # noqa: E402
 from i18nlib.pseudo import LOCALE, STYLES, pseudo_catalogue  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,7 +88,7 @@ def destinations(dev: Path) -> tuple[list[Path], Path]:
 
 
 def compile_into(po_path: Path, directories: list[Path]) -> list[Path]:
-    """`msgfmt -c --check-accelerators=_` of `po_path` into `<dir>/en@pseudo/LC_MESSAGES/tililix.mo`."""
+    """`msgfmt` with MSGFMT_CHECKS of `po_path` into `<dir>/en@pseudo/LC_MESSAGES/tililix.mo`."""
     written = []
     env = {**os.environ, "LC_ALL": "C", "LANGUAGE": ""}
     for directory in directories:
@@ -95,7 +96,7 @@ def compile_into(po_path: Path, directories: list[Path]) -> list[Path]:
         out.parent.mkdir(parents=True, exist_ok=True)
         tmp = out.with_name(f".tililix.mo.tmp.{os.getpid()}")
         proc = subprocess.run(
-            ["msgfmt", "-c", "--check-accelerators=_", "-o", str(tmp), str(po_path)],
+            ["msgfmt", *MSGFMT_CHECKS, "-o", str(tmp), str(po_path)],
             capture_output=True, text=True, check=False, env=env,
         )
         if proc.returncode != 0:

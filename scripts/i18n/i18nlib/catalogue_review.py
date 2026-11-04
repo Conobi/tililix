@@ -16,9 +16,8 @@ from .export import CREDITS, Export, Target, forms_of, has_content, needs_transl
 from .merge import MergeResult
 from .model import note_hash, parse_tag
 from .notes import split_notes
-from .pipeline import Job, review
+from .pipeline import Job, commit_bisecting, review
 from .plural import PluralForms, sample_slots
-from .pofile import ToolError
 from .prompt import CATALOGUE_REVIEW_INSTRUCTIONS
 from .schema import CATALOGUE_REVIEW_REQUEST_ID, CATALOGUE_REVIEW_RESPONSE
 from .validate import check_forms, typeset
@@ -193,11 +192,8 @@ def review_catalogue(job: Job, backend: Backend, commit: Commit, max_chars: int 
             report.rejected.append({**items[key], "cause": "; ".join(failure.reasons)})
         if not accepted:
             continue
-        try:
-            merged = commit(accepted)
-        except (ToolError, OSError, UnicodeError) as err:  # UnicodeError: a lone surrogate cannot be written
-            report.rejected.extend({**items[k], "cause": f"merge failed: {err}"} for k in accepted)
-            continue
+        merged, failed = commit_bisecting(commit, accepted)
+        report.rejected.extend({**items[k], "cause": why} for k, why in failed.items())
         report.applied.extend(items[k] for k in merged.applied)
         report.rejected.extend({**items[k], "cause": "entry no longer in the catalogue"} for k in merged.stale)
     return report

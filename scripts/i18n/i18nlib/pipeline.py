@@ -136,6 +136,31 @@ def review(job: Job, backend: Backend | None, request: dict, accepted: dict[str,
     return rejected
 
 
+def commit_bisecting(commit: Commit, accepted: dict[str, list[str]]) -> tuple[MergeResult, dict[str, str]]:
+    """Commit `accepted`, and the reason each entry that could not be merged failed.
+
+    When msgfmt rejects the merged po (ToolError) or an entry cannot be
+    encoded (UnicodeError), the entries are committed again in halves, so
+    only the offending ones fail; an OSError (disk, permissions) concerns
+    them all and fails them at once.
+    """
+    try:
+        return commit(accepted), {}
+    except OSError as err:
+        return MergeResult(), {key: f"merge failed: {err}" for key in accepted}
+    except (ToolError, UnicodeError) as err:
+        if len(accepted) == 1:
+            return MergeResult(), {key: f"merge failed: {err}" for key in accepted}
+    items = list(accepted.items())
+    merged, failed = MergeResult(), {}
+    for half in (dict(items[:len(items) // 2]), dict(items[len(items) // 2:])):
+        result, reasons = commit_bisecting(commit, half)
+        merged.applied.extend(result.applied)
+        merged.stale.extend(result.stale)
+        failed.update(reasons)
+    return merged, failed
+
+
 def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report: LangReport,
                failures: dict[str, Failure], known: list[dict]) -> list[str]:
     """Process one request; returns the keys to retry. Warnings are kept only
@@ -161,11 +186,9 @@ def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report
     failures.update(reviewed)
     retry = [*outcome.rejected, *outcome.missing, *reviewed]
     if accepted:
-        try:
-            merged = commit(accepted)
-        except (ToolError, OSError, UnicodeError) as err:  # UnicodeError: a lone surrogate cannot be written
-            failures.update({k: Failure([f"merge failed: {err}"]) for k in accepted})
-            return retry + list(accepted)
+        merged, failed = commit_bisecting(commit, accepted)
+        failures.update({k: Failure([why], accepted[k]) for k, why in failed.items()})
+        retry.extend(failed)
         report.translated.extend(merged.applied)
         report.stale.extend(merged.stale)
         entries = {e["key"]: e for e in request["entries"]}

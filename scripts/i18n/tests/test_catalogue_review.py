@@ -277,3 +277,18 @@ def test_review_entries_skip_translations_not_tagged_machine(tmp_path):
     assert [e["msgid"] for e in review_entries(po, plural).entries] == ["New Tab"]
     assert [e["msgid"] for e in review_entries(po, plural, include_human=True).entries] == [
         "New Tab", "Close Tab", "Move Tab", "Pin Tab"]
+
+
+def test_a_correction_msgfmt_rejects_fails_alone():
+    from i18nlib.pofile import ToolError
+
+    def commit(accepted):
+        if A["key"] in accepted:
+            raise ToolError("msgfmt failed: msgstr lacks the keyboard accelerator mark")
+        return MergeResult(applied=list(accepted))
+    stub = Stub(corrections((A["key"], ["Onglet neuf"], "wrong-word"),
+                            (B["key"], ["À propos du terminal Tililix"], "wrong-word")))
+    report = review_catalogue(job(A, B), stub, commit, 1_000_000)
+    assert [item["key"] for item in report.applied] == [B["key"]]
+    assert [(r["key"], r["cause"]) for r in report.rejected] == [
+        (A["key"], "merge failed: msgfmt failed: msgstr lacks the keyboard accelerator mark")]

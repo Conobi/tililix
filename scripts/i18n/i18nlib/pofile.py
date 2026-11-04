@@ -2,8 +2,9 @@
 
 A commit writes `po/.<lang>.po.tmp.<pid>` with polib, normalises it with
 `msgcat` (gettext's own writer, so `check.py merged` stays a byte comparison),
-fsyncs it, checks it with `msgfmt -c`, then renames it over the po. The po
-is therefore always either the previous or the next complete version.
+fsyncs it, checks it with `msgfmt` and MSGFMT_CHECKS, then renames it over
+the po. The po is therefore always either the previous or the next complete
+version.
 """
 
 import os
@@ -17,6 +18,9 @@ import polib
 from .codes import checked_code
 
 Hook = Callable[[str], None]
+# The msgfmt checks every catalogue passes, wherever it is compiled or merged:
+# a po committed here must not fail `check.py msgfmt` or the packaging build.
+MSGFMT_CHECKS = ("-c", "--check-accelerators=_")
 
 
 class ToolError(RuntimeError):
@@ -94,7 +98,7 @@ def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -
         hook("fsync")
         _fsync_path(tmp)
         hook("msgfmt")
-        run_tool(["msgfmt", "-c", "-o", os.devnull, str(tmp)])
+        run_tool(["msgfmt", *MSGFMT_CHECKS, "-o", os.devnull, str(tmp)])
         hook("replace")
         os.replace(tmp, po_path)
     except BaseException:

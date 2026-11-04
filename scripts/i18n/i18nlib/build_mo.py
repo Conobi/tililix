@@ -17,6 +17,7 @@ from pathlib import Path
 import polib
 
 from .codes import CodeError, checked_code
+from .pofile import MSGFMT_CHECKS
 
 TOOLS = ("msgfmt", "msgen", "msgcat")
 
@@ -46,7 +47,7 @@ def languages(po_dir: Path) -> list[str]:
 
 
 def compile_catalogues(po_dir: Path, pot: Path, en_identity: Path, dest: Path) -> list[str]:
-    """`msgfmt -c` of every po into `dest/<code>/LC_MESSAGES/tililix.mo`, then the en identity.
+    """`msgfmt` with MSGFMT_CHECKS of every po into `dest/<code>/LC_MESSAGES/tililix.mo`, then the en identity.
 
     Each `.mo` is written to a temp name and renamed, so a failure never
     leaves a truncated catalogue. Returns the codes compiled (en excluded).
@@ -56,10 +57,10 @@ def compile_catalogues(po_dir: Path, pot: Path, en_identity: Path, dest: Path) -
         out_dir = dest / code / "LC_MESSAGES"
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp = out_dir / f".tililix.mo.tmp.{os.getpid()}"
-        proc = _run(["msgfmt", "-c", "-o", str(tmp), str(po_dir / f"{code}.po")])
+        proc = _run(["msgfmt", *MSGFMT_CHECKS, "-o", str(tmp), str(po_dir / f"{code}.po")])
         if proc.returncode != 0:
             tmp.unlink(missing_ok=True)
-            raise BuildError(f"{code}.po: msgfmt -c failed:\n{proc.stderr.strip()}")
+            raise BuildError(f"{code}.po: msgfmt {' '.join(MSGFMT_CHECKS)} failed:\n{proc.stderr.strip()}")
         os.replace(tmp, out_dir / "tililix.mo")
     (dest / "en" / "LC_MESSAGES").mkdir(parents=True, exist_ok=True)
     proc = _run([str(en_identity), str(pot), str(dest)])

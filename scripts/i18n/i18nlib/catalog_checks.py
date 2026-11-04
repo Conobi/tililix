@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 from .codes import CodeError, checked_code
+from .pofile import MSGFMT_CHECKS
 
 
 
@@ -78,7 +79,7 @@ def check_merged(root: Path, only: list[Path] | None = None) -> list[str]:
 
 
 def check_msgfmt(root: Path, only: list[Path] | None = None) -> list[str]:
-    """Fails for each po whose name is no language code or that `msgfmt -c --check-accelerators=_` rejects.
+    """Fails for each po whose name is no language code or that `msgfmt` with MSGFMT_CHECKS rejects.
 
     `only` is ignored: every po is checked.
     """
@@ -92,7 +93,7 @@ def check_msgfmt(root: Path, only: list[Path] | None = None) -> list[str]:
         if not _is_code(po.stem):
             failures.append(f"po/{po.name}: file name is not a language code")
             continue
-        proc = _run(["msgfmt", "-c", "--check-accelerators=_", "-o", os.devnull, str(po)], root)
+        proc = _run(["msgfmt", *MSGFMT_CHECKS, "-o", os.devnull, str(po)], root)
         if proc.returncode != 0:
             failures.append(f"po/{po.name}: msgfmt -c rejects it")
             errors = [line for line in proc.stderr.decode("utf-8", "replace").splitlines() if "warning:" not in line]

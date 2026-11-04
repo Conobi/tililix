@@ -91,3 +91,10 @@ def test_a_po_name_with_a_trailing_newline_is_not_a_language(tree):
     (tree / "po" / "fr\n.po").write_text(_po("fr", "x"), encoding="utf-8")
     with pytest.raises(BuildError, match="not a language code"):
         languages(tree / "po")
+
+
+def test_compiling_checks_accelerators_like_check_py(tree, tmp_path):
+    (tree / "po" / "fr.po").write_text(HEADER + '"Language: fr\\n"\n\nmsgid "_Quit"\nmsgstr "Quitter"\n',
+                                       encoding="utf-8")
+    with pytest.raises(BuildError, match="accelerator"):
+        compile_catalogues(tree / "po", tree / "po" / "tililix.pot", EN_IDENTITY, tmp_path / "out")
