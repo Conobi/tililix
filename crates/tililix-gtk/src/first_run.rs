@@ -24,6 +24,7 @@ use tililix_core::{ColorScheme, Profile, ShaderPath, ThemeLibrary, DEFAULT_SCHEM
 use crate::application::Application;
 use crate::preferences::FontChoice;
 use crate::window::Window;
+use tililix_i18n::{gettext, gettext_noop, pgettext, Lang};
 
 /// The dialog's CSS class; tests find the dialog by it.
 const CSS_CLASS: &str = "first-run";
@@ -38,7 +39,9 @@ const PREVIEW_WIDTH: i32 = 108;
 const CARD_WIDTH: i32 = 132;
 /// Navigation tag of the steps, the root page.
 const STEPS_TAG: &str = "steps";
-/// The one profile the setup creates; it can be renamed in Preferences.
+/// The one profile the setup creates; it can be renamed in Preferences. A config key, so
+/// English whatever the UI language, like every profile name.
+// i18n-ignore: profile names are config keys and stay English
 const PROFILE_NAME: &str = "Default";
 /// CSS class of the header's Next button; tests find it by it.
 const FORWARD_CLASS: &str = "first-run-forward";
@@ -312,7 +315,8 @@ impl Session {
             show_toast(
                 &self.app,
                 &window,
-                "Settings from another Tililix window were kept",
+                // Translators: [toast] Terminal window › Notification after the First-run setup. Another Tililix window saved its settings first, so this setup's choices were dropped. Max 60 chars.
+                &gettext("Settings from another Tililix window were kept"),
                 "",
             );
         }
@@ -423,7 +427,7 @@ impl Session {
             show_toast(
                 &self.app,
                 &window,
-                crate::config_save::HEADLINE,
+                &gettext(crate::config_save::HEADLINE),
                 &failure.reason(),
             );
         }
@@ -463,11 +467,17 @@ impl Session {
             return;
         }
         let alert = adw::AlertDialog::new(
-            Some("Skip setup?"),
-            Some("Tililix will use the default profile. You can change it later in Preferences."),
+            // Translators: [dialog-heading] First-run setup › Skip question. Asked before leaving the setup without choosing a theme or font. Max 40 chars.
+            Some(&gettext("Skip setup?")),
+            Some(&gettext(
+                // Translators: [dialog-body] First-run setup › Skip question. Says what skipping keeps.
+                "Tililix will use the default profile. You can change it later in Preferences.",
+            )),
         );
-        alert.add_response(CONTINUE, "_Continue Setup");
-        alert.add_response(SKIP, "_Skip");
+        // Translators: [dialog-response, mnemonic] First-run setup › Skip question. Goes back to the setup; keep exactly one underscore before the access key. Max 25 chars.
+        alert.add_response(CONTINUE, &gettext("_Continue Setup"));
+        // Translators: [dialog-response, mnemonic] First-run setup › Skip question. Leaves the setup with the default profile; keep exactly one underscore before the access key. Max 20 chars.
+        alert.add_response(SKIP, &gettext("_Skip"));
         alert.set_default_response(Some(CONTINUE));
         alert.set_close_response(CONTINUE);
         let weak = Rc::downgrade(self);
@@ -531,8 +541,10 @@ pub(crate) fn present(app: &Application, window: &Window) {
     let draft = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
         .0
         .clone();
+    // Translators: [window-title] First-run setup dialog. Read by screen readers as the dialog's name; the steps show their own titles. Max 30 chars.
+    let welcome = gettext("Welcome");
     let dialog = adw::Dialog::new();
-    dialog.set_title("Welcome");
+    dialog.set_title(&welcome);
     dialog.set_content_width(DIALOG_SIZE.0);
     dialog.set_content_height(DIALOG_SIZE.1);
     dialog.set_can_close(false);
@@ -546,9 +558,11 @@ pub(crate) fn present(app: &Application, window: &Window) {
         .build();
     let back = gtk4::Button::builder()
         .icon_name(BACK_ICON)
-        .tooltip_text("Back")
+        // Translators: [tooltip] First-run setup › Back button. Returns to the previous step. Max 40 chars.
+        .tooltip_text(gettext("Back"))
         .build();
-    let forward_label = gtk4::Label::new(Some("Next"));
+    // Translators: [button] First-run setup › Header bar. Goes to the next step. Max 15 chars.
+    let forward_label = gtk4::Label::new(Some(&gettext("Next")));
     let forward_content = gtk4::Box::builder().spacing(6).build();
     forward_content.append(&forward_label);
     forward_content.append(&gtk4::Image::from_icon_name(GO_NEXT_ICON));
@@ -562,14 +576,19 @@ pub(crate) fn present(app: &Application, window: &Window) {
         .show_end_title_buttons(false)
         .build();
     header.add_css_class("flat");
-    let header_skip = gtk4::Button::builder().label("Skip").build();
+    let header_skip = gtk4::Button::builder()
+        // Translators: [button] First-run setup › Header bar. Asks whether to leave the setup with the default profile. Max 15 chars.
+        .label(gettext("Skip"))
+        .build();
     header_skip.add_css_class("flat");
     let get_started = gtk4::Button::builder()
-        .label("Customize quickly")
+        // Translators: [button] First-run setup › Welcome step. Starts the steps that pick a theme, a font and shaders. Max 30 chars.
+        .label(gettext("Customize quickly"))
         .halign(gtk4::Align::Center)
         .build();
     let start = gtk4::Button::builder()
-        .label("Start Using Tililix")
+        // Translators: [button] First-run setup › Last step. Saves the choices and closes the setup. Max 30 chars.
+        .label(gettext("Start Using Tililix"))
         .halign(gtk4::Align::Center)
         .build();
     for button in [&get_started, &start] {
@@ -648,7 +667,7 @@ pub(crate) fn present(app: &Application, window: &Window) {
     toolbar.set_content(Some(&carousel));
     toolbar.add_bottom_bar(&dots);
     nav.add(&adw::NavigationPage::with_tag(
-        &toolbar, "Welcome", STEPS_TAG,
+        &toolbar, &welcome, STEPS_TAG,
     ));
     session.show(0);
     let weak = Rc::downgrade(&session);
@@ -724,7 +743,8 @@ fn shortcut_widget(action: &str) -> gtk4::Widget {
     match crate::keybinds::display_combo(action) {
         Some(combo) => crate::kbd::Kbd::new(&combo).upcast(),
         None => {
-            let label = gtk4::Label::new(Some("No shortcut"));
+            // Translators: [label] First-run setup › Last step › Shortcut tile. Shown instead of keys when the action has no shortcut. Max 20 chars.
+            let label = gtk4::Label::new(Some(&gettext("No shortcut")));
             label.add_css_class("dim-label");
             label.upcast()
         }
@@ -827,9 +847,16 @@ fn light_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
 /// 3×3 grid of theme cards, then a More themes row. Ticking a card puts its theme in the
 /// draft, so the panes and the chrome follow at once.
 fn theme_step(session: &Rc<Session>) -> gtk4::Box {
-    let page = step_page("Choose a Theme", "Colours for your terminal and tabs.");
-    let dark = gtk4::ToggleButton::with_label("Dark");
-    let light = gtk4::ToggleButton::with_label("Light");
+    let page = step_page(
+        // Translators: [label] First-run setup › Theme step › Title. Heads the step that picks the colour theme. Max 30 chars.
+        &gettext("Choose a Theme"),
+        // Translators: [label] First-run setup › Theme step › Subtitle. Says what the theme colours. Max 50 chars.
+        &gettext("Colours for your terminal and tabs."),
+    );
+    // Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the dark themes. Max 12 chars.
+    let dark = gtk4::ToggleButton::with_label(&pgettext("theme-style", "Dark"));
+    // Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the light themes. Max 12 chars.
+    let light = gtk4::ToggleButton::with_label(&pgettext("theme-style", "Light"));
     light.set_group(Some(&dark));
     let sides = gtk4::Box::builder().halign(gtk4::Align::Center).build();
     sides.add_css_class("linked");
@@ -888,7 +915,8 @@ fn theme_step(session: &Rc<Session>) -> gtk4::Box {
     page.append(&grids);
 
     let more = adw::ActionRow::builder()
-        .title("More themes")
+        // Translators: [row-title] First-run setup › Theme step. Opens the list of every theme. Max 30 chars.
+        .title(gettext("More themes"))
         .use_markup(false)
         .activatable(true)
         .build();
@@ -974,6 +1002,7 @@ fn theme_sample(scheme: &ColorScheme) -> gtk4::DrawingArea {
         cr.rectangle(0.0, 0.0, f64::from(width), f64::from(height));
         let _ = cr.fill();
         let layout = area.create_pango_layout(None);
+        // i18n-ignore: Pango font description
         layout.set_font_description(Some(&pango::FontDescription::from_string("Monospace 6.5")));
         // A fixed step, tighter than the font's line height, fits three lines in the sample.
         let step = f64::from(SAMPLE_HEIGHT - 4) / 3.0;
@@ -1059,7 +1088,12 @@ fn more_themes_page(session: &Rc<Session>) -> adw::NavigationPage {
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&adw::HeaderBar::new());
     toolbar.set_content(Some(&scrolled));
-    adw::NavigationPage::with_tag(&toolbar, "All Themes", MORE_THEMES_TAG)
+    adw::NavigationPage::with_tag(
+        &toolbar,
+        // Translators: [window-title] First-run setup › More themes page. Heads the list of every theme. Max 30 chars.
+        &gettext("All Themes"),
+        MORE_THEMES_TAG,
+    )
 }
 
 /// Step 1: the app icon, a welcome, what the steps pick, Customize quickly and a Skip setup
@@ -1079,16 +1113,19 @@ fn welcome_step(session: &Rc<Session>) -> gtk4::Box {
     );
     page.append(
         &gtk4::Label::builder()
-            .label("Welcome to Tililix")
+            // Translators: [label] First-run setup › Welcome step › Title. Greets a new user on Tililix's first launch. Max 30 chars.
+            .label(gettext("Welcome to Tililix"))
             .use_markup(false)
             .css_classes(["title-1"])
             .build(),
     );
     // Under --no-shaders there is no Add Shaders step to announce.
     let next = if session.steps.contains(&Step::Effects) {
-        "Pick a theme, a font and a few shaders.\nIt only takes a minute."
+        // Translators: [label] First-run setup › Welcome step. Says what the steps pick; shaders are animated effects. Keep the line break, with up to 45 characters on each line. Max 90 chars.
+        gettext("Pick a theme, a font and a few shaders.\nIt only takes a minute.")
     } else {
-        "Pick a theme and a font.\nIt only takes a minute."
+        // Translators: [label] First-run setup › Welcome step. Says what the steps pick, when shaders are turned off. Keep the line break, with up to 45 characters on each line. Max 90 chars.
+        gettext("Pick a theme and a font.\nIt only takes a minute.")
     };
     page.append(
         &gtk4::Label::builder()
@@ -1109,7 +1146,8 @@ fn welcome_step(session: &Rc<Session>) -> gtk4::Box {
     session.get_started.set_margin_top(24);
     page.append(&session.get_started);
     let skip = gtk4::Button::builder()
-        .label("Skip setup")
+        // Translators: [button] First-run setup › Welcome step. A link that asks whether to leave the setup with the default profile. Max 30 chars.
+        .label(gettext("Skip setup"))
         .css_classes(["flat"])
         .halign(gtk4::Align::Center)
         .build();
@@ -1123,15 +1161,46 @@ fn welcome_step(session: &Rc<Session>) -> gtk4::Box {
     page
 }
 
-/// The Ready step's tiles: icon, action, and the action whose current binding shows as
-/// keycaps. Switch panes shows the pane.focus-* family ([`switch_panes_keys`]).
+/// The Ready step's tiles: icon, action (a msgid: translate at use), and the action whose
+/// current binding shows as keycaps. Switch panes shows the pane.focus-* family
+/// ([`switch_panes_keys`]).
 const READY_TILES: [(&str, &str, &str); 6] = [
-    (SPLIT_RIGHT_ICON, "Split right", "pane.split-right"),
-    (SPLIT_DOWN_ICON, "Split down", "pane.split-down"),
-    (NEW_TAB_ICON, "New tab", "win.new-tab"),
-    (SWITCH_PANES_ICON, "Switch panes", "pane.focus-left"),
-    (SEARCH_ICON, "Search", "terminal.find"),
-    (CLOSE_PANE_ICON, "Close pane", "terminal.close"),
+    (
+        SPLIT_RIGHT_ICON,
+        // Translators: [label, physical] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 25 chars.
+        gettext_noop("Split right"),
+        "pane.split-right",
+    ),
+    (
+        SPLIT_DOWN_ICON,
+        // Translators: [label] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one below it. Max 25 chars.
+        gettext_noop("Split down"),
+        "pane.split-down",
+    ),
+    (
+        NEW_TAB_ICON,
+        // Translators: [label] First-run setup › Last step › Shortcut tile. Opens a new tab. Max 25 chars.
+        gettext_noop("New tab"),
+        "win.new-tab",
+    ),
+    (
+        SWITCH_PANES_ICON,
+        // Translators: [label] First-run setup › Last step › Shortcut tile. Moves the focus to the pane beside, with the arrow keys. Max 25 chars.
+        gettext_noop("Switch panes"),
+        "pane.focus-left",
+    ),
+    (
+        SEARCH_ICON,
+        // Translators: [label] First-run setup › Last step › Shortcut tile. Opens the find bar to search a pane's text. Max 25 chars.
+        gettext_noop("Search"),
+        "terminal.find",
+    ),
+    (
+        CLOSE_PANE_ICON,
+        // Translators: [label] First-run setup › Last step › Shortcut tile. Closes the focused pane and ends its program. Max 25 chars.
+        gettext_noop("Close pane"),
+        "terminal.close",
+    ),
 ];
 
 /// The tiles Ready shows: [`READY_TILES`] less Close pane when it has no binding.
@@ -1157,7 +1226,8 @@ fn switch_panes_keys() -> gtk4::Widget {
     let kbd = crate::kbd::Kbd::new(left);
     if combos.len() == 4 && combos.iter().all(|c| c.mods == left.mods) {
         if let Some(key) = kbd.last_child().and_downcast::<gtk4::Label>() {
-            key.set_label("Arrows");
+            // Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
+            key.set_label(&gettext("Arrows"));
         }
     }
     kbd.upcast()
@@ -1167,7 +1237,12 @@ fn switch_panes_keys() -> gtk4::Widget {
 /// on the themes and shaders folder with an Open folder link, and Start Using Tililix,
 /// centred, which closes the dialog.
 fn ready_step(session: &Rc<Session>) -> gtk4::Box {
-    let page = step_page("You're all set", "A few shortcuts to get around.");
+    let page = step_page(
+        // Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
+        &gettext("You're all set"),
+        // Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
+        &gettext("A few shortcuts to get around."),
+    );
     let check = gtk4::Image::builder()
         .icon_name(CHECK_ICON)
         .pixel_size(40)
@@ -1192,7 +1267,7 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
             .build();
         text.append(
             &gtk4::Label::builder()
-                .label(label)
+                .label(gettext(label))
                 .use_markup(false)
                 .xalign(0.0)
                 .build(),
@@ -1219,13 +1294,15 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
         .build();
     folder.append(
         &gtk4::Label::builder()
-            .label("Your themes and shaders live in a folder.")
+            // Translators: [label] First-run setup › Last step. Followed by the “Open folder” link. Max 50 chars.
+            .label(gettext("Your themes and shaders live in a folder."))
             .use_markup(false)
             .wrap(true)
             .build(),
     );
     let open = gtk4::Button::builder()
-        .label("Open folder")
+        // Translators: [button] First-run setup › Last step. A link that opens the folder of themes and shaders in the file manager. Max 20 chars.
+        .label(gettext("Open folder"))
         .css_classes(["link", "flat"])
         .build();
     let weak = Rc::downgrade(session);
@@ -1236,8 +1313,10 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
         if let (Err(reason), Some(session)) = (opened, weak.upgrade()) {
             log::warn!("could not open {}: {reason}", dir.display());
             if let Some(window) = session.window.upgrade() {
-                let reason = reason.message(tililix_i18n::Lang::Ui);
-                show_toast(&session.app, &window, "Could not open the folder", &reason);
+                let reason = reason.message(Lang::Ui);
+                // Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
+                let title = gettext("Could not open the folder");
+                show_toast(&session.app, &window, &title, &reason);
             }
         }
     });
@@ -1255,8 +1334,10 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
 /// panes behind preview it.
 fn font_step(session: &Rc<Session>) -> gtk4::Box {
     let page = step_page(
-        "Choose a Font",
-        "Used in every pane of the default profile.",
+        // Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
+        &gettext("Choose a Font"),
+        // Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
+        &gettext("Used in every pane of the default profile."),
     );
     let profile = session.draft.borrow().clone();
     let weak = Rc::downgrade(session);
@@ -1321,7 +1402,12 @@ fn shader_entries(names: &[String], on: &[bool]) -> Vec<ShaderPath> {
 /// offered as chips of the draft theme's colours. Every change is live through the draft.
 fn look_step(session: &Rc<Session>) -> gtk4::Box {
     use tililix_core::notify::SoundUse;
-    let page = step_page("Look & Notifications", "Transparency, accent and sounds.");
+    let page = step_page(
+        // Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
+        &gettext("Look & Notifications"),
+        // Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
+        &gettext("Transparency, accent and sounds."),
+    );
     let list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
         .build();
@@ -1346,7 +1432,8 @@ fn look_step(session: &Rc<Session>) -> gtk4::Box {
     let themes = crate::sound_picker::ThemeList::live();
     let weak = Rc::downgrade(session);
     let bell = crate::sound_picker::SoundPicker::new(
-        "Bell Sound",
+        // Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
+        &gettext("Bell Sound"),
         SoundUse::Bell,
         &profile.notifications.bell.sound,
         &themes,
@@ -1368,7 +1455,8 @@ fn look_step(session: &Rc<Session>) -> gtk4::Box {
     list.append(&flash);
     let weak = Rc::downgrade(session);
     let notification = crate::sound_picker::SoundPicker::new(
-        "Notification Sound",
+        // Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
+        &gettext("Notification Sound"),
         SoundUse::Notification,
         &profile.notifications.sound,
         &themes,
@@ -1447,8 +1535,10 @@ fn shader_title(name: &str, sentence: &str) -> (String, String) {
 /// file-name order.
 fn effects_step(session: &Rc<Session>, names: Vec<String>) -> gtk4::Box {
     let page = step_page(
-        "Add Shaders",
-        "Animated effects drawn behind and over your text.",
+        // Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
+        &gettext("Add Shaders"),
+        // Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
+        &gettext("Animated effects drawn behind and over your text."),
     );
     let list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
