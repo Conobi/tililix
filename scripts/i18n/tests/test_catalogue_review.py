@@ -223,3 +223,18 @@ def test_an_empty_catalogue_sends_nothing():
     stub = Stub()
     report = review_catalogue(job(), stub, committer([]), 1_000_000)
     assert stub.tasks == [] and report.requests == 0 and not report.failed
+
+
+def test_an_unencodable_merge_fails_only_its_request():
+    calls = []
+
+    def commit(accepted):
+        calls.append(dict(accepted))
+        if A["key"] in accepted:
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return MergeResult(applied=list(accepted))
+    stub = Stub(corrections((A["key"], ["Onglet neuf"], "wrong-word")),
+                corrections((B["key"], ["À propos du terminal Tililix"], "wrong-word")))
+    report = review_catalogue(job(A, B), stub, commit, 10)
+    assert len(calls) == 2 and [item["key"] for item in report.applied] == [B["key"]]
+    assert report.rejected[0]["key"] == A["key"] and report.rejected[0]["cause"].startswith("merge failed:")

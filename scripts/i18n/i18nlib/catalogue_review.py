@@ -188,7 +188,7 @@ def review_catalogue(job: Job, backend: Backend, commit: Commit, max_chars: int 
             continue
         try:
             merged = commit(accepted)
-        except (ToolError, OSError) as err:
+        except (ToolError, OSError, UnicodeError) as err:  # UnicodeError: a lone surrogate cannot be written
             report.rejected.extend({**items[k], "cause": f"merge failed: {err}"} for k in accepted)
             continue
         report.applied.extend(items[k] for k in merged.applied)

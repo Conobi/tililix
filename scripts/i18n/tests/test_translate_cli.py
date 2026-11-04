@@ -483,3 +483,28 @@ def test_review_exits_3_when_the_backend_fails(repo):
 @pytest.mark.parametrize("args", [["review"], ["review", "--lang", "xx"]])
 def test_review_usage_errors_exit_2(repo, args):
     assert repo.run(*args) == 2
+
+
+def test_a_lone_surrogate_in_an_import_is_rejected_and_reported(repo):
+    assert repo.run("--lang", "fr", "--dry-run") == 0
+    request = json.loads((repo.root / "target/i18n/export/fr/batch-001.json").read_text())
+    new_tab = next(e for e in request["entries"] if e["msgid"] == "New Tab")
+    file = repo.root / "response.json"
+    file.write_text('{"schema": "tililix-i18n-response/1", "language": "fr", "translations": '
+                    f'[{{"key": "{new_tab["key"]}", "msgstr": ["Nouvel onglet \\ud800"]}}]}}')
+    before = (repo.po / "fr.po").read_bytes()
+    assert repo.run("--import", str(file), config=None) == 1
+    assert (repo.po / "fr.po").read_bytes() == before
+    report = json.loads((repo.root / "target/i18n/translate-report.json").read_text(encoding="utf-8"))
+    reasons = report["languages"][0]["untranslated"][new_tab["key"]]["reasons"]
+    assert any("lone surrogate U+D800" in r for r in reasons)
+
+
+def test_the_report_survives_a_lone_surrogate(repo):
+    report = translate.LangReport("fr", "normal", exported=1,
+                                  untranslated={"k": {"msgid": "New Tab", "reasons": ["x"], "rejected": ["a\ud800"],
+                                                      "back_translation": None}})
+    ctx = translate.Context(repo.root, {}, NOW, repo.locale_root, lambda s: None)
+    path = translate.write_report(ctx, None, "m", [report])
+    text = path.read_text(encoding="utf-8")
+    assert "\\ud800" in text and json.loads(text)["languages"][0]["code"] == "fr"

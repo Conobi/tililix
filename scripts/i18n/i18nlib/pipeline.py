@@ -4,7 +4,6 @@ Effects enter only through the `backend` and `commit` arguments, so the
 retry, feedback and reporting logic is tested with in-process stubs.
 """
 
-import json
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
@@ -14,7 +13,7 @@ from .export import Export, batches
 from .languages import Language
 from .merge import MergeResult
 from .pofile import ToolError
-from .prompt import REVIEW_INSTRUCTIONS, TRANSLATE_INSTRUCTIONS
+from .prompt import REVIEW_INSTRUCTIONS, TRANSLATE_INSTRUCTIONS, json_text
 from .schema import RESPONSE, REVIEW_REQUEST_ID, REVIEW_RESPONSE
 from .validate import Policy, entry_flags, validate_response
 
@@ -82,9 +81,9 @@ class Failure:
         """The entry's `feedback` for the next request. Backend failures are left
         out: no answer was turned down, and the model cannot fix a transport or
         reply-shape problem."""
-        quoted = [f"previous answer (rejected): {json.dumps(self.rejected, ensure_ascii=False)}"] if self.rejected else []
+        quoted = [f"previous answer (rejected): {json_text(self.rejected)}"] if self.rejected else []
         if self.back_translation is not None:
-            quoted.append(f"its back-translation: {json.dumps(self.back_translation, ensure_ascii=False)}")
+            quoted.append(f"its back-translation: {json_text(self.back_translation)}")
         return [*(r for r in self.reasons if not r.startswith(BACKEND_REASON)), *quoted]
 
     def to_json(self, msgid: str) -> dict:
@@ -164,7 +163,7 @@ def _run_batch(job: Job, backend: Backend, request: dict, commit: Commit, report
     if accepted:
         try:
             merged = commit(accepted)
-        except (ToolError, OSError) as err:
+        except (ToolError, OSError, UnicodeError) as err:  # UnicodeError: a lone surrogate cannot be written
             failures.update({k: Failure([f"merge failed: {err}"]) for k in accepted})
             return retry + list(accepted)
         report.translated.extend(merged.applied)

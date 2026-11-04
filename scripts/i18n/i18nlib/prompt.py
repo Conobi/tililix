@@ -100,6 +100,7 @@ Rules for each correction:
 """
 
 _FENCE_RE = re.compile(r"\s*```[A-Za-z0-9_-]*\n(.*?)\n?```\s*", re.S)
+_SURROGATE_RE = re.compile("[\ud800-\udfff]")
 
 
 class DecodeError(ValueError):
@@ -111,13 +112,24 @@ def instructions(base: str, schema: dict) -> str:
     return f"{base}\nReply with one JSON object and nothing else, matching this JSON Schema:\n{json.dumps(schema)}\n"
 
 
+def json_text(value, indent: int | None = None) -> str:
+    """JSON with non-ASCII characters kept as themselves, except lone surrogates.
+
+    `json.loads` accepts a lone surrogate from a model, but UTF-8 cannot
+    encode one; it is written as its `\\udXXX` escape, so the text always
+    encodes and still decodes to the same value.
+    """
+    text = json.dumps(value, ensure_ascii=False, indent=indent)
+    return _SURROGATE_RE.sub(lambda m: f"\\u{ord(m.group()):04x}", text)
+
+
 def stdin_text(mode: str, text: str, payload: dict) -> str:
     """What a `command` backend reads: instructions and the request, or the request alone.
 
     Inside the `<request>` wrapper, `<`, `>` and `&` are written as JSON
     `\\u` escapes, so no string in the data can close the wrapper early.
     """
-    body = json.dumps(payload, ensure_ascii=False, indent=1)
+    body = json_text(payload, indent=1)
     if mode == "request-json":
         return body
     for char in "&<>":

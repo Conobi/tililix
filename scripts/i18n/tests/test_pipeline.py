@@ -185,3 +185,38 @@ def test_later_batches_see_earlier_translations_and_collisions_are_reported():
     assert {"msgctxt": None, "msgid": "Pink", "msgstr": ["Rose"]} in third["already_used"]
     assert "same translation as 'Rose'" in report.warnings[pink.entry()["key"]]["messages"][-1]
     assert other.entry()["key"] not in report.warnings
+
+
+def _unencodable_for(key):
+    """A commit callback that fails like `write_text` on a lone surrogate for `key`'s batch."""
+    calls = []
+
+    def commit(accepted):
+        calls.append(dict(accepted))
+        if key in accepted:
+            raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+        return MergeResult(applied=list(accepted))
+    return commit, calls
+
+
+def test_an_unencodable_merge_fails_only_its_batch():
+    a, b = A.entry()["key"], B.entry()["key"]
+    commit, calls = _unencodable_for(a)
+    report = run_language(job(A, B), Stub(ok(), ok()), Options(batch_size=1, retries=0), commit)
+    assert len(calls) == 2 and report.translated == [b]
+    assert report.untranslated[a]["reasons"][0].startswith("merge failed:")
+
+
+def test_a_rejected_lone_surrogate_is_fed_back_as_encodable_text():
+    from i18nlib.prompt import stdin_text
+
+    def surrogate(request):
+        reply = ok()(request)
+        reply["translations"][0]["msgstr"] = ["Nouvel onglet \ud800"]
+        return reply
+    stub = Stub(surrogate, ok())
+    run_language(job(A), stub, Options(retries=1), committer([]))
+    retry = stub.requests[1][1]
+    assert any("\\ud800" in f for f in retry["entries"][0]["feedback"])
+    for mode in ("prompt", "request-json"):
+        stdin_text(mode, "Translate.", retry).encode("utf-8")
