@@ -14,6 +14,7 @@ use std::path::Path;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::{ActionRowExt, AdwDialogExt, AlertDialogExt, PreferencesRowExt};
+use tililix_i18n::{gettext, ngettext_f};
 
 /// What a close would take down; it picks the dialog's heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,11 +25,15 @@ pub(crate) enum CloseScope {
 }
 
 impl CloseScope {
-    fn heading(self) -> &'static str {
+    /// The dialog's heading, in the session language.
+    fn heading(self) -> String {
         match self {
-            CloseScope::Pane => "Close Pane?",
-            CloseScope::Tab => "Close Tab?",
-            CloseScope::Window => "Close Window?",
+            // Translators: [dialog-heading] Close confirmation dialog. Asked before closing a pane whose program is still running. Max 40 chars.
+            CloseScope::Pane => gettext("Close Pane?"),
+            // Translators: [dialog-heading] Close confirmation dialog. Asked before closing a tab whose programs are still running. Max 40 chars.
+            CloseScope::Tab => gettext("Close Tab?"),
+            // Translators: [dialog-heading] Close confirmation dialog. Asked before closing a window with running programs or several tabs. Max 40 chars.
+            CloseScope::Window => gettext("Close Window?"),
         }
     }
 }
@@ -54,7 +59,10 @@ impl BusyPane {
             None => terminal.current_title(),
         };
         Some(Self {
-            command: job.name.unwrap_or_else(|| "unknown process".to_owned()),
+            command: job.name.unwrap_or_else(|| {
+                // Translators: [row-title] Close confirmation dialog › List of running programs. Stands for a program whose name could not be read. Max 40 chars.
+                gettext("unknown process")
+            }),
             place,
         })
     }
@@ -101,8 +109,8 @@ pub(crate) fn ask(
     present(
         parent.upcast_ref(),
         app,
-        scope.heading(),
-        running(busy.len()),
+        &scope.heading(),
+        &running(busy.len()),
         busy,
         |b| &mut b.prompt_on_close_process,
         answer,
@@ -136,7 +144,7 @@ pub(crate) fn ask_window(
         present(
             parent.upcast_ref(),
             app,
-            CloseScope::Window.heading(),
+            &CloseScope::Window.heading(),
             &tabs_open(tabs),
             &[],
             |b| &mut b.prompt_on_close_multiple_tabs,
@@ -167,12 +175,17 @@ fn present(
     if !busy.is_empty() {
         extra.append(&busy_list(busy));
     }
-    let dont_ask = gtk4::CheckButton::with_mnemonic("_Don't ask again");
+    let dont_ask = gtk4::CheckButton::with_mnemonic(&gettext(
+        // Translators: [check-label, mnemonic] Close confirmation dialog. Ticked, closing turns this question off in Preferences › Behavior; keep exactly one underscore before the access key. Max 30 chars.
+        "_Don't ask again",
+    ));
     dont_ask.set_halign(gtk4::Align::Start);
     extra.append(&dont_ask);
     dialog.set_extra_child(Some(&extra));
-    dialog.add_response("cancel", "_Cancel");
-    dialog.add_response("close", "_Close");
+    // Translators: [dialog-response, mnemonic] Close confirmation dialog. Closes the dialog and keeps everything open; keep exactly one underscore before the access key. Max 20 chars.
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    // Translators: [dialog-response, mnemonic] Close confirmation dialog. Closes and ends the running programs; keep exactly one underscore before the access key. Max 20 chars.
+    dialog.add_response("close", &gettext("_Close"));
     dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
     dialog.set_default_response(Some("cancel"));
     dialog.set_close_response("cancel");
@@ -227,22 +240,26 @@ fn capped(text: &str) -> String {
     text.chars().take(ROW_TEXT_MAX).collect()
 }
 
-/// The body over the list: "A process…" or "Some processes…".
-fn running(busy: usize) -> &'static str {
+/// The body over the list: "A process…" or "Some processes…", in the session language.
+fn running(busy: usize) -> String {
     if busy == 1 {
-        "A process is still running."
+        // Translators: [dialog-body] Close confirmation dialog. Over a list of one running program, which closing would end.
+        gettext("A process is still running.")
     } else {
-        "Some processes are still running."
+        // Translators: [dialog-body] Close confirmation dialog. Over a list of two or more running programs, which closing would end; the count is not shown.
+        gettext("Some processes are still running.")
     }
 }
 
-/// "This window has N tabs open."
+/// "This window has N tabs open.", in the session language.
 fn tabs_open(tabs: u32) -> String {
-    if tabs == 1 {
-        "This window has 1 tab open.".to_owned()
-    } else {
-        format!("This window has {tabs} tabs open.")
-    }
+    ngettext_f(
+        // Translators: [dialog-body] Close Window confirmation dialog. Asked before closing a window with several tabs. {n}: how many tabs the window has, e.g. `3`.
+        "This window has {n} tab open.",
+        "This window has {n} tabs open.",
+        tabs,
+        &[("n", &tabs)],
+    )
 }
 
 #[cfg(test)]
