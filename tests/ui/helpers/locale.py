@@ -48,7 +48,7 @@ def locale_env(language, lang):
 
 
 def active_catalogue(code):
-    """The `<code>` catalogue that the release binary loads, as recorded by scripts/i18n/pseudo.py."""
+    """The `<code>` catalogue the release binary loads (scripts/ui-test.sh stages a copy), as recorded by scripts/i18n/pseudo.py."""
     if not PSEUDO_INFO.is_file():
         pytest.fail(f"{PSEUDO_INFO} missing: run scripts/i18n/pseudo.py after the last release build")
     info = json.loads(PSEUDO_INFO.read_text(encoding="utf-8"))

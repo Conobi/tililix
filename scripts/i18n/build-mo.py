@@ -8,8 +8,8 @@
 
 Fails hard (exit 1) on any rejected po, a missing gettext tool, or a desktop
 file without translations; usage errors (including neither option) exit 2.
-Never point `--dest` at `target/share/locale`: the cargo binary would read it
-before its own, always fresher, `$OUT_DIR/locale`.
+Never point `--dest` at `target/share/locale`: cargo-built binaries would read
+it, a debug build before its own, always fresher, `$OUT_DIR/locale`.
 """
 
 from __future__ import annotations

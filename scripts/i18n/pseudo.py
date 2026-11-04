@@ -3,15 +3,18 @@
 # requires-python = ">=3.12"
 # dependencies = ["polib"]
 # ///
-"""Writes the en@pseudo catalogue where the release binary will find it.
+"""Writes the en@pseudo catalogue where the UI tests' release binary will find it.
 
 Never under po/. The catalogue goes into tililix-gtk's `$OUT_DIR/locale` of
-the release build, found from cargo's JSON messages. Nothing in the repo
-installs catalogues next to the cargo binary, but if the exe-relative
-`<target>/share/locale` holds some (a manual `build-mo.py --dest` there), the
-binary reads that dir instead, so the catalogue is written there too. An installed catalogue under the build-time prefix
-would also shadow the dev dir: that case is refused. The outcome goes to
-`<target>/i18n/pseudo.json` for the UI tests. Exit 0, or 2 on any failure.
+the release build, found from cargo's JSON messages. A release binary never
+reads that dir itself: scripts/ui-test.sh copies it into the private prefix it
+stages for the binary (`bin/tililix` next to `share/locale`). Run straight
+from the target dir, the binary reads the exe-relative `<target>/share/locale`
+and the build-time prefix only. Nothing in the repo installs catalogues in the
+former, but if it holds some (a manual `build-mo.py --dest` there), the
+catalogue is written there too. A tililix.mo installed under the build-time
+prefix is refused. The outcome goes to `<target>/i18n/pseudo.json` for the UI
+tests. Exit 0, or 2 on any failure.
 """
 
 from __future__ import annotations
@@ -74,7 +77,9 @@ def has_catalogue(directory: Path) -> bool:
 
 
 def destinations(dev: Path) -> tuple[list[Path], Path]:
-    """(dirs to write, dir the binary will read), in the binary's candidate order."""
+    """(dirs to write, dir holding the catalogue the binary loads): `dev`, staged by
+    scripts/ui-test.sh, plus `<target>/share/locale` when it holds catalogues, which the
+    binary then reads run from the target dir."""
     exe_relative = target_dir() / "share" / "locale"
     prefix = Path(os.environ.get("TILILIX_LOCALEDIR", "/usr/share/locale"))
     if has_catalogue(exe_relative):

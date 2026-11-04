@@ -2,8 +2,9 @@
 
 scripts/ui-test.sh pins the suite to LC_ALL=C.UTF-8; this module's own
 instance drops LC_ALL and runs under a generated non-C locale with
-LANGUAGE=fr. It finds the French catalogue in the build's dev dir
-($OUT_DIR/locale), as `cargo run` does: nothing is installed.
+LANGUAGE=fr. It finds the French catalogue in the private prefix
+scripts/ui-test.sh stages for the release binary (`bin/tililix` next to
+`share/locale`, a copy of the build's `$OUT_DIR/locale`): nothing is installed.
 """
 
 import gettext
