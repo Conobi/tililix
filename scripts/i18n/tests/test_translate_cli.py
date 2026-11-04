@@ -554,3 +554,17 @@ def test_glossary_rejects_a_target_that_is_not_a_short_term(repo, capsys, answer
     assert "fr: glossary term 'tab' not filled: " in capsys.readouterr().err
     retry = json.loads(repo.record.read_text().splitlines()[-1])["stdin"]
     assert "glossary target" in retry
+
+
+def test_the_report_is_replaced_atomically(repo, monkeypatch):
+    ctx = translate.Context(repo.root, {}, NOW, repo.locale_root, lambda s: None)
+    path = translate.write_report(ctx, None, "m", [])
+    before = path.read_text(encoding="utf-8")
+
+    def no_fsync(fd):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "fsync", no_fsync)
+    with pytest.raises(OSError):
+        translate.write_report(ctx, None, "other", [translate.LangReport("fr", "normal")])
+    assert path.read_text(encoding="utf-8") == before
+    assert [p.name for p in path.parent.iterdir()] == [path.name]

@@ -58,9 +58,8 @@ from i18nlib.merge import MergeResult, apply_translations
 from i18nlib.notes import NoteError, check_entries
 from i18nlib.pipeline import Job, LangReport, Options, run_language
 from i18nlib.plural import PluralError, PluralForms
-from i18nlib.pofile import (
-    ToolError, commit_po, load_po, new_po, remove_stale_temps, remove_stale_temps_of, write_atomically,
-)
+from i18nlib.files import remove_stale_temps_of, write_atomically
+from i18nlib.pofile import ToolError, commit_po, load_po, new_po, remove_stale_temps
 from i18nlib.prompt import json_text
 from i18nlib.references import ReferenceIndex, load_references
 from i18nlib.schema import RESPONSE, RESPONSE_ID
@@ -293,7 +292,7 @@ class Replay:
 
 def write_report(ctx: Context, target: str | None, model: str, reports: list[LangReport] | list[dict],
                  name: str = "translate-report.json") -> Path:
-    """Write the JSON report (no secrets: keys, msgids, translations and reasons only).
+    """Replace the JSON report atomically (no secrets: keys, msgids, translations and reasons only).
 
     A rejected answer may hold a lone surrogate, which UTF-8 cannot encode; it
     is written as its JSON escape (`\\ud800`) so the report still parses.
@@ -302,7 +301,7 @@ def write_report(ctx: Context, target: str | None, model: str, reports: list[Lan
     path.parent.mkdir(parents=True, exist_ok=True)
     languages = [r if isinstance(r, dict) else r.to_json() for r in reports]
     document = {"date": ctx.now.isoformat(), "model": model, "languages": languages}
-    path.write_text(json_text(document, indent=1) + "\n", encoding="utf-8")
+    write_atomically(path, json_text(document, indent=1) + "\n")
     return path
 
 

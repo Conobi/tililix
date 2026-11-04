@@ -24,6 +24,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from i18nlib.codes import CodeError, checked_code  # noqa: E402
+from i18nlib.files import write_atomically  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 POT = Path("po/tililix.pot")
@@ -128,7 +129,7 @@ def main() -> int:
             return 1 if stale else 0
         if stale:
             current.parent.mkdir(exist_ok=True)
-            current.write_text(new, encoding="utf-8")
+            write_atomically(current, new)
     with ExitStack() as locks:
         for po in po_files():
             merge(po, locks)

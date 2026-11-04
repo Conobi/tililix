@@ -130,3 +130,19 @@ def test_update_pot_refuses_a_po_name_with_a_trailing_newline(repo, monkeypatch)
     (repo / "po" / "fr\n.po").write_text(_po("fr", "_Quitter"), encoding="utf-8")
     with pytest.raises(SystemExit, match="not a language code"):
         module.po_files()
+
+
+def test_update_pot_replaces_the_pot_atomically(repo, monkeypatch):
+    import os
+    module = _update_pot_module()
+    monkeypatch.setattr(module, "ROOT", repo)
+    monkeypatch.setattr(module, "build_pot", lambda dest: Path(dest).write_text(POT + "\nmsgid \"New\"\nmsgstr \"\"\n"))
+    monkeypatch.setattr(sys, "argv", ["update-pot.py"])
+
+    def no_fsync(fd):
+        raise OSError("disk full")
+    monkeypatch.setattr(os, "fsync", no_fsync)
+    with pytest.raises(OSError):
+        module.main()
+    assert (repo / "po" / "tililix.pot").read_text() == POT
+    assert sorted(p.name for p in (repo / "po").iterdir()) == ["tililix.pot"]

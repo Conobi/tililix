@@ -16,6 +16,7 @@ from pathlib import Path
 import polib
 
 from .codes import checked_code
+from .files import fsync_path, remove_stale_temps_of, temp_path
 
 Hook = Callable[[str], None]
 # The msgfmt checks every catalogue passes, wherever it is compiled or merged:
@@ -47,44 +48,9 @@ def render_po(po: polib.POFile) -> str:
     return text if text.endswith("\n") else text + "\n"
 
 
-def temp_path(po_path: Path) -> Path:
-    """`po/.<lang>.po.tmp.<pid>`: hidden, so the `po/*.po` glob never sees it."""
-    return po_path.with_name(f".{po_path.name}.tmp.{os.getpid()}")
-
-
 def remove_stale_temps(po_dir: Path, code: str) -> list[Path]:
     """Delete every `.<code>.po.tmp.*` left by a crash; call under the language lock."""
     return remove_stale_temps_of(po_dir / f"{checked_code(code)}.po")
-
-
-def remove_stale_temps_of(path: Path) -> list[Path]:
-    """Delete every `temp_path(path)` a crashed process left; call under the lock guarding `path`."""
-    stale = sorted(path.parent.glob(f".{path.name}.tmp.*"))
-    for temp in stale:
-        temp.unlink(missing_ok=True)
-    return stale
-
-
-def _fsync_path(path: Path, flags: int = os.O_RDONLY) -> None:
-    """fsync a file or, with O_DIRECTORY, a directory entry table."""
-    fd = os.open(path, flags)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def write_atomically(path: Path, text: str) -> None:
-    """Replace `path` with `text` through an fsynced temp; on any failure the old file stays."""
-    tmp = temp_path(path)
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        _fsync_path(tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
-    _fsync_path(path.parent, os.O_RDONLY | os.O_DIRECTORY)
 
 
 def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -> None:
@@ -96,7 +62,7 @@ def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -
         hook("msgcat")
         run_tool(["msgcat", "-o", str(tmp), str(tmp)])
         hook("fsync")
-        _fsync_path(tmp)
+        fsync_path(tmp)
         hook("msgfmt")
         run_tool(["msgfmt", *MSGFMT_CHECKS, "-o", os.devnull, str(tmp)])
         hook("replace")
@@ -104,7 +70,7 @@ def commit_po(po: polib.POFile, po_path: Path, hook: Hook = lambda step: None) -
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-    _fsync_path(po_path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    fsync_path(po_path.parent, os.O_RDONLY | os.O_DIRECTORY)
     hook("done")
 
 
