@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use libadwaita as adw;
-use tililix_i18n::{gettext, gettext_f, pgettext, Lang};
+use tililix_i18n::{gettext, gettext_f, ngettext_f, pgettext, pgettext_f, Lang};
 
 /// Removes the built-in scroll controller from a Scale so scroll events
 /// propagate to the parent ScrolledWindow instead of adjusting the slider.
@@ -1491,7 +1491,9 @@ pub(crate) const FONT_SIZE_ROW_CLASS: &str = "tililix-font-size";
 /// connects `value` and adds it to a boxed list.
 pub(crate) fn font_size_row(points: f64) -> adw::SpinRow {
     let row = adw::SpinRow::builder()
-        .title("Size")
+        // Translators: [row-title] Preferences › Profile › Font, and First-run setup › Font step. The font size, in points. Max 20 chars.
+        .title(gettext("Size"))
+        .use_markup(false)
         .adjustment(&gtk4::Adjustment::new(
             points,
             tililix_core::MIN_FONT_SIZE,
@@ -1541,14 +1543,20 @@ fn font_subtitle(profile: &tililix_core::Profile, status: FontStatus<'_>) -> Str
     )
     .normal;
     let font = match status {
-        FontStatus::System { resolved } => format!("{} ({resolved})", font_picker::SYSTEM_TITLE),
+        FontStatus::System { resolved } => gettext_f(
+            // Translators: [row-subtitle] Preferences › Profile › Font row. The profile uses the system's monospace font. {name}: the translated “System monospace font”. {resolved}: the font the system picks, e.g. `DejaVu Sans Mono`. Max 60 chars.
+            "{name} ({resolved})",
+            &[
+                ("name", &gettext(font_picker::SYSTEM_TITLE)),
+                ("resolved", &resolved),
+            ],
+        ),
         FontStatus::Listed(entry) => entry.name.clone(),
-        FontStatus::Missing { resolved } => {
-            format!(
-                "{} \u{2014} not installed, using {resolved}",
-                profile.font_family
-            )
-        }
+        FontStatus::Missing { resolved } => gettext_f(
+            // Translators: [row-subtitle] Preferences › Profile › Font row. The profile's font is not installed, so the system picks another. {family}: the font the profile names, e.g. `Fira Code`. {resolved}: the font used instead, e.g. `DejaVu Sans Mono`. Max 60 chars.
+            "{family} — not installed, using {resolved}",
+            &[("family", &profile.font_family), ("resolved", &resolved)],
+        ),
     };
     if profile.font_weight.is_none() && normal == tililix_core::profile::DEFAULT_FONT_WEIGHT {
         return tililix_render::text::display_safe(&font);
@@ -2132,11 +2140,13 @@ impl AccentChips {
             if named {
                 let content = gtk4::Box::builder().spacing(4).build();
                 let name = if accent == AccentColor::Auto {
-                    "Auto"
+                    // Translators: [option] Preferences › General › Accent Colour chips, and First-run setup › Look step. Short name on the chip that follows the colour scheme's accent. Max 10 chars.
+                    pgettext("accent-colour", "Auto")
                 } else {
-                    "System"
+                    // Translators: [option] Preferences › General › Accent Colour chips, and First-run setup › Look step. Short name on the chip that uses the desktop's accent colour. Max 10 chars.
+                    pgettext("accent-colour", "System")
                 };
-                let label = gtk4::Label::new(Some(name));
+                let label = gtk4::Label::new(Some(&name));
                 label.add_css_class("caption");
                 content.append(&label);
                 content.append(&dot);
@@ -2330,8 +2340,13 @@ fn build_general_page(
 
     // Blur only acts on a translucent window, so it greys out at full opacity.
     let blur_row = adw::SwitchRow::builder()
-        .title("Blur Background")
-        .subtitle("Blur what shows through the window, where the compositor supports it.")
+        // Translators: [row-title] Preferences › General › Window. A switch that blurs what shows through a translucent window. Max 30 chars.
+        .title(gettext("Blur Background"))
+        .subtitle(gettext(
+            // Translators: [row-subtitle] Preferences › General › Window › Blur Background. Only some compositors (the desktop's window manager) can blur. Max 80 chars.
+            "Blur what shows through the window, where the compositor supports it.",
+        ))
+        .use_markup(false)
         .active(config.appearance.background_blur)
         .sensitive(config.appearance.background_opacity < 1.0)
         .build();
@@ -2511,26 +2526,50 @@ fn build_general_page(
 /// Most file labels the Restore question names; the rest shows as "…".
 const RESTORE_NAMES_SHOWN: usize = 5;
 
-/// "1 theme", "3 themes".
-fn counted(count: usize, one: &str, many: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        _ => format!("{count} {many}"),
-    }
+/// `count` as a plural-form argument; a count past `u32::MAX` reads as `u32::MAX`.
+fn plural_count(count: usize) -> u32 {
+    count.try_into().unwrap_or(u32::MAX)
+}
+
+/// "1 theme", "3 themes", in the session language.
+fn theme_count(count: usize) -> String {
+    let n = plural_count(count);
+    ngettext_f(
+        // Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”. {n}: how many themes, e.g. `2`.
+        "{n} theme",
+        "{n} themes",
+        n,
+        &[("n", &n)],
+    )
+}
+
+/// "1 shader", "3 shaders", in the session language.
+fn shader_count(count: usize) -> String {
+    let n = plural_count(count);
+    ngettext_f(
+        // Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”; a shader is an animated effect file. {n}: how many shaders, e.g. `1`.
+        "{n} shader",
+        "{n} shaders",
+        n,
+        &[("n", &n)],
+    )
 }
 
 /// The Restore question's body: a count per kind, then up to [`RESTORE_NAMES_SHOWN`] labels
-/// in plan order. Labels are copied as plain text.
+/// in plan order, in the session language. Labels are copied as plain text.
 fn restore_summary(plan: &crate::shipped_files::RestorePlan) -> String {
     use tililix_core::shipped::ShippedKind;
     let count = |kind| plan.adds.iter().filter(|add| add.kind == kind).count();
     let items = match (count(ShippedKind::Theme), count(ShippedKind::Shader)) {
-        (themes, 0) => counted(themes, "theme", "themes"),
-        (0, shaders) => counted(shaders, "shader", "shaders"),
-        (themes, shaders) => format!(
-            "{} and {}",
-            counted(themes, "theme", "themes"),
-            counted(shaders, "shader", "shaders")
+        (themes, 0) => theme_count(themes),
+        (0, shaders) => shader_count(shaders),
+        (themes, shaders) => gettext_f(
+            // Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”. {themes}: a count of themes, e.g. `2 themes`. {shaders}: a count of shaders, e.g. `1 shader`.
+            "{themes} and {shaders}",
+            &[
+                ("themes", &theme_count(themes)),
+                ("shaders", &shader_count(shaders)),
+            ],
         ),
     };
     let mut names = plan
@@ -2543,25 +2582,56 @@ fn restore_summary(plan: &crate::shipped_files::RestorePlan) -> String {
     if plan.adds.len() > RESTORE_NAMES_SHOWN {
         names.push_str(", …");
     }
-    format!("Adds {items}: {names}")
+    gettext_f(
+        // Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Says which default files the restore would add. {items}: the counts, e.g. `2 themes and 1 shader`. {names}: up to five file names, comma-separated, e.g. `Dracula (new), Nord, crt`.
+        "Adds {items}: {names}",
+        &[("items", &items), ("names", &names)],
+    )
 }
 
 /// The toast after Restore: how many files it wrote (a planned file that changed meanwhile is
 /// left alone and not counted), how many failed and the first reason, or both. When every
 /// planned file changed meanwhile it says there was nothing to restore, not "all in place":
-/// a file the user created meanwhile is not the default.
+/// a file the user created meanwhile is not the default. In the session language, but the
+/// reason is the system's error, in English.
 fn restore_result(written: usize, errors: &[std::io::Error]) -> String {
+    let restored = |n: u32| {
+        ngettext_f(
+            // Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Also the first half of “Restored 3 files, 1 could not be restored: …”. {n}: how many files were written, e.g. `3`. Max 40 chars.
+            "Restored {n} file",
+            "Restored {n} files",
+            n,
+            &[("n", &n)],
+        )
+    };
+    let (n, failed) = (plural_count(written), plural_count(errors.len()));
     match (written, errors.first()) {
-        (0, None) => "Nothing to restore".to_owned(),
-        (_, None) => format!("Restored {}", counted(written, "file", "files")),
-        (0, Some(first)) => format!(
-            "{} could not be restored: {first}",
-            counted(errors.len(), "file", "files")
+        // Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Every missing default file appeared meanwhile. Max 40 chars.
+        (0, None) => gettext("Nothing to restore"),
+        (_, None) => restored(n),
+        (0, Some(first)) => ngettext_f(
+            // Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. No file could be written. {n}: how many files failed, e.g. `2`. {reason}: the system's error for the first one, in English, e.g. `Permission denied (os error 13)`.
+            "{n} file could not be restored: {reason}",
+            "{n} files could not be restored: {reason}",
+            failed,
+            &[("n", &failed), ("reason", first)],
         ),
-        (_, Some(first)) => format!(
-            "Restored {}, {} could not be restored: {first}",
-            counted(written, "file", "files"),
-            errors.len()
+        (_, Some(first)) => gettext_f(
+            // Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Some files were written and some failed. {restored}: what was written, e.g. `Restored 3 files`. {failed}: what failed, e.g. `1 could not be restored: Permission denied (os error 13)`.
+            "{restored}, {failed}",
+            &[
+                ("restored", &restored(n)),
+                (
+                    "failed",
+                    &ngettext_f(
+                        // Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Second half of “Restored 3 files, 1 could not be restored: …”: “files” is understood from the first half. {n}: how many files failed, e.g. `1`. {reason}: the system's error for the first one, in English, e.g. `Permission denied (os error 13)`.
+                        "{n} could not be restored: {reason}",
+                        "{n} could not be restored: {reason}",
+                        failed,
+                        &[("n", &failed), ("reason", first)],
+                    ),
+                ),
+            ],
         ),
     }
 }
@@ -2627,42 +2697,60 @@ fn build_files_group() -> adw::PreferencesGroup {
     build_files_group_with(Rc::new(open_with_xdg))
 }
 
-/// One open-folder row: title, subtitle, and the folder, looked up at each click.
-type FolderRow = (&'static str, &'static str, fn() -> std::path::PathBuf);
+/// One open-folder row: title, subtitle (in the session language), and the folder, looked up
+/// at each click.
+type FolderRow = (String, String, fn() -> std::path::PathBuf);
 
 /// [`build_files_group`] with the folder opener injected.
 fn build_files_group_with(open: FolderOpener) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .title("Themes and Shaders")
+        // Translators: [group-title] Preferences › General › Themes and Shaders group. Opens the folders of colour themes and shaders, and restores the default ones. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Themes and Shaders")).as_str())
         .build();
     let folders: [FolderRow; 2] = [
         (
-            "Open Themes Folder",
-            "Color themes, one .toml file each.",
+            // Translators: [row-title] Preferences › General › Themes and Shaders. Opens the folder of colour themes in the file manager. Max 40 chars.
+            gettext("Open Themes Folder"),
+            // Translators: [row-subtitle] Preferences › General › Themes and Shaders › Open Themes Folder. Keep .toml as written: a file extension. Max 60 chars.
+            gettext("Color themes, one .toml file each."),
             crate::theme_folder::themes_dir,
         ),
         (
-            "Open Shaders Folder",
-            "Shaders, one .glsl file each.",
+            // Translators: [row-title] Preferences › General › Themes and Shaders. Opens the folder of shaders (animated effects) in the file manager. Max 40 chars.
+            gettext("Open Shaders Folder"),
+            // Translators: [row-subtitle] Preferences › General › Themes and Shaders › Open Shaders Folder. Keep .glsl as written: a file extension. Max 60 chars.
+            gettext("Shaders, one .glsl file each."),
             crate::shader_library::library_dir,
         ),
     ];
     for (title, subtitle, dir) in folders {
-        let row = files_row(title, subtitle, "folder-open-symbolic");
+        let row = files_row(&title, &subtitle, "folder-open-symbolic");
         let open = Rc::clone(&open);
         row.connect_activated(move |row| {
             let dir = dir();
             if let Err(reason) = open_files_folder(&dir, &*open) {
                 log::warn!("could not open {}: {reason}", dir.display());
                 let reason = reason.message(Lang::Ui);
-                toast_in_dialog(row, &format!("Could not open the folder: {reason}"));
+                toast_in_dialog(
+                    row,
+                    &pgettext_f(
+                        "toast",
+                        // Translators: [toast] Preferences › General › Themes and Shaders › Open Themes Folder and Open Shaders Folder. The folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the shader library folder shaders is not an absolute path`. Max 80 chars.
+                        "Could not open the folder: {reason}",
+                        &[("reason", &reason)],
+                    ),
+                );
             }
         });
         group.add(&row);
     }
     let restore = files_row(
-        "Restore Default Themes and Shaders",
-        "Adds the ones that are missing. Edited files are kept; the default comes beside them.",
+        // Translators: [row-title] Preferences › General › Themes and Shaders. Puts back the themes and shaders Tililix ships. Max 50 chars.
+        &gettext("Restore Default Themes and Shaders"),
+        &gettext(
+            // Translators: [row-subtitle] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. A default file the user edited is kept, and the default is added next to it under another name. Max 100 chars.
+            "Adds the ones that are missing. Edited files are kept; the default comes beside them.",
+        ),
         "document-revert-symbolic",
     );
     restore.connect_activated(start_restore);
@@ -2687,7 +2775,11 @@ fn start_restore(row: &adw::ActionRow) {
         match planned {
             Ok(plan) if plan.adds.is_empty() => {
                 row.set_sensitive(true);
-                toast_in_dialog(&row, "Default themes and shaders are all in place");
+                toast_in_dialog(
+                    &row,
+                    // Translators: [toast] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. Nothing is missing, so nothing is restored. Max 50 chars.
+                    &gettext("Default themes and shaders are all in place"),
+                );
             }
             Ok(plan) => confirm_restore(&row, plan, config_dir),
             Err(_) => {
@@ -2706,11 +2798,14 @@ fn confirm_restore(
     config_dir: std::path::PathBuf,
 ) {
     let dialog = adw::AlertDialog::new(
-        Some("Restore Default Themes and Shaders?"),
+        // Translators: [dialog-heading] Preferences › General › Themes and Shaders › Restore question. Asks before adding the missing default files. Max 50 chars.
+        Some(&gettext("Restore Default Themes and Shaders?")),
         Some(&restore_summary(&plan)),
     );
-    dialog.add_response("cancel", "_Cancel");
-    dialog.add_response("restore", "_Restore");
+    // Translators: [dialog-response, mnemonic] Preferences › General › Themes and Shaders › Restore question. Closes the dialog and writes nothing; keep exactly one underscore before the access key. Max 20 chars.
+    dialog.add_response("cancel", &gettext("_Cancel"));
+    // Translators: [dialog-response, mnemonic] Preferences › General › Themes and Shaders › Restore question. Adds the missing default files; keep exactly one underscore before the access key. Max 20 chars.
+    dialog.add_response("restore", &gettext("_Restore"));
     dialog.set_response_appearance("restore", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("restore"));
     dialog.set_close_response("cancel");
@@ -2752,19 +2847,26 @@ fn build_behavior_group(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
 ) -> adw::PreferencesGroup {
-    let group = adw::PreferencesGroup::builder().title("Behavior").build();
+    let group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › General › Behavior group. Switches for questions asked before closing. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Behavior")).as_str())
+        .build();
     let mut behavior = draft.config.borrow().behavior;
     /// Picks one switch out of the behavior config.
     type Field = fn(&mut tililix_core::BehaviorConfig) -> &mut bool;
-    let rows: [(&str, &str, Field); 2] = [
+    let rows: [(String, String, Field); 2] = [
         (
-            "Confirm Closing Running Processes",
-            "Ask before closing a pane, tab or window whose shell is running a command.",
+            // Translators: [row-title] Preferences › General › Behavior. A switch: ask before a close ends a running command. Max 50 chars.
+            gettext("Confirm Closing Running Processes"),
+            // Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Running Processes. Explains the switch; a command is a program started from the shell. Max 100 chars.
+            gettext("Ask before closing a pane, tab or window whose shell is running a command."),
             |b| &mut b.prompt_on_close_process,
         ),
         (
-            "Confirm Closing Windows with Several Tabs",
-            "Ask before closing a window that has two tabs or more open.",
+            // Translators: [row-title] Preferences › General › Behavior. A switch: ask before closing a window with several tabs. Max 50 chars.
+            gettext("Confirm Closing Windows with Several Tabs"),
+            // Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Windows with Several Tabs. Explains the switch. Max 100 chars.
+            gettext("Ask before closing a window that has two tabs or more open."),
             |b| &mut b.prompt_on_close_multiple_tabs,
         ),
     ];
@@ -2772,6 +2874,7 @@ fn build_behavior_group(
         let row = adw::SwitchRow::builder()
             .title(title)
             .subtitle(subtitle)
+            .use_markup(false)
             .active(*field(&mut behavior))
             .build();
         app.track_behavior_row(&row, field);

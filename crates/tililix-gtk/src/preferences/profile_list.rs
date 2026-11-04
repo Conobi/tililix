@@ -13,7 +13,7 @@ use std::rc::Rc;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use tililix_i18n::{gettext, gettext_f};
+use tililix_i18n::{gettext, gettext_f, pgettext};
 
 use super::DraftState;
 
@@ -265,7 +265,10 @@ impl ProfileList {
         let profile = config.profiles.get(&name)?;
         let (row, star) = self.profile_row(&name, profile, &config, None, true);
         row.add_suffix(&chevron());
-        let group = adw::PreferencesGroup::builder().title("Current").build();
+        let group = adw::PreferencesGroup::builder()
+            // Translators: [group-title] Preferences › Profiles › Current group. Heads the row of the profile the focused pane uses. Max 40 chars.
+            .title(glib::markup_escape_text(&pgettext("profiles", "Current")).as_str())
+            .build();
         group.add(&row);
         Some(CurrentRow {
             name,
@@ -286,8 +289,20 @@ impl ProfileList {
         config: &tililix_core::Config,
     ) -> adw::ActionRow {
         let handle = gtk4::Image::from_icon_name("list-drag-handle-symbolic");
-        handle.set_tooltip_text(Some("Drag to reorder (Alt+Up / Alt+Down)"));
-        handle.update_property(&[gtk4::accessible::Property::Label("Reorder")]);
+        let keys = format!(
+            "{} / {}",
+            crate::kbd::accel_label(gdk4::Key::Up, gdk4::ModifierType::ALT_MASK),
+            crate::kbd::accel_label(gdk4::Key::Down, gdk4::ModifierType::ALT_MASK),
+        );
+        handle.set_tooltip_text(Some(&gettext_f(
+            // Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
+            "Drag to reorder ({keys})",
+            &[("keys", &keys)],
+        )));
+        handle.update_property(&[gtk4::accessible::Property::Label(&gettext(
+            // Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
+            "Reorder",
+        ))]);
         handle.set_cursor_from_name(Some("grab"));
         let (row, star) = self.profile_row(name, profile, config, Some(&handle), false);
         self.stars.borrow_mut().push((name.to_string(), star));
@@ -456,7 +471,8 @@ impl ProfileList {
 fn show_star(star: &gtk4::Button, is_default: bool) {
     if !star.is_sensitive() {
         star.set_icon_name("non-starred-symbolic");
-        star.set_tooltip_text(Some("Apply first to make this the default"));
+        // Translators: [tooltip] Preferences › Profiles list › Star button, greyed out. A new profile must be applied before it can be the default. Max 60 chars.
+        star.set_tooltip_text(Some(&gettext("Apply first to make this the default")));
     } else if is_default {
         star.set_icon_name("starred-symbolic");
         // Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
@@ -480,7 +496,7 @@ fn chevron() -> gtk4::Image {
 fn profile_subtitle(name: &str, profile: &tililix_core::Profile, theme: &str) -> String {
     let user = |text: &str| crate::bidi::user_text(&tililix_render::text::display_safe(text));
     let font_info = gettext_f(
-        // Translators: [row-subtitle] Preferences › Profiles list. The profile's font. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, e.g. `12` or `10.5`.
+        // Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
         "{family} · {size} pt",
         &[
             ("family", &user(&profile.font_family)),
