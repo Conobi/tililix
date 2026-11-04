@@ -604,6 +604,7 @@ use gtk4::prelude::*;
 
 use tililix_core::{Direction, DragQuadrant, PaneId, PaneNode, PanedModel, SplitDirection};
 use tililix_i18n::{gettext, gettext_f};
+use tililix_render::text::display_safe;
 
 /// A pane's context badge or rule: the area and the colour its draw
 /// function paints, which [`TabWidget`] sets before queueing a redraw.
@@ -1930,7 +1931,7 @@ impl TabWidget {
                 title.as_str()
             };
             if let Some(label) = label_weak.upgrade() {
-                label.set_text(display_title);
+                label.set_text(&display_safe(display_title));
             }
             if let Some(header_box) = header_box_weak.upgrade() {
                 header_box.update_property(&[gtk4::accessible::Property::Label(&gettext_f(
@@ -2015,7 +2016,7 @@ impl TabWidget {
         // the placeholder until the next update.
         let current_title = terminal.current_title();
         if !current_title.is_empty() {
-            header_label.set_text(&current_title);
+            header_label.set_text(&display_safe(&current_title));
         }
 
         // -- Connect close button --
@@ -3585,8 +3586,8 @@ impl TabWidget {
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
-    /// Returns the tab's effective title: its custom title, else the
-    /// focused terminal's title (empty if none).
+    /// Returns the tab's effective title ([`Self::effective_title`]): its
+    /// custom title, else the focused terminal's title (empty if none).
     pub(crate) fn focused_title(&self) -> String {
         let imp = self.imp();
         let focused = imp.model.borrow().focused();
@@ -3600,7 +3601,9 @@ impl TabWidget {
     }
 
     /// The title to show for this tab: the model's custom title
-    /// (`tililix --title`) if set, else `auto` (the focused terminal's title).
+    /// (`tililix --title`) if set, else `auto` (the focused terminal's title),
+    /// cleaned ([`display_safe`]) for the tab label, the window subtitle and
+    /// every other place that shows it.
     ///
     /// Uses `try_borrow`: a title signal can fire while a model op holds the
     /// workspace mutably, and then the auto title is the safe answer.
@@ -3613,7 +3616,7 @@ impl TabWidget {
             let ws = ws.try_borrow().ok()?;
             ws.tab(tid).and_then(|s| s.meta.custom_title.clone())
         });
-        custom.unwrap_or_else(|| auto.to_owned())
+        display_safe(custom.as_deref().unwrap_or(auto))
     }
 
     /// Records `event` on every pane of this tab (tab name, layout).
@@ -5511,6 +5514,43 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh dropped_panes_land_on_the_drop_side_in_a_right_to_left_ui"]
     fn dropped_panes_land_on_the_drop_side_in_a_right_to_left_ui() {
         dropped_panes_land_on_the_drop_side(gtk4::TextDirection::Rtl);
+    }
+
+    /// A title a program sets (OSC 0/2) loses its controls, overrides and isolates wherever it
+    /// is shown — the pane header, the tab and the window's subtitle — and keeps its joiners.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh program_titles_are_shown_cleaned"]
+    fn program_titles_are_shown_cleaned() {
+        let (app, tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let pane = tab.focused_pane();
+        let terminal = tab.terminal_for(pane).expect("the pane's terminal");
+        let window = app
+            .window_widget(app.workspace().borrow().windows()[0].id)
+            .expect("the window");
+        let shown = || {
+            let page = crate::window::find_page_in_any_view(tab.upcast_ref::<gtk4::Widget>())
+                .expect("the tab's page")
+                .1;
+            let subtitle = window.title_widget().expect("the window title").subtitle();
+            [
+                tab.header_title(pane).expect("a header"),
+                page.title().to_string(),
+                subtitle.to_string(),
+            ]
+        };
+
+        let hostile = "vim \u{1b}[2J\u{9b}31m\u{202e}gnp.exe\u{2069}\u{2066}notes";
+        terminal.emit_by_name::<()>("title-changed", &[&hostile.to_owned()]);
+        pump(50);
+        let clean = "vim [2J31mgnp.exenotes";
+        assert_eq!(shown(), [clean; 3], "tab {tid:?}");
+
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{645}\u{6CC}\u{200C}\u{634}\u{648}\u{62F}";
+        terminal.emit_by_name::<()>("title-changed", &[&family.to_owned()]);
+        pump(50);
+        assert_eq!(shown(), [family; 3], "joiners stay");
     }
 
     /// Pumps until `pane`'s terminal has a font and a grid; returns it.

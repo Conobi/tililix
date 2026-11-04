@@ -123,8 +123,8 @@ pub(crate) enum Imported {
 }
 
 /// The name `source` gets in the library: its file name without control or format characters
-/// ([`display_safe`]) and without `.glsl` (the whole file name when it lacks one, `.glsl` then
-/// being added), under the name rules. Cleaned here once, so the library file, the notes, the
+/// other than joiners ([`display_safe`]) and without `.glsl` (the whole file name when it lacks
+/// one, `.glsl` then being added), under the name rules. Cleaned here once, so the library file, the notes, the
 /// replace dialog and the log all get the same safe name.
 pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
     let file_name = source.file_name().unwrap_or_default();

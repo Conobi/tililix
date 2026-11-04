@@ -506,14 +506,20 @@ mod tests {
     }
 
     /// Adversary: bidi overrides and isolates, zero-width and invisible format characters
-    /// could reorder or hide text around the name in the UI.
+    /// could reorder or hide text around the name in the UI; joiners stay only inside it.
     #[test]
     fn format_characters_are_dropped_from_font_names() {
-        let hostile = "\u{202E}evil\u{202C} \u{2066}x\u{2069}\u{200B}\u{200D}\u{200F}\u{2060}\u{2064}\u{FEFF}\u{AD}\u{E0041}\u{FFF9}ok";
+        let hostile = "\u{202E}evil\u{202C} \u{2066}x\u{2069}\u{200B}\u{200F}\u{2060}\u{2064}\u{FEFF}\u{AD}\u{E0041}\u{FFF9}ok";
         assert_eq!(sanitized_name(hostile).as_deref(), Some("evil xok"));
         assert_eq!(
-            sanitized_name("\u{202A}\u{202B}\u{202D}\u{2067}\u{2068}\u{200E}"),
-            None
+            sanitized_name("\u{202A}\u{200D}\u{202B}\u{202D}\u{2067}\u{2068}\u{200E}\u{200C}"),
+            None,
+            "joiners alone make no name"
+        );
+        assert_eq!(
+            sanitized_name("\u{1F468}\u{200D}\u{1F469}").as_deref(),
+            Some("\u{1F468}\u{200D}\u{1F469}"),
+            "joiners between letters stay"
         );
         assert_eq!(
             sanitized_name("caf\u{E9} \u{65E5}\u{1F600}").as_deref(),

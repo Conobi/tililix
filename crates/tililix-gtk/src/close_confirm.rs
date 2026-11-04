@@ -15,6 +15,7 @@ use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::{ActionRowExt, AdwDialogExt, AlertDialogExt, PreferencesRowExt};
 use tililix_i18n::{gettext, ngettext_f};
+use tililix_render::text::display_safe;
 
 /// What a close would take down; it picks the dialog's heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,9 +236,10 @@ fn busy_list(busy: &[BusyPane]) -> gtk4::ScrolledWindow {
         .build()
 }
 
-/// `text` cut to [`ROW_TEXT_MAX`] characters.
+/// `text` cleaned ([`display_safe`]: it comes from a program) and cut to
+/// [`ROW_TEXT_MAX`] characters.
 fn capped(text: &str) -> String {
-    text.chars().take(ROW_TEXT_MAX).collect()
+    display_safe(text).chars().take(ROW_TEXT_MAX).collect()
 }
 
 /// The body over the list: "A process…" or "Some processes…", in the session language.
@@ -265,6 +267,17 @@ fn tabs_open(tabs: u32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Adversary: a program's name or title that would clear, reorder or hide the row.
+    #[test]
+    fn row_texts_are_cleaned() {
+        assert_eq!(
+            capped("vim \u{1b}[2J\u{9b}m\u{202e}txt.exe\u{2069}"),
+            "vim [2Jmtxt.exe"
+        );
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(capped(family), family);
+    }
 
     #[test]
     fn the_body_has_its_plural() {

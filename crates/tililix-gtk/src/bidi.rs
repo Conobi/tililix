@@ -7,9 +7,9 @@
 use tililix_i18n::{isolate, Lang};
 use tililix_render::text::display_safe;
 
-/// `value` without control or format characters ([`display_safe`]), between
-/// FSI and PDI when the UI is right-to-left. Show the sentence it fills as
-/// plain text, never markup.
+/// `value` without control or format characters other than joiners
+/// ([`display_safe`]), between FSI and PDI when the UI is right-to-left. Show
+/// the sentence it fills as plain text, never markup.
 pub(crate) fn user_text(value: &str) -> String {
     user_text_in(Lang::Ui, value)
 }

@@ -1,13 +1,32 @@
 //! Untrusted text (font names, shader driver logs, file names) made safe to show as plain
 //! text in widgets and logs.
 
-/// `raw` without control (Cc) or format (Cf) characters: C0/C1 bytes, escape sequences' ESC,
-/// bidi overrides and isolates and invisible characters cannot reorder, hide or inject
-/// anything around it. Markup is not escaped: show the result as plain text.
+/// `raw` without control (Cc) or format (Cf) characters, except the joiners ZWNJ and ZWJ:
+/// C0/C1 bytes, escape sequences' ESC, bidi embeddings, overrides, isolates and marks and
+/// invisible characters cannot reorder, hide or inject anything around it. The joiners only
+/// pick glyph forms, which emoji ZWJ sequences and Persian and Indic names need; a value's
+/// direction inside a sentence is set by the FSI…PDI isolation the GUI adds around it. A
+/// joiner with nothing kept before it joins nothing and goes too, so text made only of
+/// invisible characters still comes out empty. Markup is not escaped: show the result as
+/// plain text.
 pub fn display_safe(raw: &str) -> String {
-    raw.chars()
-        .filter(|&c| !c.is_control() && !is_format(c))
-        .collect()
+    let mut out = String::with_capacity(raw.len());
+    for c in raw.chars() {
+        let kept = if is_joiner(c) {
+            !out.is_empty()
+        } else {
+            !c.is_control() && !is_format(c)
+        };
+        if kept {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// ZWNJ U+200C or ZWJ U+200D.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
 }
 
 /// Unicode general category Cf (format), as of Unicode 16; std has no category lookup.
@@ -56,5 +75,61 @@ mod tests {
             "caf\u{E9} \u{65E5}\u{1F600} <b>x</b>",
             "letters, emoji and markup characters stay"
         );
+    }
+
+    #[test]
+    fn joiners_stay_in_emoji_sequences_and_names() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        let rainbow_flag = "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}";
+        let persian = "\u{645}\u{6CC}\u{200C}\u{634}\u{648}\u{62F}";
+        let malayalam_chillu = "\u{D28}\u{D4D}\u{200D}";
+        for text in [family, rainbow_flag, persian, malayalam_chillu] {
+            assert_eq!(display_safe(text), text);
+        }
+        assert_eq!(
+            display_safe("\u{200D}\u{202E}\u{200C}\u{200D}"),
+            "",
+            "leading joiners join nothing"
+        );
+    }
+
+    /// Adversary: everything that can reorder or hide text goes, around kept joiners.
+    #[test]
+    fn every_other_control_and_format_character_is_still_dropped() {
+        let hostile = [
+            '\u{1b}',
+            '\u{7}',
+            '\u{0}',
+            '\u{7F}',
+            '\u{85}',
+            '\u{9B}',
+            '\u{9F}',
+            '\u{200B}',
+            '\u{200E}',
+            '\u{200F}',
+            '\u{202A}',
+            '\u{202B}',
+            '\u{202C}',
+            '\u{202D}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{2067}',
+            '\u{2068}',
+            '\u{2069}',
+            '\u{61C}',
+            '\u{2060}',
+            '\u{FEFF}',
+            '\u{AD}',
+            '\u{E0001}',
+        ];
+        for c in hostile {
+            let raw = format!("a{c}\u{200D}b\u{200C}{c}c");
+            assert_eq!(
+                display_safe(&raw),
+                "a\u{200D}b\u{200C}c",
+                "U+{:04X}",
+                c as u32
+            );
+        }
     }
 }
