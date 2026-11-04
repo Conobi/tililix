@@ -508,3 +508,35 @@ def test_the_report_survives_a_lone_surrogate(repo):
     path = translate.write_report(ctx, None, "m", [report])
     text = path.read_text(encoding="utf-8")
     assert "\\ud800" in text and json.loads(text)["languages"][0]["code"] == "fr"
+
+
+def _hand_edit(path, msgid, msgstr):
+    """Replace `msgid`'s translation as a translator would: new text, machine tag removed."""
+    po = load_po(path)
+    entry = po.find(msgid)
+    entry.msgstr = msgstr
+    entry.tcomment = ""
+    commit_po(po, path)
+
+
+def test_review_leaves_hand_written_translations_alone_unless_asked(repo):
+    assert repo.run("--lang", "fr", "--no-review") == 0
+    _hand_edit(repo.po / "fr.po", "New Tab", "Nouvel onglet")
+    repo.configure("--mode", "ok", "--corrections", json.dumps([
+        {"msgid": "New Tab", "forms": ["Onglet neuf"], "reason": "wrong-word"},
+    ], ensure_ascii=False))
+    assert repo.run("review", "--lang", "fr") == 0
+    tab = entries_by_msgid(repo.po / "fr.po")["New Tab"]
+    assert tab.msgstr == "Nouvel onglet" and parse_tag(tab.tcomment) is None
+    review = json.loads((repo.root / "target/i18n/review-report.json").read_text())["languages"][0]["review"]
+    assert review["applied"] == [] and [r["cause"] for r in review["rejected"]] == ["unknown key"]
+    assert repo.run("review", "--lang", "fr", "--include-human") == 0
+    tab = entries_by_msgid(repo.po / "fr.po")["New Tab"]
+    assert tab.msgstr == "Onglet neuf" and parse_tag(tab.tcomment)["state"] == "machine"
+
+
+def test_review_help_documents_include_human(capsys):
+    with pytest.raises(SystemExit):
+        translate.review_parser().parse_args(["--help"])
+    assert "--include-human" in capsys.readouterr().out
+    assert "--include-human" in translate.__doc__

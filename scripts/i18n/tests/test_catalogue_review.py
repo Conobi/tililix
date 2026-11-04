@@ -10,6 +10,8 @@ from i18nlib.catalogue_review import review_catalogue, review_entries, review_pa
 from i18nlib.export import Export, Target
 from i18nlib.languages import Language
 from i18nlib.merge import MergeResult
+from i18nlib.model import entry_key, machine_tag, note_hash
+from i18nlib.notes import split_notes
 from i18nlib.pipeline import Job
 from i18nlib.pofile import load_po
 from i18nlib.plural import parse_plural_forms
@@ -139,7 +141,7 @@ msgstr[1] "{n} onglets"
 msgid "translator-credits"
 msgstr "Moi"
 ''', encoding="utf-8")
-    exported = review_entries(load_po(po_path), parse_plural_forms("nplurals=2; plural=(n > 1);"))
+    exported = review_entries(load_po(po_path), parse_plural_forms("nplurals=2; plural=(n > 1);"), include_human=True)
     assert [(e["msgid"], e["msgstr"]) for e in exported.entries] == [
         ("New Tab", ["Nouvel onglet"]), ("{n} tab", ["{n} onglet", "{n} onglets"])]
     assert set(exported.targets) == {e["key"] for e in exported.entries}
@@ -238,3 +240,40 @@ def test_an_unencodable_merge_fails_only_its_request():
     report = review_catalogue(job(A, B), stub, commit, 10)
     assert len(calls) == 2 and [item["key"] for item in report.applied] == [B["key"]]
     assert report.rejected[0]["key"] == A["key"] and report.rejected[0]["cause"].startswith("merge failed:")
+
+
+HUMAN_AND_MACHINE = '''msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\\n"
+"Plural-Forms: nplurals=2; plural=(n > 1);\\n"
+
+#. Translators: [button] Header bar. Opens a tab.
+msgid "New Tab"
+msgstr "Nouvel onglet"
+
+#. Translators: [button] Header bar. Closes a tab.
+msgid "Close Tab"
+msgstr "Fermer l’onglet"
+
+# tililix-mt: state=human
+#. Translators: [button] Header bar. Moves a tab.
+msgid "Move Tab"
+msgstr "Déplacer l’onglet"
+
+# tililix-mt: garbage
+#. Translators: [button] Header bar. Pins a tab.
+msgid "Pin Tab"
+msgstr "Épingler l’onglet"
+'''
+
+
+def test_review_entries_skip_translations_not_tagged_machine(tmp_path):
+    po_path = tmp_path / "fr.po"
+    po_path.write_text(HUMAN_AND_MACHINE, encoding="utf-8")
+    po = load_po(po_path)
+    tab = po.find("New Tab")
+    tab.tcomment = machine_tag("m", "2026-10-19", entry_key(None, "New Tab", None), note_hash(split_notes(tab.comment)))
+    plural = parse_plural_forms("nplurals=2; plural=(n > 1);")
+    assert [e["msgid"] for e in review_entries(po, plural).entries] == ["New Tab"]
+    assert [e["msgid"] for e in review_entries(po, plural, include_human=True).entries] == [
+        "New Tab", "Close Tab", "Move Tab", "Pin Tab"]

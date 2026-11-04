@@ -9,14 +9,17 @@
                  [--retries 2] [--dry-run] [--export-dir D] [--import FILE] [--report P]
                  [--allow-bad-notes] [--no-review] [--review-chars 200000]
     translate.py review --lang CODE… [--config P] [--report P] [--review-chars 200000]
-                 [--dry-run] [--export-dir D] [--allow-bad-notes]
+                 [--dry-run] [--export-dir D] [--allow-bad-notes] [--include-human]
     translate.py glossary --lang CODE [--config P]
 
 After a language is translated, its whole catalogue is reviewed in one
 request (split by note location past `--review-chars`); the model proposes
 corrections, and those passing the same checks as a translation are merged.
 `--no-review` skips that; `review` runs it alone on the existing po files,
-and `review --dry-run` only writes the review requests.
+and `review --dry-run` only writes the review requests. Only machine
+translations (tagged `state=machine`) are reviewed: `review --include-human`
+also sends hand-written ones, and a correction merged into one makes it a
+machine translation.
 
 Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
 3 backend unavailable, or every request of the run failed on the backend (the
@@ -137,6 +140,9 @@ def review_parser() -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="write the review requests, call no backend")
     parser.add_argument("--export-dir", help="dry-run output (default target/i18n/export)")
     parser.add_argument("--allow-bad-notes", action="store_true", help="review even if the notes check fails")
+    parser.add_argument("--include-human", action="store_true",
+                        help="also review translations not tagged state=machine (a merged correction "
+                             "replaces the hand-written text)")
     return parser
 
 
@@ -214,10 +220,12 @@ def language_policy(langs: Languages, lang: Language, plural: PluralForms) -> Po
                   lang.strict_glossary, lang.max_length_ratio, langs.may_keep, lang.direction)
 
 
-def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool) -> Job:
-    """The catalogue review of one language: its translated entries and the trusted guidance."""
+def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool,
+               include_human: bool = False) -> Job:
+    """The catalogue review of one language: its machine translations (every
+    translation with `include_human`) and the trusted guidance."""
     try:
-        exported = review_entries(po, plural, lenient)
+        exported = review_entries(po, plural, lenient, include_human)
     except NoteError as err:
         raise Usage(f"{lang.code}: {err}") from None
     base = build_request(lang, plural, style_guide(ctx), langs.do_not_translate, [])
@@ -225,10 +233,10 @@ def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: Plura
 
 
 def run_review(ctx: Context, langs: Languages, lang: Language, backend: Backend, model: str,
-               max_chars: int, lenient: bool) -> ReviewReport:
+               max_chars: int, lenient: bool, include_human: bool = False) -> ReviewReport:
     """Review `lang`'s po as it is now and merge the accepted corrections; call under the language lock."""
     po_path, po, plural = open_catalog(ctx, lang, write=True)
-    job = review_job(ctx, langs, lang, po, plural, lenient)
+    job = review_job(ctx, langs, lang, po, plural, lenient, include_human)
     report = review_catalogue(job, backend, committer(ctx, po_path, job, model), max_chars)
     print(f"{lang.code}: review: {report.proposed} correction(s) proposed, {len(report.applied)} applied, "
           f"{len(report.rejected)} rejected" + (f", {len(report.errors)} request(s) failed" if report.errors else ""))
@@ -417,7 +425,7 @@ def review_command(ctx: Context, argv: list[str]) -> int:
         for lang in selected:
             with language_lock(ctx.root, lang.code):
                 _, po, plural = open_catalog(ctx, lang, write=False)
-                job = review_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
+                job = review_job(ctx, langs, lang, po, plural, args.allow_bad_notes, args.include_human)
             out = out_root / lang.code
             out.mkdir(parents=True, exist_ok=True)
             for old in out.glob("review-*.json"):
@@ -433,7 +441,8 @@ def review_command(ctx: Context, argv: list[str]) -> int:
     try:
         for lang in selected:
             with language_lock(ctx.root, lang.code):
-                report = run_review(ctx, langs, lang, backend, model, args.review_chars, args.allow_bad_notes)
+                report = run_review(ctx, langs, lang, backend, model, args.review_chars, args.allow_bad_notes,
+                                    args.include_human)
             reviews.append({"code": lang.code, "review": report.to_json(), "failed": report.failed})
     except BackendUnavailable as err:
         print(f"backend unavailable: {err}", file=sys.stderr)

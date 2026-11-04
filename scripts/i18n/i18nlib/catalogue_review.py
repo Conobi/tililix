@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from .backends import CATALOGUE_REVIEW, Backend, BackendError, Task
 from .export import CREDITS, Export, Target, forms_of, has_content, needs_translation, plural_of, request_entry
 from .merge import MergeResult
-from .model import note_hash
+from .model import note_hash, parse_tag
 from .notes import split_notes
 from .pipeline import Job, review
 from .plural import PluralForms, sample_slots
@@ -49,19 +49,26 @@ class ReviewReport:
         return self.requests > 0 and len(self.errors) == self.requests
 
 
-def reviewable(entry) -> bool:
-    """A live, complete, non-fuzzy translation that no rerun is about to replace."""
+def reviewable(entry, include_human: bool = False) -> bool:
+    """A live, complete, non-fuzzy translation that no rerun is about to replace,
+    tagged `state=machine` unless `include_human`.
+
+    A merged correction is tagged machine, so reviewing a translation without
+    the tag (written or edited by hand) would overwrite a person's work.
+    """
+    if not include_human and (parse_tag(entry.tcomment) or {}).get("state") != "machine":
+        return False
     return (not entry.obsolete and entry.msgid not in ("", CREDITS) and has_content(entry)
             and not needs_translation(entry) and all(forms_of(entry)))
 
 
-def review_entries(po, plural: PluralForms, lenient: bool = False) -> Export:
+def review_entries(po, plural: PluralForms, lenient: bool = False, include_human: bool = False) -> Export:
     """Every reviewable entry as a request entry carrying its current `msgstr`
     forms, in catalogue order, with merge targets for the corrections."""
     slots = sample_slots(plural)
     entries, targets = [], {}
     for entry in po:
-        if not reviewable(entry):
+        if not reviewable(entry, include_human):
             continue
         item = {**request_entry(entry, slots, None, lenient), "msgstr": forms_of(entry)}
         entries.append(item)
