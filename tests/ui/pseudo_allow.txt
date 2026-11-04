@@ -4,6 +4,7 @@
 Tililix	product name, never translated
 default	the default profile's name (config data)
 aci	the profile's colour scheme name (config data)
+Aci	the profile's colour scheme display name (theme file data)
 Monospace Regular	the profile's font (config data)
 Message new instant	a sound theme's sound name (system data)
 Close	GTK's own string (window controls)
