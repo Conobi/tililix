@@ -220,6 +220,7 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ]{2,}")
 # `config.toml`, `background()`, `#version`, `~/x/y.glsl`, `buffer_a`.
 _TOKEN_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ɏ0-9_#./()-]+")
 _CODE_MARKS = frozenset("0123456789_#./()")
+_SYNTAX_MARKS = frozenset("|[]<>=")
 _BACKTICK_RE = re.compile(r"`[^`]*`")
 _SENTENCE_END = ".!?:"
 # Letters that belong to no script (ʼ in Ukrainian, µ, ª): never a leak.
@@ -227,9 +228,17 @@ _NEUTRAL = ("MODIFIER LETTER", "MICRO SIGN", "FEMININE ORDINAL", "MASCULINE ORDI
 
 
 def _trim(token: str, start: int) -> tuple[str, int]:
-    """`token` without the sentence punctuation or unbalanced parentheses around it, and its new start."""
+    """`token` without the sentence punctuation or unbalanced parentheses around it, and its new start.
+
+    A single dot before a letter stays: `.toml` is a file extension, and
+    without its dot it would read as the plain word "toml"; `...toml` loses
+    the whole run.
+    """
     while token.startswith(("(", ".")):
-        token, start = token[1:], start + 1
+        cut = len(token) - len(token.lstrip(".")) if token[0] == "." else 1
+        if cut == 1 and token[0] == "." and token[1:2].isalpha():
+            break
+        token, start = token[cut:], start + cut
     while token.endswith(".") or (token.endswith(")") and token.count(")") > token.count("(")):
         token = token[:-1]
     return token, start
@@ -264,20 +273,49 @@ def _source_names(source: str) -> set[str]:
     return names
 
 
+def _copied_stretch(form: str, start: int, source: str) -> tuple[int, int]:
+    """(end, position in `source`) of the longest stretch of `form` from
+    `start` that `source` holds verbatim, stops before the next non-Latin
+    letter or line break and ends at a word edge (never inside a Latin word,
+    never on a space); (start, -1) when no such stretch exists."""
+    found, end = (start, -1), start
+    while end < len(form) and _script_of(form[end]) in ("LATIN", None) and form[end] != "\n":
+        end += 1
+        at_edge = end == len(form) or not _script_of(form[end - 1]) == _script_of(form[end]) == "LATIN"
+        if form[end - 1].isspace() or not at_edge:
+            continue
+        if (at := source.find(form[start:end])) == -1:
+            break
+        found = (end, at)
+    return found
+
+
 def _syntax_spans(form: str, source: str) -> list[tuple[int, int]]:
-    """Stretches of `form` that start at a `#directive` or `-option` and are
-    copied verbatim from `source` up to the next non-Latin letter: a syntax
-    line such as "#pragma tililix buffer A–D [size pane|WxH]" is code."""
-    spans = []
-    for start in (i for i, c in enumerate(form) if c in "#-" and (i == 0 or _script_of(form[i - 1]) != "LATIN")):
-        end = start
-        while end < len(form) and _script_of(form[end]) in ("LATIN", None):
-            end += 1
-        candidate = form[start:end].rstrip(" \t:,.;)")
-        while candidate and candidate not in source:
-            candidate = candidate.rsplit(" ", 1)[0] if " " in candidate else ""
-        if candidate:
-            spans.append((start, start + len(candidate)))
+    """Stretches of `form` that are a syntax line copied verbatim from `source`:
+    "#pragma tililix buffer A–D [size pane|WxH]" is code.
+
+    A copy starts at a `#directive` or `-option` and runs as far as `source`
+    holds it verbatim, so CJK punctuation such as `、` ends it. A translation
+    may split the line around a translated word ("…indexed、または image NAME
+    palette|data"): a later stretch continues it when it is copied from the
+    rest of the same source line, in order, and holds a syntax mark
+    (`| [ ] < > =`). A bare word ("image") after a syntax line stays prose.
+    """
+    spans, rest, i = [], "", 0
+    while i < len(form):
+        directive = form[i] in "#-"
+        starts = (directive or _script_of(form[i]) == "LATIN" or form[i] in "[<") and (
+            i == 0 or _script_of(form[i - 1]) != "LATIN")
+        if starts:
+            text = source if directive else rest
+            end, at = _copied_stretch(form, i, text)
+            copy = form[i:end]
+            if at >= 0 and _LATIN_WORD_RE.search(copy) and (directive or _SYNTAX_MARKS & set(copy)):
+                spans.append((i, end))
+                rest = text[at + len(copy):].split("\n", 1)[0]
+                i = end
+                continue
+        i += 1
     return spans
 
 

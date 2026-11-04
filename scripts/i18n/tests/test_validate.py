@@ -217,6 +217,16 @@ def test_japanese_keeps_protected_names_glued_to_kana_and_kanji(msgid, form):
     assert _check(JA, msgid, form)[0] == []
 
 
+@pytest.mark.parametrize("msgid, form", [
+    ("Color themes, one .toml file each.", "カラーテーマはそれぞれ1つの.tomlファイルです。"),
+    ("line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …",
+     "行 {line}: 期待されるのは #pragma tililix image NAME size WxH format r8|rgba8|indexed、または image NAME "
+     "palette|data … です"),
+])
+def test_japanese_accepts_code_and_syntax_copied_from_the_source(msgid, form):
+    assert _check(JA, msgid, form)[0] == []
+
+
 def test_keyword_lists_still_reject_a_third_script():
     errors, _ = _check(AR, "terminal;shell;", "terminal;shell;طرفية;终端;", KEYWORDS)
     assert errors == ["form 0: letters from another script: ['终端']"]

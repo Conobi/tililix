@@ -112,6 +112,10 @@ def test_source_has_term_accepts_plurals_and_british_spelling(source, term, foun
     assert source_has_term(source, term) is found
 
 
+_IMAGE_PRAGMA = ("line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, "
+                 "or image NAME palette|data …")
+
+
 @pytest.mark.parametrize("code, form, source, words", [
     ("ar", "أنماط forms بديله offersها هذا الخط.", "Alternative glyph styles this font offers.",
      ["forms", "offers"]),
@@ -149,6 +153,20 @@ def test_source_has_term_accepts_plurals_and_british_spelling(source, term, foun
     ("ja", "#pragma tililix buffer の size", "expected #pragma tililix buffer A–D [size pane|WxH]", ["size"]),
     ("ar", "which OpenGL ES", "which this display's OpenGL ES does not offer", ["which"]),
     ("ar", "مبني built-in", "built-in shader", ["built", "in"]),
+    # A file extension is code, whether spaces or kana surround it.
+    ("ja", "カラーテーマはそれぞれ1つの.tomlファイルです。", "Color themes, one .toml file each.", []),
+    ("ru", "Цветовые темы, по одному файлу .toml.", "Color themes, one .toml file each.", []),
+    ("ja", "それぞれ1つの.tomlファイル", "Color themes, one file each.", ["toml"]),
+    ("ja", "それぞれ...tomlファイル", "Color themes, one toml file each.", ["toml"]),
+    # A syntax line ends at CJK punctuation, and resumes after a translated word when the copy
+    # carries syntax marks; a bare word after the syntax line is still prose.
+    ("ja", "行 {line}: 期待されるのは #pragma tililix image NAME size WxH format r8|rgba8|indexed、"
+     "または image NAME palette|data … です", _IMAGE_PRAGMA, []),
+    ("ja", "#pragma tililix image NAME size WxH format r8|rgba8、または indexed", _IMAGE_PRAGMA, ["indexed"]),
+    ("ja", "#pragma tililix image NAME の image", _IMAGE_PRAGMA, ["image"]),
+    ("ja", "画像 image NAME palette|data を使います", _IMAGE_PRAGMA, ["image", "palette", "data"]),
+    ("ja", "このmosaicはwhichです", "which mosaic", ["mosaic", "which"]),
+    ("ja", "画像のimageを使います", _IMAGE_PRAGMA, ["image"]),
 ])
 def test_foreign_words_allows_only_names_and_code_copied_from_the_source(code, form, source, words):
     assert foreign_words(code, form, source) == words
