@@ -8,6 +8,10 @@ wait found instead of looking it up again.
 
 import tomllib
 
+import gi
+gi.require_version("GLib", "2.0")
+from gi.repository import GLib
+
 
 def showing_button(atspi, name):
     """The SHOWING push button named `name`, or None."""
@@ -26,12 +30,19 @@ def showing_row(atspi, title):
 
 
 def _under(node, title):
-    """Whether an ancestor of `node` is named `title` (the editor's navigation page)."""
-    node = node.get_parent()
-    while node is not None:
-        if (node.get_name() or "") == title:
-            return True
+    """Whether an ancestor of `node` is named `title` (the editor's navigation page).
+
+    False when the closing dialog's widgets are destroyed during the walk
+    (AT-SPI then raises for the vanished node): it was not the new editor.
+    """
+    try:
         node = node.get_parent()
+        while node is not None:
+            if (node.get_name() or "") == title:
+                return True
+            node = node.get_parent()
+    except GLib.Error:
+        return False
     return False
 
 
