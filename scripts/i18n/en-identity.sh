@@ -40,4 +40,5 @@ msgen -o "$WORK/body.po" "$POT"
 msgcat --use-first -o "$WORK/en.po" "$WORK/header.po" "$WORK/body.po"
 mkdir -p "$DEST"
 msgfmt -c -o "$DEST/.tililix.mo.tmp" "$WORK/en.po"
+chmod 0644 "$DEST/.tililix.mo.tmp"  # packaged: readable whatever the umask
 mv -f "$DEST/.tililix.mo.tmp" "$DEST/tililix.mo"

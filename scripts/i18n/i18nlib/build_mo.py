@@ -20,6 +20,8 @@ from .codes import CodeError, checked_code
 from .pofile import MSGFMT_CHECKS
 
 TOOLS = ("msgfmt", "msgen", "msgcat")
+# Packaged files are read by every user, whatever umask the build ran under.
+PACKAGED_MODE = 0o644
 
 
 class BuildError(Exception):
@@ -49,8 +51,8 @@ def languages(po_dir: Path) -> list[str]:
 def compile_catalogues(po_dir: Path, pot: Path, en_identity: Path, dest: Path) -> list[str]:
     """`msgfmt` with MSGFMT_CHECKS of every po into `dest/<code>/LC_MESSAGES/tililix.mo`, then the en identity.
 
-    Each `.mo` is written to a temp name and renamed, so a failure never
-    leaves a truncated catalogue. Returns the codes compiled (en excluded).
+    Each `.mo` is written to a temp name, made PACKAGED_MODE and renamed, so
+    a failure never leaves a truncated catalogue. Returns the codes compiled (en excluded).
     """
     codes = languages(po_dir)
     for code in codes:
@@ -61,6 +63,7 @@ def compile_catalogues(po_dir: Path, pot: Path, en_identity: Path, dest: Path) -
         if proc.returncode != 0:
             tmp.unlink(missing_ok=True)
             raise BuildError(f"{code}.po: msgfmt {' '.join(MSGFMT_CHECKS)} failed:\n{proc.stderr.strip()}")
+        os.chmod(tmp, PACKAGED_MODE)
         os.replace(tmp, out_dir / "tililix.mo")
     (dest / "en" / "LC_MESSAGES").mkdir(parents=True, exist_ok=True)
     proc = _run([str(en_identity), str(pot), str(dest)])
@@ -90,7 +93,7 @@ def translates_comment(po_dir: Path, codes: list[str], template: Path) -> bool:
 
 
 def build_desktop(po_dir: Path, template: Path, out: Path) -> None:
-    """Writes the translated desktop file to `out` (via a temp name in its dir)."""
+    """Writes the translated desktop file to `out` (via a temp name in its dir), PACKAGED_MODE."""
     codes = languages(po_dir)
     with tempfile.TemporaryDirectory(prefix="tililix-desktop-") as work:
         linguas = Path(work)
@@ -105,4 +108,5 @@ def build_desktop(po_dir: Path, template: Path, out: Path) -> None:
         if "\nComment[" not in tmp.read_text(encoding="utf-8") and translates_comment(po_dir, codes, template):
             tmp.unlink(missing_ok=True)
             raise BuildError(f"{out.name}: no Comment[ line although a po translates Comment")
+        os.chmod(tmp, PACKAGED_MODE)
         os.replace(tmp, out)

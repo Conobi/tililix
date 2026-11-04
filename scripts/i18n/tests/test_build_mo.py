@@ -98,3 +98,22 @@ def test_compiling_checks_accelerators_like_check_py(tree, tmp_path):
                                        encoding="utf-8")
     with pytest.raises(BuildError, match="accelerator"):
         compile_catalogues(tree / "po", tree / "po" / "tililix.pot", EN_IDENTITY, tmp_path / "out")
+
+
+@pytest.fixture
+def strict_umask():
+    """A 077 umask for the test, restored afterwards."""
+    import os
+    old = os.umask(0o077)
+    yield
+    os.umask(old)
+
+
+def test_packaged_files_are_world_readable_whatever_the_umask(tree, strict_umask):
+    dest = tree / "locale"
+    compile_catalogues(tree / "po", tree / "po" / "tililix.pot", EN_IDENTITY, dest)
+    for code in ("de", "fr", "en"):
+        assert (dest / code / "LC_MESSAGES" / "tililix.mo").stat().st_mode & 0o777 == 0o644, code
+    out = tree / "out.desktop"
+    build_desktop(tree / "po", tree / "t.desktop", out)
+    assert out.stat().st_mode & 0o777 == 0o644
