@@ -746,12 +746,14 @@ mod restoring {
         let Some((item, side)) = item_of(add) else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
+                // i18n-ignore: internal invariant failure, technical detail like the OS's I/O errors
                 format!("{} is not a shipped file", add.file_name),
             ));
         };
         if add.replace && !side {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
+                // i18n-ignore: internal invariant failure, technical detail like the OS's I/O errors
                 format!("Restore never replaces {}", add.file_name),
             ));
         }

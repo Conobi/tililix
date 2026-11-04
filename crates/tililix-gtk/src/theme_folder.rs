@@ -18,6 +18,7 @@ use tililix_core::theme_library::{
 use tililix_core::{ColorScheme, ConfigWarning, ThemeLibrary};
 
 use crate::shader_loader::{open_stamped, read_prefix_of, FileOps, LoadError, SystemFileOps};
+use tililix_i18n::Lang;
 
 /// The folder's name inside the config folder, and the section its warnings show under.
 const THEMES_DIR: &str = "themes";
@@ -117,17 +118,20 @@ enum Read {
 }
 
 /// Opens `<dir>/<slug>.toml` with the loader's rules and parses at most
-/// `MAX_THEME_BYTES + 1` bytes of it; only a regular file is ever read.
+/// `MAX_THEME_BYTES + 1` bytes of it; only a regular file is ever read. A failure is a
+/// warning in English: theme warnings only reach the log and `tililix check`.
 fn read_theme(ops: &dyn FileOps, dir: &Path, slug: &str) -> Read {
     let file_name = format!("{slug}.toml");
     let fd = match open_stamped(ops, &dir.join(&file_name)) {
         Ok((fd, _)) => fd,
         Err(LoadError::NotFound | LoadError::NotRegular(_)) => return Read::Absent,
-        Err(error) => return Read::Failed(warning(&file_name, error.to_string())),
+        Err(error) => {
+            return Read::Failed(warning(&file_name, error.message(Lang::English)));
+        }
     };
     match read_prefix_of(ops, &fd, MAX_THEME_BYTES + 1) {
         Ok(bytes) => parse_theme_file(slug, &bytes).map_or_else(Read::Failed, Read::Theme),
-        Err(error) => Read::Failed(warning(&file_name, error.to_string())),
+        Err(error) => Read::Failed(warning(&file_name, error.message(Lang::English))),
     }
 }
 

@@ -25,6 +25,7 @@ pub struct Needle {
 impl std::fmt::Debug for Needle {
     /// Never shows the needle: it is the user's query.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // i18n-ignore: Debug output for logs and tests
         write!(f, "Needle({} bytes)", self.bytes.len())
     }
 }

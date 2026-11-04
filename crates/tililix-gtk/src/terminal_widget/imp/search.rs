@@ -189,6 +189,7 @@ impl super::TerminalWidget {
             .shared
             .borrow()
             .clone()
+            // i18n-ignore: logged only ("search unavailable")
             .ok_or_else(|| std::io::Error::other("the pane has no terminal"))?;
         let slot = Arc::clone(&self.search.slot);
         let ctx = glib::MainContext::default();

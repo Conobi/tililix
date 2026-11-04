@@ -58,8 +58,10 @@ fn draw_swatch(
     let (r, g, b) = scheme.background.to_f64();
     cr.set_source_rgb(r, g, b);
     cr.paint().ok();
+    // i18n-ignore: a colour sample, like a palette chip; it shows the theme, not a language
     let layout = area.create_pango_layout(Some("Aa"));
     layout.set_font_description(Some(&gtk4::pango::FontDescription::from_string(
+        // i18n-ignore: Pango font description
         "Monospace Bold 7",
     )));
     let (_, text_height) = layout.pixel_size();

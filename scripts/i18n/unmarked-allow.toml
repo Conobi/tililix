@@ -52,8 +52,23 @@ reason = "test fixture bytes"
 # Config warnings: `tililix check` output and logs only.
 [[allow]]
 path = "crates/tililix-core/src/config.rs"
-pattern = '^(expected |value must|unknown |move |at most |not a feature|entry |bell = |default profile|duplicate binding|invalid key|profile |source profile|cannot delete|\{key\}: invalid|\[keybindings\]|\[\{section\}\])'
+pattern = '^(expected |value must|unknown |move |at most |not a feature|entry |bell = |default profile|duplicate binding|invalid key|profile |source profile|cannot delete|a font family cannot|\{raw\} is outside|\{key\}: invalid|\[keybindings\]|\[\{section\}\])'
 reason = "ConfigWarning and CRUD errors: log, CLI and D-Bus only"
+
+[[allow]]
+path = "crates/tililix-core/src/color_scheme.rs"
+pattern = '^theme "\{scheme_name\}" is not in the themes folder'
+reason = "ConfigWarning text: log and `tililix check` only"
+
+[[allow]]
+path = "crates/tililix-core/src/theme_library.rs"
+pattern = '^(larger than 64 KiB|not valid UTF-8|not a valid theme)'
+reason = "theme-file ConfigWarning text: log and `tililix check` only"
+
+[[allow]]
+path = "crates/tililix-gtk/src/theme_folder.rs"
+pattern = '^(cannot read it|holds \{\} theme files)'
+reason = "themes-folder ConfigWarning text: log and `tililix check` only"
 
 [[allow]]
 path = "crates/tililix-core/src/profile.rs"
@@ -164,3 +179,25 @@ reason = "compiler-style log lines and GLSL source"
 [[allow]]
 path = "crates/tililix-render/src/shader/tililix.rs"
 reason = "GLSL source"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/source.rs"
+pattern = '^Globals$'
+reason = "GLSL identifier in the table of names an image may not take"
+
+[[allow]]
+path = "crates/tililix-render/src/shader/library/worker.rs"
+reason = "worker-thread start failure, logged only"
+
+[[allow]]
+path = "crates/tililix-render/src/font/symbols.rs"
+reason = "fontconfig rules, the icon font's family name and log-only warnings"
+
+[[allow]]
+path = "crates/tililix-render/src/font/catalog.rs"
+pattern = '^( Nerd Font( Mono| Propo)?|Thin|Light|Book|Regular|Normal|Retina|Medium|Bold|Black|Heavy)$'
+reason = "Nerd Fonts family suffixes and font style words: matched against fontconfig names; the weight labels sit beside each font's own untranslated style names, as in GTK's font chooser"
+
+[[allow]]
+path = "crates/tililix-gtk/src/compositor_blur.rs"
+reason = "Wayland blur probe failures, logged only"

@@ -2515,6 +2515,7 @@ pub fn live_profile_order(
 
 /// `config.toml` as the first-run setup's Skip writes it: a comment only, so every setting
 /// keeps its default and the setup is not shown again.
+// i18n-ignore: file content, which stays English whatever the UI language
 pub const SKIP_TOML: &str = "# Tililix settings; see Preferences\n";
 
 /// The global settings the first-run setup edits besides its profile.
