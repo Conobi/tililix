@@ -45,6 +45,53 @@ def test_other_programs_are_not_second_guessed():
     assert parse_config({"backend": "command", "command": {"argv": ["my-llm"]}}).command.stdin == "prompt"
 
 
+_UNSAFE_CLAUDE = ["claude", "-p", "--tools", "Bash", "--max-turns", "50"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["env", "X=1"] + _UNSAFE_CLAUDE,
+    ["/usr/bin/env", "-i", "/usr/local/bin/claude", "-p", "--tools", "Bash"],
+    ["env", "-S", "claude -p --tools Bash"],
+    ["nice", "-n", "5"] + _UNSAFE_CLAUDE,
+    ["timeout", "300"] + _UNSAFE_CLAUDE,
+    ["nohup"] + _UNSAFE_CLAUDE,
+    ["setsid"] + _UNSAFE_CLAUDE,
+    ["stdbuf", "-o0"] + _UNSAFE_CLAUDE,
+    ["sudo", "-u", "me"] + _UNSAFE_CLAUDE,
+    ["doas"] + _UNSAFE_CLAUDE,
+    ["bash", "-c", "claude -p --tools Bash"],
+    ["sh", "-c", "exec claude -p --dangerously-skip-permissions"],
+    ["/bin/sh", "-c", "/opt/Claude/bin/claude -p"],
+    ["xargs", "-0"] + _UNSAFE_CLAUDE,
+    ["sh", "-c", "cd /tmp && claude -p --tools Bash"],
+    ["bash", "-c", "x=1;claude -p"],
+    # Even an argv that would pass the flag check is refused behind a wrapper:
+    # the wrapper's own options decide what claude actually receives.
+    ["env", "X=1"] + CLAUDE,
+    ["timeout", "300"] + CLAUDE,
+])
+def test_claude_behind_a_wrapper_or_shell_is_refused(argv):
+    with pytest.raises(ConfigError, match="argv\\[0\\]"):
+        parse_config({"backend": "command", "command": {"argv": argv}})
+
+
+def test_a_claude_path_as_the_program_is_still_checked():
+    with pytest.raises(ConfigError, match='--tools ""'):
+        parse_config({"backend": "command", "command": {"argv": ["/usr/local/bin/claude"] + _UNSAFE_CLAUDE[1:]}})
+    argv = ["/usr/local/bin/claude"] + CLAUDE[1:]
+    assert parse_config({"backend": "command", "command": {"argv": argv}}).command.argv == tuple(argv)
+
+
+def test_other_programs_may_mention_claude_in_other_words():
+    argv = ["python3", "fake_backend.py", "--mode", "claude-wrap", "--out", "/tmp/claude.json"]
+    assert parse_config({"backend": "command", "command": {"argv": argv}}).command.argv == tuple(argv)
+
+
+def test_a_safe_claude_may_name_a_claude_model():
+    argv = CLAUDE + ["--model", "claude-sonnet-4-5"]
+    assert parse_config({"backend": "command", "command": {"argv": argv}}).command.argv == tuple(argv)
+
+
 def test_http_sections():
     config = parse_config({"backend": "anthropic", "anthropic": {
         "base_url": "https://api.anthropic.com", "model": "m-1", "api_key_env": "ANTHROPIC_API_KEY"}})

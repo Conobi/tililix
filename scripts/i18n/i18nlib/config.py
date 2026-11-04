@@ -14,6 +14,7 @@ never read from files, written to requests, reports or logs.
 """
 
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,6 +34,10 @@ _CLAUDE_FORBIDDEN = (
     "--allow-dangerously-skip-permissions", "--permission-mode", "--permission-prompt-tool", "--plugin-dir",
     "--agents", "--agent", "--settings", "--chrome", "--ide",
 )
+
+
+# What separates a program name from its neighbours in an argv item or a shell string.
+_SHELL_WORD = re.compile(r"[\s;&|()<>'\"`]+")
 
 
 class ConfigError(ValueError):
@@ -130,9 +135,17 @@ def check_claude_argv(argv: tuple[str, ...]) -> None:
     """Refuse a `claude` argv that could give the model tools, MCP servers or turns.
 
     `--tools` and `--max-turns` must each appear exactly once, with the empty
-    value and 1: a repeat could override the safe value.
+    value and 1: a repeat could override the safe value. `claude` must be the
+    program itself: an argv that runs it from anywhere else (`env X=1 claude`,
+    `sh -c "cd /tmp && claude …"`) is refused, since a wrapper's own options
+    decide what claude receives and no list of wrappers is ever complete.
     """
     if Path(argv[0]).name != "claude":
+        if any(Path(word).name == "claude" for arg in argv for word in _SHELL_WORD.split(arg)):
+            raise ConfigError(
+                "claude must be argv[0], run directly: behind a wrapper or shell "
+                "(env, nice, timeout, sh -c, …) its flags escape the safety check"
+            )
         return
     problems = []
     if "-p" not in argv and "--print" not in argv:
