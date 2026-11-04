@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-04 11:41+0100\n"
+"POT-Creation-Date: 2026-11-04 12:30+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -2820,6 +2820,78 @@ msgstr ""
 #: crates/tililix-gtk/src/window.rs:1090
 msgctxt "main-menu"
 msgid "About Tililix"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The thinnest font weight (100), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:28
+msgctxt "font-weight"
+msgid "Thin"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 200, between Thin and Light, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:32
+msgctxt "font-weight"
+msgid "ExtraLight"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 300, lighter than Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:36
+msgctxt "font-weight"
+msgid "Light"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 350, between Light and Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:38
+msgctxt "font-weight"
+msgid "SemiLight"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 380, slightly lighter than Regular, for running text, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:40
+msgctxt "font-weight"
+msgid "Book"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The normal font weight (400), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:42
+msgctxt "font-weight"
+msgid "Regular"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 450, between Regular and Medium, named after Fira Code's face for high-density screens, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Keep it as written unless your language has a usual term for it. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:44
+msgctxt "font-weight"
+msgid "Retina"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 500, between Regular and SemiBold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:46
+msgctxt "font-weight"
+msgid "Medium"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 600, between Medium and Bold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:48
+msgctxt "font-weight"
+msgid "SemiBold"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The usual bold font weight (700), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:50
+msgctxt "font-weight"
+msgid "Bold"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 800, between Bold and Black, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:54
+msgctxt "font-weight"
+msgid "ExtraBold"
+msgstr ""
+
+#. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The heaviest font weight (900), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+#: crates/tililix-render/src/font/catalog.rs:58
+msgctxt "font-weight"
+msgid "Black"
 msgstr ""
 
 #. Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the set's number, 1 to 20, e.g. `3`. Max 40 chars.
