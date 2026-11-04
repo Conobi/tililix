@@ -25,7 +25,9 @@ static REPORT: OnceLock<InitReport> = OnceLock::new();
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitReport {
     pub locale: LocaleOutcome,
-    /// The bound catalogue dir; `None`: no candidate held a `tililix.mo` (English).
+    /// The bound catalogue dir: the first candidate with the session's
+    /// language, else the first with any `tililix.mo`; `None`: no candidate
+    /// held one (English).
     pub catalog_dir: Option<PathBuf>,
     /// Why binding `catalog_dir` failed, if it did (lookups then return msgids).
     pub bind_error: Option<String>,
@@ -77,9 +79,10 @@ impl InitReport {
     }
 }
 
-/// Sets the locale from the environment and binds the catalogue dir found
-/// among `<exe dir>/../share/locale`, the build prefix and `dev` (the
-/// binary's build-time `$OUT_DIR/locale`, `TILILIX_DEV_LOCALEDIR`).
+/// Sets the locale from the environment and binds the catalogue dir chosen
+/// for the session's language among `<exe dir>/../share/locale`, the build
+/// prefix and `dev` (a debug build's `$OUT_DIR/locale`; release builds pass
+/// `None`, see [`default_candidates`]).
 ///
 /// Must run while the process has a single thread: first thing in `launch`.
 /// Later calls return the first report.
@@ -93,7 +96,8 @@ pub fn init(dev: Option<&Path>) -> &'static InitReport {
 pub fn init_with(candidates: &[PathBuf]) -> &'static InitReport {
     REPORT.get_or_init(|| {
         let locale = ffi::set_locale_from_env();
-        let catalog_dir = find_catalog_dir(candidates);
+        let languages = message_languages(|name| std::env::var(name).ok());
+        let catalog_dir = find_catalog_dir(candidates, &languages);
         let bind_error = catalog_dir
             .as_deref()
             .and_then(|dir| ffi::bind_domain(dir).err());
@@ -106,6 +110,12 @@ pub fn init_with(candidates: &[PathBuf]) -> &'static InitReport {
 }
 
 /// `<exe dir>/../share/locale`, the build-time prefix, then `dev`. Pure.
+///
+/// The first is the relocatable install (`<prefix>/bin/tililix` next to
+/// `<prefix>/share/locale`): it trusts the install location, as whoever can
+/// write there can replace the binary too. `dev` is a path baked in at build
+/// time, which on another machine may name a directory anyone can create:
+/// only debug builds pass it.
 pub fn default_candidates(exe: Option<&Path>, dev: Option<&Path>) -> Vec<PathBuf> {
     let installed = exe
         .and_then(Path::parent)
@@ -118,20 +128,115 @@ pub fn default_candidates(exe: Option<&Path>, dev: Option<&Path>) -> Vec<PathBuf
         .collect()
 }
 
-/// The first candidate holding some `<lang>/LC_MESSAGES/tililix.mo`: one
-/// `read_dir` per candidate, one `stat` per entry, stopping at the first hit.
-fn find_catalog_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+/// The dir to bind for `languages` (in gettext's order): for the first
+/// language some candidate has a catalogue for, the first such candidate, so
+/// a partial install early in the list never shadows a complete one. When no
+/// candidate has any of them (or the locale is `C`), the first candidate
+/// holding any `tililix.mo`: the text is English either way, and a broken
+/// install still shows up as a bind error.
+fn find_catalog_dir(candidates: &[PathBuf], languages: &[String]) -> Option<PathBuf> {
     let catalogue = format!("{DOMAIN}.mo");
-    candidates
-        .iter()
-        .find(|dir| {
-            std::fs::read_dir(dir).is_ok_and(|entries| {
-                entries
-                    .flatten()
-                    .any(|entry| entry.path().join("LC_MESSAGES").join(&catalogue).is_file())
-            })
+    let holds = |lang_dir: &Path| lang_dir.join("LC_MESSAGES").join(&catalogue).is_file();
+    let for_language = languages.iter().find_map(|language| {
+        let variants = language_dirs(language);
+        candidates
+            .iter()
+            .find(|dir| variants.iter().any(|lang| holds(&dir.join(lang))))
+    });
+    let any = || {
+        candidates.iter().find(|dir| {
+            std::fs::read_dir(dir)
+                .is_ok_and(|entries| entries.flatten().any(|entry| holds(&entry.path())))
         })
-        .cloned()
+    };
+    for_language.or_else(any).cloned()
+}
+
+/// The languages gettext tries for messages, in order, read through `var` as
+/// glibc reads the environment: none in the `C`/`POSIX` locale (which ignores
+/// `LANGUAGE`), else `LANGUAGE`'s `:`-list, else the first non-empty of
+/// `LC_ALL`, `LC_MESSAGES` and `LANG`.
+pub(crate) fn message_languages(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    let Some(locale) = ["LC_ALL", "LC_MESSAGES", "LANG"].into_iter().find_map(set) else {
+        return Vec::new();
+    };
+    if locale == "C" || locale == "POSIX" || locale.starts_with("C.") {
+        return Vec::new();
+    }
+    match set("LANGUAGE") {
+        Some(list) => list
+            .split(':')
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => vec![locale],
+    }
+}
+
+/// The catalogue subdirectories glibc tries for `language`
+/// (`ll[_CC][.codeset][@modifier]`), most specific first, the codeset also
+/// normalised (`UTF-8` → `utf8`). None for a name holding `/` or without a
+/// language (`..`): it comes from the environment and must not become a path.
+pub(crate) fn language_dirs(language: &str) -> Vec<String> {
+    let (rest, modifier) = split_off(language, '@');
+    let (rest, codeset) = split_off(rest, '.');
+    let (lang, territory) = split_off(rest, '_');
+    if lang.is_empty() || language.contains('/') {
+        return Vec::new();
+    }
+    let codesets = [
+        codeset.map(str::to_owned),
+        codeset.map(normalised_codeset),
+        None,
+    ];
+    let mut dirs: Vec<String> = Vec::new();
+    for modifier in [modifier, None] {
+        for territory in [territory, None] {
+            for codeset in &codesets {
+                let mut dir = lang.to_owned();
+                if let Some(territory) = territory {
+                    dir.push('_');
+                    dir.push_str(territory);
+                }
+                if let Some(codeset) = codeset {
+                    dir.push('.');
+                    dir.push_str(codeset);
+                }
+                if let Some(modifier) = modifier {
+                    dir.push('@');
+                    dir.push_str(modifier);
+                }
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// `text` before the first `separator`, and what follows it unless empty.
+fn split_off(text: &str, separator: char) -> (&str, Option<&str>) {
+    match text.split_once(separator) {
+        Some((before, after)) => (before, Some(after).filter(|part| !part.is_empty())),
+        None => (text, None),
+    }
+}
+
+/// glibc's `_nl_normalize_codeset`: letters and digits only, lowercase, with
+/// `iso` before an all-digit name.
+fn normalised_codeset(codeset: &str) -> String {
+    let kept: String = codeset
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if !kept.is_empty() && kept.chars().all(|c| c.is_ascii_digit()) {
+        format!("iso{kept}")
+    } else {
+        kept
+    }
 }
 
 /// The `Threads:` count of a `/proc/<pid>/status` text.

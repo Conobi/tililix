@@ -42,6 +42,21 @@ command -v eglinfo >/dev/null 2>&1 || fail "eglinfo not found (install mesa-util
 export TILILIX_BIN="${TILILIX_BIN:-${CARGO_TARGET_DIR:-$ROOT/target}/release/tililix}"
 [ -x "$TILILIX_BIN" ] || fail "no binary at $TILILIX_BIN — run: cargo build --release"
 
+# A release binary reads catalogues only from an install (<exe dir>/../share/locale or the
+# build prefix), never from its build directory. So a cargo-built binary runs from a private
+# staged prefix: bin/tililix hard-linked to it, share/locale copied from the build's own
+# $OUT_DIR/locale (which holds en@pseudo too once scripts/i18n/pseudo.py ran). A binary
+# outside a cargo build directory runs as it is.
+STAGED=""
+BUILD_LOCALE="$(ls -dt "$(dirname "$TILILIX_BIN")"/build/tililix-gtk-*/out/locale 2>/dev/null | head -n 1 || true)"
+if [ -n "$BUILD_LOCALE" ]; then
+  STAGED="$(mktemp -d "$(dirname "$TILILIX_BIN")/ui-prefix.XXXXXX")"
+  mkdir -p "$STAGED/bin" "$STAGED/share"
+  ln "$TILILIX_BIN" "$STAGED/bin/tililix" 2>/dev/null || cp "$TILILIX_BIN" "$STAGED/bin/tililix"
+  cp -R "$BUILD_LOCALE" "$STAGED/share/locale"
+  export TILILIX_BIN="$STAGED/bin/tililix"
+fi
+
 export TILILIX_TEST_DISPLAY=1
 # Mesa's software rasteriser: deterministic, and present wherever Mesa is.
 export LIBGL_ALWAYS_SOFTWARE=1
@@ -54,7 +69,7 @@ cd "$ROOT/tests/ui" || fail "no tests/ui directory"
 # mid-run leaves evidence. xvfb-run truncates that file when it cleans up, so
 # the log is shown from inside, while the display still exists.
 XVFB_LOG="$(mktemp)"
-trap 'rm -f "$XVFB_LOG"' EXIT
+trap 'rm -f "$XVFB_LOG"; [ -z "$STAGED" ] || rm -rf "$STAGED"' EXIT
 export XVFB_LOG
 
 # -d lets Xvfb claim a free display itself (-displayfd). The older -a guesses a

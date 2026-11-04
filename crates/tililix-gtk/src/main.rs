@@ -224,8 +224,7 @@ fn check() -> ExitCode {
 /// starts without shaders.
 fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
     let started = std::time::Instant::now();
-    let dev_catalogues = option_env!("TILILIX_DEV_LOCALEDIR").map(std::path::Path::new);
-    let i18n = tililix_i18n::init(dev_catalogues);
+    let i18n = tililix_i18n::init(dev_catalogues());
     let i18n_time = started.elapsed();
     if !matches!(i18n.locale, tililix_i18n::LocaleOutcome::Refused { .. }) {
         gtk4::disable_setlocale();
@@ -302,6 +301,20 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
     ExitCode::from(exit_status(&app, code))
 }
 
+/// The build's own `$OUT_DIR/locale`, so `cargo run` is translated without an install step:
+/// debug builds only. A release binary may run on another machine, where that baked-in path
+/// could name a directory anyone can create; it reads installed catalogues only.
+#[cfg(debug_assertions)]
+fn dev_catalogues() -> Option<&'static std::path::Path> {
+    option_env!("TILILIX_DEV_LOCALEDIR").map(std::path::Path::new)
+}
+
+/// None: see the debug build's `dev_catalogues`.
+#[cfg(not(debug_assertions))]
+fn dev_catalogues() -> Option<&'static std::path::Path> {
+    None
+}
+
 /// The process status of a finished run: 1 when the instance quit because
 /// OpenGL is unusable, else GApplication's own status.
 fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
@@ -314,6 +327,11 @@ fn exit_status(app: &application::Application, run: glib::ExitCode) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_debug_builds_read_the_build_dirs_catalogues() {
+        assert_eq!(super::dev_catalogues().is_some(), cfg!(debug_assertions));
+    }
+
     /// A second connection plays the running instance on a private bus. Run via
     /// `scripts/bus-test.sh`.
     mod bus_tests {

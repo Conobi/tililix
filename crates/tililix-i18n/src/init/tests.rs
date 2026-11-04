@@ -70,6 +70,143 @@ fn the_prefix_defaults_to_usr_share_locale() {
     }
 }
 
+/// `message_languages` over a fixed environment.
+fn languages(vars: &[(&str, &str)]) -> Vec<String> {
+    message_languages(|name| {
+        vars.iter()
+            .find(|(k, _)| *k == name)
+            .map(|(_, v)| (*v).to_owned())
+    })
+}
+
+#[test]
+fn the_message_languages_follow_glibcs_precedence() {
+    assert_eq!(languages(&[("LANG", "fr_FR.UTF-8")]), ["fr_FR.UTF-8"]);
+    assert_eq!(
+        languages(&[("LANG", "fr_FR.UTF-8"), ("LC_MESSAGES", "de_AT.UTF-8")]),
+        ["de_AT.UTF-8"]
+    );
+    assert_eq!(
+        languages(&[("LC_MESSAGES", "de_AT.UTF-8"), ("LC_ALL", "it_IT.UTF-8")]),
+        ["it_IT.UTF-8"]
+    );
+    assert_eq!(
+        languages(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "xx::fr_CA:de")]),
+        ["xx", "fr_CA", "de"],
+        "LANGUAGE wins, empty entries skipped"
+    );
+    assert_eq!(
+        languages(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "")]),
+        ["en_US.UTF-8"]
+    );
+}
+
+#[test]
+fn the_c_locale_has_no_message_language() {
+    for c in ["C", "POSIX", "C.UTF-8", "C.utf8"] {
+        assert!(
+            languages(&[("LANG", c), ("LANGUAGE", "fr")]).is_empty(),
+            "{c}"
+        );
+    }
+    assert!(languages(&[("LANGUAGE", "fr")]).is_empty(), "no locale: C");
+    assert!(languages(&[("LANG", "fr_FR.UTF-8"), ("LC_ALL", "C")]).is_empty());
+}
+
+#[test]
+fn a_language_is_tried_from_most_to_least_specific() {
+    assert_eq!(
+        language_dirs("sr_RS.UTF-8@latin"),
+        [
+            "sr_RS.UTF-8@latin",
+            "sr_RS.utf8@latin",
+            "sr_RS@latin",
+            "sr.UTF-8@latin",
+            "sr.utf8@latin",
+            "sr@latin",
+            "sr_RS.UTF-8",
+            "sr_RS.utf8",
+            "sr_RS",
+            "sr.UTF-8",
+            "sr.utf8",
+            "sr",
+        ]
+    );
+    assert_eq!(language_dirs("fr"), ["fr"]);
+    assert_eq!(language_dirs("de_AT"), ["de_AT", "de"]);
+    assert_eq!(
+        language_dirs("ja_JP.eucJP"),
+        [
+            "ja_JP.eucJP",
+            "ja_JP.eucjp",
+            "ja_JP",
+            "ja.eucJP",
+            "ja.eucjp",
+            "ja"
+        ]
+    );
+    assert_eq!(
+        language_dirs("ru_RU.8859-5"),
+        [
+            "ru_RU.8859-5",
+            "ru_RU.iso88595",
+            "ru_RU",
+            "ru.8859-5",
+            "ru.iso88595",
+            "ru"
+        ]
+    );
+}
+
+/// Adversary: a `LANGUAGE` entry naming a path never reaches a file lookup.
+#[test]
+fn a_language_naming_a_path_is_ignored() {
+    for hostile in ["../../tmp/x", "/etc", "fr/../de", "..", "."] {
+        assert!(language_dirs(hostile).is_empty(), "{hostile}");
+    }
+}
+
+/// A partial install first must not shadow a complete one for the language in use.
+#[test]
+fn the_first_dir_with_the_language_in_use_wins() {
+    let root = scratch("per-language");
+    let (partial, full) = (root.join("partial"), root.join("full"));
+    catalogue(&partial, "de");
+    catalogue(&full, "de");
+    catalogue(&full, "fr");
+    let candidates = [partial.clone(), full.clone()];
+    let langs = |list: &[&str]| list.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        find_catalog_dir(&candidates, &langs(&["fr"])),
+        Some(full.clone())
+    );
+    assert_eq!(
+        find_catalog_dir(&candidates, &langs(&["fr_FR.UTF-8"])),
+        Some(full.clone()),
+        "the region and codeset fall back to the bare language"
+    );
+    assert_eq!(
+        find_catalog_dir(&candidates, &langs(&["de"])),
+        Some(partial.clone()),
+        "both have it: the earlier candidate"
+    );
+    assert_eq!(
+        find_catalog_dir(&candidates, &langs(&["xx", "fr", "de"])),
+        Some(full.clone()),
+        "LANGUAGE order first, then candidate order"
+    );
+    assert_eq!(
+        find_catalog_dir(&candidates, &langs(&["xx"])),
+        Some(partial.clone()),
+        "no candidate has the language: the first with any catalogue"
+    );
+    assert_eq!(
+        find_catalog_dir(&candidates, &[]),
+        Some(partial),
+        "the C locale: the first with any catalogue"
+    );
+}
+
 #[test]
 fn the_first_dir_holding_a_catalogue_wins() {
     let root = scratch("first-wins");
@@ -83,7 +220,7 @@ fn the_first_dir_holding_a_catalogue_wins() {
     catalogue(&second, "de");
     catalogue(&third, "fr");
     let candidates = [missing, empty, second.clone(), third];
-    assert_eq!(find_catalog_dir(&candidates), Some(second));
+    assert_eq!(find_catalog_dir(&candidates, &[]), Some(second));
 }
 
 #[test]
@@ -92,12 +229,15 @@ fn another_domains_catalogue_does_not_count() {
     let messages = root.join("fr/LC_MESSAGES");
     std::fs::create_dir_all(&messages).expect("mkdir");
     std::fs::write(messages.join("gtk40.mo"), b"").expect("write");
-    assert_eq!(find_catalog_dir(&[root.to_path_buf()]), None);
+    assert_eq!(
+        find_catalog_dir(&[root.to_path_buf()], &["fr".to_owned()]),
+        None
+    );
 }
 
 #[test]
 fn no_candidate_means_no_catalogue() {
-    assert_eq!(find_catalog_dir(&[]), None);
+    assert_eq!(find_catalog_dir(&[], &["fr".to_owned()]), None);
 }
 
 #[test]

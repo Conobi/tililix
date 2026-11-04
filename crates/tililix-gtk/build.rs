@@ -20,8 +20,10 @@ fn main() {
 }
 
 /// Compiles `po/*.po` and the identity `en` catalogue into `$OUT_DIR/locale`,
-/// the last catalogue dir the binary tries (`TILILIX_DEV_LOCALEDIR`), so
-/// `cargo run` is translated without an install step.
+/// the last catalogue dir a debug binary tries (`TILILIX_DEV_LOCALEDIR`), so
+/// `cargo run` is translated without an install step. Release binaries never
+/// read it; `scripts/ui-test.sh` copies a release build's into a staged
+/// install prefix instead.
 ///
 /// Writes nothing outside `OUT_DIR` and never fails the build: without the
 /// gettext tools it prints one warning and the build shows English only; a

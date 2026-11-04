@@ -278,6 +278,10 @@ fn cases() -> Vec<Case> {
         ),
         case("corrupt-mo", FR, |f| vec![f.corrupt.clone()]),
         case("missing-language", FR, |f| vec![f.german_only.clone()]),
+        // A partial install first must not shadow the complete one.
+        case("partial-install-first", FR, |f| {
+            vec![f.german_only.clone(), f.good.clone()]
+        }),
         case("bad-utf8", FR, |f| vec![f.bad_utf8.clone()]),
         case("no-catalogue", FR, |f| {
             vec![f.empty.clone(), PathBuf::from("/nonexistent/tililix")]
@@ -323,7 +327,9 @@ fn expected(name: &str) -> BTreeMap<&'static str, Value> {
     let warned = ("warning_lines", json!(1));
     let catalog = ("catalog", json!(true));
     let specific: Vec<(&'static str, Value)> = match name {
-        "french" | "language-over-lang" => [&french[..], &[set, quiet]].concat(),
+        "french" | "language-over-lang" | "partial-install-first" => {
+            [&french[..], &[set, quiet]].concat()
+        }
         "c-ignores-language" | "no-locale-variable" | "lc-all-c" => {
             [&english[..], &[set, quiet]].concat()
         }
