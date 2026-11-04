@@ -16,6 +16,10 @@ from .actions import send_keys, type_text
 # The canonical application id; test instances append a unique suffix.
 APP_ID = "bi.cono.tililix.Tililix"
 
+# The panes' shell: started without `ENV`, it reads no startup file, so a
+# new pane sits at its prompt at once.
+PANE_SHELL = "/bin/sh"
+
 _instance_counter = itertools.count()
 
 
@@ -70,10 +74,20 @@ class TililixApp:
         self._log = None
 
     def start(self, timeout=10.0):
-        """Launch Tililix and wait for its D-Bus name to appear."""
+        """Launch Tililix and wait for its D-Bus name to appear.
+
+        Panes run `PANE_SHELL` unless ``extra_env`` names another `SHELL`:
+        the developer's own shell would run their startup files, whose
+        commands (a prompt theme probing `ls`, a banner) hold the terminal
+        for a while, and a pane closed during one asks "Close Pane?"
+        instead of closing.
+        """
         env = os.environ.copy()
         env["TILILIX_APP_ID"] = self.app_id
         env["GDK_BACKEND"] = "x11"
+        env["SHELL"] = PANE_SHELL
+        # The one startup file an interactive POSIX sh reads.
+        env.pop("ENV", None)
         _apply(env, self.extra_env)
 
         self._log = open(self.log_path, "w")
