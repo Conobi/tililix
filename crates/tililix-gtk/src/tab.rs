@@ -978,6 +978,18 @@ fn apply_paned_position_on_map(paned: &gtk4::Paned, ratio: f64, settled: Rc<Cell
     *handler.borrow_mut() = Some(id);
 }
 
+/// `dir`, a side of the screen, in the pane tree's terms: the tree's Left and
+/// Right are its order (first child on the left), which a horizontal
+/// `GtkPaned` mirrors under a right-to-left `text` direction, drawing the
+/// first child on the right. There the two swap; Up and Down never do.
+fn tree_direction(dir: Direction, text: gtk4::TextDirection) -> Direction {
+    match (dir, text) {
+        (Direction::Left, gtk4::TextDirection::Rtl) => Direction::Right,
+        (Direction::Right, gtk4::TextDirection::Rtl) => Direction::Left,
+        (dir, _) => dir,
+    }
+}
+
 /// The paned's size along the axis its divider slides on.
 fn paned_span(paned: &gtk4::Paned) -> i32 {
     if paned.orientation() == gtk4::Orientation::Horizontal {
@@ -1387,9 +1399,10 @@ impl TabWidget {
         }
     }
 
-    /// The nearest pane in `dir` from `pane`, computed on the projection
-    /// (which the reconciler keeps level with the model).
+    /// The nearest pane on the screen's `dir` side of `pane`, computed on the
+    /// projection (which the reconciler keeps level with the model).
     pub(crate) fn neighbour(&self, pane: PaneId, dir: Direction) -> Option<PaneId> {
+        let dir = tree_direction(dir, self.direction());
         self.imp().model.borrow().neighbor(pane, dir)
     }
 
@@ -1423,9 +1436,10 @@ impl TabWidget {
         }
     }
 
-    /// Resizes the focused pane in the given direction by one step.
+    /// Moves the divider next to the focused pane one step toward the screen's
+    /// `dir` side.
     ///
-    /// Moves the divider only: the `notify::position` handler on that paned is
+    /// Only the divider moves: the `notify::position` handler on that paned is
     /// what writes the new ratio into the model, exactly as it does for a
     /// mouse drag. Writing the ratio here as well would make two writers of
     /// one value, and the two would disagree by the pixel rounding.
@@ -1455,7 +1469,8 @@ impl TabWidget {
                     let size = paned_span(paned);
                     if size > 0 {
                         let current_ratio = paned.position() as f64 / size as f64;
-                        let new_ratio = match dir {
+                        // `position` is the first child's size, which RTL draws on the right.
+                        let new_ratio = match tree_direction(dir, paned.direction()) {
                             Direction::Right | Direction::Down => current_ratio + RESIZE_STEP,
                             Direction::Left | Direction::Up => current_ratio - RESIZE_STEP,
                         };
@@ -5230,6 +5245,104 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_dragged_vertical_divider_survives_a_later_split"]
     fn a_dragged_vertical_divider_survives_a_later_split() {
         dragged_divider_survives_a_later_split(SplitDirection::Vertical);
+    }
+
+    #[test]
+    fn only_left_and_right_swap_in_a_right_to_left_ui() {
+        use gtk4::TextDirection::{Ltr, Rtl};
+        for dir in [
+            Direction::Left,
+            Direction::Right,
+            Direction::Up,
+            Direction::Down,
+        ] {
+            assert_eq!(tree_direction(dir, Ltr), dir);
+        }
+        assert_eq!(tree_direction(Direction::Left, Rtl), Direction::Right);
+        assert_eq!(tree_direction(Direction::Right, Rtl), Direction::Left);
+        assert_eq!(tree_direction(Direction::Up, Rtl), Direction::Up);
+        assert_eq!(tree_direction(Direction::Down, Rtl), Direction::Down);
+    }
+
+    /// Where `pane` is drawn in `tab`: its left edge and width.
+    fn pane_span(tab: &TabWidget, pane: PaneId) -> (f32, f32) {
+        let wrapper = tab.imp().wrappers.borrow().get(&pane).cloned();
+        let bounds = wrapper
+            .and_then(|w| w.compute_bounds(tab))
+            .expect("the pane is laid out");
+        (bounds.x(), bounds.width())
+    }
+
+    /// Left and Right mean the screen's sides under `text` direction: focus moves to the pane
+    /// drawn on that side, and resizing moves the divider that way (the pane drawn on the left
+    /// grows when it moves right).
+    fn left_and_right_follow_the_screen(text: gtk4::TextDirection) {
+        let (_app, _tid, tab) = seeded_app();
+        gtk4::Widget::set_default_direction(text);
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let leaves = tab.imp().model.borrow().leaves();
+        let [first, second] = leaves[..] else {
+            panic!("two panes, got {leaves:?}");
+        };
+        let (left, right) = if pane_span(&tab, first).0 < pane_span(&tab, second).0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        let mirrored = text == gtk4::TextDirection::Rtl;
+        assert_eq!(
+            left == second,
+            mirrored,
+            "GTK draws a horizontal split's first pane on the right only in RTL"
+        );
+
+        tab.request_focus(right);
+        pump(100);
+        tab.focus_direction(Direction::Left);
+        pump(100);
+        assert_eq!(
+            tab.focused_pane(),
+            left,
+            "Left focuses the pane drawn on the left"
+        );
+        tab.focus_direction(Direction::Right);
+        pump(100);
+        assert_eq!(
+            tab.focused_pane(),
+            right,
+            "Right focuses the pane drawn on the right"
+        );
+
+        let before = pane_span(&tab, left).1;
+        tab.resize_direction(Direction::Right);
+        pump(200);
+        let grown = pane_span(&tab, left).1;
+        assert!(
+            grown > before,
+            "Right moves the divider right: {before} -> {grown}"
+        );
+        tab.resize_direction(Direction::Left);
+        tab.resize_direction(Direction::Left);
+        pump(200);
+        let shrunk = pane_span(&tab, left).1;
+        assert!(
+            shrunk < before,
+            "Left moves the divider left: {before} -> {shrunk}"
+        );
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh left_and_right_follow_the_screen_in_a_left_to_right_ui"]
+    fn left_and_right_follow_the_screen_in_a_left_to_right_ui() {
+        left_and_right_follow_the_screen(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh left_and_right_follow_the_screen_in_a_right_to_left_ui"]
+    fn left_and_right_follow_the_screen_in_a_right_to_left_ui() {
+        left_and_right_follow_the_screen(gtk4::TextDirection::Rtl);
     }
 
     /// Pumps until `pane`'s terminal has a font and a grid; returns it.
