@@ -85,3 +85,9 @@ def test_translates_comment_ignores_fuzzy_and_empty(tree):
     (po / "fr.po").write_text(_po("fr", "Un émulateur", fuzzy=True), encoding="utf-8")
     (po / "de.po").write_text(_po("de", ""), encoding="utf-8")
     assert not translates_comment(po, ["de", "fr"], tree / "t.desktop")
+
+
+def test_a_po_name_with_a_trailing_newline_is_not_a_language(tree):
+    (tree / "po" / "fr\n.po").write_text(_po("fr", "x"), encoding="utf-8")
+    with pytest.raises(BuildError, match="not a language code"):
+        languages(tree / "po")

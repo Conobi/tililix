@@ -9,12 +9,21 @@ never write to the tree.
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 from pathlib import Path
 
-LANG_RE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?(@[a-z]+)?$")
+from .codes import CodeError, checked_code
+
+
+
+def _is_code(stem: str) -> bool:
+    """Whether `stem` is a whole language code (`checked_code`, no trailing newline)."""
+    try:
+        checked_code(stem)
+    except CodeError:
+        return False
+    return True
 
 
 def po_files(po_dir: Path) -> list[Path]:
@@ -80,7 +89,7 @@ def check_msgfmt(root: Path, only: list[Path] | None = None) -> list[str]:
     if failures:
         return failures
     for po in files:
-        if not LANG_RE.match(po.stem):
+        if not _is_code(po.stem):
             failures.append(f"po/{po.name}: file name is not a language code")
             continue
         proc = _run(["msgfmt", "-c", "--check-accelerators=_", "-o", os.devnull, str(po)], root)

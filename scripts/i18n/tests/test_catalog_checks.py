@@ -105,3 +105,28 @@ def test_msgfmt_rejects_a_dropped_mnemonic(repo):
 def test_msgfmt_rejects_a_file_name_that_is_no_language_code(repo):
     _write(repo, "French", "_Quitter", merge=False)
     assert check_msgfmt(repo) == ["po/French.po: file name is not a language code"]
+
+
+def test_a_po_name_with_a_trailing_newline_is_not_a_language(repo):
+    (repo / "po" / "fr\n.po").write_text(_po("fr", "_Quitter"), encoding="utf-8")
+    assert check_msgfmt(repo) == ["po/fr\n.po: file name is not a language code"]
+
+
+def _update_pot_module():
+    """scripts/i18n/update-pot.py imported as a module (its name has a dash)."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[1] / "update-pot.py"
+    spec = importlib.util.spec_from_file_location("update_pot", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_update_pot_refuses_a_po_name_with_a_trailing_newline(repo, monkeypatch):
+    module = _update_pot_module()
+    monkeypatch.setattr(module, "ROOT", repo)
+    (repo / "po" / "fr.po").write_text(_po("fr", "_Quitter"), encoding="utf-8")
+    assert [p.name for p in module.po_files()] == ["fr.po"]
+    (repo / "po" / "fr\n.po").write_text(_po("fr", "_Quitter"), encoding="utf-8")
+    with pytest.raises(SystemExit, match="not a language code"):
+        module.po_files()

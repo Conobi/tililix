@@ -10,14 +10,14 @@ translates Comment.
 from __future__ import annotations
 
 import os
-import re
 import subprocess
 import tempfile
 from pathlib import Path
 
 import polib
 
-LANG_RE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?(@[a-z]+)?$")
+from .codes import CodeError, checked_code
+
 TOOLS = ("msgfmt", "msgen", "msgcat")
 
 
@@ -37,8 +37,10 @@ def languages(po_dir: Path) -> list[str]:
     for po in sorted(po_dir.glob("*.po")):
         if po.name.startswith("."):
             continue
-        if not LANG_RE.match(po.stem):
-            raise BuildError(f"{po.name}: not a language code")
+        try:
+            checked_code(po.stem)
+        except CodeError:
+            raise BuildError(f"{po.name}: not a language code") from None
         codes.append(po.stem)
     return codes
 

@@ -15,18 +15,20 @@ Usage: scripts/i18n/update-pot.py [--check]
 
 import argparse
 import fcntl
-import re
 import subprocess
 import sys
 import tempfile
 from contextlib import ExitStack
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from i18nlib.codes import CodeError, checked_code  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 POT = Path("po/tililix.pot")
 DESKTOP = Path("data/bi.cono.tililix.Tililix.desktop")
 CRATES = ["tililix-core", "tililix-render", "tililix-pty", "tililix-gtk", "tililix-i18n"]
-LANG_CODE = re.compile(r"^[a-z]{2,3}(_[A-Z]{2})?(@[a-z]+)?$")
 KEYWORDS = [
     "gettext", "pgettext:1c,2", "ngettext:1,2", "npgettext:1c,2,3",
     "gettext_f", "pgettext_f:1c,2", "ngettext_f:1,2", "npgettext_f:1c,2,3",
@@ -78,11 +80,13 @@ def without_date(text: str) -> str:
 
 
 def po_files() -> list[Path]:
-    """po/*.po, each checked against the language-code pattern."""
+    """po/*.po, each named by a whole language code (`checked_code`)."""
     files = sorted((ROOT / "po").glob("*.po"))
     for po in files:
-        if not LANG_CODE.match(po.stem):
-            sys.exit(f"update-pot: {po.name}: not a language code")
+        try:
+            checked_code(po.stem)
+        except CodeError:
+            sys.exit(f"update-pot: {po.name!r}: not a language code")
     return files
 
 
