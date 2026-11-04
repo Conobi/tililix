@@ -6,6 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
+use tililix_i18n::gettext;
 use tililix_render::preview::{FONT_PREVIEW_COLS, FONT_PREVIEW_ROWS, FONT_PREVIEW_SAMPLE};
 use tililix_render::types::{
     CursorStyle, FontRenderOptions, FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects,
@@ -52,7 +53,10 @@ impl FontPreview {
         let surface = PaneSurface::new(Box::new(InlinePresenter::with_own_fonts(app)));
         surface.set_cursor_from_name(None);
         surface.set_vexpand(false);
-        surface.update_property(&[gtk4::accessible::Property::Label("Font preview")]);
+        surface.update_property(&[gtk4::accessible::Property::Label(&gettext(
+            // Translators: [a11y-name] Font dialog › Preview. Read by screen readers: sample terminal text drawn in the selected font. Max 30 chars.
+            "Font preview",
+        ))]);
         let bg = scheme.background;
         let background = SrgbAlpha {
             rgb: [bg.r, bg.g, bg.b],

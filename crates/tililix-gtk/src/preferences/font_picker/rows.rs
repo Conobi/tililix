@@ -2,13 +2,15 @@
 //! one row per catalogue entry, and the widget each row is drawn with.
 
 use gtk4::prelude::*;
+use tililix_i18n::{gettext, gettext_f, gettext_noop, pgettext};
 use tililix_render::font::catalog::{
     generic_weights, is_system_monospace, CatalogEntry, WeightItem, SYSTEM_MONOSPACE,
 };
 use tililix_render::text::display_safe;
 
-/// The first row's title, also how the Font row names `monospace`.
-pub(in crate::preferences) const SYSTEM_TITLE: &str = "System monospace font";
+/// The first row's title, also how the Font row names `monospace` (a msgid: translate at use).
+// Translators: [row-title] Font dialog › Font list, and Preferences › Profile › Font row. The first row: the font the system uses for monospace text. Max 40 chars.
+pub(in crate::preferences) const SYSTEM_TITLE: &str = gettext_noop("System monospace font");
 
 /// What a row stands for, stable across catalogue refreshes: the selection follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,21 +39,29 @@ pub(super) enum Badge {
 }
 
 impl Badge {
-    /// The badge's text.
-    pub(super) fn label(self) -> &'static str {
+    /// The badge's text, in the session language.
+    pub(super) fn label(self) -> String {
         match self {
-            Self::Nerd => "Nerd",
-            Self::OldNerd => "Old Nerd",
-            Self::Variable => "Variable",
+            // Translators: [label] Font dialog › Font list › Badge after a font's name. Keep “Nerd” as written: short for Nerd Fonts, a project that adds icons to fonts. Max 12 chars.
+            Self::Nerd => gettext("Nerd"),
+            // Translators: [label] Font dialog › Font list › Badge after a font's name. The font has icons from an old version of Nerd Fonts; keep “Nerd” as written. Max 12 chars.
+            Self::OldNerd => gettext("Old Nerd"),
+            // Translators: [label] Font dialog › Font list › Badge after a font's name. A variable font: one file that holds every weight. Max 12 chars.
+            Self::Variable => pgettext("font-badge", "Variable"),
         }
     }
 
-    /// What the badge means, for its tooltip.
-    pub(super) fn tooltip(self) -> &'static str {
+    /// What the badge means, for its tooltip, in the session language.
+    pub(super) fn tooltip(self) -> String {
         match self {
-            Self::Nerd => "Draws Nerd Font icons itself",
-            Self::OldNerd => "Patched with Nerd Fonts 2: some of its icons sit on CJK characters",
-            Self::Variable => "Variable font",
+            // Translators: [tooltip] Font dialog › Font list › Nerd badge. Keep “Nerd Font” as written: icons from the Nerd Fonts project. Max 60 chars.
+            Self::Nerd => gettext("Draws Nerd Font icons itself"),
+            Self::OldNerd => gettext(
+                // Translators: [tooltip] Font dialog › Font list › Old Nerd badge. Some of the font's icons replace Chinese, Japanese or Korean characters; keep “Nerd Fonts 2” as written. Max 80 chars.
+                "Patched with Nerd Fonts 2: some of its icons sit on CJK characters",
+            ),
+            // Translators: [tooltip] Font dialog › Font list › Variable badge. One file that holds every weight. Max 40 chars.
+            Self::Variable => gettext("Variable font"),
         }
     }
 }
@@ -90,8 +100,12 @@ impl PickerRow {
     /// family is font text from the config and goes through `display_safe` here.
     pub(super) fn title(&self) -> String {
         match self {
-            Self::System => SYSTEM_TITLE.to_owned(),
-            Self::NotInstalled(family) => format!("{} (not installed)", display_safe(family)),
+            Self::System => gettext(SYSTEM_TITLE),
+            Self::NotInstalled(family) => gettext_f(
+                // Translators: [row-title] Font dialog › Font list. The profile's font, which is not installed. {family}: the font's name, e.g. `Fira Code`. Max 60 chars.
+                "{family} (not installed)",
+                &[("family", &display_safe(family))],
+            ),
             Self::Entry(entry) => entry.name.clone(),
         }
     }
@@ -228,10 +242,10 @@ fn bind_row(widget: &gtk4::Widget, row: &PickerRow) {
         badges.remove(&child);
     }
     for badge in row.badges() {
-        let label = gtk4::Label::new(Some(badge.label()));
+        let label = gtk4::Label::new(Some(&badge.label()));
         label.add_css_class("caption");
         label.add_css_class("dim-label");
-        label.set_tooltip_text(Some(badge.tooltip()));
+        label.set_tooltip_text(Some(&badge.tooltip()));
         badges.append(&label);
     }
 }

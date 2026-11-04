@@ -2,6 +2,7 @@
 //! stored font's row, listed whatever they say.
 
 use super::rows::{PickerRow, RowKey, SYSTEM_TITLE};
+use tililix_i18n::gettext;
 
 /// The list filter's inputs.
 #[derive(Debug, Clone, PartialEq)]
@@ -31,7 +32,7 @@ impl FilterState {
         }
         let query = self.query.trim();
         match row {
-            PickerRow::System => contains_ignoring_case(SYSTEM_TITLE, query),
+            PickerRow::System => contains_ignoring_case(&gettext(SYSTEM_TITLE), query),
             PickerRow::NotInstalled(_) => false,
             PickerRow::Entry(entry) => {
                 (!self.monospace || entry.monospace) && (query.is_empty() || entry.matches(query))

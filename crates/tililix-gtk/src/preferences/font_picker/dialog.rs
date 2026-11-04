@@ -9,6 +9,7 @@ use std::rc::{Rc, Weak};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use tililix_i18n::{gettext, pgettext};
 use tililix_render::font::weight::{style_word_weight, FaceWeights};
 
 use super::super::FontChoice;
@@ -252,14 +253,17 @@ impl Picker {
         opening: Opening,
         answer: Answer,
     ) -> (Self, gtk4::Widget) {
+        // Translators: [placeholder] Font dialog and First-run setup › Font step › Search field. Shown in the empty field; also read by screen readers as its name. Max 30 chars.
+        let search_label = gettext("Search fonts");
         let search = gtk4::SearchEntry::builder()
-            .placeholder_text("Search fonts")
+            .placeholder_text(search_label.as_str())
             .search_delay(0)
             .hexpand(true)
             .build();
-        search.update_property(&[gtk4::accessible::Property::Label("Search fonts")]);
+        search.update_property(&[gtk4::accessible::Property::Label(&search_label)]);
         let monospace = gtk4::ToggleButton::builder()
-            .label("Monospace")
+            // Translators: [button] Font dialog and First-run setup › Font step. A toggle that lists only fonts whose letters all have the same width. Max 15 chars.
+            .label(gettext("Monospace"))
             .active(true)
             .build();
         let filters = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
@@ -278,7 +282,8 @@ impl Picker {
         let selection = gtk4::SingleSelection::new(Some(filtered.clone()));
         let list = gtk4::ListView::new(Some(selection.clone()), Some(rows::factory()));
         list.add_css_class("navigation-sidebar");
-        list.update_property(&[gtk4::accessible::Property::Label("Fonts")]);
+        // Translators: [a11y-name] Font dialog and First-run setup › Font step › Font list. Read by screen readers. Max 20 chars.
+        list.update_property(&[gtk4::accessible::Property::Label(&gettext("Fonts"))]);
         let scroller = gtk4::ScrolledWindow::builder()
             .child(&list)
             .hscrollbar_policy(gtk4::PolicyType::Never)
@@ -290,7 +295,8 @@ impl Picker {
 
         let weight = {
             let weak = weak.clone();
-            WeightRow::new("Weight", move |w| {
+            // Translators: [row-title] Font dialog and First-run setup › Font step. Picks how thick the font's normal text is. Max 25 chars.
+            WeightRow::new(&gettext("Weight"), move |w| {
                 if let Some(picker) = weak.upgrade() {
                     picker.on_weight(false, w);
                 }
@@ -298,7 +304,8 @@ impl Picker {
         };
         let bold_weight = {
             let weak = weak.clone();
-            WeightRow::new("Bold weight", move |w| {
+            // Translators: [row-title] Font dialog. Picks how thick the font's bold text is. Max 25 chars.
+            WeightRow::new(&gettext("Bold weight"), move |w| {
                 if let Some(picker) = weak.upgrade() {
                     picker.on_weight(true, w);
                 }
@@ -343,12 +350,15 @@ impl Picker {
             }
             Mode::Dialog(scheme) => {
                 let dialog = adw::Dialog::builder()
-                    .title("Font")
+                    // Translators: [window-title] Font dialog. Picks a profile's font, opened from Preferences › Profile › Font. Max 30 chars.
+                    .title(pgettext("font-dialog", "Font"))
                     .content_width(DIALOG_WIDTH)
                     .content_height(DIALOG_HEIGHT)
                     .build();
-                let cancel = gtk4::Button::with_label("Cancel");
-                let select = gtk4::Button::with_label("Select");
+                // Translators: [dialog-response] Font dialog › Header bar. Closes the dialog and keeps the font. Max 20 chars.
+                let cancel = gtk4::Button::with_label(&gettext("Cancel"));
+                // Translators: [button] Font dialog › Header bar. Uses the selected font for the profile. Max 20 chars.
+                let select = gtk4::Button::with_label(&gettext("Select"));
                 select.add_css_class("suggested-action");
                 let header = adw::HeaderBar::new();
                 header.set_show_start_title_buttons(false);
