@@ -79,9 +79,9 @@ pub(crate) struct Failure {
 
 impl Failure {
     /// The lines `tell` gives (at least one) in the session language and in English. Their
-    /// text comes from files, paths and the GL driver and ends up in toasts, editor rows and
+    /// values come from files, paths and the GL driver and end up in toasts, editor rows and
     /// the log: `tell` makes each value safe to show ([`display_safe`], [`file_arg`]) before
-    /// it fills a template, so only the isolation `file_arg` adds survives.
+    /// it fills a template, and never cleans the translated line itself.
     pub(crate) fn told(tell: impl Fn(Lang) -> Vec<String>) -> Self {
         Self {
             lines: tell(Lang::Ui),
@@ -146,10 +146,7 @@ pub(crate) fn read_failure(label: &str, in_library: bool, error: &LoadError) -> 
                 lang,
                 // Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
                 "{file}: {reason}",
-                &[
-                    ("file", &file),
-                    ("reason", &display_safe(&error.message(lang))),
-                ],
+                &[("file", &file), ("reason", &error.message(lang))],
             ),
         }
     })
@@ -169,7 +166,7 @@ pub(crate) fn path_failure(lang: Lang, raw: &str, error: &ShaderPathError) -> St
         "{file}: {reason}",
         &[
             ("file", &file_arg(lang, &file_label(Path::new(raw)))),
-            ("reason", &display_safe(&error.message(lang))),
+            ("reason", &error.message(lang)),
         ],
     )
 }
@@ -804,6 +801,27 @@ mod tests {
             "GL \u{202E}error\u{0}"
         )));
         assert!(clean(&stack_notice(Lang::Ui, "\u{1b}[2J")));
+    }
+
+    /// A translated reason keeps the joiners and marks its script needs (ZWNJ, RLM, ALM,
+    /// ZWJ): only the values inside it are cleaned. Without a catalogue the msgid stands in
+    /// for the translation.
+    #[test]
+    fn a_translated_reason_keeps_its_joiners_and_marks() {
+        const KIND: &str =
+            "\u{62F}\u{633}\u{62A}\u{200C}\u{6AF}\u{627}\u{647}\u{200F}\u{61C}\u{200D}";
+        let failure = read_failure("c\u{202E}rt", false, &LoadError::NotRegular(KIND));
+        assert_eq!(failure.lines, [format!("crt: not a regular file ({KIND})")]);
+        assert_eq!(
+            read_failure(
+                "crt",
+                false,
+                &LoadError::Io("x\u{1b}[31m\u{202E}y\u{9b}".into())
+            )
+            .lines,
+            ["crt: x[31my"],
+            "system text is a value: cleaned"
+        );
     }
 
     /// The log is English whatever the session language; widgets get the session's.

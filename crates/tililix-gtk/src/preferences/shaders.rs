@@ -870,7 +870,8 @@ impl ShaderRows {
     fn show_note_and_reload(&self) {
         if let Some(note) = self.note.upgrade() {
             let text = self.library_note.borrow().clone();
-            note.set_text(&text.as_deref().map(display_safe).unwrap_or_default());
+            // A translated sentence whose values were cleaned when it was built.
+            note.set_text(text.as_deref().unwrap_or_default());
             note.set_visible(text.is_some());
         }
         if let Some(reload) = self.reload.upgrade() {

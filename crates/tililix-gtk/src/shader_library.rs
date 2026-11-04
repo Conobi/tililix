@@ -83,7 +83,7 @@ pub(crate) enum ImportError {
     Exists(String),
     /// The copy task ended without an answer.
     Interrupted,
-    /// System text, shown as is.
+    /// System text, shown without control or format characters.
     Io(String),
 }
 
@@ -103,7 +103,7 @@ impl ImportError {
             ),
             // Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The copy stopped before it finished.
             Self::Interrupted => gettext_in(lang, "the import stopped unexpectedly"),
-            Self::Io(text) => text.clone(),
+            Self::Io(text) => display_safe(text),
         }
     }
 }
@@ -144,7 +144,7 @@ pub(crate) fn import_name(source: &Path) -> Result<String, ImportError> {
 pub(crate) enum OpenFolderError {
     /// The configured folder is relative: `xdg-open` could read it as an option.
     NotAbsolute(PathBuf),
-    /// System text, shown as is.
+    /// System text, shown without control or format characters.
     Io(String),
 }
 
@@ -161,7 +161,7 @@ impl OpenFolderError {
                     &crate::bidi::user_text_in(lang, &dir.display().to_string()),
                 )],
             ),
-            Self::Io(text) => text.clone(),
+            Self::Io(text) => display_safe(text),
         }
     }
 }

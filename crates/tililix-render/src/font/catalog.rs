@@ -98,10 +98,13 @@ pub enum WeightLabel {
 }
 
 impl WeightLabel {
-    /// The text a widget shows: a [`WeightLabel::Named`] in the session language.
+    /// The text a widget shows, as plain text: a [`WeightLabel::Text`] without control or
+    /// format characters ([`display_safe`], font text is untrusted), a
+    /// [`WeightLabel::Named`] in the session language and left whole (a translation keeps
+    /// the joiners and marks its script needs).
     pub fn text(&self) -> String {
         match self {
-            Self::Text(text) => text.clone(),
+            Self::Text(text) => display_safe(text),
             Self::Named(name) => name.tr(),
         }
     }

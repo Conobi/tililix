@@ -40,7 +40,7 @@ pub(crate) enum LoadError {
     Permission,
     SymlinkLoop,
     TooLarge,
-    /// System or library text, shown as is.
+    /// System or library text, shown without control or format characters.
     Io(String),
     Invalid(#[from] SourceError),
 }
@@ -63,7 +63,7 @@ impl LoadError {
             Self::SymlinkLoop => gettext_in(lang, "too many symbolic links"),
             // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
             Self::TooLarge => gettext_in(lang, "larger than 4 MiB"),
-            Self::Io(text) => text.clone(),
+            Self::Io(text) => tililix_render::text::display_safe(text),
             Self::Invalid(source) => source.message(lang),
         }
     }

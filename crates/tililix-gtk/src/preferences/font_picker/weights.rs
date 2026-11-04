@@ -8,7 +8,6 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use tililix_render::font::catalog::{generic_weights, CatalogEntry, WeightItem, WeightLabel};
 use tililix_render::font::weight::FaceWeights;
-use tililix_render::text::display_safe;
 
 use super::rows::{PickerRow, RowKey};
 
@@ -35,7 +34,7 @@ pub(super) fn weight_items(mut base: Vec<WeightItem>, value: u16) -> (Vec<Weight
 
 /// The label the Weight drop-downs give `weight` on `entry`'s row (None: a row without an
 /// entry, offering every hundred): the face's style name, else Tililix's name for the weight
-/// in the session language, else the number. Font text: show it through `display_safe`.
+/// in the session language, else the number. Show it as plain text.
 pub(in crate::preferences) fn weight_label(entry: Option<&CatalogEntry>, weight: u16) -> String {
     let base = entry.map_or_else(generic_weights, |entry| entry.weights.clone());
     let (items, selected) = weight_items(base, weight);
@@ -140,14 +139,11 @@ impl WeightRow {
     }
 
     /// Offers `base` with `value` selected, added as a numeric item when no face has it.
-    /// Tililix's weight names are translated here; style names are font text, shown through
-    /// `display_safe`.
+    /// Tililix's weight names are translated here; style names are font text, cleaned by
+    /// [`WeightLabel::text`].
     pub(super) fn fill(&self, base: Vec<WeightItem>, value: u16) {
         let (items, selected) = weight_items(base, value);
-        let labels: Vec<String> = items
-            .iter()
-            .map(|item| display_safe(&item.label.text()))
-            .collect();
+        let labels: Vec<String> = items.iter().map(|item| item.label.text()).collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         *self.items.borrow_mut() = items;
         self.filling.set(true);
@@ -212,6 +208,30 @@ mod tests {
         );
         assert_eq!(weight_label(None, 700), "Bold", "rows without an entry");
         assert_eq!(weight_label(None, 550), "550");
+    }
+
+    /// Font text loses its controls; Tililix's translated weight names keep the joiners and
+    /// marks their script needs (the msgid stands in for the translation).
+    #[test]
+    fn style_names_are_cleaned_and_translated_names_kept() {
+        let named = tililix_i18n::Msg {
+            ctxt: "font-weight",
+            id: "\u{646}\u{6CC}\u{645}\u{200C}\u{636}\u{62E}\u{6CC}\u{645}\u{200F}\u{61C}",
+        };
+        let mut entry = test_entry("Fira Code");
+        entry
+            .weights
+            .insert(0, item(350, "Semi\u{202E}Light\u{1b}[31m\u{9b}"));
+        entry.weights.insert(
+            1,
+            WeightItem {
+                weight: 380,
+                label: WeightLabel::Named(named),
+                family: None,
+            },
+        );
+        assert_eq!(weight_label(Some(&entry), 350), "SemiLight[31m");
+        assert_eq!(weight_label(Some(&entry), 380), named.id);
     }
 
     #[test]

@@ -1536,8 +1536,10 @@ enum FontStatus<'a> {
 }
 
 /// The Font row's subtitle: the font, then " · " and the normal weight's label as the
-/// picker's drop-downs name it (the face's style name, else the number). The label is left out for an implicit 400. Font-supplied
-/// text loses its control and format characters. Show the result as plain text, never markup.
+/// picker's drop-downs name it (the face's style name, else the number). The label is left
+/// out for an implicit 400. Font names lose their control and format characters (then are
+/// bidi-isolated in a right-to-left UI) where they enter the text; the translated words around
+/// them stay whole. Show the result as plain text, never markup.
 fn font_subtitle(profile: &tililix_core::Profile, status: FontStatus<'_>) -> String {
     let normal = tililix_render::font::weight::FaceWeights::resolve(
         &profile.font_family,
@@ -1551,25 +1553,28 @@ fn font_subtitle(profile: &tililix_core::Profile, status: FontStatus<'_>) -> Str
             "{name} ({resolved})",
             &[
                 ("name", &gettext(font_picker::SYSTEM_TITLE)),
-                ("resolved", &resolved),
+                ("resolved", &crate::bidi::user_text(resolved)),
             ],
         ),
-        FontStatus::Listed(entry) => entry.name.clone(),
+        FontStatus::Listed(entry) => tililix_render::text::display_safe(&entry.name),
         FontStatus::Missing { resolved } => gettext_f(
             // Translators: [row-subtitle] Preferences › Profile › Font row. The profile's font is not installed, so the system picks another. {family}: the font the profile names, e.g. `Fira Code`. {resolved}: the font used instead, e.g. `DejaVu Sans Mono`. Max 60 chars.
             "{family} — not installed, using {resolved}",
-            &[("family", &profile.font_family), ("resolved", &resolved)],
+            &[
+                ("family", &crate::bidi::user_text(&profile.font_family)),
+                ("resolved", &crate::bidi::user_text(resolved)),
+            ],
         ),
     };
     if profile.font_weight.is_none() && normal == tililix_core::profile::DEFAULT_FONT_WEIGHT {
-        return tililix_render::text::display_safe(&font);
+        return font;
     }
     let entry = match status {
         FontStatus::Listed(entry) => Some(entry),
         FontStatus::System { .. } | FontStatus::Missing { .. } => None,
     };
     let label = font_picker::weight_label(entry, normal);
-    tililix_render::text::display_safe(&format!("{font} \u{b7} {label}"))
+    format!("{font} \u{b7} {label}")
 }
 
 /// [`font_subtitle`] for `profile` against the live catalogue. `widget`'s Pango context
@@ -5034,6 +5039,26 @@ mod tests {
             font_subtitle(&on_font("A & <b>B</b>\u{202e}\u{200b}", None), missing),
             "A & <b>B</b> \u{2014} not installed, using Evil[31m Mono",
             "markup stays text; the row shows it without markup"
+        );
+    }
+
+    /// The subtitle cleans the font names in it, not the translated text around them: a
+    /// translated weight name keeps its ZWNJ and RLM (the msgid stands in for the translation).
+    #[test]
+    fn font_subtitle_keeps_a_translated_weight_name_intact() {
+        let named = tililix_i18n::Msg {
+            ctxt: "font-weight",
+            id: "\u{646}\u{6CC}\u{645}\u{200C}\u{636}\u{62E}\u{6CC}\u{645}\u{200F}\u{61C}",
+        };
+        let mut entry = catalog_entry("Fira\u{202E} Code", "Fira Code", &[(400, "Regular")]);
+        entry.weights.push(WeightItem {
+            weight: 450,
+            label: WeightLabel::Named(named),
+            family: None,
+        });
+        assert_eq!(
+            font_subtitle(&on_font("Fira Code", Some(450)), FontStatus::Listed(&entry)),
+            format!("Fira Code \u{b7} {}", named.id)
         );
     }
 
