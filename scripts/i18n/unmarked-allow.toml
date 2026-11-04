@@ -195,8 +195,8 @@ reason = "fontconfig rules, the icon font's family name and log-only warnings"
 
 [[allow]]
 path = "crates/tililix-render/src/font/catalog.rs"
-pattern = '^( Nerd Font( Mono| Propo)?|Thin|Light|Book|Regular|Normal|Retina|Medium|Bold|Black|Heavy)$'
-reason = "Nerd Fonts family suffixes and font style words: matched against fontconfig names; the weight labels sit beside each font's own untranslated style names, as in GTK's font chooser"
+pattern = '^( Nerd Font( Mono| Propo)?|Normal|Heavy)$'
+reason = "Nerd Fonts family suffixes and the other spellings of weight names: matched against fontconfig names, never shown"
 
 [[allow]]
 path = "crates/tililix-gtk/src/compositor_blur.rs"

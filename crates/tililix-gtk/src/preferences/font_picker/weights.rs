@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use tililix_render::font::catalog::{generic_weights, CatalogEntry, WeightItem};
+use tililix_render::font::catalog::{generic_weights, CatalogEntry, WeightItem, WeightLabel};
 use tililix_render::font::weight::FaceWeights;
 use tililix_render::text::display_safe;
 
@@ -23,7 +23,7 @@ pub(super) fn weight_items(mut base: Vec<WeightItem>, value: u16) -> (Vec<Weight
                 index,
                 WeightItem {
                     weight: value,
-                    label: value.to_string(),
+                    label: WeightLabel::Text(value.to_string()),
                     family: None,
                 },
             );
@@ -34,15 +34,15 @@ pub(super) fn weight_items(mut base: Vec<WeightItem>, value: u16) -> (Vec<Weight
 }
 
 /// The label the Weight drop-downs give `weight` on `entry`'s row (None: a row without an
-/// entry, offering every hundred): the face's style name, else the number. Font text: show
-/// it through `display_safe`.
+/// entry, offering every hundred): the face's style name, else Tililix's name for the weight
+/// in the session language, else the number. Font text: show it through `display_safe`.
 pub(in crate::preferences) fn weight_label(entry: Option<&CatalogEntry>, weight: u16) -> String {
     let base = entry.map_or_else(generic_weights, |entry| entry.weights.clone());
     let (items, selected) = weight_items(base, weight);
     usize::try_from(selected)
         .ok()
         .and_then(|i| items.into_iter().nth(i))
-        .map_or_else(|| weight.to_string(), |item| item.label)
+        .map_or_else(|| weight.to_string(), |item| item.label.text())
 }
 
 /// The weights the picker opens with for the stored `family` on its `row`: those the profile
@@ -140,10 +140,14 @@ impl WeightRow {
     }
 
     /// Offers `base` with `value` selected, added as a numeric item when no face has it.
-    /// Style names are font text: shown through `display_safe`.
+    /// Tililix's weight names are translated here; style names are font text, shown through
+    /// `display_safe`.
     pub(super) fn fill(&self, base: Vec<WeightItem>, value: u16) {
         let (items, selected) = weight_items(base, value);
-        let labels: Vec<String> = items.iter().map(|item| display_safe(&item.label)).collect();
+        let labels: Vec<String> = items
+            .iter()
+            .map(|item| display_safe(&item.label.text()))
+            .collect();
         let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
         *self.items.borrow_mut() = items;
         self.filling.set(true);
@@ -161,7 +165,7 @@ mod tests {
     fn item(weight: u16, label: &str) -> WeightItem {
         WeightItem {
             weight,
-            label: label.to_owned(),
+            label: WeightLabel::Text(label.to_owned()),
             family: None,
         }
     }
@@ -173,7 +177,7 @@ mod tests {
             0,
             WeightItem {
                 weight: 370,
-                label: "Book".into(),
+                label: WeightLabel::Text("Book".into()),
                 family: Some("Legacy Book".into()),
             },
         );

@@ -1377,7 +1377,7 @@ mod tests {
                 1,
                 tililix_render::font::catalog::WeightItem {
                     weight: 500,
-                    label: "Medium".to_owned(),
+                    label: tililix_render::font::catalog::WeightLabel::Text("Medium".to_owned()),
                     family: None,
                 },
             );

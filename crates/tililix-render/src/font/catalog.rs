@@ -7,6 +7,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use pango::prelude::*;
 
+use tililix_i18n::{pgettext_noop, Msg};
+
 use crate::ffi::{self, FcFace};
 use crate::text::display_safe;
 
@@ -18,26 +20,42 @@ pub fn is_system_monospace(family: &str) -> bool {
     family.eq_ignore_ascii_case(SYSTEM_MONOSPACE)
 }
 
-/// Style words that split a family by weight, every spelling, with their CSS weight. The
-/// first spelling of a weight is its label in [`generic_weights`].
-pub const WEIGHT_WORDS: &[(&str, u16)] = &[
-    ("Thin", 100),
-    ("ExtraLight", 200),
-    ("UltraLight", 200),
-    ("Light", 300),
-    ("SemiLight", 350),
-    ("Book", 380),
-    ("Regular", 400),
-    ("Normal", 400),
-    ("Retina", 450),
-    ("Medium", 500),
-    ("SemiBold", 600),
-    ("DemiBold", 600),
-    ("Bold", 700),
-    ("ExtraBold", 800),
-    ("UltraBold", 800),
-    ("Black", 900),
-    ("Heavy", 900),
+/// Each weight Tililix names: its CSS weight, its name and its other spellings. The name is
+/// shown translated (see [`WeightLabel`]); its English msgid and the other spellings are the
+/// style words that split a family by weight, matched against fontconfig family names.
+const WEIGHT_NAMES: &[(u16, Msg, &[&str])] = &[
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The thinnest font weight (100), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (100, pgettext_noop("font-weight", "Thin"), &[]),
+    (
+        200,
+        // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 200, between Thin and Light, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+        pgettext_noop("font-weight", "ExtraLight"),
+        &["UltraLight"],
+    ),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 300, lighter than Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (300, pgettext_noop("font-weight", "Light"), &[]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 350, between Light and Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (350, pgettext_noop("font-weight", "SemiLight"), &[]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 380, slightly lighter than Regular, for running text, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (380, pgettext_noop("font-weight", "Book"), &[]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The normal font weight (400), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (400, pgettext_noop("font-weight", "Regular"), &["Normal"]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 450, between Regular and Medium, named after Fira Code's face for high-density screens, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Keep it as written unless your language has a usual term for it. Max 20 chars.
+    (450, pgettext_noop("font-weight", "Retina"), &[]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 500, between Regular and SemiBold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (500, pgettext_noop("font-weight", "Medium"), &[]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 600, between Medium and Bold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (600, pgettext_noop("font-weight", "SemiBold"), &["DemiBold"]),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The usual bold font weight (700), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (700, pgettext_noop("font-weight", "Bold"), &[]),
+    (
+        800,
+        // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 800, between Bold and Black, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+        pgettext_noop("font-weight", "ExtraBold"),
+        &["UltraBold"],
+    ),
+    // Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The heaviest font weight (900), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
+    (900, pgettext_noop("font-weight", "Black"), &["Heavy"]),
 ];
 
 /// The weights a newly chosen entry aims for.
@@ -59,9 +77,7 @@ const FOLD_TOLERANCE: f64 = 10.0;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WeightItem {
     pub weight: u16,
-    /// The face's style name as fontconfig gives it, or a folded split's weight word;
-    /// display-safe.
-    pub label: String,
+    pub label: WeightLabel,
     /// The family fontconfig reaches this face through, when it is not the entry's stored
     /// family: a folded legacy weight split ("Tlx Legacy Book") is reached only by its own
     /// name. A bold weight then comes from that split's family too, and fontconfig may
@@ -69,8 +85,38 @@ pub struct WeightItem {
     pub family: Option<String>,
 }
 
+/// What a weight item shows. The font's own text stays untranslated, as in GTK's font
+/// chooser; only the names Tililix gives weights go through the catalogue, and only when
+/// shown: the stored weight is the number either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WeightLabel {
+    /// Shown as is: a face's style name or a folded split's weight word as the font spells
+    /// it (display-safe), or a bare number.
+    Text(String),
+    /// Tililix's name for a weight the font does not name.
+    Named(Msg),
+}
+
+impl WeightLabel {
+    /// The text a widget shows: a [`WeightLabel::Named`] in the session language.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Text(text) => text.clone(),
+            Self::Named(name) => name.tr(),
+        }
+    }
+
+    /// The English text, for logs and tests.
+    pub fn english(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Named(name) => name.english(),
+        }
+    }
+}
+
 /// 100–1000 by hundreds, for the rows without faces ("System monospace font", "not
-/// installed"): labelled by the weight's first word in [`WEIGHT_WORDS`], else the number.
+/// installed"): labelled by Tililix's name for the weight, else the number.
 pub fn generic_weights() -> Vec<WeightItem> {
     (1..=10u16)
         .map(|step| step * 100)
@@ -82,12 +128,15 @@ pub fn generic_weights() -> Vec<WeightItem> {
         .collect()
 }
 
-/// The first word of [`WEIGHT_WORDS`] for `weight`, else the number.
-fn word_label(weight: u16) -> String {
-    WEIGHT_WORDS
+/// The name [`WEIGHT_NAMES`] gives `weight`, else the number.
+fn word_label(weight: u16) -> WeightLabel {
+    WEIGHT_NAMES
         .iter()
-        .find(|&&(_, w)| w == weight)
-        .map_or_else(|| weight.to_string(), |&(word, _)| word.to_owned())
+        .find(|&&(w, _, _)| w == weight)
+        .map_or_else(
+            || WeightLabel::Text(weight.to_string()),
+            |&(_, name, _)| WeightLabel::Named(name),
+        )
 }
 
 /// One typeface of the list. Every property describes the faces of the stored member
@@ -128,11 +177,11 @@ impl CatalogEntry {
     }
 
     /// The label of the entry's weight item at exactly `weight`.
-    pub fn weight_label(&self, weight: u16) -> Option<&str> {
+    pub fn weight_label(&self, weight: u16) -> Option<&WeightLabel> {
         self.weights
             .iter()
             .find(|item| item.weight == weight)
-            .map(|item| item.label.as_str())
+            .map(|item| &item.label)
     }
 
     /// (normal, bold) for a newly chosen entry: the weight nearest 400, then among heavier
@@ -366,12 +415,17 @@ fn store_rank(name: &str) -> u8 {
     }
 }
 
-/// The CSS weight of a weight word, case-insensitive.
+/// The CSS weight of a weight word in any spelling of [`WEIGHT_NAMES`], case-insensitive.
+/// Parses English only: the words come from fontconfig family names.
 fn weight_word(word: &str) -> Option<u16> {
-    WEIGHT_WORDS
+    WEIGHT_NAMES
         .iter()
-        .find(|(spelling, _)| spelling.eq_ignore_ascii_case(word))
-        .map(|&(_, weight)| weight)
+        .find(|(_, name, others)| {
+            std::iter::once(&name.english())
+                .chain(*others)
+                .any(|spelling| spelling.eq_ignore_ascii_case(word))
+        })
+        .map(|&(weight, _, _)| weight)
 }
 
 /// Step 3: the member each legacy weight-split member folds into. `<base> <word>` folds when
@@ -536,7 +590,7 @@ fn entry(
                     label: if label.is_empty() {
                         word_label(weight)
                     } else {
-                        label
+                        WeightLabel::Text(label)
                     },
                     family: None,
                 })
@@ -561,7 +615,7 @@ fn entry(
                 label: if word.is_empty() {
                     word_label(weight)
                 } else {
-                    word.clone()
+                    WeightLabel::Text(word.clone())
                 },
                 family: Some(member.name.clone()),
             });
@@ -801,7 +855,7 @@ mod tests {
         entry
             .weights
             .iter()
-            .map(|item| (item.weight, item.label.as_str()))
+            .map(|item| (item.weight, item.label.english()))
             .collect()
     }
 
@@ -839,7 +893,7 @@ mod tests {
                 .iter()
                 .map(|&weight| WeightItem {
                     weight,
-                    label: weight.to_string(),
+                    label: WeightLabel::Text(weight.to_string()),
                     family: None,
                 })
                 .collect(),
@@ -858,7 +912,10 @@ mod tests {
             "no heavier face"
         );
         assert_eq!(entry(&[]).default_weights(), (400, 700));
-        assert_eq!(entry(&[350, 600]).weight_label(600), Some("600"));
+        assert_eq!(
+            entry(&[350, 600]).weight_label(600),
+            Some(&WeightLabel::Text("600".into()))
+        );
         assert_eq!(entry(&[350]).weight_label(400), None);
     }
 
@@ -866,7 +923,7 @@ mod tests {
     fn generic_weights_are_hundreds_labelled_by_their_first_word() {
         let labels: Vec<(u16, String)> = generic_weights()
             .into_iter()
-            .map(|item| (item.weight, item.label))
+            .map(|item| (item.weight, item.label.english().to_owned()))
             .collect();
         assert_eq!(
             labels,
@@ -883,6 +940,67 @@ mod tests {
                 (1000, "1000"),
             ]
             .map(|(weight, label)| (weight, label.to_owned()))
+        );
+    }
+
+    #[test]
+    fn only_tililix_s_weight_names_are_translated_and_only_when_shown() {
+        let bold = generic_weights()
+            .into_iter()
+            .find(|item| item.weight == 700)
+            .expect("a generic 700");
+        let name = Msg {
+            ctxt: "font-weight",
+            id: "Bold",
+        };
+        assert_eq!(
+            bold.label,
+            WeightLabel::Named(name),
+            "looked up under font-weight when shown"
+        );
+        assert_eq!(bold.label.text(), name.tr(), "shown through the catalogue");
+        assert_eq!(bold.weight, 700, "the stored weight is the number");
+        assert_eq!(bold.label.english(), "Bold");
+        assert_eq!(weight_word("bold"), Some(700), "parsing reads English");
+        assert_eq!(weight_word("Heavy"), Some(900), "and every other spelling");
+
+        let mut unnamed = face(&["U"], 380);
+        unnamed.style.clear();
+        let mut condensed = face(&["C"], 400);
+        condensed.style = "SemiCondensed".into();
+        let catalog = catalog(vec![
+            unnamed,
+            condensed,
+            face(&["S"], 400),
+            face(&["S Book"], 380),
+        ]);
+        let labels = |name: &str| -> Vec<WeightLabel> {
+            named(&catalog, name)
+                .weights
+                .iter()
+                .map(|item| item.label.clone())
+                .collect()
+        };
+        assert_eq!(
+            labels("U"),
+            [WeightLabel::Named(Msg {
+                ctxt: "font-weight",
+                id: "Book",
+            })],
+            "a face without a style name gets Tililix's name"
+        );
+        assert_eq!(
+            labels("C"),
+            [WeightLabel::Text("SemiCondensed".into())],
+            "a font's own style name stays as written"
+        );
+        assert_eq!(
+            labels("S"),
+            [
+                WeightLabel::Text("Book".into()),
+                WeightLabel::Text("Regular".into())
+            ],
+            "a folded split's word is the font's own"
         );
     }
 

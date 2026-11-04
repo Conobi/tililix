@@ -264,6 +264,7 @@ fn family_attrs(family: &str) -> gtk4::pango::AttrList {
 mod tests {
     use super::*;
     use crate::preferences::font_picker::testing::test_entry;
+    use tililix_render::font::catalog::WeightLabel;
 
     #[test]
     fn the_system_row_comes_first_then_entries_in_catalogue_order() {
@@ -342,7 +343,7 @@ mod tests {
             0,
             WeightItem {
                 weight: 380,
-                label: "Book".into(),
+                label: WeightLabel::Text("Book".into()),
                 family: Some("Legacy Book".into()),
             },
         );

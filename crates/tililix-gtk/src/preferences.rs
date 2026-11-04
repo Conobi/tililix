@@ -4909,7 +4909,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    use tililix_render::font::catalog::{CatalogEntry, WeightItem};
+    use tililix_render::font::catalog::{CatalogEntry, WeightItem, WeightLabel};
 
     /// A monospace catalogue entry shown as `name`, storing `family`, with upright faces
     /// `weights` (weight, style name).
@@ -4922,7 +4922,7 @@ mod tests {
                 .iter()
                 .map(|&(weight, label)| WeightItem {
                     weight,
-                    label: label.to_string(),
+                    label: WeightLabel::Text(label.to_string()),
                     family: None,
                 })
                 .collect(),

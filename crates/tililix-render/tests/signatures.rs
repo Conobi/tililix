@@ -1058,15 +1058,16 @@ fn catalog_signatures() {
     use std::thread::JoinHandle;
 
     use tililix_render::font::catalog::{
-        self, CatalogEntry, FontCatalog, MonospaceResults, WeightItem,
+        self, CatalogEntry, FontCatalog, MonospaceResults, WeightItem, WeightLabel,
     };
 
     let _: &str = catalog::SYSTEM_MONOSPACE;
     let _: fn(&str) -> bool = catalog::is_system_monospace;
-    let _: &[(&str, u16)] = catalog::WEIGHT_WORDS;
     let _: fn() -> Vec<WeightItem> = catalog::generic_weights;
     let _: fn(&CatalogEntry, &str) -> bool = CatalogEntry::matches;
-    let _: fn(&CatalogEntry, u16) -> Option<&str> = CatalogEntry::weight_label;
+    let _: fn(&CatalogEntry, u16) -> Option<&WeightLabel> = CatalogEntry::weight_label;
+    let _: fn(&WeightLabel) -> String = WeightLabel::text;
+    let _: fn(&WeightLabel) -> &str = WeightLabel::english;
     let _: fn(&CatalogEntry) -> (u16, u16) = CatalogEntry::default_weights;
     let _: fn(&pango::FontMap) -> FontCatalog = FontCatalog::build;
     let _: fn(&FontCatalog) -> &[CatalogEntry] = FontCatalog::entries;
@@ -1078,7 +1079,7 @@ fn catalog_signatures() {
     };
     let _ = WeightItem {
         weight: 400,
-        label: String::new(),
+        label: WeightLabel::Text(String::new()),
         family: None::<String>,
     };
     let _ = MonospaceResults(HashMap::<String, bool>::new());

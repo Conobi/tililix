@@ -40,7 +40,7 @@ fn weights(entry: &CatalogEntry) -> Vec<(u16, &str)> {
     entry
         .weights
         .iter()
-        .map(|item| (item.weight, item.label.as_str()))
+        .map(|item| (item.weight, item.label.english()))
         .collect()
 }
 
@@ -403,7 +403,7 @@ fn every_weight_item_reaches_its_face() {
                 desc.set_weight(pango::Weight::__Unknown(i32::from(item.weight)));
                 let font = ctx.load_font(&desc).expect("fontconfig matches a font");
                 let family = font.describe().family().map(|f| f.to_string());
-                (item.label.clone(), family.unwrap_or_default())
+                (item.label.english().to_owned(), family.unwrap_or_default())
             })
             .collect()
     };

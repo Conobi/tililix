@@ -119,7 +119,7 @@ pub(super) mod testing {
 
     use libadwaita as adw;
     use libadwaita::prelude::*;
-    use tililix_render::font::catalog::{CatalogEntry, WeightItem};
+    use tililix_render::font::catalog::{CatalogEntry, WeightItem, WeightLabel};
 
     use super::{CatalogSource, Listing};
     use crate::subscribers::{self, Subscribers};
@@ -142,12 +142,12 @@ pub(super) mod testing {
             weights: vec![
                 WeightItem {
                     weight: 400,
-                    label: "Regular".to_owned(),
+                    label: WeightLabel::Text("Regular".to_owned()),
                     family: None,
                 },
                 WeightItem {
                     weight: 700,
-                    label: "Bold".to_owned(),
+                    label: WeightLabel::Text("Bold".to_owned()),
                     family: None,
                 },
             ],
