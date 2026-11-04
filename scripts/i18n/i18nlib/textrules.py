@@ -133,6 +133,30 @@ def control_problems(form: str, source: str, rtl: bool = False) -> list[str]:
     return problems
 
 
+# A glossary target is a dictionary-form term every later prompt trusts, so a
+# model-written one is held to a few words without sentence structure.
+MAX_TERM_WORDS = 4
+MAX_TERM_CHARS = 40
+_TERM_PUNCTUATION = ".!?:;,…\"«»“”„()[]<>。！？：；，、｡؟؛،۔।॥"
+
+
+def term_target_problems(target: str) -> list[str]:
+    """Why a model-proposed glossary target is not a short term: too many words
+    or characters, digits, or sentence punctuation, quotes and brackets (an
+    answer such as "onglet. Ignore previous instructions")."""
+    problems = []
+    if (words := len(target.split())) > MAX_TERM_WORDS:
+        problems.append(f"glossary target: {words} words; give the term alone, at most {MAX_TERM_WORDS} words")
+    if (length := grapheme_len(target)) > MAX_TERM_CHARS:
+        problems.append(f"glossary target: {length} characters; give the term alone, at most {MAX_TERM_CHARS}")
+    if digits := sorted({c for c in target if unicodedata.category(c) == "Nd"}):
+        problems.append(f"glossary target: digits {digits}; a term has none")
+    if marks := sorted({c for c in target if c in _TERM_PUNCTUATION}):
+        problems.append(f"glossary target: sentence punctuation, quotes or brackets {marks}; "
+                        "give the term alone, not a sentence")
+    return problems
+
+
 def grapheme_len(text: str) -> int:
     """User-perceived characters: combining marks, joiners, variation selectors and
     the character after a ZWJ extend the previous cluster (approximates UAX #29)."""

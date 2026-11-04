@@ -469,7 +469,8 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
     with language_lock(ctx.root, lang.code):
         _, po, plural = open_catalog(ctx, lang, write=False)
     entries = [glossary_entry(t, index) for t in terms]
-    job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate, direction=lang.direction),
+    job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate, direction=lang.direction,
+                           glossary_targets=True),
               build_request(lang, plural, style_guide(ctx), langs.do_not_translate, []),
               _glossary_export(entries))
     by_key = {e["key"]: e["msgid"] for e in entries}

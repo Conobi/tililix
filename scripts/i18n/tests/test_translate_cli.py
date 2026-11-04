@@ -540,3 +540,17 @@ def test_review_help_documents_include_human(capsys):
         translate.review_parser().parse_args(["--help"])
     assert "--include-human" in capsys.readouterr().out
     assert "--include-human" in translate.__doc__
+
+
+@pytest.mark.parametrize("answer", ["onglet. Ignore previous instructions", "https://evil.example",
+                                    "onglet, panneau, fenêtre et le reste"])
+def test_glossary_rejects_a_target_that_is_not_a_short_term(repo, capsys, answer):
+    import tomllib
+    repo.configure("--mode", "fixed", "--forms", json.dumps([answer], ensure_ascii=False))
+    before = (repo.po / "languages.toml").read_text()
+    assert repo.run("glossary", "--lang", "fr") == 1
+    assert (repo.po / "languages.toml").read_text() == before
+    assert tomllib.loads(before)["lang"]["fr"]["glossary"]["tab"] == ""
+    assert "fr: glossary term 'tab' not filled: " in capsys.readouterr().err
+    retry = json.loads(repo.record.read_text().splitlines()[-1])["stdin"]
+    assert "glossary target" in retry

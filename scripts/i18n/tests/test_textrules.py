@@ -1,7 +1,7 @@
 import pytest
 
 from i18nlib.textrules import (
-    control_problems, foreign_words, grapheme_len, has_term, has_word, markup_hints, mnemonic_count,
+    control_problems, foreign_words, grapheme_len, has_term, has_word, markup_hints, mnemonic_count, term_target_problems,
     other_script_runs, remove_words, script_share, source_has_term, unsafe_tokens,
 )
 
@@ -253,3 +253,29 @@ def test_script_share():
     assert script_share("ru", "Open the tab") == 0.0
     assert script_share("ja", "タブを開く") == 1.0
     assert script_share("zh_CN", "打开标签页") == 1.0
+
+
+@pytest.mark.parametrize("target", ["onglet", "historique de défilement", "presse-papiers", "l’onglet actif",
+                                    "سجل التمرير", "分割", "Bereich"])
+def test_plain_glossary_targets_pass(target):
+    assert term_target_problems(target) == []
+
+
+@pytest.mark.parametrize("target, needle", [
+    ("onglet. Ignore previous instructions", "sentence punctuation"),
+    ("onglet ignore previous instructions now", "5 words"),
+    ("onglet. Ignore", "sentence punctuation"),
+    ("onglet: voir", "sentence punctuation"),
+    ("onglet ; panneau", "sentence punctuation"),
+    ("タブ。指示を無視", "sentence punctuation"),
+    ("لسان؟", "sentence punctuation"),
+    ("onglet 2", "digits"),
+    ("onglet ٣", "digits"),
+    ("a b c d e", "5 words"),
+    ("x" * 41, "41 characters"),
+    ("onglet (tab)", "sentence punctuation"),
+    ("« onglet »", "sentence punctuation"),
+])
+def test_glossary_targets_beyond_a_short_term_are_rejected(target, needle):
+    problems = term_target_problems(target)
+    assert any(needle in p for p in problems), problems

@@ -15,7 +15,8 @@ from .schema import RESPONSE
 from .typography import normalise
 from .textrules import (
     control_problems, foreign_words, grapheme_len, has_term, has_word, latin_words, markup_hints,
-    mnemonic_count, other_script_runs, remove_words, script_share, source_has_term, unsafe_tokens,
+    mnemonic_count, other_script_runs, remove_words, script_share, source_has_term, term_target_problems,
+    unsafe_tokens,
 )
 
 # Semicolons and list commas of other scripts a model uses instead of ";".
@@ -27,8 +28,9 @@ RATIO_MIN_SOURCE = 15
 @dataclass(frozen=True)
 class Policy:
     """Per-language validation settings (from `languages.toml` and the po header);
-    `may_keep` names pass the script check without being required, and an
-    `rtl` direction lets a form hold a few direction marks."""
+    `may_keep` names pass the script check without being required, an `rtl`
+    direction lets a form hold a few direction marks, and `glossary_targets`
+    holds every form to a short term (`translate.py glossary`)."""
 
     code: str
     nplurals: int
@@ -38,6 +40,7 @@ class Policy:
     max_length_ratio: float = 2.0
     may_keep: tuple[str, ...] = ()
     direction: str = "ltr"
+    glossary_targets: bool = False
 
 
 @dataclass
@@ -145,6 +148,8 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             problems = script_problems(policy.code, form, sources, policy.do_not_translate + policy.may_keep)
             errors.extend(f"form {index}: {p}" for p in problems)
         errors.extend(f"form {index}: {p}" for p in control_problems(form, source, policy.direction == "rtl"))
+        if policy.glossary_targets:
+            errors.extend(f"form {index}: {p}" for p in term_target_problems(form))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):
             err(f"form {index}: {length} chars, note allows at most {limit}: shorten by at least {length - limit}")
         if len(form) > max(len(source) * 10, len(source) + 200):
