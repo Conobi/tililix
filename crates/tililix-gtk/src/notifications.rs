@@ -1035,7 +1035,7 @@ mod tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, pane, SplitDirection::Horizontal, None)
+            .split_pane(tid, pane, SplitDirection::Horizontal, None, false)
             .expect("a split");
         crate::reconcile::apply(app, &summary);
         pump(400);

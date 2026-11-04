@@ -333,7 +333,7 @@ impl PanedModel {
     /// Returns the new pane's ID, or None if the target was not found.
     pub fn split(&mut self, target: PaneId, direction: SplitDirection) -> Option<PaneId> {
         let new_id = PaneId(Uuid::new_v4());
-        if split_node(&mut self.root, target, direction, new_id, None) {
+        if split_node(&mut self.root, target, direction, new_id, None, false) {
             self.focused = new_id;
             Some(new_id)
         } else {
@@ -343,11 +343,11 @@ impl PanedModel {
 
     /// Splits the target pane using a caller-supplied id for the new leaf.
     ///
-    /// Identical to [`Self::split`] except the new pane's id is injected rather
-    /// than minted internally, so a `Workspace` operation can route every pane
-    /// id through its [`crate::ids::IdSource`]. The original terminal becomes
-    /// the `first` child, the new one the `second`; ratio 0.5; focus moves to
-    /// the new pane.
+    /// Like [`Self::split`] except the new pane's id is injected rather than
+    /// minted internally, so a `Workspace` operation can route every pane id
+    /// through its [`crate::ids::IdSource`], and the new pane becomes the
+    /// `first` child when `new_first` (the original then the `second`); ratio
+    /// 0.5; focus moves to the new pane.
     ///
     /// When `profile` is `Some` and non-blank after trimming, the new leaf is
     /// tagged with the trimmed name; otherwise it inherits the parent's
@@ -360,8 +360,16 @@ impl PanedModel {
         direction: SplitDirection,
         new_id: PaneId,
         profile: Option<String>,
+        new_first: bool,
     ) -> Option<PaneId> {
-        if split_node(&mut self.root, target, direction, new_id, profile) {
+        if split_node(
+            &mut self.root,
+            target,
+            direction,
+            new_id,
+            profile,
+            new_first,
+        ) {
             self.focused = new_id;
             Some(new_id)
         } else {
@@ -830,13 +838,15 @@ fn last_leaf(node: &PaneNode) -> PaneId {
     }
 }
 
-/// Recursively finds the target terminal and replaces it with a split.
+/// Recursively finds the target terminal and replaces it with a split, the
+/// new leaf first when `new_first`.
 fn split_node(
     node: &mut PaneNode,
     target: PaneId,
     direction: SplitDirection,
     new_id: PaneId,
     profile: Option<String>,
+    new_first: bool,
 ) -> bool {
     match node {
         PaneNode::Terminal(leaf) if leaf.id == target => {
@@ -844,21 +854,23 @@ fn split_node(
             // parent pane so a split inherits the focused pane's profile.
             let new_profile = normalize_profile(profile).or_else(|| leaf.profile.clone());
             let old = std::mem::replace(node, PaneNode::Terminal(TerminalLeaf::new(PaneId::nil())));
+            let new = PaneNode::Terminal(TerminalLeaf {
+                id: new_id,
+                profile: new_profile,
+                context: None,
+            });
+            let (first, second) = if new_first { (new, old) } else { (old, new) };
             *node = PaneNode::Split {
                 direction,
                 ratio: 0.5,
-                first: Box::new(old),
-                second: Box::new(PaneNode::Terminal(TerminalLeaf {
-                    id: new_id,
-                    profile: new_profile,
-                    context: None,
-                })),
+                first: Box::new(first),
+                second: Box::new(second),
             };
             true
         }
         PaneNode::Split { first, second, .. } => {
-            split_node(first, target, direction, new_id, profile.clone())
-                || split_node(second, target, direction, new_id, profile)
+            split_node(first, target, direction, new_id, profile.clone(), new_first)
+                || split_node(second, target, direction, new_id, profile, new_first)
         }
         _ => false,
     }
@@ -1399,7 +1411,13 @@ mod tests {
             PanedModel::with_root_leaf(TerminalLeaf::with_profile(a, Some("parent".to_string())));
         let b = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, b, Some("   ".to_string()))
+            .split_with_id(
+                a,
+                SplitDirection::Horizontal,
+                b,
+                Some("   ".to_string()),
+                false,
+            )
             .unwrap();
         assert_eq!(
             model.find_leaf(b).unwrap().profile.as_deref(),
@@ -1408,7 +1426,13 @@ mod tests {
         );
         let c = pid();
         model
-            .split_with_id(b, SplitDirection::Vertical, c, Some(" child ".to_string()))
+            .split_with_id(
+                b,
+                SplitDirection::Vertical,
+                c,
+                Some(" child ".to_string()),
+                false,
+            )
             .unwrap();
         assert_eq!(
             model.find_leaf(c).unwrap().profile.as_deref(),
@@ -1423,7 +1447,7 @@ mod tests {
         model.set_context(a, Some(tag(25.0)));
         let b = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .split_with_id(a, SplitDirection::Horizontal, b, None, false)
             .unwrap();
         assert_eq!(model.find_leaf(b).unwrap().context, None);
         assert_eq!(
@@ -1439,7 +1463,7 @@ mod tests {
         let mut model = PanedModel::with_root(a);
         let b = pid();
         let got = model
-            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .split_with_id(a, SplitDirection::Horizontal, b, None, false)
             .expect("split should succeed");
         assert_eq!(got, b, "returns exactly the id it was handed");
         assert_eq!(model.focused(), b, "focus moves to the new pane");
@@ -1449,12 +1473,27 @@ mod tests {
     }
 
     #[test]
+    fn split_with_id_puts_the_new_pane_first_or_second_in_tree_order() {
+        let a = pid();
+        let (before, after) = (pid(), pid());
+        let mut model = PanedModel::with_root(a);
+        model
+            .split_with_id(a, SplitDirection::Horizontal, after, None, false)
+            .expect("split after");
+        model
+            .split_with_id(a, SplitDirection::Horizontal, before, None, true)
+            .expect("split before");
+        assert_eq!(model.leaves(), vec![before, a, after]);
+        assert_eq!(model.focused(), before, "focus moves to the new pane");
+    }
+
+    #[test]
     fn split_with_id_missing_target_returns_none_and_is_inert() {
         let a = pid();
         let mut model = PanedModel::with_root(a);
         let before = model.leaves();
         assert!(model
-            .split_with_id(pid(), SplitDirection::Vertical, pid(), None)
+            .split_with_id(pid(), SplitDirection::Vertical, pid(), None, false)
             .is_none());
         assert_eq!(model.leaves(), before, "a missed target changes nothing");
         assert_eq!(model.focused(), a);
@@ -1663,7 +1702,7 @@ mod tests {
         let mut h = PanedModel::with_root(a);
         let b = h.split(a, SplitDirection::Horizontal).unwrap();
         let mut v = PanedModel::with_root(a);
-        v.split_with_id(a, SplitDirection::Vertical, b, None)
+        v.split_with_id(a, SplitDirection::Vertical, b, None, false)
             .unwrap();
         assert!(!h.shape_eq(&v), "direction is shape");
         let mut swapped = h.clone();
@@ -3336,7 +3375,7 @@ mod tests {
         let a = pid();
         let mut model = PanedModel::with_root(a);
         let b = model
-            .split_with_id(a, SplitDirection::Horizontal, pid(), None)
+            .split_with_id(a, SplitDirection::Horizontal, pid(), None, false)
             .unwrap();
         let edges = model.top_edge_panes();
         assert_eq!(edges.len(), 2);
@@ -3353,7 +3392,7 @@ mod tests {
         let a = pid();
         let mut model = PanedModel::with_root(a);
         let _b = model
-            .split_with_id(a, SplitDirection::Vertical, pid(), None)
+            .split_with_id(a, SplitDirection::Vertical, pid(), None, false)
             .unwrap();
         // Vertical split: a is the top child, b is the bottom.
         let edges = model.top_edge_panes();
@@ -3371,12 +3410,12 @@ mod tests {
         let mut model = PanedModel::with_root(a);
         let c = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, c, None)
+            .split_with_id(a, SplitDirection::Horizontal, c, None, false)
             .unwrap();
         let b = pid();
         // Split 'a' vertically — a becomes top, b becomes bottom
         model
-            .split_with_id(a, SplitDirection::Vertical, b, None)
+            .split_with_id(a, SplitDirection::Vertical, b, None, false)
             .unwrap();
         let edges = model.top_edge_panes();
         assert_eq!(edges.len(), 2);
@@ -3398,19 +3437,19 @@ mod tests {
         let mut model = PanedModel::with_root(a);
         let right = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, right, None)
+            .split_with_id(a, SplitDirection::Horizontal, right, None, false)
             .unwrap();
         // Resize root split to 0.6
         model.resize(a, 0.6);
         // Split 'a' horizontally -> a (left-left), b (left-right)
         let b = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .split_with_id(a, SplitDirection::Horizontal, b, None, false)
             .unwrap();
         // Split 'right' horizontally -> right (right-left=c), d (right-right)
         let d = pid();
         model
-            .split_with_id(right, SplitDirection::Horizontal, d, None)
+            .split_with_id(right, SplitDirection::Horizontal, d, None, false)
             .unwrap();
 
         let edges = model.top_edge_panes();
@@ -3439,7 +3478,7 @@ mod tests {
         let mut model = PanedModel::with_root(a);
         let b = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .split_with_id(a, SplitDirection::Horizontal, b, None, false)
             .unwrap();
         model.resize(a, 0.1);
         let edges = model.top_edge_panes();
@@ -3456,11 +3495,11 @@ mod tests {
         let mut model = PanedModel::with_root(a);
         let c = pid();
         model
-            .split_with_id(a, SplitDirection::Vertical, c, None)
+            .split_with_id(a, SplitDirection::Vertical, c, None, false)
             .unwrap();
         let b = pid();
         model
-            .split_with_id(a, SplitDirection::Horizontal, b, None)
+            .split_with_id(a, SplitDirection::Horizontal, b, None, false)
             .unwrap();
         let edges = model.top_edge_panes();
         assert_eq!(edges.len(), 2);

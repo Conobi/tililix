@@ -616,7 +616,7 @@ mod tests {
         let p1 = PaneId(uuid::Uuid::from_u128(2));
         let mut layout = PanedModel::with_root(p0);
         layout
-            .split_with_id(p0, SplitDirection::Horizontal, p1, None)
+            .split_with_id(p0, SplitDirection::Horizontal, p1, None, false)
             .unwrap();
         (Tab::new(TabId(uuid::Uuid::from_u128(9)), layout), p0, p1)
     }
@@ -1316,7 +1316,7 @@ mod tests {
         let mut layout = PanedModel::with_root(ids[0]);
         for &id in &ids[1..] {
             layout
-                .split_with_id(ids[0], SplitDirection::Horizontal, id, None)
+                .split_with_id(ids[0], SplitDirection::Horizontal, id, None, false)
                 .unwrap();
         }
         for (&id, ctx) in ids.iter().zip(pane_ctxs) {

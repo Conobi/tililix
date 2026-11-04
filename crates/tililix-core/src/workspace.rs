@@ -427,7 +427,8 @@ impl Workspace {
     }
 
     /// Splits `pane` in `tab`, adding one new leaf (`ids.new_pane()`)
-    /// adjacent to it. An add, not a move — conservation does not apply.
+    /// adjacent to it: before it in tree order when `new_first`, after it
+    /// otherwise. An add, not a move — conservation does not apply.
     ///
     /// A maximized tab is restored first (`remaximize`), so a split is
     /// never refused for it. The new leaf has `context: None` and the trimmed
@@ -438,6 +439,7 @@ impl Workspace {
         pane: PaneId,
         direction: SplitDirection,
         profile: Option<String>,
+        new_first: bool,
     ) -> Result<ChangeSummary, OpError> {
         let tab_ref = self.tabs.get(&tab).ok_or(OpError::UnknownTab(tab))?;
         // Validate before minting: a refused split must not advance the id
@@ -450,7 +452,7 @@ impl Workspace {
         let restored = s.maximized.take().is_some();
         let id = s
             .layout
-            .split_with_id(pane, direction, new_id, profile)
+            .split_with_id(pane, direction, new_id, profile, new_first)
             .expect("target is a present leaf, validated above");
         Ok(ChangeSummary {
             new_pane: Some((tab, id)),
@@ -1245,7 +1247,7 @@ mod tests {
         let p = ws.tab(s).expect("seed tab").layout.focused();
         assert_eq!(ws.locate_pane(p), Some((w, s)));
         let (_, q) = ws
-            .split_pane(s, p, SplitDirection::Horizontal, None)
+            .split_pane(s, p, SplitDirection::Horizontal, None, false)
             .expect("split")
             .new_pane
             .expect("a split mints a pane");
@@ -1273,7 +1275,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).expect("tab").layout.focused();
         let b = ws
-            .split_pane(s0, a, direction, None)
+            .split_pane(s0, a, direction, None, false)
             .expect("split")
             .new_pane
             .expect("new pane")
@@ -1300,12 +1302,12 @@ mod tests {
         let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
         // (a / c) | (b / d): neither side of the root divider is a leaf.
         let c = ws
-            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .split_pane(s0, a, SplitDirection::Vertical, None, false)
             .expect("split a")
             .new_pane
             .expect("new pane")
             .1;
-        ws.split_pane(s0, b, SplitDirection::Vertical, None)
+        ws.split_pane(s0, b, SplitDirection::Vertical, None, false)
             .expect("split b");
 
         ws.resize_split(s0, a, b, 0.72).expect("resize the root");
@@ -1415,7 +1417,7 @@ mod tests {
         let other = ws.new_tab_in_window(w0, 1, None).unwrap().created_tabs[0];
         let oa = ws.tab(other).unwrap().layout.focused();
         let ob = ws
-            .split_pane(other, oa, SplitDirection::Vertical, None)
+            .split_pane(other, oa, SplitDirection::Vertical, None, false)
             .unwrap()
             .new_pane
             .expect("new pane")
@@ -1547,7 +1549,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -1656,7 +1658,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -1829,7 +1831,7 @@ mod tests {
         let (mut ws, s0, a, b) = two_pane_workspace();
         ws.maximize_pane(s0, a).unwrap();
         let split = ws
-            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .split_pane(s0, a, SplitDirection::Vertical, None, false)
             .unwrap();
         let (_, new) = split.new_pane.unwrap();
         assert_eq!(split.remaximize, vec![s0], "the restore is reported");
@@ -1841,7 +1843,7 @@ mod tests {
         // A hidden pane may be split too: same restore.
         ws.maximize_pane(s0, a).unwrap();
         let split = ws
-            .split_pane(s0, b, SplitDirection::Vertical, None)
+            .split_pane(s0, b, SplitDirection::Vertical, None, false)
             .unwrap();
         assert_eq!(split.remaximize, vec![s0]);
         assert_eq!(ws.tab(s0).unwrap().maximized, None);
@@ -1855,7 +1857,7 @@ mod tests {
         let ids_before = serde_json::to_string(&ws.ids).unwrap();
         let fake = PaneId(uuid::Uuid::new_v4());
         assert_eq!(
-            ws.split_pane(s0, fake, SplitDirection::Vertical, None),
+            ws.split_pane(s0, fake, SplitDirection::Vertical, None, false),
             Err(OpError::UnknownPane(fake))
         );
         assert!(ws.structurally_eq(&before));
@@ -1867,7 +1869,7 @@ mod tests {
     fn split_pane_without_maximize_reports_no_remaximize() {
         let (mut ws, s0, a, _b) = two_pane_workspace();
         let split = ws
-            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .split_pane(s0, a, SplitDirection::Vertical, None, false)
             .unwrap();
         assert!(split.remaximize.is_empty());
     }
@@ -1908,7 +1910,7 @@ mod tests {
         let p1 = ws.tab(s1).unwrap().layout.focused();
         ws.maximize_pane(s0, a).unwrap();
         assert!(ws
-            .split_pane(s1, p1, SplitDirection::Horizontal, None)
+            .split_pane(s1, p1, SplitDirection::Horizontal, None, false)
             .is_ok());
         assert!(
             ws.set_custom_title(s0, Some("t".to_string())).is_ok(),
@@ -1928,7 +1930,7 @@ mod tests {
     fn three_pane_workspace() -> (Workspace, TabId, PaneId, PaneId, PaneId) {
         let (mut ws, s0, a, b) = two_pane_workspace();
         let c = ws
-            .split_pane(s0, b, SplitDirection::Vertical, None)
+            .split_pane(s0, b, SplitDirection::Vertical, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -2042,7 +2044,7 @@ mod tests {
         let (mut ws, s0, a, _b) = two_pane_workspace();
         ws.set_tab_context(s0, Some(ctx_tag(25.0))).unwrap();
         let (owner, n) = ws
-            .split_pane(s0, a, SplitDirection::Vertical, None)
+            .split_pane(s0, a, SplitDirection::Vertical, None, false)
             .unwrap()
             .new_pane
             .unwrap();
@@ -2073,7 +2075,13 @@ mod tests {
         ws.set_pane_profile(s0, a, Some("parent".to_string()))
             .unwrap();
         let n = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, Some("  ".to_string()))
+            .split_pane(
+                s0,
+                a,
+                SplitDirection::Horizontal,
+                Some("  ".to_string()),
+                false,
+            )
             .unwrap()
             .new_pane
             .unwrap()
@@ -2094,6 +2102,7 @@ mod tests {
                 n,
                 SplitDirection::Horizontal,
                 Some(" child ".to_string()),
+                false,
             )
             .unwrap()
             .new_pane
@@ -2146,7 +2155,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let root = ws.tab(s0).unwrap().layout.focused();
         let summary = ws
-            .split_pane(s0, root, SplitDirection::Horizontal, None)
+            .split_pane(s0, root, SplitDirection::Horizontal, None, false)
             .expect("split");
         let (owner, np) = summary.new_pane.expect("new pane reported");
         assert_eq!(owner, s0, "new_pane names the owning tab");
@@ -2166,6 +2175,7 @@ mod tests {
                 PaneId(uuid::Uuid::new_v4()),
                 SplitDirection::Horizontal,
                 None,
+                false,
             )
             .expect_err("unknown tab");
         assert_eq!(err, OpError::UnknownTab(fake));
@@ -2177,7 +2187,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws
-            .split_pane(s0, fake, SplitDirection::Horizontal, None)
+            .split_pane(s0, fake, SplitDirection::Horizontal, None, false)
             .expect_err("unknown pane");
         assert_eq!(err, OpError::UnknownPane(fake));
     }
@@ -2195,6 +2205,7 @@ mod tests {
             PaneId(uuid::Uuid::new_v4()),
             SplitDirection::Horizontal,
             None,
+            false,
         )
         .expect_err("unknown pane");
         let after = serde_json::to_string(&ws).expect("serialize after");
@@ -2210,7 +2221,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -2233,7 +2244,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let _b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap();
         let root_before = ws.tab(s0).unwrap().layout.root().clone();
         let err = ws
@@ -2254,7 +2265,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let _b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap();
         let fake = PaneId(uuid::Uuid::new_v4());
         let err = ws
@@ -2276,7 +2287,7 @@ mod tests {
         let p0 = ws.tab(s0).unwrap().layout.focused();
         // s0 grows to two leaves; a second tab contributes a third.
         let p1 = ws
-            .split_pane(s0, p0, SplitDirection::Horizontal, None)
+            .split_pane(s0, p0, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -2298,13 +2309,13 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
             .1;
         let c = ws
-            .split_pane(s0, b, SplitDirection::Vertical, None)
+            .split_pane(s0, b, SplitDirection::Vertical, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -2540,7 +2551,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let root = ws.tab(s0).unwrap().layout.focused();
         let new_pane = ws
-            .split_pane(s0, root, SplitDirection::Horizontal, None)
+            .split_pane(s0, root, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -3046,7 +3057,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let root = ws.tab(s0).unwrap().layout.focused();
         let p2 = ws
-            .split_pane(s0, root, SplitDirection::Vertical, None)
+            .split_pane(s0, root, SplitDirection::Vertical, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -3165,7 +3176,7 @@ mod tests {
         let mut d = base.clone();
         let tid = d.windows[0].tabs[0];
         let pane = d.tab(tid).unwrap().layout.focused();
-        d.split_pane(tid, pane, SplitDirection::Horizontal, None)
+        d.split_pane(tid, pane, SplitDirection::Horizontal, None, false)
             .expect("split");
         assert!(!base.structurally_eq(&d), "layout change detected");
 
@@ -3238,7 +3249,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -3353,7 +3364,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -3433,7 +3444,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let a = ws.tab(s0).unwrap().layout.focused();
         let b = ws
-            .split_pane(s0, a, SplitDirection::Horizontal, None)
+            .split_pane(s0, a, SplitDirection::Horizontal, None, false)
             .unwrap()
             .new_pane
             .unwrap()
@@ -3610,7 +3621,7 @@ mod tests {
                 } else {
                     SplitDirection::Horizontal
                 };
-                ws.split_pane(tid, pane, dir, gen_profile(n))
+                ws.split_pane(tid, pane, dir, gen_profile(n), false)
             }
             GenOp::MovePaneWithin(s, a, b, q) => {
                 let tid = pick(&tids, s).ok_or(OpError::NoOp)?;
@@ -3778,7 +3789,7 @@ mod tests {
         let s0 = ws.windows()[0].tabs[0];
         let p0 = ws.tab(s0).expect("seed tab present").layout.focused();
         let p1 = ws
-            .split_pane(s0, p0, SplitDirection::Horizontal, None)
+            .split_pane(s0, p0, SplitDirection::Horizontal, None, false)
             .expect("seed split")
             .new_pane
             .expect("a split mints a pane")
@@ -4683,7 +4694,7 @@ mod tests {
                 .leaves()
                 .last()
                 .expect("a leaf");
-            ws.split_pane(s0, last, SplitDirection::Horizontal, None)
+            ws.split_pane(s0, last, SplitDirection::Horizontal, None, false)
                 .expect("split");
         }
         ws.tab(s0).expect("tab").layout.leaves()

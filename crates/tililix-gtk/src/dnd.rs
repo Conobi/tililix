@@ -586,53 +586,7 @@ pub(crate) fn create_tab_drop_surface(
             return false;
         }
 
-        // Route the graft through the `Workspace` model. Both tabs must
-        // carry a registered id; if either is missing or the model op refuses
-        // (e.g. a raced `UnknownPane`), the drop is declined.
-        let grafted = match (
-            source_tab.tab_id(),
-            target_tab.tab_id(),
-            gio::Application::default()
-                .and_then(|a| a.downcast::<crate::application::Application>().ok()),
-        ) {
-            (Some(_), Some(_), Some(_))
-                if !target_tab.is_maximized()
-                    && target_tab.refuse_cramped_split(target_pane, quadrant.split_direction()) =>
-            {
-                false
-            }
-            (Some(src_tid), Some(tgt_tid), Some(app)) => {
-                // Borrow dropped at the semicolon, before `apply_graft` re-enters
-                // GTK.
-                let result = app.workspace().borrow_mut().graft_tab_into_pane(
-                    src_tid,
-                    tgt_tid,
-                    target_pane,
-                    quadrant,
-                );
-                match result {
-                    Ok(summary) => {
-                        // The reconcile empties the source (reparents its
-                        // terminals into the target) and drops it from
-                        // bookkeeping, but leaves the emptied `TabWidget`
-                        // alive and parented — the husk / `close_page` idle owns
-                        // disposal.
-                        crate::reconcile::apply_graft(&app, &summary, src_tid);
-                        true
-                    }
-                    Err(err) => {
-                        log::error!("tab drop: graft op refused ({err}); drop refused");
-                        false
-                    }
-                }
-            }
-            _ => {
-                log::error!("tab drop: a tab or window is not registered; drop refused");
-                return false;
-            }
-        };
-
-        if !grafted {
+        if !graft_tab_onto(&source_tab, &target_tab, target_pane, quadrant) {
             return false;
         }
 
@@ -659,6 +613,65 @@ pub(crate) fn create_tab_drop_surface(
     });
 
     (surface, target, state)
+}
+
+/// Grafts `source_tab`'s whole tree next to `target_pane` of `target_tab`, on
+/// its `side` of the screen; returns whether it happened.
+///
+/// Both tabs must carry a registered id; if either is missing, the split floor
+/// refuses ([`crate::tab::TabWidget::refuse_cramped_split`]) or the model op
+/// refuses (e.g. a raced `UnknownPane`), the drop is declined. The emptied
+/// source `TabWidget` stays alive and parented: closing its page is the
+/// caller's.
+pub(crate) fn graft_tab_onto(
+    source_tab: &crate::tab::TabWidget,
+    target_tab: &crate::tab::TabWidget,
+    target_pane: tililix_core::PaneId,
+    side: DragQuadrant,
+) -> bool {
+    let quadrant = crate::tab::tree_quadrant(side, target_tab.direction());
+    match (
+        source_tab.tab_id(),
+        target_tab.tab_id(),
+        gio::Application::default()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok()),
+    ) {
+        (Some(_), Some(_), Some(_))
+            if !target_tab.is_maximized()
+                && target_tab.refuse_cramped_split(target_pane, quadrant.split_direction()) =>
+        {
+            false
+        }
+        (Some(src_tid), Some(tgt_tid), Some(app)) => {
+            // Borrow dropped at the semicolon, before `apply_graft` re-enters
+            // GTK.
+            let result = app.workspace().borrow_mut().graft_tab_into_pane(
+                src_tid,
+                tgt_tid,
+                target_pane,
+                quadrant,
+            );
+            match result {
+                Ok(summary) => {
+                    // The reconcile empties the source (reparents its
+                    // terminals into the target) and drops it from
+                    // bookkeeping, but leaves the emptied `TabWidget`
+                    // alive and parented — the husk / `close_page` idle owns
+                    // disposal.
+                    crate::reconcile::apply_graft(&app, &summary, src_tid);
+                    true
+                }
+                Err(err) => {
+                    log::error!("tab drop: graft op refused ({err}); drop refused");
+                    false
+                }
+            }
+        }
+        _ => {
+            log::error!("tab drop: a tab or window is not registered; drop refused");
+            false
+        }
+    }
 }
 
 /// Resolves the pane under a point on the drop surface.

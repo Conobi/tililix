@@ -578,7 +578,7 @@ mod visibility_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, pane, SplitDirection::Horizontal, None)
+            .split_pane(tid, pane, SplitDirection::Horizontal, None, false)
             .expect("a split");
         crate::reconcile::apply(app, &summary);
         pump(400);
@@ -2169,7 +2169,7 @@ mod pacer_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, first, SplitDirection::Horizontal, None)
+            .split_pane(tid, first, SplitDirection::Horizontal, None, false)
             .expect("a split");
         let (_, second) = summary.new_pane.expect("a split mints a pane");
         // `create_terminal` takes the stashed launch instead of the profile's shell.
@@ -2613,7 +2613,13 @@ mod shader_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .split_pane(
+                tid,
+                first,
+                tililix_core::SplitDirection::Horizontal,
+                None,
+                false,
+            )
             .expect("a split");
         crate::reconcile::apply(app, &summary);
         pump_for(Duration::from_millis(400));
@@ -2953,7 +2959,13 @@ mod shader_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .split_pane(
+                tid,
+                first,
+                tililix_core::SplitDirection::Horizontal,
+                None,
+                false,
+            )
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
         pump_for(Duration::from_millis(400));
@@ -3172,7 +3184,13 @@ mod shader_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .split_pane(
+                tid,
+                first,
+                tililix_core::SplitDirection::Horizontal,
+                None,
+                false,
+            )
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
         crate::cli_ops::open_window(&app, None);
@@ -3250,7 +3268,13 @@ mod shader_tests {
         let summary = app
             .workspace()
             .borrow_mut()
-            .split_pane(tid, first, tililix_core::SplitDirection::Horizontal, None)
+            .split_pane(
+                tid,
+                first,
+                tililix_core::SplitDirection::Horizontal,
+                None,
+                false,
+            )
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
         pump_for(Duration::from_millis(400));

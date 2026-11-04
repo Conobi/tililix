@@ -990,6 +990,21 @@ fn tree_direction(dir: Direction, text: gtk4::TextDirection) -> Direction {
     }
 }
 
+/// `side`, the edge of a pane a drop or split aims at on screen, as the side
+/// of it the tree must put the new pane on: [`tree_direction`]'s swap, so the
+/// pane lands where the drop highlight was drawn.
+pub(crate) fn tree_quadrant(side: DragQuadrant, text: gtk4::TextDirection) -> DragQuadrant {
+    let dir = match side {
+        DragQuadrant::Left => Direction::Left,
+        DragQuadrant::Right => Direction::Right,
+        DragQuadrant::Top | DragQuadrant::Bottom => return side,
+    };
+    match tree_direction(dir, text) {
+        Direction::Left => DragQuadrant::Left,
+        _ => DragQuadrant::Right,
+    }
+}
+
 /// The paned's size along the axis its divider slides on.
 fn paned_span(paned: &gtk4::Paned) -> i32 {
     if paned.orientation() == gtk4::Orientation::Horizontal {
@@ -1137,7 +1152,7 @@ impl TabWidget {
     }
 
     /// Splits `pane` through the model, applies the result, and returns the
-    /// new pane.
+    /// new pane, drawn on the screen's right of `pane` (or below it).
     ///
     /// Profile: `profile_name`, else the split pane's override; with neither
     /// the new pane stores none, so it follows the default profile when that
@@ -1180,10 +1195,15 @@ impl TabWidget {
             .map(String::from)
             .or_else(|| self.pane_profile(pane));
         let dir = self.terminal_for(pane).and_then(|t| t.current_dir());
+        let side = match direction {
+            SplitDirection::Horizontal => DragQuadrant::Right,
+            SplitDirection::Vertical => DragQuadrant::Bottom,
+        };
+        let new_first = tree_quadrant(side, self.direction()).is_first();
         let (parts, new_pane) = {
             let ws = app.workspace();
             let mut ws = ws.borrow_mut();
-            let split = ws.split_pane(tid, pane, direction, effective_profile)?;
+            let split = ws.split_pane(tid, pane, direction, effective_profile, new_first)?;
             let (_, new_pane) = split.new_pane.expect("a split mints a pane");
             let mut parts = vec![split];
             if let Some(tag) = context {
@@ -4298,7 +4318,8 @@ impl TabWidget {
         }
     }
 
-    /// Repositions a pane already in this tab next to `target`.
+    /// Repositions a pane already in this tab next to `target`, on its
+    /// `quadrant` side of the screen.
     ///
     /// Routes through [`tililix_core::Workspace::move_pane_within`] and applies
     /// the returned summary (the reconcile rebuilds the tree, reusing the live
@@ -4321,6 +4342,7 @@ impl TabWidget {
         {
             return false;
         }
+        let quadrant = tree_quadrant(quadrant, self.direction());
         if let Some(tid) = self.tab_id() {
             if let Some(app) = gio::Application::default()
                 .and_then(|a| a.downcast::<crate::application::Application>().ok())
@@ -4350,12 +4372,13 @@ impl TabWidget {
         false
     }
 
-    /// Moves a pane out of another tab next to `target_id` in this tab
-    /// through the single `Workspace::move_pane_to_tab` op (a drop on a
-    /// pane in another window targets that window's tab). The leaf
-    /// arrives with its profile and pane context; a dissolved source pushes
-    /// its tab context down. Every precondition — maximize included — is
-    /// checked by the op before it mutates; the split floor
+    /// Moves a pane out of another tab next to `target_id` in this tab, on
+    /// its `quadrant` side of the screen, through the single
+    /// `Workspace::move_pane_to_tab` op (a drop on a pane in another window
+    /// targets that window's tab). The leaf arrives with its profile and pane
+    /// context; a dissolved source pushes its tab context down. Every
+    /// precondition — maximize included — is checked by the op before it
+    /// mutates; the split floor
     /// ([`Self::refuse_cramped_split`]) is checked here first. Returns whether
     /// the move happened.
     pub(crate) fn move_pane_here_from(
@@ -4378,6 +4401,7 @@ impl TabWidget {
         {
             return false;
         }
+        let quadrant = tree_quadrant(quadrant, self.direction());
         // Borrow dropped at the semicolon, before `apply` re-enters GTK.
         let summary = app
             .workspace()
@@ -5264,6 +5288,19 @@ mod tests {
         assert_eq!(tree_direction(Direction::Down, Rtl), Direction::Down);
     }
 
+    #[test]
+    fn only_left_and_right_drop_sides_swap_in_a_right_to_left_ui() {
+        use gtk4::TextDirection::{Ltr, Rtl};
+        use DragQuadrant::{Bottom, Left, Right, Top};
+        for side in [Left, Right, Top, Bottom] {
+            assert_eq!(tree_quadrant(side, Ltr), side);
+        }
+        assert_eq!(tree_quadrant(Left, Rtl), Right);
+        assert_eq!(tree_quadrant(Right, Rtl), Left);
+        assert_eq!(tree_quadrant(Top, Rtl), Top);
+        assert_eq!(tree_quadrant(Bottom, Rtl), Bottom);
+    }
+
     /// Where `pane` is drawn in `tab`: its left edge and width.
     fn pane_span(tab: &TabWidget, pane: PaneId) -> (f32, f32) {
         let wrapper = tab.imp().wrappers.borrow().get(&pane).cloned();
@@ -5343,6 +5380,137 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh left_and_right_follow_the_screen_in_a_right_to_left_ui"]
     fn left_and_right_follow_the_screen_in_a_right_to_left_ui() {
         left_and_right_follow_the_screen(gtk4::TextDirection::Rtl);
+    }
+
+    /// Whether `a` is drawn left of `b` in `tab`.
+    fn drawn_left_of(tab: &TabWidget, a: PaneId, b: PaneId) -> bool {
+        pane_span(tab, a).0 < pane_span(tab, b).0
+    }
+
+    /// "Split Right" puts the new pane on the screen's right under `text` direction, and the
+    /// CLI's `split right` (the same `split_pane_at`) does too.
+    fn split_right_lands_on_the_right(text: gtk4::TextDirection) {
+        let (_app, _tid, tab) = seeded_app();
+        gtk4::Widget::set_default_direction(text);
+        let original = tab.focused_pane();
+        WidgetExt::activate_action(&tab, "pane.split-right", None).expect("the split action");
+        pump(400);
+        let new = tab.focused_pane();
+        assert_ne!(new, original, "the split focuses the new pane");
+        assert!(
+            drawn_left_of(&tab, original, new),
+            "Split Right draws the new pane on the right"
+        );
+
+        let newest = tab
+            .split_pane_at(original, SplitDirection::Horizontal, None, None, None)
+            .expect("a second split");
+        pump(400);
+        assert!(
+            drawn_left_of(&tab, original, newest) && drawn_left_of(&tab, newest, new),
+            "a split right of the left pane lands between it and its old neighbour"
+        );
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh split_right_lands_on_the_right_in_a_left_to_right_ui"]
+    fn split_right_lands_on_the_right_in_a_left_to_right_ui() {
+        split_right_lands_on_the_right(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh split_right_lands_on_the_right_in_a_right_to_left_ui"]
+    fn split_right_lands_on_the_right_in_a_right_to_left_ui() {
+        split_right_lands_on_the_right(gtk4::TextDirection::Rtl);
+    }
+
+    /// A pane dropped on a pane's right or left edge, from its own tab or another one, lands on
+    /// that side of it on screen under `text` direction, where the drop highlight was drawn.
+    fn dropped_panes_land_on_the_drop_side(text: gtk4::TextDirection) {
+        let (app, tid, tab) = seeded_app();
+        gtk4::Widget::set_default_direction(text);
+        tab.split_focused(SplitDirection::Horizontal, None);
+        pump(400);
+        let leaves = tab.imp().model.borrow().leaves();
+        let [a, b] = leaves[..] else {
+            panic!("two panes, got {leaves:?}");
+        };
+        let (left, right) = if drawn_left_of(&tab, a, b) {
+            (a, b)
+        } else {
+            (b, a)
+        };
+
+        assert!(tab.move_pane_here(left, right, DragQuadrant::Right));
+        pump(400);
+        assert!(
+            drawn_left_of(&tab, right, left),
+            "a drop on the right edge lands on the right"
+        );
+        assert!(tab.move_pane_here(left, right, DragQuadrant::Left));
+        pump(400);
+        assert!(
+            drawn_left_of(&tab, left, right),
+            "a drop on the left edge lands on the left"
+        );
+
+        // From another tab: a lone pane, then the whole tab as a graft.
+        let window = app.workspace().borrow().windows()[0].id;
+        let other_tab = || {
+            let created = app
+                .workspace()
+                .borrow_mut()
+                .new_tab_in_window(window, 1, None)
+                .expect("another tab");
+            crate::reconcile::apply(&app, &created);
+            pump(300);
+            let other = app
+                .tab_widget(created.created_tabs[0])
+                .expect("the other tab's widget");
+            let pane = other.focused_pane();
+            (other, pane)
+        };
+        let window_widget = app.window_widget(window).expect("the window");
+
+        let (other, moved) = other_tab();
+        window_widget.select_tab_page_if_needed(&tab);
+        pump(200);
+        assert!(tab.move_pane_here_from(&other, moved, left, DragQuadrant::Right));
+        pump(400);
+        assert!(
+            drawn_left_of(&tab, left, moved),
+            "a pane from another tab dropped on the right edge lands on the right"
+        );
+
+        let (other, grafted) = other_tab();
+        window_widget.select_tab_page_if_needed(&tab);
+        pump(200);
+        assert!(crate::dnd::graft_tab_onto(
+            &other,
+            &tab,
+            right,
+            DragQuadrant::Left
+        ));
+        pump(400);
+        assert!(
+            drawn_left_of(&tab, grafted, right),
+            "a tab dropped on the left edge lands on the left"
+        );
+        assert_eq!(tab.imp().model.borrow().leaves().len(), 4, "tab {tid:?}");
+        gtk4::Widget::set_default_direction(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh dropped_panes_land_on_the_drop_side_in_a_left_to_right_ui"]
+    fn dropped_panes_land_on_the_drop_side_in_a_left_to_right_ui() {
+        dropped_panes_land_on_the_drop_side(gtk4::TextDirection::Ltr);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh dropped_panes_land_on_the_drop_side_in_a_right_to_left_ui"]
+    fn dropped_panes_land_on_the_drop_side_in_a_right_to_left_ui() {
+        dropped_panes_land_on_the_drop_side(gtk4::TextDirection::Rtl);
     }
 
     /// Pumps until `pane`'s terminal has a font and a grid; returns it.
