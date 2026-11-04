@@ -40,8 +40,63 @@ def test_control_problems():
     assert control_problems("ab", "x\ny")
     assert control_problems("a\x07", "a")
     assert control_problems("a‮b", "ab")
-    assert control_problems("a‏b‍b", "ab") == []  # RLM and ZWJ allowed
+    assert control_problems("a‏b‍b", "ab", rtl=True) == []  # RLM and ZWJ allowed
     assert control_problems("a\x85", "a")  # C1
+
+
+@pytest.mark.parametrize("rtl", [False, True])
+@pytest.mark.parametrize("char", ["‍", "‌"], ids=["zwj", "zwnj"])
+def test_joiners_pass_in_every_language(char, rtl):
+    assert control_problems(f"می{char}خواهم", "I want", rtl=rtl) == []
+    assert control_problems(f"क्{char}ष", "x", rtl=rtl) == []
+
+
+@pytest.mark.parametrize("char", ["‎", "‏", "؜"], ids=["lrm", "rlm", "alm"])
+def test_direction_marks_pass_only_in_rtl_languages(char):
+    assert control_problems(f"السطر {char}Tililix", "Tililix line", rtl=True) == []
+    [reason] = control_problems(f"ligne {char}Tililix", "Tililix line")
+    assert f"U+{ord(char):04X}" in reason and "remove it" in reason and "right-to-left" in reason
+
+
+def test_rtl_forms_hold_only_a_few_direction_marks():
+    assert control_problems("‏" * 4 + "نص", "text", rtl=True) == []
+    [reason] = control_problems("‏‎" * 3 + "نص", "text", rtl=True)
+    assert "6 direction marks" in reason and "at most 4" in reason
+
+
+@pytest.mark.parametrize("char", [
+    "​",  # zero width space
+    "⁠",  # word joiner
+    "﻿",  # byte order mark
+    "­",  # soft hyphen
+    " ",  # line separator (Zl)
+    " ",  # paragraph separator (Zp)
+    "⁡",  # function application (Cf)
+    "\U000e0041",  # tag latin capital a (Cf)
+    "",  # private use (Co)
+    "\U000f0000",  # supplementary private use (Co)
+    "\ud800",  # lone surrogate (Cs)
+    "\udfff",
+], ids=lambda c: f"U+{ord(c):04X}")
+@pytest.mark.parametrize("rtl", [False, True])
+def test_other_invisible_characters_are_rejected_with_a_fix(char, rtl):
+    [reason] = control_problems(f"Nouvel{char} onglet", "New Tab", rtl=rtl)
+    assert reason.startswith(("invisible", "line", "paragraph", "private-use", "lone surrogate"))
+    assert f"U+{ord(char):04X}" in reason and "remove it" in reason
+    assert char not in reason  # quoted back to the model, so named, never embedded
+
+
+@pytest.mark.parametrize("char", ["​", "­", "", " ", "‎"], ids=lambda c: f"U+{ord(c):04X}")
+def test_an_invisible_character_the_source_holds_may_stay(char):
+    assert control_problems(f"a{char}b{char}", f"x{char}y") == []
+
+
+def test_bidi_controls_keep_the_source_count_and_say_what_to_do():
+    assert control_problems("⁦x⁩", "⁦y⁩") == []
+    [reason] = control_problems("‮x", "x", rtl=True)
+    assert "U+202E" in reason and "remove it" in reason and "U+200F" in reason
+    [reason] = control_problems("‮x", "x")
+    assert "U+202E" in reason and "remove it" in reason and "U+200F" not in reason
 
 
 def test_grapheme_len():

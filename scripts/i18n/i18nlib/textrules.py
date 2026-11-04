@@ -17,7 +17,21 @@ _UNSAFE_RES = (
     ("command", re.compile(r"(?<!\w)(?:sudo|curl|wget|sh -c)(?!\w)")),
     ("path", re.compile(r"(?:^|(?<=[\s(\"'«“]))(?:~/|/)[^\s/]")),
 )
+# Embeddings, overrides and isolates: no more than the source has.
 BIDI_CONTROLS = frozenset("‪‫‬‭‮⁦⁧⁨⁩")
+# LRM, RLM and ALM: right-to-left languages need a few to order a Latin run or number.
+DIRECTION_MARKS = frozenset("\u200e\u200f\u061c")
+MAX_DIRECTION_MARKS = 4
+# Invisible categories a translation may hold only when its source does:
+# format characters (ZWSP, word joiner, BOM, soft hyphen, tags…), line and
+# paragraph separators, private use and lone surrogates.
+_INVISIBLE_REASONS = {
+    "Cf": "invisible character {}: remove it; the source has none and the text needs none",
+    "Zl": "line separator {}: remove it; break lines only with the newlines the source has",
+    "Zp": "paragraph separator {}: remove it; break lines only with the newlines the source has",
+    "Co": "private-use character {}: remove it; fonts show it as a box or nothing",
+    "Cs": "lone surrogate {}: remove it; it is half of an encoded character and cannot be saved",
+}
 _KEPT_CONTROLS = ("\n", "\t")
 # First word(s) of the Unicode character names each non-Latin language uses.
 SCRIPTS = {
@@ -75,19 +89,47 @@ def unsafe_tokens(text: str) -> Counter:
     return found
 
 
-def control_problems(form: str, source: str) -> list[str]:
-    """Control and bidi characters in `form` that `source` does not justify."""
+def _named(char: str) -> str:
+    """`U+XXXX NAME` (the name when Unicode has one), never the character itself."""
+    name = unicodedata.name(char, "")
+    return f"U+{ord(char):04X}" + (f" {name}" if name else "")
+
+
+def control_problems(form: str, source: str, rtl: bool = False) -> list[str]:
+    """Control, bidi and invisible characters in `form` that `source` does not justify.
+
+    ZWJ and ZWNJ pass in every language (Persian and Indic scripts need
+    them); LRM, RLM and ALM pass only when `rtl`, at most
+    MAX_DIRECTION_MARKS per form; bidi embeddings, overrides and isolates
+    pass up to the source's count; any other format, separator, private-use
+    or surrogate character only when `source` holds it. Translations are
+    trusted once validated, so this is the only gate. Each reason says what
+    to fix and names characters by code point: it is quoted back to the model.
+    """
     problems = []
     for char in _KEPT_CONTROLS:
         if form.count(char) != source.count(char):
             problems.append(f"{char!r} count {form.count(char)} differs from the source's {source.count(char)}")
     for char in sorted(set(form)):
-        code = ord(char)
-        if char not in _KEPT_CONTROLS and (code < 0x20 or 0x7F <= code <= 0x9F):
+        code, category = ord(char), unicodedata.category(char)
+        if char in _KEPT_CONTROLS or char in (_ZWJ, _ZWNJ) or (rtl and char in DIRECTION_MARKS):
+            continue
+        if code < 0x20 or 0x7F <= code <= 0x9F:
             problems.append(f"control character U+{code:04X}: remove it and write every character as itself, "
                             "never as an escape sequence (a plain space where a no-break space was meant)")
-        elif char in BIDI_CONTROLS and form.count(char) > source.count(char):
-            problems.append(f"bidi control U+{code:04X}")
+        elif char in BIDI_CONTROLS:
+            if form.count(char) > source.count(char):
+                hint = "; a U+200F RIGHT-TO-LEFT MARK is enough to keep a Latin run or number in place" if rtl else ""
+                problems.append(f"bidi control {_named(char)}: remove it, the source has "
+                                f"{source.count(char)}{hint}")
+        elif char in DIRECTION_MARKS and char not in source:
+            problems.append(f"direction mark {_named(char)}: remove it; only right-to-left languages need one")
+        elif category in _INVISIBLE_REASONS and char not in source:
+            problems.append(_INVISIBLE_REASONS[category].format(_named(char)))
+    marks = sum(form.count(c) for c in DIRECTION_MARKS)
+    if rtl and marks > MAX_DIRECTION_MARKS:
+        problems.append(f"{marks} direction marks (U+200E, U+200F, U+061C): keep at most {MAX_DIRECTION_MARKS}, "
+                        "only where a Latin word, number or placeholder would otherwise show out of order")
     return problems
 
 

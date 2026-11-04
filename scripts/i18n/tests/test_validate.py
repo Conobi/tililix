@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
@@ -139,7 +141,7 @@ def test_accepted_forms_preserve_the_placeholder_set(code, source_tokens, is_plu
 
 
 DNT = ("Tililix", "GTK", "OSC", "GLSL", "Pango")
-AR = Policy("ar", 6, DNT, (("pane", "لوحة"), ("tab", "لسان")))
+AR = Policy("ar", 6, DNT, (("pane", "لوحة"), ("tab", "لسان")), direction="rtl")
 JA = Policy("ja", 1, DNT, (("split", "分割"), ("tab", "タブ"), ("profile", "プロファイル")))
 LABEL = "Translators: [label] Settings › Appearance. Names the option."
 KEYWORDS = "Translators: [desktop, semicolon-list] Desktop file › Keywords. Search words."
@@ -292,3 +294,41 @@ def test_a_broken_no_break_space_escape_is_rejected_with_a_fixable_reason():
     assert outcome.rejected[entry["key"]] == [
         "form 0: control character U+0000: remove it and write every character as itself, never as an escape "
         "sequence (a plain space where a no-break space was meant)"]
+
+
+def _answer(entry, forms, code):
+    """A one-entry response for `entry`."""
+    return {"schema": "tililix-i18n-response/1", "language": code,
+            "translations": [{"key": entry["key"], "msgstr": forms}]}
+
+
+def test_direction_marks_follow_the_language_direction():
+    from rule_fixtures import Fixture
+    entry = Fixture("rlm", "ar", "line {line}: #version is set by Tililix",
+                    "Translators: [label] Shader errors. Names the failing line. {line}: a line number, e.g. `3`.", []).entry()
+    form = "السطر {line}: يُعيّن Tililix‏ #version"
+    rtl = Policy("ar", 6, ("Tililix",), direction="rtl")
+    assert validate_response(_request([entry], "ar"), _answer(entry, [form], "ar"), rtl).accepted
+    ltr = Policy("ar", 6, ("Tililix",))
+    outcome = validate_response(_request([entry], "ar"), _answer(entry, [form], "ar"), ltr)
+    assert any("U+200F" in reason for reason in outcome.rejected[entry["key"]])
+
+
+def test_a_lone_surrogate_from_the_model_is_rejected_not_merged():
+    from rule_fixtures import Fixture, TAB
+    entry = Fixture("cs", "fr", "New Tab", TAB, []).entry()
+    response = json.loads('{"schema": "tililix-i18n-response/1", "language": "fr", "translations": '
+                          f'[{{"key": "{entry["key"]}", "msgstr": ["Nouvel onglet \\ud800"]}}]}}')
+    outcome = validate_response(_request([entry]), response, POLICIES["fr"])
+    assert not outcome.accepted
+    assert any("lone surrogate U+D800" in reason for reason in outcome.rejected[entry["key"]])
+
+
+def test_the_language_policy_carries_the_direction():
+    import translate
+    from i18nlib.languages import parse_languages
+    from i18nlib.plural import parse_plural_forms
+    langs = parse_languages({"lang": {"ar": {"name": "Arabic", "formality": "formal", "confidence": "normal",
+                                             "direction": "rtl"}}})
+    plural = parse_plural_forms("nplurals=1; plural=0;")
+    assert translate.language_policy(langs, langs.langs["ar"], plural).direction == "rtl"

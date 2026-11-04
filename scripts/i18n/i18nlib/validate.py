@@ -27,7 +27,8 @@ RATIO_MIN_SOURCE = 15
 @dataclass(frozen=True)
 class Policy:
     """Per-language validation settings (from `languages.toml` and the po header);
-    `may_keep` names pass the script check without being required."""
+    `may_keep` names pass the script check without being required, and an
+    `rtl` direction lets a form hold a few direction marks."""
 
     code: str
     nplurals: int
@@ -36,6 +37,7 @@ class Policy:
     strict_glossary: bool = False
     max_length_ratio: float = 2.0
     may_keep: tuple[str, ...] = ()
+    direction: str = "ltr"
 
 
 @dataclass
@@ -142,7 +144,7 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
         else:
             problems = script_problems(policy.code, form, sources, policy.do_not_translate + policy.may_keep)
             errors.extend(f"form {index}: {p}" for p in problems)
-        errors.extend(f"form {index}: {p}" for p in control_problems(form, source))
+        errors.extend(f"form {index}: {p}" for p in control_problems(form, source, policy.direction == "rtl"))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):
             err(f"form {index}: {length} chars, note allows at most {limit}: shorten by at least {length - limit}")
         if len(form) > max(len(source) * 10, len(source) + 200):

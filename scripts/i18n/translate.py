@@ -210,7 +210,7 @@ def open_catalog(ctx: Context, lang: Language, write: bool):
 def language_policy(langs: Languages, lang: Language, plural: PluralForms) -> Policy:
     """The validation settings of `lang`."""
     return Policy(lang.code, plural.nplurals, langs.do_not_translate, lang.glossary,
-                  lang.strict_glossary, lang.max_length_ratio, langs.may_keep)
+                  lang.strict_glossary, lang.max_length_ratio, langs.may_keep, lang.direction)
 
 
 def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool) -> Job:
@@ -455,7 +455,7 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
     with language_lock(ctx.root, lang.code):
         _, po, plural = open_catalog(ctx, lang, write=False)
     entries = [glossary_entry(t, index) for t in terms]
-    job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate),
+    job = Job(lang, Policy(lang.code, plural.nplurals, langs.do_not_translate, direction=lang.direction),
               build_request(lang, plural, style_guide(ctx), langs.do_not_translate, []),
               _glossary_export(entries))
     by_key = {e["key"]: e["msgid"] for e in entries}
