@@ -81,7 +81,9 @@ or machine; each entry's translator note gives its context.
   not add one where the English has none.
 - Use your language's own quotation marks and spacing rules, as given in
   the language notes; for example in French a no-break space before
-  `:` `;` `?` `!` and inside « », as GNOME's French catalogues do.
+  `:` `;` `?` `!` and inside « », as GNOME's French catalogues do. A
+  model types a plain space there: the translation script adds the
+  no-break spaces. Type every character itself, never as a `\u` escape.
 - Code tokens stay exactly as in the English: add no space inside or
   before the colon of `mailto:` or `{scheme}:`, and change nothing between
   backticks.
