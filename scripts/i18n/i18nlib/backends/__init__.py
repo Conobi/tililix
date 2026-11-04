@@ -45,13 +45,14 @@ def redact(text: str, secrets: list[str | None]) -> str:
 
 
 def make_backend(config, env: Mapping[str, str], sleep: Callable[[float], None]) -> Backend:
-    """The backend `config` selects; reads the API key from `env` (ConfigError if unset)."""
+    """The backend `config` selects; reads the API key from `env` (ConfigError if
+    unset), and a command backend's program sees an allowlisted part of `env`."""
     from ..config import api_key
 
     if config.command is not None:
         from .command import CommandBackend
 
-        return CommandBackend(config.command, config.timeout_s, config.max_response_bytes)
+        return CommandBackend(config.command, config.timeout_s, config.max_response_bytes, env)
     key = api_key(config, env)
     if config.backend == "anthropic":
         from .anthropic import AnthropicBackend

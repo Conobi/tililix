@@ -1,7 +1,8 @@
 """A local program as backend (e.g. `claude -p`): no shell, empty temp cwd,
-stdout capped at `max_response_bytes`, killed at `timeout_s`."""
+allowlisted environment, stdout capped at `max_response_bytes`, killed at `timeout_s`."""
 
 import os
+import re
 import selectors
 import shutil
 import signal
@@ -9,19 +10,39 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 
 from ..prompt import DecodeError, decode_command_output, instructions, stdin_text
 from . import BackendError, BackendUnavailable, Task
 
 _STDERR_TAIL = 2000
+# What `claude -p` needs to run on the user's subscription: HOME finds
+# ~/.claude/.credentials.json (CLAUDE_CONFIG_DIR moves it), and the rest is
+# locale, terminal, temp and session plumbing; certificate paths for TLS on
+# systems with a custom store. CLAUDE_CODE_* settings pass deliberately
+# (e.g. CLAUDE_CODE_DISABLE_AUTO_MEMORY=1).
+_ENV_NAMES = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "TERM", "TMPDIR", "DBUS_SESSION_BUS_ADDRESS",
+                        "CLAUDE_CONFIG_DIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS"})
+_ENV_PREFIXES = ("LC_", "XDG_", "CLAUDE_CODE_")
+# Never passed, allowlisted or not: an ANTHROPIC_API_KEY would silently move
+# claude from the subscription to API billing, and no other key is its business.
+_SECRET_NAME_RE = re.compile(r".*(?:_API_KEY|_TOKEN)|.*SECRET.*", re.IGNORECASE)
+
+
+def child_env(env: Mapping[str, str]) -> dict[str, str]:
+    """The part of `env` a backend program may see: allowlisted names and
+    prefixes, minus any name that looks like a key, token or secret."""
+    return {name: value for name, value in env.items()
+            if (name in _ENV_NAMES or name.startswith(_ENV_PREFIXES)) and not _SECRET_NAME_RE.fullmatch(name)}
 
 
 class CommandBackend:
     """Runs the configured argv once per task; argv comes only from the config file."""
 
-    def __init__(self, config, timeout: float, cap: int):
-        """Holds the `[command]` section and the call limits."""
-        self.config, self.timeout, self.cap = config, timeout, cap
+    def __init__(self, config, timeout: float, cap: int, env: Mapping[str, str] | None = None):
+        """Holds the `[command]` section, the call limits and the environment
+        to filter for the program (the process's own when None)."""
+        self.config, self.timeout, self.cap, self.env = config, timeout, cap, env
 
     def call(self, task: Task) -> dict:
         """Run the program once with the task on stdin; raises BackendUnavailable if it is not on PATH."""
@@ -29,7 +50,7 @@ class CommandBackend:
         if program is None:
             raise BackendUnavailable(f"command not found: {self.config.argv[0]}")
         text = stdin_text(self.config.stdin, instructions(task.instructions, task.schema), task.payload)
-        stdout = run_capped([program, *self.config.argv[1:]], text.encode(), self.timeout, self.cap)
+        stdout = run_capped([program, *self.config.argv[1:]], text.encode(), self.timeout, self.cap, self.env)
         try:
             return decode_command_output(stdout.decode("utf-8", "replace"), self.config.result_pointer)
         except DecodeError as err:
@@ -65,8 +86,10 @@ def _pump(process, out: bytearray, err: bytearray, deadline: float, cap: int, na
                 del err[:-_STDERR_TAIL]
 
 
-def run_capped(argv: list[str], stdin: bytes, timeout: float, cap: int) -> bytes:
-    """Run `argv` in a fresh empty directory (removed afterwards) and return its stdout.
+def run_capped(argv: list[str], stdin: bytes, timeout: float, cap: int,
+               env: Mapping[str, str] | None = None) -> bytes:
+    """Run `argv` in a fresh empty directory (removed afterwards), with
+    `child_env` of `env` (default: this process's), and return its stdout.
 
     The whole process group is killed when stdout passes `cap` bytes or
     `timeout` seconds elapse; both raise BackendError, as does a non-zero exit.
@@ -74,7 +97,7 @@ def run_capped(argv: list[str], stdin: bytes, timeout: float, cap: int) -> bytes
     with tempfile.TemporaryDirectory(prefix="tililix-i18n-cmd-") as cwd:
         process = subprocess.Popen(
             argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=True, env=child_env(os.environ if env is None else env),
         )
 
         def feed():

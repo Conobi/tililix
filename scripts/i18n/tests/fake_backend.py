@@ -3,7 +3,7 @@
 
 Reads a request (prompt mode or request-json) on stdin and prints a reply on
 stdout. `--mode` selects well-formed or adversarial behaviour; `--record`
-saves what it received (stdin, cwd, cwd listing) as JSON for assertions.
+saves what it received (stdin, cwd, cwd listing, environment names) as JSON for assertions.
 """
 
 import argparse
@@ -68,7 +68,8 @@ def main() -> int:
     raw = sys.stdin.read()
     if args.record:
         with open(args.record, "a", encoding="utf-8") as f:
-            f.write(json.dumps({"stdin": raw, "cwd": os.getcwd(), "listing": os.listdir(".")}) + "\n")
+            f.write(json.dumps({"stdin": raw, "cwd": os.getcwd(), "listing": os.listdir("."),
+                                "env": sorted(os.environ)}) + "\n")
     request = read_request(raw)
     if request["schema"] == "tililix-i18n-catalogue-review-request/1" and args.mode not in ("fail", "garbage"):
         print(json.dumps(catalogue_review(request, json.loads(args.corrections)), ensure_ascii=False))

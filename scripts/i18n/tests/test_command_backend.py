@@ -60,3 +60,22 @@ def test_no_shell_interpretation(tmp_path):
     marker = tmp_path / "pwned"
     out = run_capped(["echo", f"; touch {marker}"], b"", 5, 1000)
     assert out == f"; touch {marker}\n".encode() and not marker.exists()
+
+
+PASSED = {"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_TIME", "TERM", "TMPDIR", "XDG_CONFIG_HOME",
+          "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+          "SSL_CERT_FILE"}
+WITHHELD = {"MISTRAL_API_KEY", "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_AUTH_TOKEN", "GITHUB_TOKEN",
+            "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_SESSION_SECRET", "MY_SECRET_THING", "xdg_api_key",
+            "XDG_SECRET_DIR", "LC_TOKEN", "AWS_ACCESS_KEY_ID", "PYTHONPATH", "LD_PRELOAD", "http_proxy",
+            "HTTPS_PROXY", "CLAUDECODE", "TILILIX_I18N_CONFIG"}
+
+
+def test_the_command_sees_only_an_allowlisted_environment(tmp_path, monkeypatch):
+    for name in PASSED | WITHHELD:
+        monkeypatch.setenv(name, "1" if name != "PATH" else os.environ["PATH"])
+    record = tmp_path / "record.jsonl"
+    backend("--record", str(record)).call(TASK)
+    env = json.loads(record.read_text())["env"]
+    assert PASSED <= set(env), PASSED - set(env)
+    assert not WITHHELD & set(env), WITHHELD & set(env)
