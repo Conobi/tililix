@@ -122,7 +122,7 @@ class OpenAIBackend:
         secret = {"Authorization": f"Bearer {self.key}"} if self.key else {}
         reply = post_json(self.config.base_url.rstrip("/") + "/chat/completions", body,
                           {"Content-Type": "application/json"}, secret, self.timeout, self.cap, self.sleep,
-                          label="openai")
+                          label="openai", secrets=[self.key])
 
         def failed(why: str) -> BackendError:
             """`why`, followed by the reply's shape with the key redacted."""

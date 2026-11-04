@@ -7,7 +7,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from ..config import check_url
 from ..prompt import DecodeError, loads
@@ -27,8 +27,13 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def opener() -> urllib.request.OpenerDirector:
-    """An opener with TLS verification on and redirects refused."""
-    return urllib.request.build_opener(_NoRedirect, urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+    """An opener with TLS verification on, redirects refused and no proxy.
+
+    `build_opener` otherwise adds a ProxyHandler reading `*_proxy` from the
+    environment, which would hand the API key to whatever proxy it names.
+    """
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect,
+                                       urllib.request.HTTPSHandler(context=ssl.create_default_context()))
 
 
 def retry_delay(retry_after: str | None, attempt: int) -> float:
@@ -67,8 +72,12 @@ def _short_reason(err: BaseException, timeout: float, secrets: list[str]) -> str
 
 
 def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dict[str, str],
-              timeout: float, cap: int, sleep: Callable[[float], None], label: str | None = None) -> dict:
+              timeout: float, cap: int, sleep: Callable[[float], None], label: str | None = None, *,
+              secrets: Sequence[str | None]) -> dict:
     """POST `body`; return the decoded JSON object of a 2xx reply.
+
+    Errors redact the `secret_headers` values and the raw `secrets`: a header
+    such as `Bearer <key>` is not what a server echoes back, the bare key is.
 
     `timeout` bounds each attempt's whole body read, not only each socket
     operation. Raises BackendUnavailable for 3xx, 401, 403 and 404,
@@ -78,7 +87,7 @@ def post_json(url: str, body: dict, headers: dict[str, str], secret_headers: dic
     (`label` defaults to `url`); bodies and headers are never printed.
     """
     check_url(url)
-    secrets = list(secret_headers.values())
+    secrets = [*secret_headers.values(), *secrets]
     data = json.dumps(body).encode()
     last = "no attempt"
     for attempt in range(RETRIES + 1):

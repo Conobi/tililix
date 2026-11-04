@@ -58,7 +58,7 @@ def server():
 def _post(url, sleeps, cap=10_000, secret="sk-SECRET", timeout=5):
     """post_json with a fixed body and secret; `sleeps` records the backoff delays."""
     return post_json(url, {"q": 1}, {"Content-Type": "application/json"}, {"x-api-key": secret}, timeout, cap,
-                     sleeps.append)
+                     sleeps.append, secrets=[secret])
 
 
 @pytest.mark.parametrize("raw", [
@@ -327,3 +327,38 @@ def test_openai_no_break_spaces_cross_the_wire_intact(server):
     assert _openai_backend(server).call(Task("translate", "T.", payload, {"type": "object"})) == {"a": "gardés ;"}
     sent = json.loads(server.seen[0][2]["messages"][1]["content"])
     assert sent == payload and "\x00" not in server.seen[0][2]["messages"][1]["content"]
+
+
+BARE_KEY = "fake-test-key-bare"
+
+
+@pytest.mark.parametrize("status, error", [(400, BackendError), (401, BackendUnavailable), (503, BackendError)])
+def test_openai_errors_never_echo_the_bare_key(server, status, error):
+    for _ in range(4):
+        server.reply(status, f"invalid api key {BARE_KEY} (Bearer {BARE_KEY})".encode())
+    config = HttpConfig(server.url + "/v1", "m", "K", True, 100)
+    with pytest.raises(error) as caught:
+        OpenAIBackend(config, BARE_KEY, 5, 10_000, lambda s: None).call(TASK)
+    assert BARE_KEY not in str(caught.value) and "[redacted]" in str(caught.value)
+
+
+def test_post_json_redacts_the_explicit_secrets_besides_the_header_values(server):
+    server.reply(400, b"echo raw-key and Bearer raw-key")
+    with pytest.raises(BackendError) as caught:
+        post_json(server.url, {}, {}, {"Authorization": "Bearer raw-key"}, 5, 1000, lambda s: None,
+                  secrets=["raw-key"])
+    assert "raw-key" not in str(caught.value)
+
+
+def test_environment_proxies_are_never_used(server, monkeypatch):
+    proxy = Server()
+    try:
+        for name in ("no_proxy", "NO_PROXY"):
+            monkeypatch.delenv(name, raising=False)
+        for name in ("http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):
+            monkeypatch.setenv(name, proxy.url)
+        server.reply(200, {"ok": 1})
+        assert _post(server.url + "/x", []) == {"ok": 1}
+        assert proxy.seen == [] and len(server.seen) == 1
+    finally:
+        proxy.httpd.shutdown()
