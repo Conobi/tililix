@@ -4,8 +4,16 @@ import json
 
 import pytest
 
-from helpers.app import TililixApp, default_config_home
+from helpers.app import REFUSAL, TililixApp, default_config_home, require_test_display
 from helpers.atspi import AtSpiHelper
+
+
+def pytest_configure(config):
+    """Stop the whole run, before collection, unless scripts/ui-test.sh set up a private display."""
+    try:
+        require_test_display()
+    except RuntimeError:
+        raise pytest.UsageError(REFUSAL) from None
 
 
 @pytest.hookimpl(hookwrapper=True)

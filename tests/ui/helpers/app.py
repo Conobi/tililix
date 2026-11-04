@@ -13,6 +13,23 @@ from gi.repository import Gio, GLib
 
 from .actions import send_keys, type_text
 
+# Exported by scripts/ui-test.sh, and nowhere else, once it has started a
+# private Xvfb: the same opt-in the Rust display tests demand
+# (crates/tililix-gtk/src/test_display.rs).
+OPT_IN_VAR = "TILILIX_TEST_DISPLAY"
+REFUSAL = (
+    f"{OPT_IN_VAR} is not 1: the UI tests drive real Tililix windows and would open them on "
+    "whatever display this shell has. Run them through scripts/ui-test.sh [test_file.py], "
+    "which starts a private Xvfb display first."
+)
+
+
+def require_test_display():
+    """Raise RuntimeError unless the wrapper vouched for a private display."""
+    if os.environ.get(OPT_IN_VAR) != "1":
+        raise RuntimeError(REFUSAL)
+
+
 # The canonical application id; test instances append a unique suffix.
 APP_ID = "bi.cono.tililix.Tililix"
 
@@ -81,7 +98,11 @@ class TililixApp:
         commands (a prompt theme probing `ls`, a banner) hold the terminal
         for a while, and a pane closed during one asks "Close Pane?"
         instead of closing.
+
+        Refuses (RuntimeError) without the wrapper's display opt-in, so no
+        window ever opens on the developer's own session.
         """
+        require_test_display()
         env = os.environ.copy()
         env["TILILIX_APP_ID"] = self.app_id
         env["GDK_BACKEND"] = "x11"
