@@ -50,6 +50,16 @@ def test_cfg_test_items_are_ranged_but_cfg_not_test_is_not():
     assert cfg_test_ranges(tokenize(src)) == [(3, 6)]
 
 
+def test_a_cfg_test_field_or_arm_ends_at_its_comma_or_the_closing_brace():
+    src = (
+        "struct S {\n    #[cfg(test)]\n    hits: u32,\n}\n"
+        'fn f() {\n    let a = "Shown text";\n}\n'
+        "struct T {\n    #[cfg(test)]\n    last: u32\n}\n"
+        'fn g() {\n    let b = "Also shown";\n}\n'
+    )
+    assert cfg_test_ranges(tokenize(src)) == [(2, 3), (9, 10)]
+
+
 def test_comments_are_kept_as_tokens_but_dropped_by_code():
     toks = tokenize('// i18n-ignore: id\nlet a = "A b";')
     assert toks[0].kind == "comment" and all(t.kind != "comment" for t in code(toks))

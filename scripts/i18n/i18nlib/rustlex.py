@@ -267,9 +267,42 @@ def walk(tokens: list[Token]) -> list[Located]:
     return out
 
 
+_ITEM_KEYWORDS = frozenset(
+    {"fn", "impl", "mod", "struct", "enum", "trait", "type", "const", "static", "use",
+     "extern", "unsafe", "async", "macro_rules", "let", "union"}
+)
+
+
+def _list_member(toks: list[Token], start: int) -> bool:
+    """Whether the attributed code at `start` is a struct field, enum variant or match arm.
+
+    Those end at a `,`; an item or statement does not (`fn f<A, B>()`), so it ends at its
+    `;` or body. Further attributes and a visibility are skipped first.
+    """
+    i = start
+    while i < len(toks):
+        if toks[i].text == "#" and i + 1 < len(toks) and toks[i + 1].text == "[":
+            depth, i = 0, i + 1
+            while i < len(toks):
+                depth += {"[": 1, "]": -1}.get(toks[i].text, 0)
+                i += 1
+                if depth == 0:
+                    break
+        elif toks[i].text == "pub":
+            i += 1
+            if i < len(toks) and toks[i].text == "(":
+                while i < len(toks) and toks[i].text != ")":
+                    i += 1
+                i += 1
+        else:
+            return toks[i].text not in _ITEM_KEYWORDS
+    return False
+
+
 def cfg_test_ranges(tokens: list[Token]) -> list[tuple[int, int]]:
     """Line ranges of items under `#[cfg(test)]` (or `#[test]`), inclusive.
 
+    A range ends with its item, or with the field, variant or arm the attribute is on.
     `#[cfg(not(test))]` and `#[cfg_attr(…)]` do not count.
     """
     toks = code(tokens)
@@ -293,15 +326,19 @@ def cfg_test_ranges(tokens: list[Token]) -> list[tuple[int, int]]:
             if is_test:
                 start_line = toks[i].line
                 k, depth = j + 1, 0
+                ends = (";", ",") if _list_member(toks, j + 1) else (";",)
                 while k < len(toks):
                     t = toks[k].text
                     if t in "([{":
                         depth += 1
                     elif t in ")]}":
                         depth -= 1
+                        if depth < 0:
+                            k -= 1  # the enclosing body closed: the member ended before
+                            break
                         if depth == 0 and t == "}":
                             break
-                    elif t == ";" and depth == 0:
+                    elif t in ends and depth == 0:
                         break
                     k += 1
                 end_line = toks[min(k, len(toks) - 1)].end_line
