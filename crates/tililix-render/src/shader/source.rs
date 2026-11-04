@@ -266,13 +266,19 @@ impl SourceError {
                 "line {line}: buffer {name} is declared but buffer{name}() is not defined",
                 &[("line", line), ("name", name)],
             ),
-            Self::BadCellAge { line } => format!(
+            Self::BadCellAge { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep everything after “expected” as written: it is the directive’s syntax. {line}: line number, e.g. `12`.
                 "line {line}: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) \
-                 [written|typed|scrolled|swap|pasted]…"
+                 [written|typed|scrolled|swap|pasted]…",
+                &[("line", line)],
             ),
-            Self::CellAgeTwice { line } => {
-                format!("line {line}: #pragma tililix cell-age appears twice")
-            }
+            Self::CellAgeTwice { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix cell-age as written: a shader directive. {line}: line number, e.g. `12`.
+                "line {line}: #pragma tililix cell-age appears twice",
+                &[("line", line)],
+            ),
             Self::MainImageInTililix { line } => gettext_in_f(
                 lang,
                 // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep mainImage as written: a GLSL function name. {line}: line number, e.g. `12`.
@@ -281,37 +287,80 @@ impl SourceError {
             ),
             // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep the function names as written: GLSL code.
             Self::NoTililixFunction => gettext_in(lang, "a Tililix shader needs background(), moveLetter(), warp(), cursor() or front()"),
-            Self::BadImage { line } => format!(
-                "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …"
+            Self::BadImage { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Everything after “expected” is the directive’s syntax: keep it as written, translating only the word “or”. {line}: line number, e.g. `12`.
+                "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|indexed, or image NAME palette|data …",
+                &[("line", line)],
             ),
-            Self::ImageName { line, name } => {
-                format!("line {line}: `{name}` cannot name an image (a GLSL or Tililix name)")
-            }
-            Self::ImageTooLarge { line } => format!("line {line}: an image is at most 512×512"),
-            Self::ImageTwice { line } => format!("line {line}: this image is declared twice"),
-            Self::TooManyImages { line } => format!("line {line}: a shader holds at most 2 images"),
-            Self::ImageUndeclared { line } => {
-                format!("line {line}: image data or palette before the image's size line")
-            }
-            Self::BadImageData { line } => format!(
-                "line {line}: image data is one run of hex digits, an even count per line, or of base64 (A–Z a–z 0–9 + -) for an indexed image"
+            Self::ImageName { line, name } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The image name in the file is a word GLSL or Tililix already uses. {line}: line number, e.g. `12`. {name}: the name from the file, e.g. `texture`.
+                "line {line}: `{name}` cannot name an image (a GLSL or Tililix name)",
+                &[("line", line), ("name", name)],
             ),
-            Self::BadImagePalette { line } => format!(
-                "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed image before its data"
+            Self::ImageTooLarge { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader image is too big. Keep 512×512 as written: width × height in pixels. {line}: line number, e.g. `12`.
+                "line {line}: an image is at most 512×512",
+                &[("line", line)],
             ),
-            Self::ImagePaletteLength { line, colours } => {
-                format!("line {line}: a palette holds 2 to 256 colours, not {colours}")
-            }
+            Self::ImageTwice { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader image's size line appears twice. {line}: line number, e.g. `12`.
+                "line {line}: this image is declared twice",
+                &[("line", line)],
+            ),
+            Self::TooManyImages { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The shader declares more images than allowed. {line}: line number, e.g. `12`.
+                "line {line}: a shader holds at most 2 images",
+                &[("line", line)],
+            ),
+            Self::ImageUndeclared { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Image pixels or colours come before the line that gives the image's size. {line}: line number, e.g. `12`.
+                "line {line}: image data or palette before the image's size line",
+                &[("line", line)],
+            ),
+            Self::BadImageData { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Image pixels are written in a wrong form. Keep “base64” and “A–Z a–z 0–9 + -” as written. {line}: line number, e.g. `12`.
+                "line {line}: image data is one run of hex digits, an even count per line, or of base64 (A–Z a–z 0–9 + -) for an indexed image",
+                &[("line", line)],
+            ),
+            Self::BadImagePalette { line } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. An image's colour list is written in a wrong form or place. Keep RRGGBB as written: a colour format. {line}: line number, e.g. `12`.
+                "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed image before its data",
+                &[("line", line)],
+            ),
+            Self::ImagePaletteLength { line, colours } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. An image's colour list has too few or too many colours. {line}: line number, e.g. `12`. {colours}: how many colours the file gives, e.g. `300`.
+                "line {line}: a palette holds 2 to 256 colours, not {colours}",
+                &[("line", line), ("colours", colours)],
+            ),
             Self::ImageIndex {
                 line,
                 index,
                 colours,
-            } => format!("line {line}: palette index {index} is past the palette's {colours} colours"),
+            } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A pixel names a colour the image's colour list does not have. {line}: line number, e.g. `12`. {index}: the colour number from the file, counted from 0, e.g. `9`. {colours}: how many colours the list has, e.g. `8`.
+                "line {line}: palette index {index} is past the palette's {colours} colours",
+                &[("line", line), ("index", index), ("colours", colours)],
+            ),
             Self::ImageDataLength {
                 line,
                 got,
                 expected,
-            } => format!("line {line}: the image data holds {got} bytes, its size needs {expected}"),
+            } => gettext_in_f(
+                lang,
+                // Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The image has fewer or more pixels than its size says. {line}: line number, e.g. `12`. {got}: how many bytes the file gives, e.g. `1000`. {expected}: how many the size needs, e.g. `1024`.
+                "line {line}: the image data holds {got} bytes, its size needs {expected}",
+                &[("line", line), ("got", got), ("expected", expected)],
+            ),
         }
     }
 }
