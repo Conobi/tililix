@@ -84,7 +84,8 @@ def control_problems(form: str, source: str) -> list[str]:
     for char in sorted(set(form)):
         code = ord(char)
         if char not in _KEPT_CONTROLS and (code < 0x20 or 0x7F <= code <= 0x9F):
-            problems.append(f"control character U+{code:04X}")
+            problems.append(f"control character U+{code:04X}: remove it and write every character as itself, "
+                            "never as an escape sequence (a plain space where a no-break space was meant)")
         elif char in BIDI_CONTROLS and form.count(char) > source.count(char):
             problems.append(f"bidi control U+{code:04X}")
     return problems

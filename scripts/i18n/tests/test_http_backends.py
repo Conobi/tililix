@@ -319,3 +319,11 @@ def test_openai_reply_errors_never_show_part_of_a_long_key(server):
     with pytest.raises(BackendError) as caught:
         OpenAIBackend(config, key, 5, 10_000, lambda s: None).call(TASK)
     assert "kkk" not in str(caught.value)
+
+
+def test_openai_no_break_spaces_cross_the_wire_intact(server):
+    server.reply(200, _reply('{"a": "gardés\\u00a0;"}'))
+    payload = {"entries": [{"msgstr": ["gardés ; le défaut"]}]}
+    assert _openai_backend(server).call(Task("translate", "T.", payload, {"type": "object"})) == {"a": "gardés ;"}
+    sent = json.loads(server.seen[0][2]["messages"][1]["content"])
+    assert sent == payload and "\x00" not in server.seen[0][2]["messages"][1]["content"]

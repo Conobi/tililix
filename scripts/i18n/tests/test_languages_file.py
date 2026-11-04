@@ -104,3 +104,11 @@ def test_nerd_must_stay_as_written():
 def test_other_untranslated_or_glued_words_still_leak(code, msgid, form, leaked):
     errors, _ = _check_shipped(code, msgid, RETINA_NOTE, form)
     assert f"form 0: Latin-script words that are not names or code from the source: {leaked}" in errors
+
+
+def test_typeset_languages_leave_no_break_spaces_to_the_typesetter():
+    from i18nlib.typography import RULES
+
+    for code in RULES:
+        notes = _languages()[code]["notes"]
+        assert "plain space" in notes and " " not in notes and " " not in notes, code

@@ -279,3 +279,16 @@ def test_typesetting_counts_towards_the_length_limit():
                 "translations": [{"key": entry["key"], "msgstr": ["Quitter?"]}]}
     outcome = validate_response(_request([entry]), response, POLICIES["fr"])
     assert outcome.rejected[entry["key"]] == ["form 0: 9 chars, note allows at most 8: shorten by at least 1"]
+
+
+def test_a_broken_no_break_space_escape_is_rejected_with_a_fixable_reason():
+    from rule_fixtures import Fixture
+    entry = Fixture("nul", "fr", "Adds the ones that are missing. Edited files are kept; the default comes beside them.",
+                    "Translators: [row-subtitle] Preferences › Themes. Explains the button.", []).entry()
+    answer = "Ajoute ceux qui manquent. Les fichiers modifiés sont gardés\u0000a0 ; le défaut est ajouté à côté."
+    response = {"schema": "tililix-i18n-response/1", "language": "fr",
+                "translations": [{"key": entry["key"], "msgstr": [answer]}]}
+    outcome = validate_response(_request([entry]), response, POLICIES["fr"])
+    assert outcome.rejected[entry["key"]] == [
+        "form 0: control character U+0000: remove it and write every character as itself, never as an escape "
+        "sequence (a plain space where a no-break space was meant)"]
