@@ -313,7 +313,8 @@ pub fn build_terminal_popover(
     // Translators: [menu-item] Terminal context menu. Pastes the clipboard into this terminal. Max 30 chars.
     let paste = pgettext("pane-menu", "Paste");
     clipboard.append_item(&menu_row(&paste, "terminal.paste"));
-    clipboard.append_item(&menu_row("Find…", "terminal.find"));
+    // Translators: [menu-item] Terminal context menu. Opens the find bar to search this pane's text and scrollback. Max 30 chars.
+    clipboard.append_item(&menu_row(&gettext("Find…"), "terminal.find"));
     menu.append_section(None, &clipboard);
 
     let splits = gio::Menu::new();

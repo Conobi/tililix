@@ -870,10 +870,8 @@ impl ActionSection {
         match self {
             // Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
             Self::Terminal => pgettext_noop("shortcut", "Terminal"),
-            Self::Search => Msg {
-                ctxt: "shortcut",
-                id: "Search",
-            },
+            // Translators: [group-title] Keyboard Shortcuts › Search section. Shortcuts that find text in the focused pane's terminal. Max 40 chars.
+            Self::Search => pgettext_noop("shortcut", "Search"),
             // Translators: [group-title] Keyboard Shortcuts › Pane section. Shortcuts that split, focus and resize panes. Max 40 chars.
             Self::Pane => pgettext_noop("shortcut", "Pane"),
             // Translators: [group-title] Keyboard Shortcuts › Tab section. Shortcuts that create, close and switch tabs. Max 40 chars.
@@ -968,17 +966,25 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
 
     let search = ActionSection::Search;
     for (action, label, display_order) in [
-        ("terminal.find", "Find", 0),
-        ("terminal.find-next", "Find Next", 1),
-        ("terminal.find-previous", "Find Previous", 2),
+        // Translators: [row-title] Keyboard Shortcuts › Search. Opens the find bar of the focused pane. Max 40 chars.
+        ("terminal.find", pgettext_noop("shortcut", "Find"), 0),
+        (
+            "terminal.find-next",
+            // Translators: [row-title] Keyboard Shortcuts › Search. Selects the next match of the search. Max 40 chars.
+            pgettext_noop("shortcut", "Find Next"),
+            1,
+        ),
+        (
+            "terminal.find-previous",
+            // Translators: [row-title] Keyboard Shortcuts › Search. Selects the previous match of the search. Max 40 chars.
+            pgettext_noop("shortcut", "Find Previous"),
+            2,
+        ),
     ] {
         m.insert(
             action,
             ActionMeta {
-                label: Msg {
-                    ctxt: "shortcut",
-                    id: label,
-                },
+                label,
                 section: search,
                 display_order,
             },

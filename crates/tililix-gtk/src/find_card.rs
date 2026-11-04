@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use tililix_core::search::Corner;
+use tililix_i18n::{gettext, gettext_f, ngettext_f, pgettext};
 
 /// Gap in logical px between the card's border and the usable terminal area
 /// (the pane minus its header strip and a shown scrollbar), at every corner.
@@ -139,14 +140,18 @@ impl FindCard {
         root.set_valign(v);
 
         let entry = gtk4::SearchEntry::builder()
-            .placeholder_text("Find…")
+            // Translators: [placeholder] Terminal pane › Find bar › Search field. Shown in the empty field where the search text is typed. Max 15 chars.
+            .placeholder_text(pgettext("find-bar", "Find…"))
             .search_delay(0)
             .hexpand(true)
             .build();
         // At least 8 characters in a narrow pane, 12 when there is room.
         entry.set_width_chars(8);
         entry.set_max_width_chars(12);
-        entry.update_property(&[gtk4::accessible::Property::Label("Find in terminal")]);
+        entry.update_property(&[gtk4::accessible::Property::Label(&gettext(
+            // Translators: [a11y-name] Terminal pane › Find bar › Search field. Read by screen readers: the field searches the pane's text and scrollback. Max 40 chars.
+            "Find in terminal",
+        ))]);
         // GtkSearchEntry has no max-length or truncate-multiline of its own.
         if let Some(text) = entry.delegate().and_downcast::<gtk4::Text>() {
             text.set_max_length(256);
@@ -171,13 +176,45 @@ impl FindCard {
             b.update_property(&[gtk4::accessible::Property::Label(name)]);
             b
         };
-        let next = button("go-up-symbolic", "Find Next", "Find Next (Return)");
+        let next = button(
+            "go-up-symbolic",
+            // Translators: [a11y-name] Terminal pane › Find bar › Up arrow button. Read by screen readers: selects the next match. Max 30 chars.
+            &pgettext("find-bar", "Find Next"),
+            &gettext_f(
+                // Translators: [tooltip] Terminal pane › Find bar › Up arrow button. Selects the next match. {keys}: the key that does the same, in GTK's key names, e.g. `Return`. Max 40 chars.
+                "Find Next ({keys})",
+                &[(
+                    "keys",
+                    &crate::kbd::accel_label(gdk4::Key::Return, gdk4::ModifierType::empty()),
+                )],
+            ),
+        );
         let previous = button(
             "go-down-symbolic",
-            "Find Previous",
-            "Find Previous (Shift+Return)",
+            // Translators: [a11y-name] Terminal pane › Find bar › Down arrow button. Read by screen readers: selects the previous match. Max 30 chars.
+            &pgettext("find-bar", "Find Previous"),
+            &gettext_f(
+                // Translators: [tooltip] Terminal pane › Find bar › Down arrow button. Selects the previous match. {keys}: the keys that do the same, in GTK's key names, e.g. `Shift+Return`. Max 40 chars.
+                "Find Previous ({keys})",
+                &[(
+                    "keys",
+                    &crate::kbd::accel_label(gdk4::Key::Return, gdk4::ModifierType::SHIFT_MASK),
+                )],
+            ),
         );
-        let close = button("window-close-symbolic", "Close", "Close (Escape)");
+        let close = button(
+            "window-close-symbolic",
+            // Translators: [a11y-name] Terminal pane › Find bar › Close button. Read by screen readers: hides the find bar. Max 20 chars.
+            &pgettext("find-bar", "Close"),
+            &gettext_f(
+                // Translators: [tooltip] Terminal pane › Find bar › Close button. Hides the find bar. {keys}: the key that does the same, in GTK's key names, e.g. `Escape`. Max 30 chars.
+                "Close ({keys})",
+                &[(
+                    "keys",
+                    &crate::kbd::accel_label(gdk4::Key::Escape, gdk4::ModifierType::empty()),
+                )],
+            ),
+        );
         let arrows = gtk4::Box::new(gtk4::Orientation::Horizontal, 1);
         arrows.add_css_class("linked");
         arrows.append(&next);
@@ -604,7 +641,8 @@ pub(crate) fn aligns(corner: Corner) -> (gtk4::Align, gtk4::Align) {
 }
 
 /// The counter's accessible description, the words for what
-/// `counter_label` shows: "3 of 120 matches". `selected` counts from 0.
+/// `counter_label` shows: "3 of 120 matches", in the session language.
+/// `selected` counts from 0.
 pub(crate) fn counter_description(
     query_empty: bool,
     selected: Option<usize>,
@@ -615,13 +653,27 @@ pub(crate) fn counter_description(
         return String::new();
     }
     if total == 0 {
-        return "No matches".into();
+        // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search text is nowhere in the pane. Max 40 chars.
+        return gettext("No matches");
     }
     let k = selected.map_or(0, |i| i + 1);
+    let n: u32 = total.try_into().unwrap_or(u32::MAX);
     if capped {
-        format!("{k} of more than {total} matches")
+        ngettext_f(
+            // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search stopped counting at a limit. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: the limit, e.g. `10000`. Max 60 chars.
+            "{k} of more than {n} match",
+            "{k} of more than {n} matches",
+            n,
+            &[("k", &k), ("n", &n)],
+        )
     } else {
-        format!("{k} of {total} matches")
+        ngettext_f(
+            // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: how many matches there are, e.g. `120`. Max 60 chars.
+            "{k} of {n} match",
+            "{k} of {n} matches",
+            n,
+            &[("k", &k), ("n", &n)],
+        )
     }
 }
 
