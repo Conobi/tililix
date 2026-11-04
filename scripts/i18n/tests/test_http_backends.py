@@ -257,13 +257,65 @@ def test_openai_joins_the_text_chunks_of_a_chunked_reply(server):
     assert _openai_backend(server).call(TASK) == {"a": 1}
 
 
-@pytest.mark.parametrize("content", [
-    [{"type": "thinking", "thinking": "hm"}],
-    [],
-    [{"type": "text", "text": 3}],
-    ["text"],
-], ids=["thinking-only", "empty", "non-string-text", "bare-string-chunk"])
-def test_openai_chunked_reply_without_text_is_a_shape_error(server, content):
-    server.reply(200, {"choices": [{"finish_reason": "stop", "message": {"content": content}}]})
-    with pytest.raises(BackendError, match="reply shape"):
+THINK = {"type": "thinking", "thinking": [{"type": "text", "text": "SECRET-THOUGHT"}]}
+SHAPE = "keys ['choices', 'id']; 1 choice; finish_reason {finish}; message keys {keys}; content {content}"
+
+
+def _reply(content, finish="stop", **extra):
+    """A chat-completions reply with one choice holding `content` (and `extra` message fields)."""
+    message = {"role": "assistant", "content": content, **extra}
+    return {"id": "r1", "choices": [{"index": 0, "finish_reason": finish, "message": message}]}
+
+
+def _shape(content, finish="'stop'", keys="['content', 'role']"):
+    """The reply summary an error ends with."""
+    return SHAPE.format(finish=finish, keys=keys, content=content)
+
+
+@pytest.mark.parametrize("reply, error", [
+    (_reply([THINK]), "reply has only reasoning, no answer text (" + _shape("array ['thinking']") + ")"),
+    (_reply([THINK], "length"), "reply truncated (" + _shape("array ['thinking']", "'length'") + ")"),
+    (_reply(None, "length"), "reply truncated (" + _shape("null", "'length'") + ")"),
+    (_reply(None, "model_length"), "reply truncated (" + _shape("null", "'model_length'") + ")"),
+    (_reply(None), "reply has no content (" + _shape("null") + ")"),
+    (_reply(None, refusal="SECRET-REFUSAL"),
+     "model refused the request (" + _shape("null", keys="['content', 'refusal', 'role']") + ")"),
+    (_reply([{"type": "text", "text": [{"type": "text", "text": "{}"}]}]),
+     "a text chunk's text is not a string (" + _shape("array ['text' with array text]") + ")"),
+    (_reply([]), "content has no text chunk (" + _shape("array []") + ")"),
+    (_reply(["text"]), "content has no text chunk (" + _shape("array [string]") + ")"),
+    (_reply(3), "content is neither a string nor an array (" + _shape("number") + ")"),
+    ({"object": "error", "message": "SECRET-MESSAGE"},
+     "unexpected chat-completions reply shape (keys ['message', 'object']; choices missing)"),
+    ({"choices": []}, "unexpected chat-completions reply shape (keys ['choices']; 0 choices)"),
+    ({"choices": [{"finish_reason": None}]},
+     "unexpected chat-completions reply shape (keys ['choices']; 1 choice; finish_reason null; message missing)"),
+], ids=["thinking-only", "thinking-then-length", "null-length", "null-model-length", "null-stop", "refusal",
+        "nested-text", "empty", "bare-string-chunk", "number", "error-object", "no-choice", "no-message"])
+def test_openai_unreadable_reply_says_what_was_wrong(server, reply, error):
+    server.reply(200, reply)
+    with pytest.raises(BackendError) as caught:
         _openai_backend(server).call(TASK)
+    assert str(caught.value) == error
+
+
+def test_openai_reply_errors_never_echo_reply_text_or_the_key(server):
+    chunks = [THINK, {"type": "x" * 500}, *({"type": "image_url"} for _ in range(40))]
+    reply = _reply(chunks, "f" * 300, refusal=None, **{"sk-1": "SECRET-VALUE", "y" * 300: 1})
+    reply["sk-1"] = "SECRET-TOP"
+    server.reply(200, reply)
+    with pytest.raises(BackendError) as caught:
+        _openai_backend(server).call(TASK)
+    message = str(caught.value)
+    assert "SECRET" not in message and "sk-1" not in message and "[redacted]" in message
+    assert "xxx" not in message and "yyy" not in message and "fff" not in message
+    assert len(message) < 600 and "+34 more" in message
+
+
+def test_openai_reply_errors_never_show_part_of_a_long_key(server):
+    key = "sk-" + "k" * 40
+    server.reply(200, {"choices": [], key: 1})
+    config = HttpConfig(server.url + "/v1", "m", "K", True, 100)
+    with pytest.raises(BackendError) as caught:
+        OpenAIBackend(config, key, 5, 10_000, lambda s: None).call(TASK)
+    assert "kkk" not in str(caught.value)

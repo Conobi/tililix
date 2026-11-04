@@ -88,6 +88,15 @@ def test_failures_after_retries_are_reported_untranslated():
         "msgid": "New Tab", "reasons": ["backend: HTTP 503"], "rejected": None, "back_translation": None}
 
 
+def test_a_backend_failure_is_retried_without_feedback_to_the_model():
+    def truncated(request):
+        raise BackendError("reply truncated (finish_reason 'length'; content array ['thinking'])")
+    stub, commits = Stub(truncated, ok()), []
+    report = run_language(job(A), stub, Options(retries=1), committer(commits))
+    assert stub.requests[1][1]["entries"][0]["feedback"] == []
+    assert report.translated == [A.entry()["key"]] and not report.untranslated
+
+
 def test_batch_size_halves_on_retry():
     def missing_all(request):
         return {"schema": "tililix-i18n-response/1", "language": "fr", "translations": []}

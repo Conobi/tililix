@@ -79,11 +79,13 @@ class Failure:
     back_translation: list[str] | None = None
 
     def feedback(self) -> list[str]:
-        """The entry's `feedback` for the next request."""
+        """The entry's `feedback` for the next request. Backend failures are left
+        out: no answer was turned down, and the model cannot fix a transport or
+        reply-shape problem."""
         quoted = [f"previous answer (rejected): {json.dumps(self.rejected, ensure_ascii=False)}"] if self.rejected else []
         if self.back_translation is not None:
             quoted.append(f"its back-translation: {json.dumps(self.back_translation, ensure_ascii=False)}")
-        return [*self.reasons, *quoted]
+        return [*(r for r in self.reasons if not r.startswith(BACKEND_REASON)), *quoted]
 
     def to_json(self, msgid: str) -> dict:
         """The report's `untranslated` item."""
