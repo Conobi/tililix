@@ -13,8 +13,8 @@ from the target dir, the binary reads the exe-relative `<target>/share/locale`
 and the build-time prefix only. Nothing in the repo installs catalogues in the
 former, but if it holds some (a manual `build-mo.py --dest` there), the
 catalogue is written there too. A tililix.mo installed under the build-time
-prefix is refused. The outcome goes to `<target>/i18n/pseudo.json` for the UI
-tests. Exit 0, or 2 on any failure.
+prefix does not matter: the staged prefix is searched first. The outcome goes
+to `<target>/i18n/pseudo.json` for the UI tests. Exit 0, or 2 on any failure.
 """
 
 from __future__ import annotations
@@ -81,14 +81,8 @@ def destinations(dev: Path) -> tuple[list[Path], Path]:
     scripts/ui-test.sh, plus `<target>/share/locale` when it holds catalogues, which the
     binary then reads run from the target dir."""
     exe_relative = target_dir() / "share" / "locale"
-    prefix = Path(os.environ.get("TILILIX_LOCALEDIR", "/usr/share/locale"))
     if has_catalogue(exe_relative):
         return [dev, exe_relative], exe_relative
-    if has_catalogue(prefix):
-        raise PseudoError(
-            f"{prefix} holds an installed tililix.mo, which the binary reads before the dev dir; "
-            "remove that install and retry"
-        )
     return [dev], dev
 
 
