@@ -215,6 +215,36 @@ def has_word(text: str, word: str) -> bool:
     return bool(_word_spans(text, word))
 
 
+_KEPT_SUFFIX_MAX = 5  # Finnish Tililixiin, Hungarian Tililixszel, Estonian Tililixi
+
+
+def keeps_word(text: str, word: str) -> bool:
+    """`has_word`, but the kept name may carry a short lowercase case ending of
+    its own script, as inflecting languages require (Tililixin, Tililixhez);
+    the start of the name and the end of the ending stay word boundaries."""
+    if has_word(text, word):
+        return True
+    if not word:
+        return False
+    first, last = _script_of(word[0]), _script_of(word[-1])
+    if last is None:
+        return False
+    start = 0
+    while (found := text.find(word, start)) != -1:
+        start = found + 1
+        if found and first is not None and _script_of(text[found - 1]) == first:
+            continue
+        end = found + len(word)
+        tail = 0
+        while (end + tail < len(text) and tail < _KEPT_SUFFIX_MAX and text[end + tail].islower()
+               and _script_of(text[end + tail]) == last):
+            tail += 1
+        after = end + tail
+        if tail and (after == len(text) or _script_of(text[after]) != last):
+            return True
+    return False
+
+
 # Scripts written without spaces between words (CJK, Thai) or with articles
 # and clitics attached to the word (Arabic اللوحة/باللوحة, Hebrew בלשונית):
 # a glossary target is found anywhere inside a word there.

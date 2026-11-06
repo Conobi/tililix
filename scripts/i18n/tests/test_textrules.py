@@ -1,7 +1,7 @@
 import pytest
 
 from i18nlib.textrules import (
-    control_problems, foreign_words, grapheme_len, has_term, has_word, markup_hints, mnemonic_count, term_target_problems,
+    control_problems, foreign_words, grapheme_len, has_term, has_word, keeps_word, markup_hints, mnemonic_count, term_target_problems,
     other_script_runs, remove_words, script_share, source_has_term, unsafe_tokens,
 )
 
@@ -279,3 +279,18 @@ def test_plain_glossary_targets_pass(target):
 def test_glossary_targets_beyond_a_short_term_are_rejected(target, needle):
     problems = term_target_problems(target)
     assert any(needle in p for p in problems), problems
+
+
+@pytest.mark.parametrize("text", [
+    "Tervetuloa Tililixiin", "Aloita Tililixin käyttö", "Tere tulemast Tililixi", "a Tililixhez", "Tililixszel.",
+    "Tililix", "Tililix'i", "О Tililix",
+])
+def test_keeps_word_accepts_short_case_endings(text):
+    assert keeps_word(text, "Tililix")
+
+
+@pytest.mark.parametrize("text", [
+    "xTililixin", "TililixAB", "Tililixabcdef", "Tililixin2", "Tililique", "tililixin",
+])
+def test_keeps_word_still_rejects_a_changed_name(text):
+    assert not keeps_word(text, "Tililix")

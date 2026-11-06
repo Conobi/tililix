@@ -14,7 +14,7 @@ from .placeholders import names_of, scan, strip_placeholders
 from .schema import RESPONSE
 from .typography import normalise
 from .textrules import (
-    control_problems, foreign_words, grapheme_len, has_term, has_word, latin_words, markup_hints,
+    control_problems, foreign_words, grapheme_len, has_term, has_word, keeps_word, latin_words, markup_hints,
     mnemonic_count, other_script_runs, remove_words, script_share, source_has_term, term_target_problems,
     unsafe_tokens,
 )
@@ -155,7 +155,7 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
         if len(form) > max(len(source) * 10, len(source) + 200):
             err(f"form {index}: far longer than the source")
         for word in policy.do_not_translate:
-            if has_word(sources, word) and not has_word(form, word):
+            if has_word(sources, word) and not keeps_word(form, word):
                 err(f"form {index}: must keep {word!r} untranslated")
         for term, target in policy.glossary:
             if target and source_has_term(source, term) and not has_term(form, target):
