@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-04 16:23+0100\n"
-"PO-Revision-Date: 2026-11-06 18:58+0000\n"
+"POT-Creation-Date: 2026-11-07 22:13+0100\n"
+"PO-Revision-Date: 2026-11-07 21:31+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: bg\n"
@@ -1113,87 +1113,87 @@ msgstr "Затваряне на панела"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=7836982affe8cc97 note=737bdae6dd7b989d
 #. Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1230
+#: crates/tililix-gtk/src/first_run.rs:1229
 msgid "Arrows"
 msgstr "Стрелки"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=d397635f75176c71 note=04ec9e82dc9de73d
 #. Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1242
+#: crates/tililix-gtk/src/first_run.rs:1240
 msgid "You're all set"
 msgstr "Всичко е готово"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=a6ab93dc050c8d99 note=f20ff1a9687f7327
 #. Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1244
+#: crates/tililix-gtk/src/first_run.rs:1242
 msgid "A few shortcuts to get around."
 msgstr "Няколко клавишни комбинации за ориентиране."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=da950292c04c4b1f note=93a478152855a58f
 #. Translators: [label] First-run setup › Last step. Followed by the “Open folder” link. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1298
+#: crates/tililix-gtk/src/first_run.rs:1296
 msgid "Your themes and shaders live in a folder."
 msgstr "Вашите теми и шейдъри се намират в папка."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=6886d40a7f38a6fd note=9f9e756060e62e1b
 #. Translators: [button] First-run setup › Last step. A link that opens the folder of themes and shaders in the file manager. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:1305
+#: crates/tililix-gtk/src/first_run.rs:1303
 msgid "Open folder"
 msgstr "Отваряне на папка"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=5b5aa58d0f8d7926 note=78f48434161543e3
 #. Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:1318
+#: crates/tililix-gtk/src/first_run.rs:1316
 msgid "Could not open the folder"
 msgstr "Не можа да се отвори папката"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=4ef5c4c3432b6639 note=298b706b27895175
 #. Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1338
+#: crates/tililix-gtk/src/first_run.rs:1336
 msgid "Choose a Font"
 msgstr "Изберете шрифт"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=c3e074263e97ed19 note=87457192ffc41787
 #. Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1340
+#: crates/tililix-gtk/src/first_run.rs:1338
 msgid "Used in every pane of the default profile."
 msgstr "Използва се във всеки панел на основния профил."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=32e509390a7069ab note=631c5edc9ea093b6
 #. Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1407
+#: crates/tililix-gtk/src/first_run.rs:1405
 msgid "Look & Notifications"
 msgstr "Външен вид и известия"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=74c50a26638bafa6 note=69b7b2ec6e65f9b2
 #. Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1409
+#: crates/tililix-gtk/src/first_run.rs:1407
 msgid "Transparency, accent and sounds."
 msgstr "Прозрачност, акцентен цвят и звуци."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=dc9d650ed1d2e4fd note=2ba0651bee67c48a
 #. Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1436
+#: crates/tililix-gtk/src/first_run.rs:1434
 msgid "Bell Sound"
 msgstr "Звук на звънеца"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8d70a5bbdfdc4414 note=bb248610160a5e68
 #. Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
 #. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1459
+#: crates/tililix-gtk/src/first_run.rs:1457
 #: crates/tililix-gtk/src/preferences.rs:1754
 msgid "Notification Sound"
 msgstr "Звук на известието"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=32b06081df40e734 note=fb10e687215cf5ec
 #. Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1539
+#: crates/tililix-gtk/src/first_run.rs:1537
 msgid "Add Shaders"
 msgstr "Добавяне на шейдъри"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8b3e6ce4586083b3 note=2143966bcd56d58e
 #. Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1541
+#: crates/tililix-gtk/src/first_run.rs:1539
 msgid "Animated effects drawn behind and over your text."
 msgstr "Анимирани ефекти зад и над текста ви."
 
@@ -1238,7 +1238,7 @@ msgstr ""
 "Tililix се нуждае от OpenGL 3.3 или OpenGL ES 3.0; {library} не можа да се "
 "зареди."
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=e21145fc290b3989 note=451d5ebd3a0350fc
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=e21145fc290b3989 note=451d5ebd3a0350fc
 #. Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL lacks a function Tililix needs; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {symbol}: an OpenGL function name, e.g. `glBlitFramebuffer`.
 #: crates/tililix-gtk/src/gl_context.rs:77
 #, rust-format
@@ -1246,7 +1246,7 @@ msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL lacks "
 "{symbol}."
 msgstr ""
-"Tililix се нуждае от OpenGL 3.3 или OpenGL ES 3.0; OpenGL на този дисплей "
+"Tililix се нуждае от OpenGL 3.3 или OpenGL ES 3.0; в OpenGL на този дисплей "
 "липсва {symbol}."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=05a2a8332afb39c4 note=b106d58eefd8b4ed
@@ -2349,11 +2349,11 @@ msgstr ""
 "Питане преди затваряне на панел, подпрозорец или прозорец, чиято обвивка "
 "изпълнява команда."
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=def4019a9c80e984 note=926cdd0993ed24cd
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=def4019a9c80e984 note=926cdd0993ed24cd
 #. Translators: [row-title] Preferences › General › Behavior. A switch: ask before closing a window with several tabs. Max 50 chars.
 #: crates/tililix-gtk/src/preferences.rs:2875
 msgid "Confirm Closing Windows with Several Tabs"
-msgstr "Потвърждаване при затваряне на много подпрозорци"
+msgstr "Потвърждаване за прозорци с няколко подпрозореца"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=bc5fae2c9894a302 note=ce925190466eafce
 #. Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Windows with Several Tabs. Explains the switch. Max 100 chars.
@@ -2403,11 +2403,11 @@ msgstr ""
 msgid "Show Link Targets"
 msgstr "Показване на адреса на връзки"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=a9a37bdd01b94f94 note=2764661f2b07fabb
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=a9a37bdd01b94f94 note=2764661f2b07fabb
 #. Translators: [row-subtitle] Preferences › General › Show Link Targets. Explains the switch.
 #: crates/tililix-gtk/src/preferences.rs:2937
 msgid "Hovering a link shows where it leads."
-msgstr "Задържане над връзка показва накъде води тя."
+msgstr "Задържането над връзка показва накъде води тя."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=d8698ef12bea3009 note=f59e76365e79e462
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a digit. Singular, used as a category. Max 20 chars.
@@ -2572,19 +2572,19 @@ msgstr "{family} (не е инсталиран)"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=9d7f455bdebc836a note=4338385aab1b8b9f
 #. Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:48
+#: crates/tililix-gtk/src/preferences/profile_list.rs:49
 msgid "Profiles"
 msgstr "Профили"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=408a411ed4ff895a note=00c6dad86887814d
 #. Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:50
+#: crates/tililix-gtk/src/preferences/profile_list.rs:51
 msgid "Manage terminal presets."
 msgstr "Управление на готовите настройки на терминала."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8a1c50fc57c6133d note=df728de1b9d2c279
 #. Translators: [group-title] Preferences › Profiles › Current group. Heads the row of the profile the focused pane uses. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:270
+#: crates/tililix-gtk/src/preferences/profile_list.rs:275
 msgctxt "profiles"
 msgid "Current"
 msgstr "Текущ"
@@ -2592,7 +2592,7 @@ msgstr "Текущ"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=4612ceeb8da072ba note=cde959d36afbcb03
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:299
+#: crates/tililix-gtk/src/preferences/profile_list.rs:304
 #: crates/tililix-gtk/src/preferences/shaders.rs:1100
 #, rust-format
 msgid "Drag to reorder ({keys})"
@@ -2601,39 +2601,39 @@ msgstr "Плъзнете за пренареждане ({keys})"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=879f532febf2f8db note=3e242eaae5341208
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:304
+#: crates/tililix-gtk/src/preferences/profile_list.rs:309
 #: crates/tililix-gtk/src/preferences/shaders.rs:1105
 msgid "Reorder"
 msgstr "Пренареждане"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=81872d897c20010e note=85a7c03f2643f546
 #. Translators: [tooltip] Preferences › Profiles list › Star button, greyed out. A new profile must be applied before it can be the default. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:475
+#: crates/tililix-gtk/src/preferences/profile_list.rs:480
 msgid "Apply first to make this the default"
 msgstr "Приложете първо, за да го зададете по подразбиране"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=2e84d7bf8467f0e4 note=8453c393ce478b92
 #. Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:479
+#: crates/tililix-gtk/src/preferences/profile_list.rs:484
 msgid "Default profile"
 msgstr "Този профил е по подразбиране"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=777834efedb4152f note=492609daf36a4d10
 #. Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:483
+#: crates/tililix-gtk/src/preferences/profile_list.rs:488
 msgid "Set as default"
 msgstr "Задайте по подразбиране"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8ec251acbfc925a3 note=224c53ccfda42e13
 #. Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:500
+#: crates/tililix-gtk/src/preferences/profile_list.rs:505
 #, rust-format
 msgid "{family} · {size} pt"
 msgstr "{family} · {size} пт"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=673c591559a8a4f6 note=8ccef87436e1dc37
 #. Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour theme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12 pt`. {scheme}: colour theme name, e.g. `Nord`.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:511
+#: crates/tililix-gtk/src/preferences/profile_list.rs:516
 #, rust-format
 msgid "{font} — {scheme}"
 msgstr "{font} — {scheme}"
@@ -2741,14 +2741,14 @@ msgstr ""
 "Все още няма шейдъри. Импортирайте .glsl файл или го пуснете в папката за "
 "шейдъри."
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=c1ab6c55f0aeb66b note=25733a2358ac382a
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=c1ab6c55f0aeb66b note=25733a2358ac382a
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
 #: crates/tililix-gtk/src/preferences/shaders.rs:446
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
 msgstr ""
-"Шейдърите са изключени за тази сесия (стартиран с --no-shaders). Промените "
+"Шейдърите са изключени за тази сесия (стартирана с --no-shaders). Промените "
 "се запазват и се прилагат при следващото нормално стартиране."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=ad33fc67b9ab0530 note=452dbd56edf884d1
@@ -3013,14 +3013,42 @@ msgstr "{line} (този дисплей предлага само OpenGL ES)"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=379a3c23567c5bcd note=085cc4453da9968d
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:69
+#: crates/tililix-gtk/src/shortcuts_window.rs:66
 msgctxt "shortcut"
 msgid "Switch to Tab 1–9"
 msgstr "Превключване към подпрозорец 1–9"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=003c265e520c36fa note=666860688c0b5bee
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the focus to the neighbouring pane, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:74
+msgctxt "shortcut"
+msgid "Focus Pane"
+msgstr "Фокусиране на панела"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=6e344641c74a1204 note=9de1085f0f4d6e43
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the pane's divider, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:82
+msgctxt "shortcut"
+msgid "Resize Pane"
+msgstr "Оразмеряване на панела"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=3375697ce8252d9a note=3b97830683112062
+#. Translators: [status] Keyboard Shortcuts › search with no match. Title of the page shown when no shortcut matches the search. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:334
+msgctxt "shortcut"
+msgid "No Results Found"
+msgstr "Не са открити резултати"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=e13c327079b7f494 note=5d1624ce1172a561
+#. Translators: [placeholder] Keyboard Shortcuts › search field. Finds a shortcut by its name or its keys. Max 30 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:342
+msgctxt "shortcut"
+msgid "Search shortcuts"
+msgstr "Търсене на клавишни комбинации"
+
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=96183896e63f7269 note=734a4212e3049ec1
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:138
+#: crates/tililix-gtk/src/shortcuts_window.rs:363
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr "Клавишни комбинации"
@@ -3201,14 +3229,14 @@ msgctxt "dialog"
 msgid "Allow"
 msgstr "Разрешаване"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=5ce2147c617cc1d0 note=849e0a6f8e2adac8
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=5ce2147c617cc1d0 note=849e0a6f8e2adac8
 #. Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
 #. Translators: [check-label] Paste warning. Stops this kind of warning for the current tab only. Max 50 chars.
 #: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:436
 #: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:619
 #: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:139
 msgid "Don't ask again in this tab"
-msgstr "Не питайте отново в този подпрозорец"
+msgstr "Да не се пита отново в този подпрозорец"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=0694ec83fc767098 note=f15c6a325d46ee3c
 #. Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to replace the clipboard's content. Max 50 chars.

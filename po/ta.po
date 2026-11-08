@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-04 16:23+0100\n"
-"PO-Revision-Date: 2026-11-06 19:33+0000\n"
+"POT-Creation-Date: 2026-11-07 22:13+0100\n"
+"PO-Revision-Date: 2026-11-07 21:31+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ta\n"
@@ -676,12 +676,12 @@ msgstr[1] "இந்த சாளரத்தில் {n} தத்தல்க
 msgid "Settings couldn't be saved"
 msgstr "அமைப்புகளைச் சேமிக்க முடியவில்லை"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=f56218c2db09410a note=ecd9a0f6009db7d2
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=f56218c2db09410a note=ecd9a0f6009db7d2
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
 #: crates/tililix-gtk/src/config_save.rs:33
 #, rust-format
 msgid "config.toml couldn't be read ({detail})"
-msgstr "config.toml கோப்பை வாசிக்க முடியவில்லை ({detail})"
+msgstr "config.toml கோப்பைப் படிக்க முடியவில்லை ({detail})"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=18e60e3b9702adc9 note=f9bfafd286c2d654
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
@@ -787,11 +787,11 @@ msgstr "காட்டு"
 msgid "The path isn't absolute"
 msgstr "பாதை முழுமையானது அல்ல"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=74681c178709a9c4 note=19791e890196c072
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=74681c178709a9c4 note=19791e890196c072
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's name is not valid text.
 #: crates/tililix-gtk/src/event_sound/file.rs:49
 msgid "The file name isn't valid UTF-8"
-msgstr "கோப்பு பெயர் சரியான UTF-8 இல்லை"
+msgstr "கோப்புப் பெயர் சரியான UTF-8 அல்ல"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0f19cc5f638ea589 note=44fd2d7856ca5662
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The path cannot be written to the settings file.
@@ -994,11 +994,11 @@ msgstr "தவிர்"
 msgid "Customize quickly"
 msgstr "விரைவாகத் தனிப்பயனாக்கு"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=c58b9e1dfe399f7f note=b865485aa3806edb
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=c58b9e1dfe399f7f note=b865485aa3806edb
 #. Translators: [button] First-run setup › Last step. Saves the choices and closes the setup. Max 30 chars.
 #: crates/tililix-gtk/src/first_run.rs:591
 msgid "Start Using Tililix"
-msgstr "Tililix-ஐப் பயன்படுத்தத் தொடங்கு"
+msgstr "Tililix பயன்படுத்தத் தொடங்கு"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=4f2c2086699e1a50 note=a5e73c977777024d
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Shown instead of keys when the action has no shortcut. Max 20 chars.
@@ -1114,89 +1114,89 @@ msgstr "பலகத்தை மூடு"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=7836982affe8cc97 note=737bdae6dd7b989d
 #. Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1230
+#: crates/tililix-gtk/src/first_run.rs:1229
 msgid "Arrows"
 msgstr "அம்புகள்"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=d397635f75176c71 note=04ec9e82dc9de73d
 #. Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1242
+#: crates/tililix-gtk/src/first_run.rs:1240
 msgid "You're all set"
 msgstr "அனைத்தும் தயாராகிவிட்டது"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=a6ab93dc050c8d99 note=f20ff1a9687f7327
 #. Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1244
+#: crates/tililix-gtk/src/first_run.rs:1242
 msgid "A few shortcuts to get around."
 msgstr "சுற்றிச் செல்ல சில குறுக்குவழிகள்."
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=da950292c04c4b1f note=93a478152855a58f
 #. Translators: [label] First-run setup › Last step. Followed by the “Open folder” link. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1298
+#: crates/tililix-gtk/src/first_run.rs:1296
 msgid "Your themes and shaders live in a folder."
 msgstr "தீம்களும் ஷேடர்களும் ஒரு கோப்புறையில் உள்ளன."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=6886d40a7f38a6fd note=9f9e756060e62e1b
 #. Translators: [button] First-run setup › Last step. A link that opens the folder of themes and shaders in the file manager. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:1305
+#: crates/tililix-gtk/src/first_run.rs:1303
 msgid "Open folder"
 msgstr "கோப்புறையைத் திற"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=5b5aa58d0f8d7926 note=78f48434161543e3
 #. Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:1318
+#: crates/tililix-gtk/src/first_run.rs:1316
 msgid "Could not open the folder"
 msgstr "கோப்புறையைத் திறக்க முடியவில்லை"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=4ef5c4c3432b6639 note=298b706b27895175
 #. Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1338
+#: crates/tililix-gtk/src/first_run.rs:1336
 msgid "Choose a Font"
 msgstr "ஒரு எழுத்துருவைத் தேர்ந்தெடு"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=c3e074263e97ed19 note=87457192ffc41787
 #. Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1340
+#: crates/tililix-gtk/src/first_run.rs:1338
 msgid "Used in every pane of the default profile."
 msgstr "முன்னிருப்பு விவரக்குறிப்பின் ஒவ்வொரு பலகத்திலும்."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=32e509390a7069ab note=631c5edc9ea093b6
 #. Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1407
+#: crates/tililix-gtk/src/first_run.rs:1405
 msgid "Look & Notifications"
 msgstr "காட்சி மற்றும் அறிவிப்புகள்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=74c50a26638bafa6 note=69b7b2ec6e65f9b2
 #. Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1409
+#: crates/tililix-gtk/src/first_run.rs:1407
 msgid "Transparency, accent and sounds."
 msgstr "ஒளிஊடுருவல், முதன்மை நிறம் மற்றும் ஒலிகள்."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=dc9d650ed1d2e4fd note=2ba0651bee67c48a
 #. Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1436
+#: crates/tililix-gtk/src/first_run.rs:1434
 msgid "Bell Sound"
 msgstr "மணி ஒலி"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=8d70a5bbdfdc4414 note=bb248610160a5e68
 #. Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
 #. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1459
+#: crates/tililix-gtk/src/first_run.rs:1457
 #: crates/tililix-gtk/src/preferences.rs:1754
 msgid "Notification Sound"
 msgstr "அறிவிப்பு ஒலி"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=32b06081df40e734 note=fb10e687215cf5ec
 #. Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1539
+#: crates/tililix-gtk/src/first_run.rs:1537
 msgid "Add Shaders"
 msgstr "ஷேடர்களைச் சேர்"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=8b3e6ce4586083b3 note=2143966bcd56d58e
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=8b3e6ce4586083b3 note=2143966bcd56d58e
 #. Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1541
+#: crates/tililix-gtk/src/first_run.rs:1539
 msgid "Animated effects drawn behind and over your text."
-msgstr "உரையின் பின்னும் மேலும் வரையப்படும் அசைவு விளைவுகள்."
+msgstr "உரையின் பின்னும் மேலும் வரையப்படும் அசைவுகள்."
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=bf0191a3f53ced8c note=f3f79851ac02f163
 #. Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `GL support disabled via GDK_DISABLE`.
@@ -2565,19 +2565,19 @@ msgstr "{family} (நிறுவப்படவில்லை)"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=9d7f455bdebc836a note=4338385aab1b8b9f
 #. Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:48
+#: crates/tililix-gtk/src/preferences/profile_list.rs:49
 msgid "Profiles"
 msgstr "விவரக்குறிப்புகள்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=408a411ed4ff895a note=00c6dad86887814d
 #. Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:50
+#: crates/tililix-gtk/src/preferences/profile_list.rs:51
 msgid "Manage terminal presets."
 msgstr "முனைய முன்னமைவுகளை நிர்வகிக்கவும்."
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=8a1c50fc57c6133d note=df728de1b9d2c279
 #. Translators: [group-title] Preferences › Profiles › Current group. Heads the row of the profile the focused pane uses. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:270
+#: crates/tililix-gtk/src/preferences/profile_list.rs:275
 msgctxt "profiles"
 msgid "Current"
 msgstr "நடப்பு"
@@ -2585,7 +2585,7 @@ msgstr "நடப்பு"
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=4612ceeb8da072ba note=cde959d36afbcb03
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:299
+#: crates/tililix-gtk/src/preferences/profile_list.rs:304
 #: crates/tililix-gtk/src/preferences/shaders.rs:1100
 #, rust-format
 msgid "Drag to reorder ({keys})"
@@ -2594,39 +2594,39 @@ msgstr "வரிசையை மாற்ற இழுக்கவும் ({k
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=879f532febf2f8db note=3e242eaae5341208
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:304
+#: crates/tililix-gtk/src/preferences/profile_list.rs:309
 #: crates/tililix-gtk/src/preferences/shaders.rs:1105
 msgid "Reorder"
 msgstr "வரிசையை மாற்றவும்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=81872d897c20010e note=85a7c03f2643f546
 #. Translators: [tooltip] Preferences › Profiles list › Star button, greyed out. A new profile must be applied before it can be the default. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:475
+#: crates/tililix-gtk/src/preferences/profile_list.rs:480
 msgid "Apply first to make this the default"
 msgstr "முன்னிருப்பாக்க முதலில் செயல்படுத்தவும்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=2e84d7bf8467f0e4 note=8453c393ce478b92
 #. Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:479
+#: crates/tililix-gtk/src/preferences/profile_list.rs:484
 msgid "Default profile"
 msgstr "முன்னிருப்பு விவரக்குறிப்பு"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=777834efedb4152f note=492609daf36a4d10
 #. Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:483
+#: crates/tililix-gtk/src/preferences/profile_list.rs:488
 msgid "Set as default"
 msgstr "முன்னிருப்பாக அமைக்கவும்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=8ec251acbfc925a3 note=224c53ccfda42e13
 #. Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:500
+#: crates/tililix-gtk/src/preferences/profile_list.rs:505
 #, rust-format
 msgid "{family} · {size} pt"
 msgstr "{family} · {size} புள்ளி"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=673c591559a8a4f6 note=8ccef87436e1dc37
 #. Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour theme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12 pt`. {scheme}: colour theme name, e.g. `Nord`.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:511
+#: crates/tililix-gtk/src/preferences/profile_list.rs:516
 #, rust-format
 msgid "{font} — {scheme}"
 msgstr "{font} — {scheme}"
@@ -2637,11 +2637,11 @@ msgstr "{font} — {scheme}"
 msgid "Off"
 msgstr "ஆஃப்"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=b28b8840ecb0981f note=3ca32ff2fc5f15f0
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=b28b8840ecb0981f note=3ca32ff2fc5f15f0
 #. Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/shaders.rs:110
 msgid "When focused"
-msgstr "குவிமையத்தில் மட்டும்"
+msgstr "குவிமையத்தில்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=78a60b1936358121 note=9a89fa89cc9007ac
 #. Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
@@ -2691,11 +2691,11 @@ msgstr "அனைத்து கோப்புகளும்"
 msgid "Import Shader"
 msgstr "ஷேடரை இறக்குமதி செய்யவும்"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=74ddf731165df28a note=bc513a2ce6935d20
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=74ddf731165df28a note=bc513a2ce6935d20
 #. Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/shaders.rs:275
 msgid "Import"
-msgstr "இறக்குமதி செய்யவும்"
+msgstr "இறக்குமதி செய்"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=3493875a9270e497 note=57c7f421db875a92
 #. Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
@@ -2710,11 +2710,11 @@ msgstr "“{name}”-ஐ மாற்றவா?"
 msgid "The shader library already has a shader with this name."
 msgstr "இந்தப் பெயரில் ஒரு ஷேடர் ஏற்கனவே ஷேடர் நூலகத்தில் உள்ளது."
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=a769a61a84e084d4 note=4f1e13615a99c6b3
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=a769a61a84e084d4 note=4f1e13615a99c6b3
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/shaders.rs:344
 msgid "Replace"
-msgstr "மாற்றவும்"
+msgstr "மாற்று"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=17bbcf5203841977 note=eae65d3b177b615e
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
@@ -2768,11 +2768,11 @@ msgstr "ஷேடர்களை மீண்டும் ஏற்றவும�
 msgid "Shaders list"
 msgstr "ஷேடர் பட்டியல்"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=a6e859d426112454 note=3895e1f08ab13231
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=a6e859d426112454 note=3895e1f08ab13231
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
 #: crates/tililix-gtk/src/preferences/shaders.rs:546
 msgid "Import…"
-msgstr "இறக்குமதி செய்யவும்…"
+msgstr "இறக்குமதி செய்…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=f05d0f2ff5957b83 note=ab3db90b03b5b552
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
@@ -2859,12 +2859,12 @@ msgstr "{folder} கோப்புறை ஒரு முழுமையான 
 msgid "file not found"
 msgstr "கோப்பு காணவில்லை"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=17dad2076adffcdd note=f27ec70c0999859e
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=17dad2076adffcdd note=f27ec70c0999859e
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The path is not a file that can be read. {kind}: what the path is instead, e.g. `device`.
 #: crates/tililix-gtk/src/shader_loader.rs:57
 #, rust-format
 msgid "not a regular file ({kind})"
-msgstr "சாதாரண கோப்பு அல்ல ({kind})"
+msgstr "வழக்கமான கோப்பு அல்ல ({kind})"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=fb6e5e5296cb817f note=934e0bfb1ec24180
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”.
@@ -3006,14 +3006,42 @@ msgstr "{line} (இந்தக் காட்சி OpenGL ES-ஐ மட்ட
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=379a3c23567c5bcd note=085cc4453da9968d
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:69
+#: crates/tililix-gtk/src/shortcuts_window.rs:66
 msgctxt "shortcut"
 msgid "Switch to Tab 1–9"
 msgstr "தத்தல் 1–9-க்கு மாறு"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=003c265e520c36fa note=666860688c0b5bee
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the focus to the neighbouring pane, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:74
+msgctxt "shortcut"
+msgid "Focus Pane"
+msgstr "பலகத்துக்குக் குவிமையத்தை நகர்த்து"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=6e344641c74a1204 note=9de1085f0f4d6e43
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the pane's divider, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:82
+msgctxt "shortcut"
+msgid "Resize Pane"
+msgstr "பலகத்தின் அளவை மாற்று"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=3375697ce8252d9a note=3b97830683112062
+#. Translators: [status] Keyboard Shortcuts › search with no match. Title of the page shown when no shortcut matches the search. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:334
+msgctxt "shortcut"
+msgid "No Results Found"
+msgstr "முடிவுகள் எதுவும் கிடைக்கவில்லை"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=e13c327079b7f494 note=5d1624ce1172a561
+#. Translators: [placeholder] Keyboard Shortcuts › search field. Finds a shortcut by its name or its keys. Max 30 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:342
+msgctxt "shortcut"
+msgid "Search shortcuts"
+msgstr "குறுக்குவழிகளைத் தேடு"
+
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=96183896e63f7269 note=734a4212e3049ec1
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:138
+#: crates/tililix-gtk/src/shortcuts_window.rs:363
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr "விசைப்பலகை குறுக்குவழிகள்"

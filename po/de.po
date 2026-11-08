@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-04 16:23+0100\n"
-"PO-Revision-Date: 2026-11-06 18:58+0000\n"
+"POT-Creation-Date: 2026-11-07 22:13+0100\n"
+"PO-Revision-Date: 2026-11-07 21:31+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: de\n"
@@ -59,11 +59,11 @@ msgstr ""
 msgid "Red"
 msgstr "Rot"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=5737b05b182ed616 note=845b09f36776d386
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=5737b05b182ed616 note=845b09f36776d386
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the sea animal. Also the accessible name. Max 20 chars.
 #: crates/tililix-core/src/context.rs:35
 msgid "Coral"
-msgstr "Koralle"
+msgstr "Korallenrot"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8458e08be27e0b34 note=4724b91532ddb8bb
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
@@ -77,11 +77,11 @@ msgstr "Orange"
 msgid "Yellow"
 msgstr "Gelb"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=2f4d41de2ad7b1a0 note=4724b91532ddb8bb
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=2f4d41de2ad7b1a0 note=4724b91532ddb8bb
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
 #: crates/tililix-core/src/context.rs:53
 msgid "Lime"
-msgstr "Limette"
+msgstr "Limettengrün"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=6f1d300b4df31abb note=39704ae8459fc37f
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
@@ -1114,87 +1114,87 @@ msgstr "Bereich schließen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=7836982affe8cc97 note=737bdae6dd7b989d
 #. Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1230
+#: crates/tililix-gtk/src/first_run.rs:1229
 msgid "Arrows"
 msgstr "Pfeiltasten"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=d397635f75176c71 note=04ec9e82dc9de73d
 #. Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1242
+#: crates/tililix-gtk/src/first_run.rs:1240
 msgid "You're all set"
 msgstr "Alles erledigt"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=a6ab93dc050c8d99 note=f20ff1a9687f7327
 #. Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1244
+#: crates/tililix-gtk/src/first_run.rs:1242
 msgid "A few shortcuts to get around."
 msgstr "Ein paar Tastenkürzel zum Loslegen."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=da950292c04c4b1f note=93a478152855a58f
 #. Translators: [label] First-run setup › Last step. Followed by the “Open folder” link. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1298
+#: crates/tililix-gtk/src/first_run.rs:1296
 msgid "Your themes and shaders live in a folder."
 msgstr "Ihre Designs und Shader liegen in einem Ordner."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=6886d40a7f38a6fd note=9f9e756060e62e1b
 #. Translators: [button] First-run setup › Last step. A link that opens the folder of themes and shaders in the file manager. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:1305
+#: crates/tililix-gtk/src/first_run.rs:1303
 msgid "Open folder"
 msgstr "Ordner öffnen"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=5b5aa58d0f8d7926 note=78f48434161543e3
 #. Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:1318
+#: crates/tililix-gtk/src/first_run.rs:1316
 msgid "Could not open the folder"
 msgstr "Ordner konnte nicht geöffnet werden"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=4ef5c4c3432b6639 note=298b706b27895175
 #. Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1338
+#: crates/tililix-gtk/src/first_run.rs:1336
 msgid "Choose a Font"
 msgstr "Schriftart auswählen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=c3e074263e97ed19 note=87457192ffc41787
 #. Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1340
+#: crates/tililix-gtk/src/first_run.rs:1338
 msgid "Used in every pane of the default profile."
 msgstr "Wird in jedem Bereich des Standardprofils genutzt."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=32e509390a7069ab note=631c5edc9ea093b6
 #. Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1407
+#: crates/tililix-gtk/src/first_run.rs:1405
 msgid "Look & Notifications"
 msgstr "Aussehen & Benachrichtigungen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=74c50a26638bafa6 note=69b7b2ec6e65f9b2
 #. Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1409
+#: crates/tililix-gtk/src/first_run.rs:1407
 msgid "Transparency, accent and sounds."
 msgstr "Transparenz, Akzentfarbe und Töne."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=dc9d650ed1d2e4fd note=2ba0651bee67c48a
 #. Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1436
+#: crates/tililix-gtk/src/first_run.rs:1434
 msgid "Bell Sound"
 msgstr "Glockenton"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8d70a5bbdfdc4414 note=bb248610160a5e68
 #. Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
 #. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1459
+#: crates/tililix-gtk/src/first_run.rs:1457
 #: crates/tililix-gtk/src/preferences.rs:1754
 msgid "Notification Sound"
 msgstr "Benachrichtigungston"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=32b06081df40e734 note=fb10e687215cf5ec
 #. Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1539
+#: crates/tililix-gtk/src/first_run.rs:1537
 msgid "Add Shaders"
 msgstr "Shader hinzufügen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8b3e6ce4586083b3 note=2143966bcd56d58e
 #. Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1541
+#: crates/tililix-gtk/src/first_run.rs:1539
 msgid "Animated effects drawn behind and over your text."
 msgstr "Animierte Effekte hinter und über Ihrem Text."
 
@@ -2296,11 +2296,11 @@ msgctxt "toast"
 msgid "Could not open the folder: {reason}"
 msgstr "Ordner konnte nicht geöffnet werden: {reason}"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=39912e5c846081a5 note=a6aaa12f06d7ea2b
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=39912e5c846081a5 note=a6aaa12f06d7ea2b
 #. Translators: [row-title] Preferences › General › Themes and Shaders. Puts back the themes and shaders Tililix ships. Max 50 chars.
 #: crates/tililix-gtk/src/preferences.rs:2757
 msgid "Restore Default Themes and Shaders"
-msgstr "Standarddesigns und -Shader wiederherstellen"
+msgstr "Standarddesigns und -shader wiederherstellen"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=333fd8cd6ce66c28 note=59904fdf7c7d67ef
 #. Translators: [row-subtitle] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. A default file the user edited is kept, and the default is added next to it under another name. Max 100 chars.
@@ -2312,17 +2312,17 @@ msgstr ""
 "Fügt die fehlenden hinzu. Bearbeitete Dateien bleiben erhalten; die "
 "Standardversion kommt daneben."
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=6f312b2fc0acd9bd note=b2f255e3abe4e506
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=6f312b2fc0acd9bd note=b2f255e3abe4e506
 #. Translators: [toast] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. Nothing is missing, so nothing is restored. Max 50 chars.
 #: crates/tililix-gtk/src/preferences.rs:2789
 msgid "Default themes and shaders are all in place"
-msgstr "Standarddesigns und -Shader sind alle vorhanden"
+msgstr "Standarddesigns und -shader sind alle vorhanden"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=a0ca1e868ad530a1 note=ef7c60ceedd20174
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=a0ca1e868ad530a1 note=ef7c60ceedd20174
 #. Translators: [dialog-heading] Preferences › General › Themes and Shaders › Restore question. Asks before adding the missing default files. Max 50 chars.
 #: crates/tililix-gtk/src/preferences.rs:2810
 msgid "Restore Default Themes and Shaders?"
-msgstr "Standarddesigns und -Shader wiederherstellen?"
+msgstr "Standarddesigns und -shader wiederherstellen?"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=9e08b1fb4b8978a7 note=cb3ab776ac96685f
 #. Translators: [dialog-response, mnemonic] Preferences › General › Themes and Shaders › Restore question. Adds the missing default files; keep exactly one underscore before the access key. Max 20 chars.
@@ -2364,11 +2364,11 @@ msgid "Ask before closing a window that has two tabs or more open."
 msgstr ""
 "Vor dem Schließen eines Fensters mit zwei oder mehr Reitern nachfragen."
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=e8414d6af7a4b1a3 note=a60e2af30d914c04
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=e8414d6af7a4b1a3 note=a60e2af30d914c04
 #. Translators: [group-title] Preferences › General › Pane Feedback group. Brief hints a pane shows. Max 40 chars.
 #: crates/tililix-gtk/src/preferences.rs:2911
 msgid "Pane Feedback"
-msgstr "Bereich-Feedback"
+msgstr "Bereichs-Feedback"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=10fd81a98992bc7f note=7539c3f2b149f6a7
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the size hint shown while resizing. Max 30 chars.
@@ -2575,19 +2575,19 @@ msgstr "{family} (nicht installiert)"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=9d7f455bdebc836a note=4338385aab1b8b9f
 #. Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:48
+#: crates/tililix-gtk/src/preferences/profile_list.rs:49
 msgid "Profiles"
 msgstr "Profile"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=408a411ed4ff895a note=00c6dad86887814d
 #. Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:50
+#: crates/tililix-gtk/src/preferences/profile_list.rs:51
 msgid "Manage terminal presets."
 msgstr "Terminal-Voreinstellungen verwalten."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8a1c50fc57c6133d note=df728de1b9d2c279
 #. Translators: [group-title] Preferences › Profiles › Current group. Heads the row of the profile the focused pane uses. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:270
+#: crates/tililix-gtk/src/preferences/profile_list.rs:275
 msgctxt "profiles"
 msgid "Current"
 msgstr "Aktuell"
@@ -2595,7 +2595,7 @@ msgstr "Aktuell"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=4612ceeb8da072ba note=cde959d36afbcb03
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:299
+#: crates/tililix-gtk/src/preferences/profile_list.rs:304
 #: crates/tililix-gtk/src/preferences/shaders.rs:1100
 #, rust-format
 msgid "Drag to reorder ({keys})"
@@ -2604,39 +2604,39 @@ msgstr "Zum Neuordnen ziehen ({keys})"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=879f532febf2f8db note=3e242eaae5341208
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:304
+#: crates/tililix-gtk/src/preferences/profile_list.rs:309
 #: crates/tililix-gtk/src/preferences/shaders.rs:1105
 msgid "Reorder"
 msgstr "Neuordnen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=81872d897c20010e note=85a7c03f2643f546
 #. Translators: [tooltip] Preferences › Profiles list › Star button, greyed out. A new profile must be applied before it can be the default. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:475
+#: crates/tililix-gtk/src/preferences/profile_list.rs:480
 msgid "Apply first to make this the default"
 msgstr "Zuerst anwenden, um dies zum Standard zu machen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=2e84d7bf8467f0e4 note=8453c393ce478b92
 #. Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:479
+#: crates/tililix-gtk/src/preferences/profile_list.rs:484
 msgid "Default profile"
 msgstr "Standardprofil"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=777834efedb4152f note=492609daf36a4d10
 #. Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:483
+#: crates/tililix-gtk/src/preferences/profile_list.rs:488
 msgid "Set as default"
 msgstr "Als Standard festlegen"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=8ec251acbfc925a3 note=224c53ccfda42e13
 #. Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:500
+#: crates/tililix-gtk/src/preferences/profile_list.rs:505
 #, rust-format
 msgid "{family} · {size} pt"
 msgstr "{family} · {size} pt"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=673c591559a8a4f6 note=8ccef87436e1dc37
 #. Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour theme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12 pt`. {scheme}: colour theme name, e.g. `Nord`.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:511
+#: crates/tililix-gtk/src/preferences/profile_list.rs:516
 #, rust-format
 msgid "{font} — {scheme}"
 msgstr "{font} — {scheme}"
@@ -3015,14 +3015,42 @@ msgstr "{line} (dieses Display bietet nur OpenGL ES)"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=379a3c23567c5bcd note=085cc4453da9968d
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:69
+#: crates/tililix-gtk/src/shortcuts_window.rs:66
 msgctxt "shortcut"
 msgid "Switch to Tab 1–9"
 msgstr "Wechseln zu Reiter 1–9"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=003c265e520c36fa note=666860688c0b5bee
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the focus to the neighbouring pane, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:74
+msgctxt "shortcut"
+msgid "Focus Pane"
+msgstr "Bereich fokussieren"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=6e344641c74a1204 note=9de1085f0f4d6e43
+#. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the pane's divider, by arrow key. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:82
+msgctxt "shortcut"
+msgid "Resize Pane"
+msgstr "Bereichsgröße ändern"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=3375697ce8252d9a note=3b97830683112062
+#. Translators: [status] Keyboard Shortcuts › search with no match. Title of the page shown when no shortcut matches the search. Max 40 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:334
+msgctxt "shortcut"
+msgid "No Results Found"
+msgstr "Keine Ergebnisse gefunden"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-07 src=e13c327079b7f494 note=5d1624ce1172a561
+#. Translators: [placeholder] Keyboard Shortcuts › search field. Finds a shortcut by its name or its keys. Max 30 chars.
+#: crates/tililix-gtk/src/shortcuts_window.rs:342
+msgctxt "shortcut"
+msgid "Search shortcuts"
+msgstr "Tastenkürzel durchsuchen"
+
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=96183896e63f7269 note=734a4212e3049ec1
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:138
+#: crates/tililix-gtk/src/shortcuts_window.rs:363
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr "Tastenkürzel"
