@@ -21,15 +21,18 @@ use tililix_core::{DisplayPart, KeyCombo, KeyModifiers};
 /// sits on the `accelerator` node itself, where libadwaita's rule would
 /// apply, so it replaces that rule and the colour is dimmed once. The
 /// keys' text, the separators and the Shift icon inherit it, so they follow
-/// the theme and high-contrast mode. Tooltips and the shortcuts
-/// dialog get the same dimmed caps as the menus.
+/// the theme and high-contrast mode. Tooltips get the same small dimmed
+/// caps as the menus; the shortcuts dialog keeps the dimming but shows the
+/// keys at the row's text size, since there they are the content.
 pub(crate) const KBD_CSS: &str = "\
 accelerator.kbd { \
     color: color-mix(in srgb, currentColor var(--dim-opacity, 55%), transparent); \
     font-size: 0.8em; \
 } \
 accelerator.kbd label, accelerator.kbd .keycap { color: inherit; } \
-accelerator.kbd image.keycap { -gtk-icon-size: 10px; }";
+accelerator.kbd image.keycap { -gtk-icon-size: 10px; } \
+.shortcuts accelerator.kbd { font-size: 1em; } \
+.shortcuts accelerator.kbd image.keycap { -gtk-icon-size: 13px; }";
 
 /// Priority of [`KBD_CSS`]: above every stylesheet the app writes (window
 /// and tab at `USER + 1`, per-widget styles at `USER + 2`). GTK weighs a
