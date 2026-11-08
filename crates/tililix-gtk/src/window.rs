@@ -3207,6 +3207,7 @@ mod tests {
             let kbd = content.last_child()?.downcast::<crate::kbd::Kbd>().ok()?;
             Some(
                 std::iter::successors(kbd.first_child(), |w| w.next_sibling())
+                    .filter(|w| w.has_css_class("keycap"))
                     .map(|cap| cap.downcast::<gtk4::Label>().map(|l| l.text().to_string()))
                     .map(|text| text.unwrap_or_default())
                     .collect::<Vec<_>>(),

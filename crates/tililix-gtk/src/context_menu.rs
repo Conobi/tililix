@@ -758,6 +758,7 @@ mod tests {
                 return Vec::new();
             };
             std::iter::successors(kbd.first_child(), |w| w.next_sibling())
+                .filter(|w| w.has_css_class("keycap"))
                 .map(|cap| match cap.downcast::<gtk4::Label>() {
                     Ok(label) => label.text().to_string(),
                     Err(_) => String::new(),

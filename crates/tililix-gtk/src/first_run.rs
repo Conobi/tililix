@@ -1225,10 +1225,8 @@ fn switch_panes_keys() -> gtk4::Widget {
     };
     let kbd = crate::kbd::Kbd::new(left);
     if combos.len() == 4 && combos.iter().all(|c| c.mods == left.mods) {
-        if let Some(key) = kbd.last_child().and_downcast::<gtk4::Label>() {
-            // Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
-            key.set_label(&gettext("Arrows"));
-        }
+        // Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
+        kbd.set_key_text(&gettext("Arrows"));
     }
     kbd.upcast()
 }

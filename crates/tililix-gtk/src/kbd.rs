@@ -1,10 +1,10 @@
-//! Keycap rendering of a key combination, shared by menus, tooltips and the
-//! shortcuts dialog.
+//! Rendering of a key combination as plain text ("Ctrl · ⇧ · T"), shared by
+//! menus, tooltips, first-run and the shortcuts dialog.
 //!
 //! GTK's own accelerator label puts Shift first and spells it out
 //! (`gtk_accelerator_get_label`, "Maj+Ctrl+T" in French), so the combo is
-//! laid out here instead: Ctrl, Alt, Shift, Super, then the key, one keycap
-//! each, with Shift drawn as an arrow. The other names are still GTK's
+//! laid out here instead: Ctrl, Alt, Shift, Super, then the key, one
+//! `keycap` node each with a `·` between them, Shift drawn as an arrow. The other names are still GTK's
 //! translated ones.
 
 use gtk4::prelude::*;
@@ -13,29 +13,23 @@ use tililix_core::{DisplayPart, KeyCombo, KeyModifiers};
 
 /// Keycap styling, loaded app-wide at [`KBD_CSS_PRIORITY`].
 ///
-/// The caps wear the colour libadwaita gives a menu accelerator, on
+/// The keys are small plain text, no border, separated by a `·`. They
+/// wear the colour libadwaita gives a menu accelerator, on
 /// purpose, so they follow libadwaita when it changes: the row's
 /// foreground at `--dim-opacity` (libadwaita's `popover.menu accelerator`
 /// rule, restated here so no app rule can stop it reaching the caps). It
 /// sits on the `accelerator` node itself, where libadwaita's rule would
 /// apply, so it replaces that rule and the colour is dimmed once. The
-/// caps' text, Shift icon and border (a `currentColor` mix) inherit it, so
-/// they follow the theme and high-contrast mode. Tooltips and the shortcuts
+/// keys' text, the separators and the Shift icon inherit it, so they follow
+/// the theme and high-contrast mode. Tooltips and the shortcuts
 /// dialog get the same dimmed caps as the menus.
 pub(crate) const KBD_CSS: &str = "\
 accelerator.kbd { \
     color: color-mix(in srgb, currentColor var(--dim-opacity, 55%), transparent); \
+    font-size: 0.8em; \
 } \
-accelerator.kbd .keycap { \
-    color: inherit; \
-    min-width: 8px; \
-    min-height: 14px; \
-    padding: 0 3px; \
-    border-radius: 3px; \
-    border: 1px solid color-mix(in srgb, currentColor 22%, transparent); \
-    font-size: 0.75em; \
-} \
-accelerator.kbd image.keycap { -gtk-icon-size: 9px; padding: 0 2px; }";
+accelerator.kbd label, accelerator.kbd .keycap { color: inherit; } \
+accelerator.kbd image.keycap { -gtk-icon-size: 10px; }";
 
 /// Priority of [`KBD_CSS`]: above every stylesheet the app writes (window
 /// and tab at `USER + 1`, per-widget styles at `USER + 2`). GTK weighs a
@@ -151,7 +145,8 @@ mod imp {
 }
 
 glib::wrapper! {
-    /// A row of keycaps for one combo, in [`KeyCombo::display_parts`] order.
+    /// One combo's keys, in [`KeyCombo::display_parts`] order, each a
+    /// `keycap` child with a `kbd-separator` child between two of them.
     pub struct Kbd(ObjectSubclass<imp::Kbd>)
         @extends gtk4::Box, gtk4::Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget,
@@ -159,15 +154,24 @@ glib::wrapper! {
 }
 
 impl Kbd {
-    /// The keycaps of `combo`, built once: a rebind needs a new `Kbd`.
+    /// The keys of `combo`, built once: a rebind needs a new `Kbd`.
     pub(crate) fn new(combo: &KeyCombo) -> Self {
         let kbd: Self = glib::Object::builder()
             .property("orientation", gtk4::Orientation::Horizontal)
-            .property("spacing", 2)
+            .property("spacing", 4)
             .build();
         kbd.add_css_class("kbd");
         kbd.set_valign(gtk4::Align::Center);
-        for part in combo.display_parts() {
+        for (index, part) in combo.display_parts().into_iter().enumerate() {
+            if index > 0 {
+                // Presentation: a screen reader hears the keys, not the dots.
+                let separator = gtk4::Label::builder()
+                    .label("\u{b7}")
+                    .css_classes(["kbd-separator"])
+                    .accessible_role(gtk4::AccessibleRole::Presentation)
+                    .build();
+                kbd.append(&separator);
+            }
             let cap: gtk4::Widget = match part_label(part) {
                 Some(text) => gtk4::Label::new(Some(&text)).upcast(),
                 None => {
@@ -184,6 +188,14 @@ impl Kbd {
             kbd.append(&cap);
         }
         kbd
+    }
+
+    /// Draws `text` in place of the combo's key, for one row standing for a
+    /// family of keys ("1–9", the arrows).
+    pub(crate) fn set_key_text(&self, text: &str) {
+        if let Some(key) = self.last_child().and_downcast::<gtk4::Label>() {
+            key.set_label(text);
+        }
     }
 }
 

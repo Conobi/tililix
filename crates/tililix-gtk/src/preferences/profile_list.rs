@@ -1,5 +1,6 @@
 //! The Profiles page's profile groups: "Current" (the profile the opening
-//! window's focused pane runs on, alone) and "Profiles" (one row per profile
+//! window's focused pane runs on, alone; left out while it is the only
+//! profile) and "Profiles" (one row per profile
 //! in the user's order: drag handle, default star, palette strip, chevron),
 //! then "Add Profile". A drag of a list row's handle or Alt+Up/Down reorder
 //! it; a move reaches the live config and the file at once, without touching
@@ -32,7 +33,7 @@ struct ProfileDrag {
 static NEXT_LIST_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// Adds to `page` the "Current" group (when the draft names a current
-/// profile it still has) and the "Profiles" group: a row per profile, then
+/// profile it still has, among others) and the "Profiles" group: a row per profile, then
 /// `add_button`. Both groups are rebuilt from the draft whenever an editor
 /// is popped, since it may have renamed its profile or applied the draft.
 pub(super) fn add_profile_groups(
@@ -155,7 +156,7 @@ impl ProfileList {
     }
 
     /// Rebuilds the "Current" group from the draft, above the list; leaves it
-    /// out when the draft no longer has the current profile.
+    /// out when [`Self::current_row`] has none.
     fn refresh_current(self: &Rc<Self>) {
         let (Some(page), Some(list_group)) = (self.page.upgrade(), self.group.upgrade()) else {
             return;
@@ -258,9 +259,13 @@ impl ProfileList {
 
     /// The "Current" group: one row for the draft's current profile, with no
     /// handle, key moves or drop target (it is not part of the order). `None`
-    /// when the draft names no current profile or no longer has it.
+    /// when the draft names no current profile, no longer has it, or has no
+    /// other profile (the list's only row would repeat it).
     fn current_row(self: &Rc<Self>) -> Option<CurrentRow> {
         let config = self.draft.config.borrow().clone();
+        if config.profiles.len() < 2 {
+            return None;
+        }
         let name = self.draft.current_profile.borrow().clone()?;
         let profile = config.profiles.get(&name)?;
         let (row, star) = self.profile_row(&name, profile, &config, None, true);
@@ -959,7 +964,8 @@ mod tests {
     /// The draft's current profile shows alone in a "Current" group above the
     /// list (which keeps it in place); its star and the list's move together;
     /// activating it opens its editor; it follows a rename across a reopen and
-    /// back on discard; no group without a current profile, or once deleted.
+    /// back on discard; no group without a current profile, once deleted, or
+    /// when it is the only profile.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh profile_list_current_group"]
     fn profile_list_current_group() {
@@ -1031,6 +1037,25 @@ mod tests {
         pump(300);
         let reopened = window.visible_dialog().expect("the preferences reopened");
         assert!(group(&reopened, "Current").is_none());
+
+        // A lone profile is not shown twice: the list alone holds it, until
+        // a second profile comes.
+        *draft.current_profile.borrow_mut() = Some("default".to_string());
+        reopened.force_close();
+        pump(100);
+        let dialog = open(&window, &draft);
+        assert!(group(&dialog, "Current").is_none(), "the only profile");
+        assert_eq!(titles(&dialog, "Profiles"), ["default"]);
+        dialog.force_close();
+        pump(100);
+        draft
+            .config
+            .borrow_mut()
+            .add_profile("extra".to_string(), tililix_core::Profile::default())
+            .expect("a fresh name");
+        draft.mark_dirty();
+        let reopened = open(&window, &draft);
+        assert_eq!(titles(&reopened, "Current"), ["default"], "two profiles");
 
         reopened.force_close();
         pump(800);
