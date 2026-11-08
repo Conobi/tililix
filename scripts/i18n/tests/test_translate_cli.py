@@ -429,12 +429,36 @@ def recorded_schemas(repo) -> list[str]:
     return out
 
 
-def test_a_translation_run_ends_with_a_catalogue_review_unless_disabled(repo):
+def reviewed_msgids(repo) -> list[set[str]]:
+    """The msgids of each catalogue-review request the fake backend received."""
+    out = []
+    for line in repo.record.read_text().splitlines():
+        body = json.loads(line)["stdin"].split("<request>\n", 1)[1].rsplit("\n</request>", 1)[0]
+        request = json.loads(body)
+        if request["schema"] == "tililix-i18n-catalogue-review-request/1":
+            out.append({e["msgid"] for e in request["entries"]})
+    return out
+
+
+def test_a_translation_run_reviews_only_what_it_translated_unless_disabled(repo):
     assert repo.run("--lang", "fr", "--no-review") == 0
     assert "tililix-i18n-catalogue-review-request/1" not in recorded_schemas(repo)
+
+    # Nothing new to translate: no review either.
     repo.record.unlink()
     assert repo.run("--lang", "fr") == 0
-    assert recorded_schemas(repo) == ["tililix-i18n-catalogue-review-request/1"]
+    assert not repo.record.exists() or reviewed_msgids(repo) == []
+    report = json.loads((repo.root / "target/i18n/translate-report.json").read_text())
+    assert report["languages"][0]["review"] is None
+
+    # One entry comes back untranslated: only it is reviewed.
+    po = load_po(repo.po / "fr.po")
+    po.find("About Tililix").msgstr = ""
+    commit_po(po, repo.po / "fr.po")
+    if repo.record.exists():
+        repo.record.unlink()
+    assert repo.run("--lang", "fr") == 0
+    assert reviewed_msgids(repo) == [{"About Tililix"}]
     report = json.loads((repo.root / "target/i18n/translate-report.json").read_text())
     assert report["languages"][0]["review"] == {"requests": 1, "errors": [], "proposed": 0, "applied": [],
                                                 "rejected": []}

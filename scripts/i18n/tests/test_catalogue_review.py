@@ -279,6 +279,18 @@ def test_review_entries_skip_translations_not_tagged_machine(tmp_path):
         "New Tab", "Close Tab", "Move Tab", "Pin Tab"]
 
 
+def test_review_entries_keep_only_the_given_keys(tmp_path):
+    po_path = tmp_path / "fr.po"
+    po_path.write_text(HUMAN_AND_MACHINE, encoding="utf-8")
+    po = load_po(po_path)
+    plural = parse_plural_forms("nplurals=2; plural=(n > 1);")
+    only = {entry_key(None, "Move Tab", None), entry_key(None, "Gone", None)}
+    exported = review_entries(po, plural, include_human=True, only=only)
+    assert [e["msgid"] for e in exported.entries] == ["Move Tab"]
+    assert list(exported.targets) == [entry_key(None, "Move Tab", None)]
+    assert review_entries(po, plural, include_human=True, only=set()).entries == []
+
+
 def test_a_correction_msgfmt_rejects_fails_alone():
     from i18nlib.pofile import ToolError
 

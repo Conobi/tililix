@@ -12,10 +12,11 @@
                  [--dry-run] [--export-dir D] [--allow-bad-notes] [--include-human]
     translate.py glossary --lang CODE [--config P]
 
-After a language is translated, its whole catalogue is reviewed in one
-request (split by note location past `--review-chars`); the model proposes
-corrections, and those passing the same checks as a translation are merged.
-`--no-review` skips that; `review` runs it alone on the existing po files,
+After a language is translated, the entries this run translated are
+reviewed in one request (split by note location past `--review-chars`); the
+model proposes corrections, and those passing the same checks as a
+translation are merged. A run that translated nothing reviews nothing.
+`--no-review` skips that; `review` reviews the whole existing po files,
 and `review --dry-run` only writes the review requests. Only machine
 translations (tagged `state=machine`) are reviewed: `review --include-human`
 also sends hand-written ones, and a correction merged into one makes it a
@@ -220,11 +221,12 @@ def language_policy(langs: Languages, lang: Language, plural: PluralForms) -> Po
 
 
 def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: PluralForms, lenient: bool,
-               include_human: bool = False) -> Job:
+               include_human: bool = False, only: set[str] | None = None) -> Job:
     """The catalogue review of one language: its machine translations (every
-    translation with `include_human`) and the trusted guidance."""
+    translation with `include_human`; with `only`, those request keys alone)
+    and the trusted guidance."""
     try:
-        exported = review_entries(po, plural, lenient, include_human)
+        exported = review_entries(po, plural, lenient, include_human, only)
     except NoteError as err:
         raise Usage(f"{lang.code}: {err}") from None
     base = build_request(lang, plural, style_guide(ctx), langs.do_not_translate, [])
@@ -232,10 +234,12 @@ def review_job(ctx: Context, langs: Languages, lang: Language, po, plural: Plura
 
 
 def run_review(ctx: Context, langs: Languages, lang: Language, backend: Backend, model: str,
-               max_chars: int, lenient: bool, include_human: bool = False) -> ReviewReport:
-    """Review `lang`'s po as it is now and merge the accepted corrections; call under the language lock."""
+               max_chars: int, lenient: bool, include_human: bool = False,
+               only: set[str] | None = None) -> ReviewReport:
+    """Review `lang`'s po as it is now (with `only`, just those request keys)
+    and merge the accepted corrections; call under the language lock."""
     po_path, po, plural = open_catalog(ctx, lang, write=True)
-    job = review_job(ctx, langs, lang, po, plural, lenient, include_human)
+    job = review_job(ctx, langs, lang, po, plural, lenient, include_human, only)
     report = review_catalogue(job, backend, committer(ctx, po_path, job, model), max_chars)
     print(f"{lang.code}: review: {report.proposed} correction(s) proposed, {len(report.applied)} applied, "
           f"{len(report.rejected)} rejected" + (f", {len(report.errors)} request(s) failed" if report.errors else ""))
@@ -396,9 +400,11 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
                 job = make_job(ctx, langs, lang, po, plural, args.allow_bad_notes)
                 reports.append(run_language(job, backend, options, committer(ctx, po_path, job, model)))
                 print(summary(reports[-1]))
-                if not args.no_review and not reports[-1].backend_failed:
+                # Only what this run translated: the rest was reviewed when it came in.
+                if not args.no_review and reports[-1].translated:
                     reports[-1].review = run_review(ctx, langs, lang, backend, model, args.review_chars,
-                                                    args.allow_bad_notes).to_json()
+                                                    args.allow_bad_notes,
+                                                    only=set(reports[-1].translated)).to_json()
     except BackendUnavailable as err:
         print(f"backend unavailable: {err}", file=sys.stderr)
         write_report(ctx, args.report, model, reports)

@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from .backends import CATALOGUE_REVIEW, Backend, BackendError, Task
 from .export import CREDITS, Export, Target, forms_of, has_content, needs_translation, plural_of, request_entry
 from .merge import MergeResult
-from .model import note_hash, parse_tag
+from .model import entry_key, note_hash, parse_tag
 from .notes import split_notes
 from .pipeline import Job, commit_bisecting, review
 from .plural import PluralForms, sample_slots
@@ -61,13 +61,17 @@ def reviewable(entry, include_human: bool = False) -> bool:
             and not needs_translation(entry) and all(forms_of(entry)))
 
 
-def review_entries(po, plural: PluralForms, lenient: bool = False, include_human: bool = False) -> Export:
+def review_entries(po, plural: PluralForms, lenient: bool = False, include_human: bool = False,
+                   only: set[str] | None = None) -> Export:
     """Every reviewable entry as a request entry carrying its current `msgstr`
-    forms, in catalogue order, with merge targets for the corrections."""
+    forms, in catalogue order, with merge targets for the corrections; with
+    `only`, just the entries whose request key is in it."""
     slots = sample_slots(plural)
     entries, targets = [], {}
     for entry in po:
         if not reviewable(entry, include_human):
+            continue
+        if only is not None and entry_key(entry.msgctxt, entry.msgid, plural_of(entry)) not in only:
             continue
         item = {**request_entry(entry, slots, None, lenient), "msgstr": forms_of(entry)}
         entries.append(item)
