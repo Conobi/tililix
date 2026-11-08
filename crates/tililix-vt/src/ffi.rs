@@ -3103,6 +3103,33 @@ unsafe extern "C" fn render_hold_trampoline(
     }
 }
 
+/// `GHOSTTY_TERMINAL_OPT_MODE_DEFAULT`: sets a mode's current value and the
+/// value a full reset (RIS) restores.
+pub const GHOSTTY_TERMINAL_OPT_MODE_DEFAULT: i32 = 33;
+/// DEC private mode 2027, grapheme clustering: a cluster takes its Unicode
+/// width, so an emoji made wide by VS16 (`⚠️`) gets two cells.
+pub const GHOSTTY_MODE_GRAPHEME_CLUSTER: GhosttyMode = ghostty_mode_new(2027, false);
+
+/// Sets `mode` on a live `terminal` and makes it the value RIS restores;
+/// false when libghostty refuses it as a reset default.
+pub(crate) fn terminal_set_mode_default(
+    terminal: GhosttyTerminal,
+    mode: GhosttyMode,
+    value: bool,
+) -> bool {
+    let config = GhosttyTerminalModeConfig { mode, value };
+    // SAFETY: `terminal` is live (caller contract); OPT_MODE_DEFAULT reads
+    // one `GhosttyTerminalModeConfig`, which outlives the call.
+    let rc = unsafe {
+        ghostty_terminal_set(
+            terminal,
+            GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
+            &config as *const GhosttyTerminalModeConfig as *const c_void,
+        )
+    };
+    rc == GHOSTTY_SUCCESS
+}
+
 /// Sets `mode` on a live `terminal`; false when libghostty refuses it.
 pub(crate) fn terminal_set_mode(terminal: GhosttyTerminal, mode: GhosttyMode, value: bool) -> bool {
     let config = GhosttyTerminalModeConfig { mode, value };

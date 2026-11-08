@@ -152,6 +152,11 @@ impl Terminal {
         if !refused.is_empty() {
             log::warn!("libghostty-vt refused the callback options {refused:?}");
         }
+        // Grapheme clustering on, as Ghostty ships it: without it `⚠️` is one
+        // cell and its colour emoji shrinks to fit. Programs can still reset it.
+        if !ffi::terminal_set_mode_default(handle, ffi::GHOSTTY_MODE_GRAPHEME_CLUSTER, true) {
+            log::warn!("libghostty-vt refused grapheme clustering as a default");
+        }
         if !ffi::terminal_set_clipboard_write_max_bytes(handle, crate::clipboard::WRITE_MAX_BYTES) {
             log::warn!("libghostty-vt refused the OSC 5522 write limit; it stays at 64 MiB");
         }
@@ -587,6 +592,32 @@ fn focus_report(focused: bool) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::osc8;
+
+    #[test]
+    fn a_vs16_emoji_is_two_cells_wide_until_a_program_turns_clustering_off() {
+        let wide = |t: &mut Terminal, bytes: &str| {
+            t.feed(bytes.as_bytes());
+            let snap = t.snapshot();
+            snap.screen()
+                .cell(0, 0)
+                .flags
+                .contains(crate::CellFlags::WIDE_CHAR)
+        };
+        let mut t = Terminal::new(5, 20, 0).expect("terminal");
+        assert!(wide(&mut t, "\u{26A0}\u{FE0F}"), "on by default");
+        t.reset();
+        assert!(wide(&mut t, "\u{26A0}\u{FE0F}"), "still on after RIS");
+        t.reset();
+        assert!(
+            !wide(&mut t, "\x1b[?2027l\u{26A0}\u{FE0F}"),
+            "a program can opt out"
+        );
+        t.reset();
+        assert!(
+            !wide(&mut t, "\u{26A0}"),
+            "text presentation stays one cell"
+        );
+    }
 
     /// Replies to `bytes`, each whole.
     fn replies_to(t: &mut Terminal, bytes: &[u8]) -> Vec<Vec<u8>> {
