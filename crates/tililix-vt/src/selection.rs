@@ -272,7 +272,7 @@ fn linear(a: GridRef<'_>, b: GridRef<'_>) -> ffi::GhosttySelection {
     ffi::GhosttySelection {
         start: start.raw,
         end: end.raw,
-        ..ffi::GhosttySelection::init_sized()
+        rectangle: false,
     }
 }
 

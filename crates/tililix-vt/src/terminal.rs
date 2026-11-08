@@ -128,7 +128,9 @@ impl Terminal {
     ///
     /// At least `max_scrollback` lines of history are kept, at any width and
     /// with any content; up to one page more may be (see
-    /// [`scrollback_page_margin`]). Zero disables scrollback.
+    /// [`scrollback_page_margin`]). Zero means unlimited lines, capped at
+    /// [`UNLIMITED_HISTORY_BYTES`] per terminal (the oldest pages are pruned
+    /// past it), not none.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
         let (rows16, cols16) = grid_size(rows, cols)?;
         let render = RenderHandle::new()?;
@@ -179,6 +181,20 @@ impl Terminal {
         // sized in rows/cols would then be 0 px. Sync the default cell size
         // so the pixel dimensions are never zero.
         terminal.ghostty_resize(cols16, rows16);
+        Ok(terminal)
+    }
+
+    /// Create a terminal that keeps no history at all, as opposed to
+    /// `Terminal::new(rows, cols, 0)`, which keeps unlimited history.
+    ///
+    /// Uses upstream's "no scrollback" switch (a zero byte cap); resizes leave
+    /// it alone.
+    pub fn without_scrollback(rows: usize, cols: usize) -> Result<Self, VtError> {
+        let terminal = Self::new(rows, cols, 0)?;
+        if let Err((step, rc)) = ffi::terminal_set_scrollback_limits(terminal.handle, Some(0), None)
+        {
+            return Err(VtError::InitFailed(step, rc));
+        }
         Ok(terminal)
     }
 
@@ -271,7 +287,8 @@ impl Terminal {
     }
 
     /// Sets libghostty-vt's line limit to the configured floor plus `margin`.
-    /// A disabled scrollback (zero lines) has no line limit to adjust.
+    /// Unlimited scrollback (zero lines) keeps its `usize::MAX` line limit
+    /// and its byte cap: no page margin applies, so this must not touch them.
     fn apply_scrollback_limit(&mut self, margin: usize) {
         if self.scrollback_lines == 0 {
             return;
@@ -412,7 +429,7 @@ impl Terminal {
     /// Scroll the viewport by a delta (negative = up/into history, positive = down).
     pub fn scroll_viewport_delta(&mut self, delta: isize) {
         let sv = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GHOSTTY_SCROLL_VIEWPORT_DELTA,
+            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
             value: ffi::GhosttyTerminalScrollViewportValue { delta },
         };
         ffi::terminal_scroll_viewport(self.handle, sv);
@@ -422,7 +439,7 @@ impl Terminal {
     /// Scroll the viewport to the bottom (active area).
     pub fn scroll_viewport_bottom(&mut self) {
         let sv = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GHOSTTY_SCROLL_VIEWPORT_BOTTOM,
+            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
             value: ffi::GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
         };
         ffi::terminal_scroll_viewport(self.handle, sv);
@@ -435,7 +452,7 @@ impl Terminal {
     /// not mark this scroll dirty.
     pub fn scroll_viewport_to_row(&mut self, row: u64) {
         let sv = ffi::GhosttyTerminalScrollViewport {
-            tag: ffi::GHOSTTY_SCROLL_VIEWPORT_ROW,
+            tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW,
             value: ffi::GhosttyTerminalScrollViewportValue {
                 row: usize::try_from(row).unwrap_or(usize::MAX),
             },
@@ -565,14 +582,23 @@ pub(crate) fn scrollback_page_margin(cols: usize) -> usize {
     PAGE_GRID_BYTES_BOUND.div_ceil(8 + 8 * cols.max(1))
 }
 
+/// Byte cap on the history of a terminal whose scrollback limit is zero.
+///
+/// libghostty-vt counts the uncompressed page size against this cap and prunes
+/// the oldest pages past it, so it is the real bound on memory when the line
+/// limit is unlimited.
+pub(crate) const UNLIMITED_HISTORY_BYTES: usize = 1 << 30;
+
 /// libghostty-vt `(max_bytes, max_lines)` limits that keep at least `lines`.
 ///
-/// The byte cap is lifted (its default of 10 000 bytes would prune first),
-/// except for zero lines: a zero byte cap is upstream's "no scrollback"
-/// switch, whereas a zero line limit still keeps one page.
+/// The byte cap is lifted (its default of 10 000 bytes would prune first).
+/// Zero lines means unlimited lines under an [`UNLIMITED_HISTORY_BYTES`] cap;
+/// the line limit is `usize::MAX`, sent explicitly because a NULL would
+/// restore upstream's default. The `Some(0)` byte cap is upstream's "no
+/// scrollback" switch and is never used here.
 fn scrollback_limits(lines: usize, cols: usize) -> (Option<usize>, Option<usize>) {
     if lines == 0 {
-        (Some(0), None)
+        (Some(UNLIMITED_HISTORY_BYTES), Some(usize::MAX))
     } else {
         (
             None,
@@ -592,6 +618,49 @@ fn focus_report(focused: bool) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::osc8;
+
+    /// The byte cap is lifted, not left at libghostty's 10 000-byte default:
+    /// a history far larger than that is kept.
+    #[test]
+    fn a_lifted_byte_cap_keeps_a_history_far_past_ten_thousand_bytes() {
+        let mut term = Terminal::new(5, 40, 200_000).expect("terminal");
+        let lines: String = (0..100_000).map(|n| format!("line {n}\r\n")).collect();
+        term.feed(lines.as_bytes());
+        assert!(
+            term.scrollback_rows() >= 99_000,
+            "history kept: {}",
+            term.scrollback_rows()
+        );
+    }
+
+    /// Zero means unlimited lines under a 1 GiB byte cap: the lines are
+    /// explicitly `usize::MAX` (reported as `NO_VALUE`; a NULL would restore
+    /// upstream's default) and a resize changes neither limit.
+    #[test]
+    fn a_zero_scrollback_sets_both_limits_to_unlimited_and_keeps_them_through_resizes() {
+        let mut term = Terminal::new(5, 40, 0).expect("terminal");
+        let unlimited = Err(ffi::GHOSTTY_NO_VALUE);
+        let capped = Ok(1usize << 30);
+        let limits = |t: &Terminal| {
+            (
+                ffi::terminal_data_scrollback_max_bytes(t.handle),
+                ffi::terminal_data_scrollback_max_lines(t.handle),
+            )
+        };
+        assert_eq!(limits(&term), (capped, unlimited));
+        let lines: String = (0..3_000).map(|n| format!("line {n}\r\n")).collect();
+        term.feed(lines.as_bytes());
+        assert_eq!(term.scrollback_rows(), 3_000 - 5 + 1);
+        term.resize(5, 7).expect("resize");
+        term.resize(9, 200).expect("resize");
+        assert_eq!(limits(&term), (capped, unlimited));
+        term.feed(lines.as_bytes());
+        assert!(
+            term.scrollback_rows() >= 6_000 - 9,
+            "{}",
+            term.scrollback_rows()
+        );
+    }
 
     #[test]
     fn a_vs16_emoji_is_two_cells_wide_until_a_program_turns_clustering_off() {

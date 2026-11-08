@@ -287,7 +287,8 @@ impl Mirror {
     }
 
     /// Whether the anchored row still holds the copy's newest history row
-    /// (the ED3/RIS trap); true when there is nothing to compare.
+    /// (a guard: libghostty 1.0 drops a ref on an erased row, but a ref left at
+    /// the top on other text must not keep the copy); true when there is nothing to compare.
     fn anchor_text_matches(&mut self, src: &mut dyn Source, probe: &Probe, read: &mut u64) -> bool {
         let (Some(at), Some(index)) = (probe.anchor, self.primary.as_ref()) else {
             return true;
@@ -490,7 +491,7 @@ mod tests {
 
     #[test]
     fn an_anchor_row_with_other_text_rebuilds() {
-        // ED3: the ref sits at y 0 with a value, on another row's text.
+        // A ref left at y 0 with a value, on another row's text.
         assert_eq!(
             plan(Some(&copy()), &seen(0, Some((0, 109, 3)), false)),
             Plan::Rebuild(Restart::Lost)
@@ -507,7 +508,7 @@ mod tests {
                 tail: 10..14
             }
         );
-        // Equal text at y 0 after ED3 would mean keeping one row past an
+        // Equal text at y 0 with an empty history would mean keeping one row past an
         // empty history: the new range runs backwards, so it rebuilds.
         assert_eq!(
             plan(Some(&copy()), &seen(0, Some((0, 109, 3)), true)),
@@ -702,10 +703,16 @@ mod tests {
             match *event {
                 Event::Lines(n) => self.output(n),
                 Event::Ed3 if self.alt.is_none() => {
+                    // Upstream marks pins on erased history rows as garbage: the
+                    // ref loses its value; one on a screen row only moves up.
                     let n = self.history.len() as u64;
                     self.history.clear();
-                    if let Some((y, _, _)) = self.anchor.as_mut() {
-                        *y = y.saturating_sub(n);
+                    if let Some((y, _, live)) = self.anchor.as_mut() {
+                        if *y < n {
+                            *live = false
+                        } else {
+                            *y -= n
+                        }
                     }
                 }
                 Event::Ed3 => {}

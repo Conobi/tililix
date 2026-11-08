@@ -219,8 +219,8 @@ impl Terminal {
     }
 
     /// Where the tracked row is now; `None` without an anchor or once its row
-    /// was pruned. After ED3 the row reports `y = 0` with a value: callers
-    /// check its text. One SCREEN conversion, O(pages).
+    /// was pruned or erased (ED 3, RIS): callers rebuild then. One SCREEN
+    /// conversion, O(pages).
     pub fn row_anchor(&self) -> Option<AnchorAt> {
         let anchor = self.anchor.as_ref()?;
         let y = ffi::tracked_ref_screen_y(anchor.tracked)?;
@@ -691,20 +691,25 @@ mod tests {
     }
 
     #[test]
-    fn clear_scrollback_leaves_a_tracked_row_at_the_top() {
+    fn clear_scrollback_discards_a_tracked_row() {
         let mut t = term(5, 20, 1000);
         lines(&mut t, 0..20);
         assert_eq!(raw(&t, 5, 5, false), "line 5");
         t.set_row_anchor(5, mark()).expect("anchor");
+        let tracked = t.anchor.as_ref().expect("anchor").tracked;
         t.feed(b"\x1b[3J");
         assert_eq!(t.scrollback_rows(), 0, "ED3 cleared the history");
-        let at = t.row_anchor().expect("the trap: the ref keeps a value");
-        assert_eq!(at.y, 0, "and sits on the top row");
-        assert_ne!(
-            raw(&t, 0, 0, false),
-            "line 5",
-            "whose text is another row's"
+        // Before 1.0 the ref survived on the top row, showing another row's
+        // text; upstream now marks pins on erased history rows as garbage.
+        assert!(
+            !ffi::tracked_ref_has_value(tracked),
+            "libghostty reports no value"
         );
+        assert_eq!(t.row_anchor(), None, "the erased row's anchor is gone");
+        // A row that still exists can be tracked again.
+        t.set_row_anchor(3, mark()).expect("re-anchor");
+        let at = t.row_anchor().expect("the new anchor has a value");
+        assert_eq!(at.y, 3);
     }
 
     #[test]

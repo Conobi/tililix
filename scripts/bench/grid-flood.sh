@@ -15,7 +15,7 @@ set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$KIT/../.." && pwd)"
 BIN="$ROOT/target/bench/release/tililix"
-ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.16.0}"
+ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
 
 fail() {
   echo "grid-flood: $1" >&2
@@ -45,7 +45,7 @@ PY="$ROOT/.venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)" || fail "python3 not found"
 
 if [ ! -x "$BIN" ]; then
-  [ -x "$ZIG_DIR/zig" ] || fail "no bench build at $BIN and no Zig 0.16 at $ZIG_DIR"
+  [ -x "$ZIG_DIR/zig" ] || fail "no bench build at $BIN and no Zig 0.17 at $ZIG_DIR"
   echo "grid-flood: no bench build yet; building it (the first build takes ~5 min)"
   (cd "$ROOT" && ZIG_PATH="$ZIG_DIR/zig" PATH="$ZIG_DIR:$PATH" \
     cargo build --release -p tililix-gtk --features bench --target-dir "$ROOT/target/bench")

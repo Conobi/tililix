@@ -74,6 +74,48 @@ mod tests {
         assert!(!is_safe("hello\x1b[201~world"));
     }
 
+    /// libghostty-vt 1.0 counts `\r` (what Enter sends) as a newline, so a
+    /// paste holding one asks for confirmation. An accepted change from the
+    /// old pin, where only `\n` did.
+    #[test]
+    fn a_carriage_return_is_unsafe() {
+        for text in ["a\rb", "a\r\nb", "a\r", "\r"] {
+            assert!(!is_safe(text), "{text:?}");
+        }
+    }
+
+    /// Hostile payloads through the whole path: the confirmation question
+    /// (`is_safe`), then the bytes written bracketed and unbracketed. The
+    /// bytes are the old pin's; only the `\r` rows ask a new question.
+    #[test]
+    fn hostile_payloads_have_pinned_outcomes() {
+        const END: &[u8] = b"\x1b[201~";
+        // (text, is_safe, bracketed, unbracketed)
+        let cases: [(&str, bool, &[u8], &[u8]); 7] = [
+            ("a\rb", false, b"\x1b[200~a\rb\x1b[201~", b"a\rb"),
+            ("a\r\nb", false, b"\x1b[200~a\r\nb\x1b[201~", b"a\r\rb"),
+            (
+                "a\x1b[201~b",
+                false,
+                b"\x1b[200~a [201~b\x1b[201~",
+                b"a [201~b",
+            ),
+            ("a\0b", true, b"\x1b[200~a b\x1b[201~", b"a b"),
+            ("a\r", false, b"\x1b[200~a\r\x1b[201~", b"a\r"),
+            ("\r", false, b"\x1b[200~\r\x1b[201~", b"\r"),
+            ("", true, b"\x1b[200~\x1b[201~", b""),
+        ];
+        for (text, safe, bracketed, plain) in cases {
+            assert_eq!(is_safe(text), safe, "is_safe({text:?})");
+            let wrapped = encode(text, true);
+            assert_eq!(wrapped, bracketed, "bracketed {text:?}");
+            assert_eq!(encode(text, false), plain, "unbracketed {text:?}");
+            // Whatever the payload, only the frame's own marker ends the paste.
+            let ends = wrapped.windows(END.len()).filter(|w| *w == END).count();
+            assert_eq!(ends, 1, "{text:?} must not end the paste early");
+        }
+    }
+
     #[test]
     fn has_end_marker_positive() {
         assert!(has_end_marker("hello\x1b[201~world"));

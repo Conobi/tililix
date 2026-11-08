@@ -361,7 +361,7 @@ mod frame_types {
     /// grid and metrics each change the key.
     #[test]
     fn frame_key_tracks_every_input() {
-        let mut term = Terminal::new(4, 10, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(4, 10).expect("terminal");
         let render = term.render_handle();
         let mut snap = Snapshot::new();
         let refresh = |term: &mut Terminal, snap: &mut Snapshot| {
@@ -458,7 +458,7 @@ mod frame_types {
     /// draws nothing and keys as no highlight.
     #[test]
     fn frame_key_changes_with_highlights() {
-        let mut term = Terminal::new(4, 12, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(4, 12).expect("terminal");
         term.feed(b"foo bar foo");
         let mut snap = term.snapshot();
         let p = params();

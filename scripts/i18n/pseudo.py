@@ -55,7 +55,7 @@ def release_out_dir() -> Path:
         cwd=ROOT, stdout=subprocess.PIPE, text=True, check=False,
     )
     if proc.returncode != 0:
-        raise PseudoError("cargo build --release failed (is Zig 0.16 on PATH?)")
+        raise PseudoError("cargo build --release failed (is Zig 0.17 on PATH?)")
     out_dir = None
     for line in proc.stdout.splitlines():
         try:

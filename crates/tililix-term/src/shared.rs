@@ -447,7 +447,7 @@ mod tests {
     /// `release` must hand over fairly exactly when the UI thread has announced demand.
     #[test]
     fn release_is_fair_only_under_demand() {
-        let s = TerminalShared::new(Terminal::new(4, 10, 0).expect("terminal"));
+        let s = TerminalShared::new(Terminal::without_scrollback(4, 10).expect("terminal"));
         assert!(!s.wants_fair_unlock());
         s.demand.fetch_add(1, Ordering::AcqRel);
         assert!(s.wants_fair_unlock());
@@ -592,7 +592,7 @@ mod draw_lock_tests {
     use std::time::{Duration, Instant};
 
     fn shared() -> Arc<TerminalShared> {
-        TerminalShared::new(Terminal::new(4, 10, 0).expect("terminal"))
+        TerminalShared::new(Terminal::without_scrollback(4, 10).expect("terminal"))
     }
 
     /// Runs `body` while another thread holds `s`'s lock; the holder lets go once `body` returned.

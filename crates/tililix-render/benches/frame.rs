@@ -33,7 +33,7 @@ fn frames(c: &mut Criterion) {
     let grid = fonts.acquire(&spec).expect("bundled font");
     let m = fonts.metrics(&grid);
     let feature_set = fonts.intern_features(&grid, &[], true);
-    let mut term = Terminal::new(50, 200, 0).expect("terminal");
+    let mut term = Terminal::without_scrollback(50, 200).expect("terminal");
     term.feed(&screen());
     let snap = term.snapshot();
     let mut params = FrameParams {

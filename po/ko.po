@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-07 22:13+0100\n"
-"PO-Revision-Date: 2026-11-07 21:31+0000\n"
+"POT-Creation-Date: 2026-11-09 23:52+0100\n"
+"PO-Revision-Date: 2026-11-10 13:12+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ko\n"
@@ -1651,11 +1651,12 @@ msgstr "터미널"
 msgid "Scrollback Lines"
 msgstr "스크롤백 줄"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=bfeb107ed315ff1f note=c72cc5c5ee742e69
-#. Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no limit.
+# tililix-mt: state=machine model=command/claude date=2026-11-10 src=6668cc392ef6c81f note=879f5a11aec8a13a
+#. Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no line limit. "GiB" is a unit of memory (gibibytes).
 #: crates/tililix-gtk/src/preferences.rs:1041
-msgid "Lines of history kept in memory. 0 for unlimited."
-msgstr "메모리에 유지할 기록 줄 수입니다. 0은 무제한입니다."
+msgid "Lines of history kept in memory. 0 for unlimited, up to 1 GiB per pane."
+msgstr ""
+"메모리에 보관할 기록 줄 수입니다. 0은 무제한이며, 패널당 최대 1 GiB입니다."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=8dd3acc70136a284 note=bde21d20c77a9e26
 #. Translators: [button] Preferences › Profile editor. Copies this profile under a new name. Max 30 chars.
@@ -2996,21 +2997,21 @@ msgstr "패널 크기 조정"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-07 src=3375697ce8252d9a note=3b97830683112062
 #. Translators: [status] Keyboard Shortcuts › search with no match. Title of the page shown when no shortcut matches the search. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:334
+#: crates/tililix-gtk/src/shortcuts_window.rs:336
 msgctxt "shortcut"
 msgid "No Results Found"
 msgstr "결과가 없습니다"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-07 src=e13c327079b7f494 note=5d1624ce1172a561
 #. Translators: [placeholder] Keyboard Shortcuts › search field. Finds a shortcut by its name or its keys. Max 30 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:342
+#: crates/tililix-gtk/src/shortcuts_window.rs:344
 msgctxt "shortcut"
 msgid "Search shortcuts"
 msgstr "바로 가기 검색"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=96183896e63f7269 note=734a4212e3049ec1
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:363
+#: crates/tililix-gtk/src/shortcuts_window.rs:365
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr "키보드 바로 가기"
@@ -3744,3 +3745,7 @@ msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 "terminal;shell;prompt;command;commandline;tiling;터미널;셸;프롬프트;명령;명령"
 "줄;타일링;"
+
+# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06 src=bfeb107ed315ff1f note=c72cc5c5ee742e69
+#~ msgid "Lines of history kept in memory. 0 for unlimited."
+#~ msgstr "메모리에 유지할 기록 줄 수입니다. 0은 무제한입니다."

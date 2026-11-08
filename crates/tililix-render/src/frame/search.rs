@@ -307,7 +307,7 @@ pub(super) mod tests {
     #[test]
     fn overlapping_matches_draw_one_box_per_stretch() {
         let (rows, cols, len) = (60, 200, 128);
-        let mut term = Terminal::new(rows, cols, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(rows, cols).expect("terminal");
         term.feed(&vec![b'a'; rows * cols]);
         let mut snap = term.snapshot();
         let at = |i: usize| (i / cols, i % cols);
@@ -362,7 +362,7 @@ pub(super) mod tests {
 
     #[test]
     fn concealed_cells_get_no_box() {
-        let mut term = Terminal::new(1, 8, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(1, 8).expect("terminal");
         term.feed(b"ab\x1b[8mcd\x1b[0mef");
         let mut snap = term.snapshot();
         highlight(&mut snap, &[((0, 0), (0, 5)), ((0, 2), (0, 3))], None);
@@ -371,7 +371,7 @@ pub(super) mod tests {
 
     #[test]
     fn stale_highlights_draw_no_box() {
-        let mut term = Terminal::new(2, 8, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 8).expect("terminal");
         term.feed(b"foo");
         let mut snap = term.snapshot();
         highlight(&mut snap, &[((0, 0), (0, 2))], None);
@@ -408,7 +408,7 @@ pub(super) mod tests {
 
     #[test]
     fn sorted_runs_put_plain_before_selected_within_a_row() {
-        let mut term = Terminal::new(2, 12, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 12).expect("terminal");
         term.feed(b"foo bar foo\r\nfoo");
         let mut snap = term.snapshot();
         highlight(

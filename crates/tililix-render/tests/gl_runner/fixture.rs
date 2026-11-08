@@ -111,7 +111,12 @@ impl Fixture {
 
     /// `terminal` keeping `scrollback` lines of history.
     pub fn scrollback_terminal(&self, rows: usize, cols: usize, scrollback: usize) -> Terminal {
-        let mut term = Terminal::new(rows, cols, scrollback).expect("terminal");
+        let mut term = if scrollback == 0 {
+            Terminal::without_scrollback(rows, cols)
+        } else {
+            Terminal::new(rows, cols, scrollback)
+        }
+        .expect("terminal");
         term.set_cell_size(self.metrics.width, self.metrics.height);
         let t = |c: [u8; 3]| (c[0], c[1], c[2]);
         term.set_default_colors(t(FOREGROUND), t(BACKGROUND), None, &[]);

@@ -1386,7 +1386,7 @@ mod frame_params_tests {
     use tililix_vt::Terminal;
 
     fn snapshot_after(bytes: &[u8]) -> Snapshot {
-        let mut terminal = Terminal::new(4, 10, 0).expect("terminal");
+        let mut terminal = Terminal::without_scrollback(4, 10).expect("terminal");
         terminal.feed(bytes);
         terminal.snapshot()
     }

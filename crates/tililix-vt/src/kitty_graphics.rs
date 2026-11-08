@@ -26,12 +26,13 @@ pub enum PlacementLayer {
 }
 
 impl PlacementLayer {
-    fn to_ffi(self) -> i32 {
+    /// The iterator filter for this layer (`GHOSTTY_IMAGE_LAYER_MASK_*`; 0 is no filter).
+    fn to_mask(self) -> u32 {
         match self {
-            Self::All => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_ALL,
-            Self::BelowBackground => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG,
-            Self::BelowText => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT,
-            Self::AboveText => ffi::GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT,
+            Self::All => 0,
+            Self::BelowBackground => ffi::GHOSTTY_IMAGE_LAYER_MASK_BELOW_BACKGROUND,
+            Self::BelowText => ffi::GHOSTTY_IMAGE_LAYER_MASK_BELOW_TEXT,
+            Self::AboveText => ffi::GHOSTTY_IMAGE_LAYER_MASK_ABOVE_TEXT,
         }
     }
 
@@ -172,7 +173,7 @@ impl<'t> KittyGraphics<'t> {
         layer: PlacementLayer,
         mut callback: impl FnMut(Visited<'_>),
     ) {
-        ffi::kitty_placement_iterator_set_layer(iterator.handle, layer.to_ffi());
+        ffi::kitty_placement_iterator_set_layer(iterator.handle, layer.to_mask());
 
         // Populate the iterator from storage.
         if !ffi::kitty_graphics_fill_iterator(self.handle, iterator.handle) {
@@ -180,10 +181,7 @@ impl<'t> KittyGraphics<'t> {
         }
 
         while ffi::kitty_placement_next(iterator.handle) {
-            let image_id = ffi::kitty_placement_u32(
-                iterator.handle,
-                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID,
-            );
+            let image_id = ffi::kitty_placement_data_image_id(iterator.handle).unwrap_or(0);
             let Some(image) = ffi::kitty_graphics_image(self.handle, image_id) else {
                 continue;
             };
@@ -200,14 +198,8 @@ impl<'t> KittyGraphics<'t> {
             }
 
             // Get sub-cell offsets.
-            let x_offset = ffi::kitty_placement_u32(
-                iterator.handle,
-                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET,
-            );
-            let y_offset = ffi::kitty_placement_u32(
-                iterator.handle,
-                ffi::GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET,
-            );
+            let x_offset = ffi::kitty_placement_data_x_offset(iterator.handle).unwrap_or(0);
+            let y_offset = ffi::kitty_placement_data_y_offset(iterator.handle).unwrap_or(0);
 
             // Get image dimensions and pixel data.
             let raw = ffi::kitty_image_raw(image, self.terminal);

@@ -618,7 +618,7 @@ mod tests {
 
     /// A terminal fed `bytes` and the frame drawn from it.
     fn frame(rows: usize, cols: usize, bytes: &[u8]) -> (Terminal, Snapshot) {
-        let mut t = Terminal::new(rows, cols, 0).expect("terminal");
+        let mut t = Terminal::without_scrollback(rows, cols).expect("terminal");
         t.feed(bytes);
         let snap = t.snapshot();
         (t, snap)

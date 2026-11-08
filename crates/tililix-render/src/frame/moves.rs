@@ -659,7 +659,7 @@ mod gl_tests {
 
     /// A `rows` × `cols` view, cursor at its origin.
     fn view(rows: usize, cols: usize) -> Snapshot {
-        let mut term = Terminal::new(rows, cols, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(rows, cols).expect("terminal");
         let mut snap = Snapshot::new();
         let render = term.render_handle();
         {

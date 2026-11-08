@@ -998,10 +998,10 @@ fn resolve_cell(
     }
 
     if codepoints.is_empty() {
-        if style.inverse && !style.fg_color.is_set() {
+        if style.has(ffi::GHOSTTY_STYLE_FLAG_INVERSE) && !style.fg_color.is_set() {
             flags = flags | CellFlags::BG_IS_DEFAULT_FG;
         }
-        let bg = if style.inverse {
+        let bg = if style.has(ffi::GHOSTTY_STYLE_FLAG_INVERSE) {
             rgb(resolve(style.fg_color, colors.foreground))
         } else if style.bg_color.is_set() {
             rgb(resolve(style.bg_color, colors.background))
@@ -1046,7 +1046,9 @@ fn resolve_cell(
     }
 
     let fg_color = match style.fg_color.palette_index() {
-        Some(index) if style.bold && index < 8 => ffi::GhosttyStyleColor::from_palette(index + 8),
+        Some(index) if style.has(ffi::GHOSTTY_STYLE_FLAG_BOLD) && index < 8 => {
+            ffi::GhosttyStyleColor::from_palette(index + 8)
+        }
         _ => style.fg_color,
     };
     let fg = resolve(fg_color, colors.foreground);
@@ -1055,7 +1057,7 @@ fn resolve_cell(
     } else {
         (colors.background, false)
     };
-    let (fg, bg, has_bg) = if style.inverse {
+    let (fg, bg, has_bg) = if style.has(ffi::GHOSTTY_STYLE_FLAG_INVERSE) {
         (bg, fg, true)
     } else {
         (fg, bg, has_bg)
@@ -1064,18 +1066,18 @@ fn resolve_cell(
     let attrs = CellAttributes {
         fg: rgb(fg),
         bg: if has_bg { rgb(bg) } else { Color::Default },
-        bold: style.bold,
-        italic: style.italic,
-        underline: underline_style(style.underline),
+        bold: style.has(ffi::GHOSTTY_STYLE_FLAG_BOLD),
+        italic: style.has(ffi::GHOSTTY_STYLE_FLAG_ITALIC),
+        underline: underline_style(style.underline()),
         underline_color: if style.underline_color.is_set() {
             rgb(resolve(style.underline_color, colors.foreground))
         } else {
             Color::Default
         },
-        strikethrough: style.strikethrough,
+        strikethrough: style.has(ffi::GHOSTTY_STYLE_FLAG_STRIKETHROUGH),
         inverse: false,
-        dim: style.faint,
-        invisible: style.invisible,
+        dim: style.has(ffi::GHOSTTY_STYLE_FLAG_FAINT),
+        invisible: style.has(ffi::GHOSTTY_STYLE_FLAG_INVISIBLE),
     };
     (c, flags, attrs, extra)
 }
@@ -1085,7 +1087,7 @@ fn resolve_cell(
 fn default_colour_flags(style: &ffi::GhosttyStyle) -> CellFlags {
     let (fg_set, bg_set) = (style.fg_color.is_set(), style.bg_color.is_set());
     let mut flags = CellFlags::empty();
-    if style.inverse {
+    if style.has(ffi::GHOSTTY_STYLE_FLAG_INVERSE) {
         if !bg_set {
             flags = flags | CellFlags::FG_IS_DEFAULT_BG;
         }
@@ -1364,7 +1366,7 @@ mod tests {
         let palette = [ffi::GhosttyColorRgb { r: 9, g: 9, b: 9 }; 256];
         let unknown = ffi::GhosttyStyleColor {
             tag: 3,
-            value: ffi::GhosttyStyleColorValue { _padding: u64::MAX },
+            value: ffi::GhosttyStyleColorValue { palette: 0 },
         };
         assert_eq!(
             resolve_style_color(unknown, default_rgb, &palette),
@@ -1878,7 +1880,7 @@ mod tests {
         codepoints: &[u32],
         edit: impl FnOnce(&mut ffi::GhosttyStyle),
     ) -> (CellFlags, crate::cell::CellAttributes) {
-        let mut style = ffi::GhosttyStyle::init_sized();
+        let mut style = ffi::GhosttyStyle::default();
         edit(&mut style);
         let raw = ffi::RawCell {
             len: codepoints.len(),
@@ -1934,7 +1936,7 @@ mod tests {
 
     #[test]
     fn inverse_without_colours_swaps_both_defaults() {
-        let (flags, attrs) = resolve_with(&[A], |s| s.inverse = true);
+        let (flags, attrs) = resolve_with(&[A], |s| s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true));
         assert_eq!(default_flags(flags), [false, true, true]);
         assert_eq!(
             (attrs.fg, attrs.bg),
@@ -1945,7 +1947,7 @@ mod tests {
     #[test]
     fn inverse_with_a_background_leaves_the_default_foreground_as_bg() {
         let (flags, attrs) = resolve_with(&[A], |s| {
-            s.inverse = true;
+            s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true);
             s.bg_color = style_rgb(7, 8, 9);
         });
         assert_eq!(default_flags(flags), [false, false, true]);
@@ -1958,7 +1960,7 @@ mod tests {
     #[test]
     fn inverse_with_a_foreground_leaves_the_default_background_as_fg() {
         let (flags, attrs) = resolve_with(&[A], |s| {
-            s.inverse = true;
+            s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true);
             s.fg_color = style_rgb(7, 8, 9);
         });
         assert_eq!(default_flags(flags), [false, true, false]);
@@ -1971,7 +1973,7 @@ mod tests {
     #[test]
     fn inverse_with_both_colours_has_no_default() {
         let (flags, _) = resolve_with(&[A], |s| {
-            s.inverse = true;
+            s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true);
             s.fg_color = style_rgb(7, 8, 9);
             s.bg_color = style_rgb(9, 8, 7);
         });
@@ -1980,11 +1982,11 @@ mod tests {
 
     #[test]
     fn an_inverted_blank_cell_flags_the_default_foreground_background() {
-        let (flags, attrs) = resolve_with(&[], |s| s.inverse = true);
+        let (flags, attrs) = resolve_with(&[], |s| s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true));
         assert_eq!(default_flags(flags), [false, false, true]);
         assert_eq!(attrs.bg, Color::Rgb(1, 2, 3));
         let (flags, _) = resolve_with(&[], |s| {
-            s.inverse = true;
+            s.set(ffi::GHOSTTY_STYLE_FLAG_INVERSE, true);
             s.fg_color = style_rgb(7, 8, 9);
         });
         assert_eq!(default_flags(flags), [false; 3]);
@@ -2319,16 +2321,29 @@ mod tests {
         assert!(snap.kitty().images.is_empty());
     }
 
-    /// `clear` sends ED 2 then ED 3: an image already in the scrollback must
-    /// not come back over the cleared screen.
+    /// ED 3 erases the scrollback: a placement already scrolled into it is
+    /// removed (upstream keeps the unplaced image until quota eviction). The
+    /// placement is seen in history first, so the test cannot pass on an
+    /// image that never was there.
     #[test]
-    fn clearing_the_scrollback_removes_images_anchored_in_it() {
+    fn clearing_the_scrollback_removes_placements_anchored_in_it() {
         let (mut term, render, mut snap) = kitty_terminal();
         term.feed(RED);
         term.feed(&b"\r\n".repeat(30));
         refresh(&mut term, &render, &mut snap);
-        assert!(snap.kitty().placements.is_empty(), "image still on screen");
+        assert!(
+            snap.kitty().placements.is_empty(),
+            "image scrolled out of the active area"
+        );
+        term.scroll_viewport_delta(-1000);
+        refresh(&mut term, &render, &mut snap);
+        assert_eq!(
+            snap.kitty().placements.len(),
+            1,
+            "the placement is visible in history"
+        );
         term.feed(b"\x1b[H\x1b[2J\x1b[3J");
+        term.scroll_viewport_delta(-1000);
         refresh(&mut term, &render, &mut snap);
         assert!(
             snap.kitty().placements.is_empty(),

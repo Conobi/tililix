@@ -106,16 +106,34 @@ pub struct GhosttyColorRgb {
 /// Palette color index (0-255).
 pub type GhosttyColorPaletteIndex = u8;
 
+/// A caller-provided buffer for codepoints (`GhosttyCodepointBuffer`): the
+/// library writes up to `cap` of them and sets `len` to the total, whether
+/// or not they all fit.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyCodepointBuffer {
+    pub ptr: *mut u32,
+    pub cap: usize,
+    pub len: usize,
+}
+
+/// A render-state row's identity across updates (`GhosttyRenderStateRowId`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyRenderStateRowId {
+    pub bits: [u64; 2],
+}
+
 // ---------------------------------------------------------------------------
 // Style types
 // ---------------------------------------------------------------------------
 
 /// Style color tag saying which [`GhosttyStyleColorValue`] field is active.
 ///
-/// C writes it, so it is a plain `int`: a tag from a newer library stays
+/// C writes it, so it is a plain byte: a tag from a newer library stays
 /// representable (a Rust enum would make it undefined behaviour) and reads
 /// as "no colour".
-pub type GhosttyStyleColorTag = i32;
+pub type GhosttyStyleColorTag = u8;
 /// No color set (use default).
 pub const GHOSTTY_STYLE_COLOR_NONE: GhosttyStyleColorTag = 0;
 /// Palette index color.
@@ -131,7 +149,7 @@ pub const GHOSTTY_SGR_UNDERLINE_CURLY: i32 = 3;
 pub const GHOSTTY_SGR_UNDERLINE_DOTTED: i32 = 4;
 pub const GHOSTTY_SGR_UNDERLINE_DASHED: i32 = 5;
 
-/// Style color value union.
+/// Style color value union (3 bytes).
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union GhosttyStyleColorValue {
@@ -139,8 +157,6 @@ pub union GhosttyStyleColorValue {
     pub palette: GhosttyColorPaletteIndex,
     /// Direct RGB color (valid when tag is Rgb).
     pub rgb: GhosttyColorRgb,
-    /// Padding for ABI compatibility.
-    pub _padding: u64,
 }
 
 /// Tagged union for a style color.
@@ -163,46 +179,82 @@ impl GhosttyStyleColor {
     }
 }
 
-/// Terminal cell style attributes.
-///
-/// Sized struct: the `size` field must be set to `size_of::<Self>()`.
+/// Bit set of the boolean SGR attributes plus the underline kind
+/// (`GhosttyStyleFlags`).
+pub type GhosttyStyleFlags = u16;
+pub const GHOSTTY_STYLE_FLAG_BOLD: GhosttyStyleFlags = 1 << 0;
+pub const GHOSTTY_STYLE_FLAG_ITALIC: GhosttyStyleFlags = 1 << 1;
+pub const GHOSTTY_STYLE_FLAG_FAINT: GhosttyStyleFlags = 1 << 2;
+pub const GHOSTTY_STYLE_FLAG_BLINK: GhosttyStyleFlags = 1 << 3;
+pub const GHOSTTY_STYLE_FLAG_INVERSE: GhosttyStyleFlags = 1 << 4;
+pub const GHOSTTY_STYLE_FLAG_INVISIBLE: GhosttyStyleFlags = 1 << 5;
+pub const GHOSTTY_STYLE_FLAG_STRIKETHROUGH: GhosttyStyleFlags = 1 << 6;
+pub const GHOSTTY_STYLE_FLAG_OVERLINE: GhosttyStyleFlags = 1 << 7;
+/// Bit position of the underline kind (a `GHOSTTY_SGR_UNDERLINE_*` value) in the flags.
+pub const GHOSTTY_STYLE_UNDERLINE_SHIFT: u32 = 8;
+/// The underline kind's bits in the flags.
+pub const GHOSTTY_STYLE_UNDERLINE_MASK: GhosttyStyleFlags = 0x7 << GHOSTTY_STYLE_UNDERLINE_SHIFT;
+
+/// Terminal cell style attributes: three colours and a flag word. All-zero
+/// is the default style.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct GhosttyStyle {
-    /// Size of this struct in bytes.
-    pub size: usize,
     /// Foreground color.
     pub fg_color: GhosttyStyleColor,
     /// Background color.
     pub bg_color: GhosttyStyleColor,
     /// Underline color.
     pub underline_color: GhosttyStyleColor,
-    /// Bold flag.
-    pub bold: bool,
-    /// Italic flag.
-    pub italic: bool,
-    /// Faint/dim flag.
-    pub faint: bool,
-    /// Blink flag.
-    pub blink: bool,
-    /// Inverse/reverse video flag.
-    pub inverse: bool,
-    /// Invisible flag.
-    pub invisible: bool,
-    /// Strikethrough flag.
-    pub strikethrough: bool,
-    /// Overline flag.
-    pub overline: bool,
-    /// Underline style, one of `GHOSTTY_SGR_UNDERLINE_*`.
-    pub underline: i32,
+    /// Attribute bits, `GHOSTTY_STYLE_FLAG_*` plus the underline kind.
+    pub flags: GhosttyStyleFlags,
+    /// Reserved; always zero.
+    pub reserved: u16,
+}
+
+impl Default for GhosttyStyle {
+    fn default() -> Self {
+        let none = GhosttyStyleColor {
+            tag: GHOSTTY_STYLE_COLOR_NONE,
+            value: GhosttyStyleColorValue {
+                rgb: GhosttyColorRgb { r: 0, g: 0, b: 0 },
+            },
+        };
+        Self {
+            fg_color: none,
+            bg_color: none,
+            underline_color: none,
+            flags: 0,
+            reserved: 0,
+        }
+    }
 }
 
 impl GhosttyStyle {
-    /// Create a zeroed style with the `size` field set.
-    pub fn init_sized() -> Self {
-        let mut s: Self = unsafe { std::mem::zeroed() };
-        s.size = std::mem::size_of::<Self>();
-        s
+    /// Whether every bit of `flag` (a `GHOSTTY_STYLE_FLAG_*`) is set.
+    pub fn has(&self, flag: GhosttyStyleFlags) -> bool {
+        self.flags & flag == flag
+    }
+
+    /// Sets or clears `flag` (a `GHOSTTY_STYLE_FLAG_*`).
+    pub fn set(&mut self, flag: GhosttyStyleFlags, on: bool) {
+        if on {
+            self.flags |= flag;
+        } else {
+            self.flags &= !flag;
+        }
+    }
+
+    /// The underline kind, one of `GHOSTTY_SGR_UNDERLINE_*`.
+    pub fn underline(&self) -> i32 {
+        i32::from((self.flags & GHOSTTY_STYLE_UNDERLINE_MASK) >> GHOSTTY_STYLE_UNDERLINE_SHIFT)
+    }
+
+    /// Sets the underline kind (a `GHOSTTY_SGR_UNDERLINE_*` value of 0 to 7).
+    pub fn set_underline(&mut self, kind: u8) {
+        self.flags = (self.flags & !GHOSTTY_STYLE_UNDERLINE_MASK)
+            | ((GhosttyStyleFlags::from(kind) << GHOSTTY_STYLE_UNDERLINE_SHIFT)
+                & GHOSTTY_STYLE_UNDERLINE_MASK);
     }
 }
 
@@ -257,36 +309,36 @@ pub const GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT: i32 = 23;
 pub const GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT: i32 = 25;
 
 // Terminal option types for ghostty_terminal_set().
-pub const GHOSTTY_TERMINAL_OPT_USERDATA: i32 = 0;
-pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: i32 = 1;
-pub const GHOSTTY_TERMINAL_OPT_BELL: i32 = 2;
-pub const GHOSTTY_TERMINAL_OPT_XTVERSION: i32 = 4;
-pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 5;
-pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 6;
-pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 8;
-pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 10;
+pub const GHOSTTY_TERMINAL_OPT_USERDATA: i32 = 1;
+pub const GHOSTTY_TERMINAL_OPT_WRITE_PTY: i32 = 2;
+pub const GHOSTTY_TERMINAL_OPT_BELL: i32 = 3;
+pub const GHOSTTY_TERMINAL_OPT_XTVERSION: i32 = 5;
+pub const GHOSTTY_TERMINAL_OPT_TITLE_CHANGED: i32 = 6;
+pub const GHOSTTY_TERMINAL_OPT_SIZE: i32 = 7;
+pub const GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES: i32 = 9;
+pub const GHOSTTY_TERMINAL_OPT_PWD: i32 = 11;
 /// Default dynamic colours (`GhosttyColorRgb*`, NULL clears).
-pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: i32 = 11;
-pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: i32 = 12;
-pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 13;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND: i32 = 12;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: i32 = 13;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 14;
 /// Default palette (`GhosttyColorRgb[256]*`, NULL restores the stock one).
-pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 14;
-pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 27;
-pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 28;
-pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 29;
-pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 30;
+pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 15;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 29;
+pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 30;
+pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 31;
 /// Clipboard write callback (`GhosttyTerminalClipboardWriteFn`).
-pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: i32 = 26;
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: i32 = 27;
 /// OSC 5522 write cap in decoded bytes (`size_t*`; NULL restores 64 MiB).
-pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES: i32 = 39;
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
 /// Reads the OSC 5522 write cap (`size_t`).
 pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
 /// Clipboard read callback (`GhosttyTerminalClipboardReadFn`); installing it
 /// also makes DECRQM `?5522` report the mode.
-pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ: i32 = 38;
+pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ: i32 = 39;
 /// Sets the active screen's selection (`const GhosttySelection*`, copied into
 /// tracked pins during the call; NULL clears).
-pub const GHOSTTY_TERMINAL_OPT_SELECTION: i32 = 21;
+pub const GHOSTTY_TERMINAL_OPT_SELECTION: i32 = 22;
 
 // `GhosttyClipboardLocation`.
 pub const GHOSTTY_CLIPBOARD_LOCATION_STANDARD: i32 = 0;
@@ -350,7 +402,7 @@ pub const GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW: i32 = 3;
 pub const GHOSTTY_RENDER_STATE_DIRTY_FALSE: i32 = 0;
 
 // Render state options.
-pub const GHOSTTY_RENDER_STATE_OPTION_DIRTY: i32 = 0;
+pub const GHOSTTY_RENDER_STATE_OPT_DIRTY: i32 = 1;
 
 // Row data types for ghostty_render_state_row_get().
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY: i32 = 1;
@@ -362,7 +414,7 @@ pub const GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION: i32 = 4;
 pub const GHOSTTY_RENDER_STATE_ROW_DATA_ID: i32 = 7;
 
 // Row options.
-pub const GHOSTTY_RENDER_STATE_ROW_OPTION_DIRTY: i32 = 0;
+pub const GHOSTTY_RENDER_STATE_ROW_OPT_DIRTY: i32 = 1;
 
 // Row cells data types.
 pub const GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW: i32 = 1;
@@ -419,14 +471,11 @@ pub const GHOSTTY_POINT_TAG_HISTORY: i32 = 3;
 // Grid reference
 // ---------------------------------------------------------------------------
 
-/// A resolved reference to a terminal cell position.
-///
-/// Sized struct: `size` must be set to `size_of::<Self>()`.
+/// A resolved reference to a terminal cell position, valid until the
+/// terminal next changes.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct GhosttyGridRef {
-    /// Size of this struct in bytes.
-    pub size: usize,
     /// Internal node pointer.
     pub node: *mut c_void,
     /// Column position.
@@ -436,37 +485,24 @@ pub struct GhosttyGridRef {
 }
 
 impl GhosttyGridRef {
-    /// Create a zeroed grid ref with the `size` field set.
-    pub fn init_sized() -> Self {
-        let mut s: Self = unsafe { std::mem::zeroed() };
-        s.size = std::mem::size_of::<Self>();
-        s
+    /// A reference to nothing: the starting value of an out-parameter.
+    pub fn empty() -> Self {
+        Self {
+            node: std::ptr::null_mut(),
+            x: 0,
+            y: 0,
+        }
     }
 }
 
 /// A linear range between two untracked grid refs (inclusive), valid only
 /// until the next terminal change.
-///
-/// Sized struct: `size` must be set to `size_of::<Self>()`.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub struct GhosttySelection {
-    pub size: usize,
     pub start: GhosttyGridRef,
     pub end: GhosttyGridRef,
     pub rectangle: bool,
-}
-
-impl GhosttySelection {
-    /// Zeroed, with every `size` field set.
-    pub fn init_sized() -> Self {
-        Self {
-            size: std::mem::size_of::<Self>(),
-            start: GhosttyGridRef::init_sized(),
-            end: GhosttyGridRef::init_sized(),
-            rectangle: false,
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -581,14 +617,16 @@ pub const GHOSTTY_DA_DEVICE_TYPE_VT220: u16 = 1;
 // Scroll viewport types
 // ---------------------------------------------------------------------------
 
-/// Scroll to the top of scrollback.
-pub const GHOSTTY_SCROLL_VIEWPORT_TOP: i32 = 0;
+/// `GhosttyTerminalScrollViewportTag`: scroll to the top of scrollback.
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_TOP: i32 = 0;
 /// Scroll to the bottom (active area).
-pub const GHOSTTY_SCROLL_VIEWPORT_BOTTOM: i32 = 1;
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM: i32 = 1;
 /// Scroll by a delta amount.
-pub const GHOSTTY_SCROLL_VIEWPORT_DELTA: i32 = 2;
-/// Scroll so a screen row is the viewport's first (fourth implicit enumerator).
-pub const GHOSTTY_SCROLL_VIEWPORT_ROW: i32 = 3;
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA: i32 = 2;
+/// Scroll so a screen row is the viewport's first.
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW: i32 = 3;
+/// Scroll by a number of shell prompts (negative = up).
+pub const GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT: i32 = 4;
 
 /// Scroll viewport value union.
 #[repr(C)]
@@ -596,9 +634,11 @@ pub const GHOSTTY_SCROLL_VIEWPORT_ROW: i32 = 3;
 pub union GhosttyTerminalScrollViewportValue {
     /// Scroll delta (negative = up, positive = down).
     pub delta: isize,
-    /// Screen row to show first (`GHOSTTY_SCROLL_VIEWPORT_ROW`), in the row
+    /// Screen row to show first (`GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW`), in the row
     /// space of the scrollbar's `offset`.
     pub row: usize,
+    /// Prompts to scroll by (`GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT`).
+    pub delta_prompt: isize,
     /// Padding for ABI compatibility.
     pub _padding: [u64; 2],
 }
@@ -889,25 +929,36 @@ pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET: i32 = 4;
 pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET: i32 = 5;
 pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z: i32 = 12;
 
-// Kitty placement layer filter values.
-pub const GHOSTTY_KITTY_PLACEMENT_LAYER_ALL: i32 = 0;
-pub const GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_BG: i32 = 1;
-pub const GHOSTTY_KITTY_PLACEMENT_LAYER_BELOW_TEXT: i32 = 2;
-pub const GHOSTTY_KITTY_PLACEMENT_LAYER_ABOVE_TEXT: i32 = 3;
+// Image layers (`GhosttyImageLayer`) and the filter masks built from them.
+pub const GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND: i32 = 0;
+pub const GHOSTTY_IMAGE_LAYER_BELOW_TEXT: i32 = 1;
+pub const GHOSTTY_IMAGE_LAYER_ABOVE_TEXT: i32 = 2;
+pub const GHOSTTY_IMAGE_LAYER_MASK_BELOW_BACKGROUND: u32 =
+    1 << GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND;
+pub const GHOSTTY_IMAGE_LAYER_MASK_BELOW_TEXT: u32 = 1 << GHOSTTY_IMAGE_LAYER_BELOW_TEXT;
+pub const GHOSTTY_IMAGE_LAYER_MASK_ABOVE_TEXT: u32 = 1 << GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
 
-// Placement iterator options.
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPTION_LAYER: i32 = 0;
+// Placement iterator options. The layer value is a `u32` mask of
+// `GHOSTTY_IMAGE_LAYER_MASK_*` bits; 0 visits every layer.
+pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT_LAYER: i32 = 1;
 
 // Image data kinds.
-pub const GHOSTTY_KITTY_IMAGE_DATA_WIDTH: i32 = 3;
-pub const GHOSTTY_KITTY_IMAGE_DATA_HEIGHT: i32 = 4;
-pub const GHOSTTY_KITTY_IMAGE_DATA_FORMAT: i32 = 5;
-pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR: i32 = 7;
-pub const GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN: i32 = 8;
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH: i32 = 3;
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT: i32 = 4;
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT: i32 = 5;
+/// Tightly packed row-major pixels (`GhosttyString`), valid until the next
+/// mutating terminal call; `GHOSTTY_NO_VALUE` while the image is pending.
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS: i32 = 7;
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_EXPECTED_LEN: i32 = 8;
+/// Per-image generation stamp (`uint64_t`); never 0 for a stored image.
+pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION: i32 = 9;
 
 // Image format values.
 pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGB: i32 = 0;
 pub const GHOSTTY_KITTY_IMAGE_FORMAT_RGBA: i32 = 1;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_PNG: i32 = 2;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA: i32 = 3;
+pub const GHOSTTY_KITTY_IMAGE_FORMAT_GRAY: i32 = 4;
 
 // Terminal data for kitty graphics.
 pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT: i32 = 26;
@@ -917,15 +968,15 @@ pub const GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 29;
 pub const GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS: i32 = 30;
 
 // Terminal options for kitty graphics.
-pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 15;
-pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE: i32 = 16;
-pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE: i32 = 17;
-pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 18;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT: i32 = 16;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE: i32 = 17;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE: i32 = 18;
+pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 19;
 
 // Sys option for PNG decoder.
-pub const GHOSTTY_SYS_OPT_DECODE_PNG: i32 = 1;
+pub const GHOSTTY_SYS_OPT_DECODE_PNG: i32 = 2;
 // Sys option for the log callback.
-pub const GHOSTTY_SYS_OPT_LOG: i32 = 2;
+pub const GHOSTTY_SYS_OPT_LOG: i32 = 3;
 
 /// Combined rendering geometry for a Kitty graphics placement.
 #[repr(C)]
@@ -1006,6 +1057,8 @@ pub struct GhosttyAllocatorVtable {
             ret_addr: usize,
         ),
     >,
+    /// Reserved for future entries; must be null.
+    pub reserved: [*mut c_void; 4],
 }
 
 /// Custom memory allocator.
@@ -1032,6 +1085,16 @@ pub type GhosttySysDecodePngFn = unsafe extern "C" fn(
     data_len: usize,
     out: *mut GhosttySysImage,
 ) -> bool;
+
+/// Log callback signature (`GHOSTTY_SYS_OPT_LOG`); `level` is a `GhosttySysLogLevel`.
+pub type GhosttySysLogFn = unsafe extern "C" fn(
+    userdata: *mut c_void,
+    level: std::os::raw::c_int,
+    scope: *const u8,
+    scope_len: usize,
+    message: *const u8,
+    message_len: usize,
+);
 
 // ---------------------------------------------------------------------------
 // Mouse encoder types
@@ -1121,9 +1184,9 @@ impl GhosttyMouseEncoderSize {
 }
 
 // Mouse encoder options.
-pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: i32 = 2;
-pub const GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: i32 = 3;
-pub const GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL: i32 = 4;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_SIZE: i32 = 3;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED: i32 = 4;
+pub const GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL: i32 = 5;
 
 // ---------------------------------------------------------------------------
 // Callback types for terminal effects
@@ -1157,18 +1220,17 @@ pub type GhosttyTerminalXtversionFn =
 
 /// Bell callback: triggered on BEL character.
 pub type GhosttyTerminalBellFn =
-    Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void);
 
 /// Title-changed callback: triggered on OSC 0/2.
 pub type GhosttyTerminalTitleChangedFn =
-    Option<unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void)>;
+    unsafe extern "C" fn(terminal: GhosttyTerminal, userdata: *mut c_void);
 
-/// OSC 9 / OSC 777 notification request (sized struct). Both strings are
-/// borrowed for the duration of the callback only; `title` is empty for OSC 9.
+/// OSC 9 / OSC 777 notification request. Both strings are borrowed for the
+/// duration of the callback only; `title` is empty for OSC 9.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GhosttyTerminalDesktopNotification {
-    pub size: usize,
     pub title: GhosttyString,
     pub body: GhosttyString,
 }
@@ -1186,12 +1248,11 @@ pub const GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR: i32 = 2;
 pub const GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE: i32 = 3;
 pub const GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE: i32 = 4;
 
-/// OSC 9;4 progress report (sized struct). `progress` is 0..=100, or -1
-/// when the program omitted it.
+/// OSC 9;4 progress report. `progress` is 0..=100, or -1 when the program
+/// omitted it.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GhosttyTerminalProgressReport {
-    pub size: usize,
     pub state: i32,
     pub progress: i8,
 }
@@ -1203,7 +1264,7 @@ pub type GhosttyTerminalProgressReportFn = unsafe extern "C" fn(
     report: *const GhosttyTerminalProgressReport,
 );
 
-pub const GHOSTTY_TERMINAL_OPT_PWD_CHANGED: i32 = 25;
+pub const GHOSTTY_TERMINAL_OPT_PWD_CHANGED: i32 = 26;
 
 /// Pwd-changed callback (`GHOSTTY_TERMINAL_OPT_PWD_CHANGED`): OSC 7 or
 /// OSC 9;9 stored a new raw value, readable with `GHOSTTY_TERMINAL_DATA_PWD`.
@@ -1236,12 +1297,11 @@ pub type GhosttyClipboardWriteReplyFn = unsafe extern "C" fn(
     reply: *const GhosttyClipboardWriteReply,
 );
 
-/// A clipboard write request (sized struct), borrowed for the callback
-/// only. `contents_len == 0` asks for a clear.
+/// A clipboard write request, borrowed for the callback only.
+/// `contents_len == 0` asks for a clear.
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GhosttyClipboardWrite {
-    pub size: usize,
     /// A `GHOSTTY_CLIPBOARD_LOCATION_*` value.
     pub location: i32,
     pub contents: *const GhosttyClipboardContent,
@@ -1264,12 +1324,11 @@ pub type GhosttyTerminalClipboardWriteFn = unsafe extern "C" fn(
     write: *const GhosttyClipboardWrite,
 );
 
-/// A clipboard read request (sized struct), borrowed for the callback only.
-/// It carries no terminator and no protocol (OSC 52 or OSC 5522).
+/// A clipboard read request, borrowed for the callback only. It carries no
+/// terminator and no protocol (OSC 52 or OSC 5522).
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct GhosttyClipboardRead {
-    pub size: usize,
     /// A `GHOSTTY_CLIPBOARD_LOCATION_*` value.
     pub location: i32,
     pub mimes: *const GhosttyString,
@@ -1302,7 +1361,7 @@ extern "C" {
     /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_{BYTES,LINES}` (default
     /// 10 000 bytes, no line limit).
     pub(crate) fn ghostty_terminal_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         terminal: *mut GhosttyTerminal,
         cols: u16,
         rows: u16,
@@ -1354,18 +1413,10 @@ extern "C" {
         out_equal: *mut bool,
     ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_terminal_selection_format_alloc(
-        terminal: GhosttyTerminal,
-        allocator: *const GhosttyAllocator,
-        options: GhosttyTerminalSelectionFormatOptions,
-        out_ptr: *mut *mut u8,
-        out_len: *mut usize,
-    ) -> GhosttyResult;
-
     pub(crate) fn ghostty_terminal_scroll_viewport(
         terminal: GhosttyTerminal,
         behavior: GhosttyTerminalScrollViewport,
-    );
+    ) -> GhosttyResult;
 
     // Grid reference
     pub(crate) fn ghostty_grid_ref_cell(
@@ -1425,10 +1476,22 @@ extern "C" {
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_formatter_terminal_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         formatter: *mut GhosttyFormatter,
         terminal: GhosttyTerminal,
-        options: GhosttyFormatterTerminalOptions,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_formatter_set(
+        formatter: GhosttyFormatter,
+        option: i32,
+        value: *const c_void,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_formatter_format_alloc(
+        formatter: GhosttyFormatter,
+        allocator: *const GhosttyAllocator,
+        out_ptr: *mut *mut u8,
+        out_len: *mut usize,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_formatter_format(
@@ -1446,7 +1509,7 @@ extern "C" {
 
     // Render state
     pub(crate) fn ghostty_render_state_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         state: *mut GhosttyRenderState,
     ) -> GhosttyResult;
 
@@ -1471,7 +1534,7 @@ extern "C" {
 
     // Row iterator
     pub(crate) fn ghostty_render_state_row_iterator_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         out_iterator: *mut GhosttyRenderStateRowIterator,
     ) -> GhosttyResult;
 
@@ -1495,7 +1558,7 @@ extern "C" {
 
     // Row cells
     pub(crate) fn ghostty_render_state_row_cells_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         out_cells: *mut GhosttyRenderStateRowCells,
     ) -> GhosttyResult;
 
@@ -1511,16 +1574,16 @@ extern "C" {
 
     // Key encoder
     pub(crate) fn ghostty_key_encoder_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         encoder: *mut GhosttyKeyEncoder,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_key_encoder_free(encoder: GhosttyKeyEncoder);
 
-    pub(crate) fn ghostty_key_encoder_setopt_from_terminal(
+    pub(crate) fn ghostty_key_encoder_set_from_terminal(
         encoder: GhosttyKeyEncoder,
         terminal: GhosttyTerminal,
-    );
+    ) -> GhosttyResult;
 
     pub(crate) fn ghostty_key_encoder_encode(
         encoder: GhosttyKeyEncoder,
@@ -1532,47 +1595,62 @@ extern "C" {
 
     // Key event
     pub(crate) fn ghostty_key_event_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         event: *mut GhosttyKeyEvent,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_key_event_free(event: GhosttyKeyEvent);
 
-    pub(crate) fn ghostty_key_event_set_action(event: GhosttyKeyEvent, action: i32);
+    pub(crate) fn ghostty_key_event_set_action(
+        event: GhosttyKeyEvent,
+        action: i32,
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: i32);
+    pub(crate) fn ghostty_key_event_set_key(event: GhosttyKeyEvent, key: i32) -> GhosttyResult;
 
-    pub(crate) fn ghostty_key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods);
+    pub(crate) fn ghostty_key_event_set_mods(
+        event: GhosttyKeyEvent,
+        mods: GhosttyMods,
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_key_event_set_utf8(event: GhosttyKeyEvent, utf8: *const u8, len: usize);
+    pub(crate) fn ghostty_key_event_set_utf8(
+        event: GhosttyKeyEvent,
+        utf8: GhosttyString,
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32);
+    pub(crate) fn ghostty_key_event_set_unshifted_codepoint(
+        event: GhosttyKeyEvent,
+        codepoint: u32,
+    ) -> GhosttyResult;
 
     pub(crate) fn ghostty_key_event_set_consumed_mods(
         event: GhosttyKeyEvent,
         consumed_mods: GhosttyMods,
-    );
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_key_event_set_composing(event: GhosttyKeyEvent, composing: bool);
+    pub(crate) fn ghostty_key_event_set_composing(
+        event: GhosttyKeyEvent,
+        composing: bool,
+    ) -> GhosttyResult;
 
     // Mouse encoder
     pub(crate) fn ghostty_mouse_encoder_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         encoder: *mut GhosttyMouseEncoder,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_mouse_encoder_free(encoder: GhosttyMouseEncoder);
 
-    pub(crate) fn ghostty_mouse_encoder_setopt(
+    pub(crate) fn ghostty_mouse_encoder_set(
         encoder: GhosttyMouseEncoder,
         option: i32,
         value: *const c_void,
-    );
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_mouse_encoder_setopt_from_terminal(
+    pub(crate) fn ghostty_mouse_encoder_set_from_terminal(
         encoder: GhosttyMouseEncoder,
         terminal: GhosttyTerminal,
-    );
+    ) -> GhosttyResult;
 
     pub(crate) fn ghostty_mouse_encoder_encode(
         encoder: GhosttyMouseEncoder,
@@ -1582,28 +1660,37 @@ extern "C" {
         out_len: *mut usize,
     ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder);
+    pub(crate) fn ghostty_mouse_encoder_reset(encoder: GhosttyMouseEncoder) -> GhosttyResult;
 
     // Mouse event
     pub(crate) fn ghostty_mouse_event_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         event: *mut GhosttyMouseEvent,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_mouse_event_free(event: GhosttyMouseEvent);
 
-    pub(crate) fn ghostty_mouse_event_set_action(event: GhosttyMouseEvent, action: i32);
+    pub(crate) fn ghostty_mouse_event_set_action(
+        event: GhosttyMouseEvent,
+        action: i32,
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_mouse_event_set_button(event: GhosttyMouseEvent, button: i32);
+    pub(crate) fn ghostty_mouse_event_set_button(
+        event: GhosttyMouseEvent,
+        button: i32,
+    ) -> GhosttyResult;
 
-    pub(crate) fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent);
+    pub(crate) fn ghostty_mouse_event_clear_button(event: GhosttyMouseEvent) -> GhosttyResult;
 
-    pub(crate) fn ghostty_mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods);
+    pub(crate) fn ghostty_mouse_event_set_mods(
+        event: GhosttyMouseEvent,
+        mods: GhosttyMods,
+    ) -> GhosttyResult;
 
     pub(crate) fn ghostty_mouse_event_set_position(
         event: GhosttyMouseEvent,
         position: GhosttyMousePosition,
-    );
+    ) -> GhosttyResult;
 
     // Focus encoding
     pub(crate) fn ghostty_focus_encode(
@@ -1622,7 +1709,7 @@ extern "C" {
 
     // Kitty graphics placement iterator
     pub(crate) fn ghostty_kitty_graphics_placement_iterator_new(
-        allocator: *const c_void,
+        allocator: *const GhosttyAllocator,
         out_iterator: *mut GhosttyKittyGraphicsPlacementIterator,
     ) -> GhosttyResult;
 
@@ -1704,22 +1791,283 @@ extern "C" {
         data: *mut c_char,
         data_len: usize,
         bracketed: bool,
-        buf: *mut c_char,
+        buf: *mut u8,
         buf_len: usize,
         out_written: *mut usize,
     ) -> GhosttyResult;
 }
 
+// ---------------------------------------------------------------------------
+// Typed keys
+// ---------------------------------------------------------------------------
+//
+// Every `*_get` / `*_set` takes a `void*`, so a wrong type compiles and then
+// reads or writes the wrong bytes. These two macros are the only place such
+// a call is written. Each invocation is one row: helper name, library
+// function, key constant and value type. `tests/abi_source.rs` parses the
+// rows and checks every one against the key's type and direction in
+// upstream's manifest, and refuses any other use of those functions.
+//
+//   typed_get!(fn name(Handle) = ext, KEY -> T);                // zeroed start
+//   typed_get!(fn name(Handle, seed: T) = ext, KEY);            // caller's start
+//   typed_get!(fn name(Handle, seed: T) = ext, KEY, raw);       // also on failure
+//   typed_set!(fn name(Handle, &T) = ext, KEY);                 // pointer to value
+//   typed_set!(fn name(Handle, Option<&T>) = ext, KEY);         // NULL restores
+//   typed_set!(fn name(Handle, ptr T) = ext, KEY);              // value is the pointer
+//   typed_set!(fn name(ptr T) = ext, KEY);                      // same, no handle
+
+/// Plain C data for which all-zero bytes are a valid value, so a getter may
+/// start from zeroed memory. Implemented only for what the helpers read.
+///
+/// # Safety
+/// Implement it only for types whose all-zero bit pattern is a valid value.
+pub(crate) unsafe trait CZeroable {}
+
+macro_rules! c_zeroable {
+    ($($t:ty),* $(,)?) => { $(
+        // SAFETY: integers, `bool`, and `repr(C)` aggregates of them are valid all-zero.
+        unsafe impl CZeroable for $t {}
+    )* };
+}
+c_zeroable!(
+    bool,
+    u8,
+    u16,
+    u32,
+    u64,
+    usize,
+    i8,
+    i32,
+    i64,
+    f32,
+    f64,
+    GhosttyString,
+    GhosttyColorRgb,
+    GhosttyStyle,
+    GhosttyTerminalScrollbar,
+    GhosttySelection,
+    GhosttyTerminalModeConfig,
+    GhosttyCodepointBuffer,
+    GhosttyRenderStateRowId
+);
+// SAFETY: a null pointer is a valid all-zero raw pointer.
+unsafe impl<T> CZeroable for *const T {}
+// SAFETY: as above.
+unsafe impl<T> CZeroable for *mut T {}
+// SAFETY: an array of valid all-zero elements is valid all-zero.
+unsafe impl<T: CZeroable, const N: usize> CZeroable for [T; N] {}
+
+/// All-zero `T`, the starting value of a getter.
+fn zeroed_c<T: CZeroable>() -> T {
+    // SAFETY: `CZeroable` promises all-zero is a valid `T`.
+    unsafe { std::mem::zeroed() }
+}
+
+macro_rules! typed_get {
+    ($(#[$meta:meta])* fn $name:ident($handle:ty, seed: $ty:ty) = $ext:ident, $key:ident, raw) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` read of `", stringify!($key), "`; also returns the value on failure.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle, seed: $ty) -> (GhosttyResult, $ty) {
+            let mut out: $ty = seed;
+            // SAFETY: `$ext` is the getter of `$key`'s enum and `$ty` is the type the
+            // manifest says `$key` writes (checked by `tests/abi_source.rs`); `handle`
+            // is live per the caller's contract.
+            let rc = unsafe { $ext(handle, $key, (&mut out as *mut $ty).cast()) };
+            (rc, out)
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident($handle:ty, seed: $ty:ty) = $ext:ident, $key:ident) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` read of `", stringify!($key), "`, starting from `seed`.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle, seed: $ty) -> Result<$ty, GhosttyResult> {
+            let mut out: $ty = seed;
+            // SAFETY: as in the `raw` form.
+            let rc = unsafe { $ext(handle, $key, (&mut out as *mut $ty).cast()) };
+            if rc == GHOSTTY_SUCCESS { Ok(out) } else { Err(rc) }
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident($handle:ty) = $ext:ident, $key:ident -> $ty:ty) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` read of `", stringify!($key), "`.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle) -> Result<$ty, GhosttyResult> {
+            let mut out: $ty = zeroed_c();
+            // SAFETY: as in the `raw` form.
+            let rc = unsafe { $ext(handle, $key, (&mut out as *mut $ty).cast()) };
+            if rc == GHOSTTY_SUCCESS { Ok(out) } else { Err(rc) }
+        }
+    };
+}
+
+macro_rules! typed_set {
+    ($(#[$meta:meta])* fn $name:ident($handle:ty, &$ty:ty) = $ext:ident, $key:ident) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` write of `", stringify!($key), "` through a pointer to the value.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle, value: &$ty) -> GhosttyResult {
+            // SAFETY: `$ext` is the setter of `$key`'s enum, which reads one `$ty`
+            // (checked by `tests/abi_source.rs`) through the pointer during the call.
+            unsafe { $ext(handle, $key, (value as *const $ty).cast()) }
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident($handle:ty, Option<&$ty:ty>) = $ext:ident, $key:ident) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` write of `", stringify!($key), "`; `None` (NULL) restores the default.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle, value: Option<&$ty>) -> GhosttyResult {
+            // SAFETY: as above; NULL restores the option's default.
+            unsafe {
+                $ext(
+                    handle,
+                    $key,
+                    value.map_or(std::ptr::null(), |v| (v as *const $ty).cast()),
+                )
+            }
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident($handle:ty, ptr $ty:ty) = $ext:ident, $key:ident) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` write of `", stringify!($key), "`: the value is itself the pointer.")]
+        $(#[$meta])*
+        pub(crate) fn $name(handle: $handle, value: $ty) -> GhosttyResult {
+            // SAFETY: the option takes the callback or userdata pointer itself, and
+            // `$ty` is the type the manifest names for it.
+            unsafe { $ext(handle, $key, value as *const c_void) }
+        }
+    };
+    ($(#[$meta:meta])* fn $name:ident(ptr $ty:ty) = $ext:ident, $key:ident) => {
+        #[doc = concat!("Typed `", stringify!($ext), "` write of `", stringify!($key), "`: the value is itself the pointer.")]
+        $(#[$meta])*
+        pub(crate) fn $name(value: $ty) -> GhosttyResult {
+            // SAFETY: as above.
+            unsafe { $ext($key, value as *const c_void) }
+        }
+    };
+}
+
+// -- terminal data
+typed_get!(fn terminal_data_pwd(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_PWD -> GhosttyString);
+typed_get!(fn terminal_data_title(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_TITLE -> GhosttyString);
+typed_get!(
+    /// In/out: set `mode` in the seed first; the library fills `value`.
+    fn terminal_data_mode(GhosttyTerminal, seed: GhosttyTerminalModeConfig) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_MODE
+);
+typed_get!(fn terminal_data_scrollbar(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBAR -> GhosttyTerminalScrollbar);
+typed_get!(fn terminal_data_cursor_pending_wrap(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP -> bool);
+typed_get!(fn terminal_data_width_px(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_WIDTH_PX -> u32);
+typed_get!(fn terminal_data_height_px(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_HEIGHT_PX -> u32);
+typed_get!(fn terminal_data_scrollback_rows(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS -> usize);
+typed_get!(fn terminal_data_total_rows(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS -> usize);
+typed_get!(fn terminal_data_mouse_tracking(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING -> bool);
+typed_get!(fn terminal_data_active_screen(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN -> i32);
+typed_get!(fn terminal_data_kitty_graphics(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS -> GhosttyKittyGraphics);
+typed_get!(fn terminal_data_selection(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SELECTION -> GhosttySelection);
+typed_get!(fn terminal_data_color_foreground(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND -> GhosttyColorRgb);
+typed_get!(fn terminal_data_color_background(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND -> GhosttyColorRgb);
+typed_get!(fn terminal_data_color_cursor(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_CURSOR -> GhosttyColorRgb);
+typed_get!(fn terminal_data_color_palette(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE -> [GhosttyColorRgb; 256]);
+typed_get!(fn terminal_data_color_palette_default(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT -> [GhosttyColorRgb; 256]);
+typed_get!(#[cfg(test)] fn terminal_data_color_foreground_default(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT -> GhosttyColorRgb);
+typed_get!(#[cfg(test)] fn terminal_data_color_background_default(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT -> GhosttyColorRgb);
+typed_get!(#[cfg(test)] fn terminal_data_cols(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLS -> u16);
+typed_get!(#[cfg(test)] fn terminal_data_rows(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_ROWS -> u16);
+typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_lines(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES -> usize);
+typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES -> usize);
+typed_get!(#[cfg(test)] fn terminal_data_clipboard_write_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES -> usize);
+typed_get!(#[cfg(test)] fn terminal_data_kitty_image_storage_limit(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT -> u64);
+typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_file(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE -> bool);
+typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_temp_file(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE -> GhosttyString);
+typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_shared_mem(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM -> bool);
+
+// -- terminal options
+typed_set!(fn terminal_opt_userdata(GhosttyTerminal, ptr *const c_void) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_USERDATA);
+typed_set!(fn terminal_opt_write_pty(GhosttyTerminal, ptr GhosttyTerminalWritePtyFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_WRITE_PTY);
+typed_set!(fn terminal_opt_size(GhosttyTerminal, ptr GhosttyTerminalSizeFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SIZE);
+typed_set!(fn terminal_opt_device_attributes(GhosttyTerminal, ptr GhosttyTerminalDeviceAttributesFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES);
+typed_set!(fn terminal_opt_xtversion(GhosttyTerminal, ptr GhosttyTerminalXtversionFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_XTVERSION);
+typed_set!(fn terminal_opt_title_changed(GhosttyTerminal, ptr GhosttyTerminalTitleChangedFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED);
+typed_set!(fn terminal_opt_bell(GhosttyTerminal, ptr GhosttyTerminalBellFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_BELL);
+typed_set!(fn terminal_opt_desktop_notification(GhosttyTerminal, ptr GhosttyTerminalDesktopNotificationFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION);
+typed_set!(fn terminal_opt_progress_report(GhosttyTerminal, ptr GhosttyTerminalProgressReportFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT);
+typed_set!(fn terminal_opt_pwd_changed(GhosttyTerminal, ptr GhosttyTerminalPwdChangedFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_PWD_CHANGED);
+typed_set!(fn terminal_opt_render_hold(GhosttyTerminal, ptr GhosttyTerminalRenderHoldFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_RENDER_HOLD);
+typed_set!(fn terminal_opt_clipboard_write(GhosttyTerminal, ptr GhosttyTerminalClipboardWriteFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE);
+typed_set!(fn terminal_opt_clipboard_read(GhosttyTerminal, ptr GhosttyTerminalClipboardReadFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ);
+typed_set!(fn terminal_opt_scrollback_max_bytes(GhosttyTerminal, Option<&usize>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES);
+typed_set!(fn terminal_opt_scrollback_max_lines(GhosttyTerminal, Option<&usize>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES);
+typed_set!(fn terminal_opt_clipboard_write_max_bytes(GhosttyTerminal, &usize) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES);
+typed_set!(fn terminal_opt_color_foreground(GhosttyTerminal, Option<&GhosttyColorRgb>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND);
+typed_set!(fn terminal_opt_color_background(GhosttyTerminal, Option<&GhosttyColorRgb>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND);
+typed_set!(fn terminal_opt_color_cursor(GhosttyTerminal, Option<&GhosttyColorRgb>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_COLOR_CURSOR);
+typed_set!(fn terminal_opt_color_palette(GhosttyTerminal, Option<&[GhosttyColorRgb; 256]>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE);
+typed_set!(fn terminal_opt_kitty_image_storage_limit(GhosttyTerminal, &u64) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT);
+typed_set!(fn terminal_opt_kitty_image_medium_file(GhosttyTerminal, &bool) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE);
+typed_set!(fn terminal_opt_kitty_image_medium_temp_file(GhosttyTerminal, &GhosttyString) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE);
+typed_set!(fn terminal_opt_kitty_image_medium_shared_mem(GhosttyTerminal, &bool) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM);
+typed_set!(fn terminal_opt_mode(GhosttyTerminal, &GhosttyTerminalModeConfig) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_MODE);
+typed_set!(fn terminal_opt_mode_default(GhosttyTerminal, &GhosttyTerminalModeConfig) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT);
+typed_set!(fn terminal_opt_selection(GhosttyTerminal, Option<&GhosttySelection>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SELECTION);
+
+// -- render state, rows, cells
+typed_get!(fn render_data_dirty(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_DIRTY -> i32);
+typed_get!(fn render_data_rows(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_ROWS -> u16);
+typed_get!(fn render_data_cols(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_COLS -> u16);
+typed_get!(fn render_data_cursor_viewport_has_value(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE -> bool);
+typed_get!(fn render_data_cursor_viewport_x(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X -> u16);
+typed_get!(fn render_data_cursor_viewport_y(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y -> u16);
+typed_get!(fn render_data_cursor_visible(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE -> bool);
+typed_get!(fn render_data_cursor_blinking(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING -> bool);
+typed_get!(fn render_data_cursor_visual_style(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE -> i32);
+typed_get!(fn render_data_colors(GhosttyRenderState, seed: GhosttyRenderStateColors) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_COLORS);
+typed_get!(fn render_data_row_iterator(GhosttyRenderState, seed: GhosttyRenderStateRowIterator) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR);
+typed_get!(fn row_data_dirty(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY -> bool);
+typed_get!(fn row_data_raw(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_RAW -> GhosttyRow);
+typed_get!(fn row_data_id(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_ID -> GhosttyRenderStateRowId);
+typed_get!(fn row_data_selection(GhosttyRenderStateRowIterator, seed: GhosttyRenderStateRowSelection) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION);
+typed_get!(fn row_data_cells(GhosttyRenderStateRowIterator, seed: GhosttyRenderStateRowCells) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS);
+typed_get!(fn cells_data_raw(GhosttyRenderStateRowCells) = ghostty_render_state_row_cells_get, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW -> GhosttyCell);
+typed_get!(fn cells_data_style(GhosttyRenderStateRowCells) = ghostty_render_state_row_cells_get, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE -> GhosttyStyle);
+typed_get!(fn cells_data_graphemes_buf(GhosttyRenderStateRowCells, seed: GhosttyCodepointBuffer) = ghostty_render_state_row_cells_get, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF, raw);
+typed_get!(fn cell_data_wide(GhosttyCell) = ghostty_cell_get, GHOSTTY_CELL_DATA_WIDE -> i32);
+typed_get!(fn cell_data_has_hyperlink(GhosttyCell) = ghostty_cell_get, GHOSTTY_CELL_DATA_HAS_HYPERLINK -> bool);
+typed_get!(fn cell_data_codepoint(GhosttyCell) = ghostty_cell_get, GHOSTTY_CELL_DATA_CODEPOINT -> u32);
+typed_get!(fn row_value_wrap(GhosttyRow) = ghostty_row_get, GHOSTTY_ROW_DATA_WRAP -> bool);
+
+// -- Kitty graphics
+typed_get!(fn kitty_data_placement_iterator(GhosttyKittyGraphics, seed: GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_get, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR);
+typed_get!(fn kitty_image_data_width(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH -> u32);
+typed_get!(fn kitty_image_data_height(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT -> u32);
+typed_get!(fn kitty_image_data_format(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT -> i32);
+typed_get!(fn kitty_image_data_pixels(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS -> GhosttyString);
+typed_get!(fn kitty_image_data_generation(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION -> u64);
+typed_get!(fn kitty_placement_data_image_id(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID -> u32);
+typed_get!(fn kitty_placement_data_x_offset(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET -> u32);
+typed_get!(fn kitty_placement_data_y_offset(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET -> u32);
+typed_get!(fn kitty_placement_data_z(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z -> i32);
+typed_set!(fn kitty_placement_iterator_opt_layer(GhosttyKittyGraphicsPlacementIterator, &u32) = ghostty_kitty_graphics_placement_iterator_set, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT_LAYER);
+
+// -- Kitty graphics
+
+// -- encoders, formatter, system
+typed_set!(fn sys_opt_decode_png(ptr GhosttySysDecodePngFn) = ghostty_sys_set, GHOSTTY_SYS_OPT_DECODE_PNG);
+typed_set!(fn sys_opt_log(ptr GhosttySysLogFn) = ghostty_sys_set, GHOSTTY_SYS_OPT_LOG);
+typed_set!(fn mouse_encoder_opt_size(GhosttyMouseEncoder, &GhosttyMouseEncoderSize) = ghostty_mouse_encoder_set, GHOSTTY_MOUSE_ENCODER_OPT_SIZE);
+typed_set!(fn mouse_encoder_opt_any_button_pressed(GhosttyMouseEncoder, &bool) = ghostty_mouse_encoder_set, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED);
+typed_set!(fn formatter_opt_emit(GhosttyFormatter, &i32) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_EMIT);
+typed_set!(fn formatter_opt_unwrap(GhosttyFormatter, &bool) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_UNWRAP);
+typed_set!(fn formatter_opt_trim(GhosttyFormatter, &bool) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_TRIM);
+typed_set!(fn formatter_opt_selection(GhosttyFormatter, Option<&GhosttySelection>) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_SELECTION);
+typed_set!(fn formatter_opt_extras(GhosttyFormatter, &u32) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_EXTRAS);
+
+/// Logs a result the wrapper cannot act on.
+fn log_refused(step: &str, rc: GhosttyResult) {
+    if rc != GHOSTTY_SUCCESS {
+        log::debug!("libghostty-vt refused {step}: code {rc}");
+    }
+}
 /// Route libghostty-vt's internal logs to [`crate::log_bridge::forward`].
 ///
 /// libghostty-vt keeps the callback in an unsynchronised global, so call
 /// this once, before any `Terminal` exists. Returns `false` if the library
 /// refused the callback.
 pub fn install_log_callback() -> bool {
-    // SAFETY: `log_trampoline` is a `'static` fn matching `GhosttySysLogFn`.
-    unsafe {
-        ghostty_sys_set(GHOSTTY_SYS_OPT_LOG, log_trampoline as *const c_void) == GHOSTTY_SUCCESS
-    }
+    sys_opt_log(log_trampoline) == GHOSTTY_SUCCESS
 }
 
 unsafe extern "C" fn log_trampoline(
@@ -1755,25 +2103,12 @@ unsafe fn raw_slice<'a>(ptr: *const u8, len: usize) -> &'a [u8] {
 /// `terminal` must be a live handle from `ghostty_terminal_new`; the
 /// [`crate::Terminal`] owning it guarantees that.
 pub(crate) fn terminal_pwd(terminal: GhosttyTerminal) -> Vec<u8> {
-    let mut gs = GhosttyString {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
-    // SAFETY: `terminal` is live (caller contract) and `gs` is a valid out
-    // pointer of the type DATA_PWD writes.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_PWD,
-            &mut gs as *mut GhosttyString as *mut c_void,
-        )
-    };
-    if rc != GHOSTTY_SUCCESS {
-        return Vec::new();
+    match terminal_data_pwd(terminal) {
+        // SAFETY: the library returns a borrowed buffer valid until the next
+        // write or reset; it is copied before this function returns.
+        Ok(gs) => unsafe { raw_slice(gs.ptr, gs.len) }.to_vec(),
+        Err(_) => Vec::new(),
     }
-    // SAFETY: the library returns a borrowed buffer valid until the next
-    // write or reset; it is copied before this function returns.
-    unsafe { raw_slice(gs.ptr, gs.len) }.to_vec()
 }
 
 /// Current value of `mode`, or `None` if libghostty-vt does not know the mode.
@@ -1781,50 +2116,31 @@ pub(crate) fn terminal_pwd(terminal: GhosttyTerminal) -> Vec<u8> {
 /// `terminal` must be a live handle from `ghostty_terminal_new`; the
 /// [`crate::Terminal`] owning it guarantees that.
 pub(crate) fn terminal_mode(terminal: GhosttyTerminal, mode: GhosttyMode) -> Option<bool> {
-    let mut config = GhosttyTerminalModeConfig { mode, value: false };
-    // SAFETY: `terminal` is live (caller contract); DATA_MODE reads `mode`
-    // and writes `value` of the `GhosttyTerminalModeConfig` it is given.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_MODE,
-            &mut config as *mut GhosttyTerminalModeConfig as *mut c_void,
-        )
-    };
-    (rc == GHOSTTY_SUCCESS).then_some(config.value)
+    let seed = GhosttyTerminalModeConfig { mode, value: false };
+    terminal_data_mode(terminal, seed)
+        .ok()
+        .map(|config| config.value)
 }
 
 /// Sets the primary screen's scrollback limits; `None` lifts a limit.
 ///
 /// `terminal` must be live. Bytes are set first: `Some(0)` bytes is
 /// upstream's "no scrollback" switch and erases history. Both limits prune
-/// whole pages only.
+/// whole pages only. "No byte limit" is sent as `usize::MAX`: NULL would
+/// restore the 10 000-byte default, which prunes almost at once.
 pub(crate) fn terminal_set_scrollback_limits(
     terminal: GhosttyTerminal,
     max_bytes: Option<usize>,
     max_lines: Option<usize>,
 ) -> Result<(), (&'static str, GhosttyResult)> {
-    for (step, option, value) in [
-        (
-            "scrollback_max_bytes",
-            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES,
-            max_bytes,
-        ),
-        (
-            "scrollback_max_lines",
-            GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES,
-            max_lines,
-        ),
-    ] {
-        let ptr = value
-            .as_ref()
-            .map_or(std::ptr::null(), |v| v as *const usize as *const c_void);
-        // SAFETY: `terminal` is live (caller contract); both options read one
-        // `size_t` through `ptr` during the call, or treat NULL as "no limit".
-        let rc = unsafe { ghostty_terminal_set(terminal, option, ptr) };
-        if rc != GHOSTTY_SUCCESS {
-            return Err((step, rc));
-        }
+    let bytes = max_bytes.unwrap_or(usize::MAX);
+    let rc = terminal_opt_scrollback_max_bytes(terminal, Some(&bytes));
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("scrollback_max_bytes", rc));
+    }
+    let rc = terminal_opt_scrollback_max_lines(terminal, max_lines.as_ref());
+    if rc != GHOSTTY_SUCCESS {
+        return Err(("scrollback_max_lines", rc));
     }
     Ok(())
 }
@@ -1835,32 +2151,24 @@ pub(crate) fn terminal_set_clipboard_write_max_bytes(
     terminal: GhosttyTerminal,
     bytes: usize,
 ) -> bool {
-    // SAFETY: `terminal` is live (caller contract); the option reads one
-    // `size_t` through the pointer during the call.
-    let rc = unsafe {
-        ghostty_terminal_set(
-            terminal,
-            GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES,
-            &bytes as *const usize as *const c_void,
-        )
-    };
-    rc == GHOSTTY_SUCCESS
+    terminal_opt_clipboard_write_max_bytes(terminal, &bytes) == GHOSTTY_SUCCESS
 }
 
 /// Sets one default dynamic colour (`option` is `OPT_COLOR_FOREGROUND`,
 /// `_BACKGROUND` or `_CURSOR`); `None` clears it. False when libghostty
-/// refuses. `terminal` must be live.
+/// refuses (or `option` is none of the three). `terminal` must be live.
 pub(crate) fn terminal_set_default_color(
     terminal: GhosttyTerminal,
     option: i32,
     color: Option<GhosttyColorRgb>,
 ) -> bool {
-    let ptr = color.as_ref().map_or(std::ptr::null(), |c| {
-        c as *const GhosttyColorRgb as *const c_void
-    });
-    // SAFETY: `terminal` is live (caller contract); the colour options read
-    // one `GhosttyColorRgb` through `ptr` during the call, or take NULL as unset.
-    let rc = unsafe { ghostty_terminal_set(terminal, option, ptr) };
+    let color = color.as_ref();
+    let rc = match option {
+        GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND => terminal_opt_color_foreground(terminal, color),
+        GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND => terminal_opt_color_background(terminal, color),
+        GHOSTTY_TERMINAL_OPT_COLOR_CURSOR => terminal_opt_color_cursor(terminal, color),
+        _ => GHOSTTY_INVALID_VALUE,
+    };
     rc == GHOSTTY_SUCCESS
 }
 
@@ -1871,28 +2179,27 @@ pub(crate) fn terminal_set_default_palette(
     terminal: GhosttyTerminal,
     palette: Option<&[GhosttyColorRgb; 256]>,
 ) -> bool {
-    let ptr = palette.map_or(std::ptr::null(), |p| p.as_ptr() as *const c_void);
-    // SAFETY: `terminal` is live (caller contract); OPT_COLOR_PALETTE reads
-    // exactly 256 `GhosttyColorRgb` through `ptr` during the call, or takes
-    // NULL as the stock palette.
-    let rc = unsafe { ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, ptr) };
-    rc == GHOSTTY_SUCCESS
+    terminal_opt_color_palette(terminal, palette) == GHOSTTY_SUCCESS
 }
 
 /// A colour of a live `terminal` (`data` is one of the `DATA_COLOR_*`
-/// foreground/background/cursor kinds); `None` when unset.
+/// foreground/background/cursor kinds); `None` when unset or `data` is another kind.
 pub(crate) fn terminal_color(terminal: GhosttyTerminal, data: i32) -> Option<GhosttyColorRgb> {
-    let mut color = GhosttyColorRgb::default();
-    // SAFETY: `terminal` is live (caller contract); the single-colour
-    // `DATA_COLOR_*` kinds write one `GhosttyColorRgb`.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            data,
-            &mut color as *mut GhosttyColorRgb as *mut c_void,
-        )
-    };
-    (rc == GHOSTTY_SUCCESS).then_some(color)
+    match data {
+        GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND => terminal_data_color_foreground(terminal),
+        GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND => terminal_data_color_background(terminal),
+        GHOSTTY_TERMINAL_DATA_COLOR_CURSOR => terminal_data_color_cursor(terminal),
+        #[cfg(test)]
+        GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND_DEFAULT => {
+            terminal_data_color_foreground_default(terminal)
+        }
+        #[cfg(test)]
+        GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND_DEFAULT => {
+            terminal_data_color_background_default(terminal)
+        }
+        _ => Err(GHOSTTY_INVALID_VALUE),
+    }
+    .ok()
 }
 
 /// A palette of a live `terminal` (`DATA_COLOR_PALETTE` or `_PALETTE_DEFAULT`).
@@ -1900,17 +2207,20 @@ pub(crate) fn terminal_palette(
     terminal: GhosttyTerminal,
     data: i32,
 ) -> Option<[GhosttyColorRgb; 256]> {
-    let mut palette = [GhosttyColorRgb::default(); 256];
-    // SAFETY: `terminal` is live (caller contract); the palette kinds write
-    // 256 `GhosttyColorRgb` into the array.
-    let rc = unsafe { ghostty_terminal_get(terminal, data, palette.as_mut_ptr() as *mut c_void) };
-    (rc == GHOSTTY_SUCCESS).then_some(palette)
+    match data {
+        GHOSTTY_TERMINAL_DATA_COLOR_PALETTE => terminal_data_color_palette(terminal),
+        GHOSTTY_TERMINAL_DATA_COLOR_PALETTE_DEFAULT => {
+            terminal_data_color_palette_default(terminal)
+        }
+        _ => Err(GHOSTTY_INVALID_VALUE),
+    }
+    .ok()
 }
 
 /// The OSC 5522 write cap in force on a live `terminal`.
 #[cfg(test)]
 pub(crate) fn terminal_clipboard_write_max_bytes(terminal: GhosttyTerminal) -> usize {
-    terminal_get_value(terminal, GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES)
+    terminal_data_clipboard_write_max_bytes(terminal).unwrap_or(0)
 }
 
 /// Creates a terminal with the given scrollback limits (see
@@ -1945,11 +2255,7 @@ pub(crate) fn terminal_new(
 ///
 /// `terminal` must be live. `temp_dir` is the directory temporary-file
 /// transmissions must live in (libghostty-vt copies it, and also always
-/// accepts `/tmp` and `/dev/shm`). Each option has its own value type:
-/// `uint64_t*` for the limit, `bool*` for file and shared memory, and
-/// `GhosttyString*` for the temporary file. Passing a `bool*` to the
-/// latter made the library read a pointer and length out of adjacent stack
-/// bytes and copy from them.
+/// accepts `/tmp` and `/dev/shm`).
 pub(crate) fn terminal_enable_kitty_graphics(
     terminal: GhosttyTerminal,
     storage_limit_bytes: u64,
@@ -1960,39 +2266,30 @@ pub(crate) fn terminal_enable_kitty_graphics(
         ptr: temp_dir.as_ptr(),
         len: temp_dir.len(),
     };
-    let options: [(&'static str, i32, *const c_void); 4] = [
-        (
-            "kitty_image_storage_limit",
-            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-            &storage_limit_bytes as *const u64 as *const c_void,
-        ),
-        (
-            "kitty_image_medium_file",
-            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_FILE,
-            &enabled as *const bool as *const c_void,
-        ),
-        (
-            "kitty_image_medium_temp_file",
-            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-            &temp_dir as *const GhosttyString as *const c_void,
-        ),
-        (
-            "kitty_image_medium_shared_mem",
-            GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-            &enabled as *const bool as *const c_void,
-        ),
-    ];
-    for (step, option, value) in options {
-        // SAFETY: `terminal` is live (caller contract); each `value` points
-        // at a local of the exact type its option reads, alive for the
-        // whole call; the temp-dir bytes are borrowed and copied by the
-        // library before it returns.
-        let rc = unsafe { ghostty_terminal_set(terminal, option, value) };
-        if rc != GHOSTTY_SUCCESS {
-            return Err((step, rc));
+    let check = |step: &'static str, rc: GhosttyResult| {
+        if rc == GHOSTTY_SUCCESS {
+            Ok(())
+        } else {
+            Err((step, rc))
         }
-    }
-    Ok(())
+    };
+    check(
+        "kitty_image_storage_limit",
+        terminal_opt_kitty_image_storage_limit(terminal, &storage_limit_bytes),
+    )?;
+    check(
+        "kitty_image_medium_file",
+        terminal_opt_kitty_image_medium_file(terminal, &enabled),
+    )?;
+    // The temp-dir bytes are borrowed and copied by the library before it returns.
+    check(
+        "kitty_image_medium_temp_file",
+        terminal_opt_kitty_image_medium_temp_file(terminal, &temp_dir),
+    )?;
+    check(
+        "kitty_image_medium_shared_mem",
+        terminal_opt_kitty_image_medium_shared_mem(terminal, &enabled),
+    )
 }
 
 /// The Kitty image storage of `terminal`, or `None` when it is unavailable.
@@ -2001,17 +2298,9 @@ pub(crate) fn terminal_enable_kitty_graphics(
 /// only until the terminal is next mutated; [`crate::KittyGraphics`] ties it
 /// to a shared borrow.
 pub(crate) fn terminal_kitty_graphics(terminal: GhosttyTerminal) -> Option<GhosttyKittyGraphics> {
-    let mut handle: GhosttyKittyGraphics = std::ptr::null_mut();
-    // SAFETY: `terminal` is live (caller contract); DATA_KITTY_GRAPHICS
-    // writes one `GhosttyKittyGraphics` pointer.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS,
-            &mut handle as *mut GhosttyKittyGraphics as *mut c_void,
-        )
-    };
-    (rc == GHOSTTY_SUCCESS && !handle.is_null()).then_some(handle)
+    terminal_data_kitty_graphics(terminal)
+        .ok()
+        .filter(|handle| !handle.is_null())
 }
 
 /// Render geometry of the placement `iterator` is on, or `None` on error.
@@ -2040,50 +2329,8 @@ pub(crate) fn kitty_placement_render_info(
 pub(crate) fn render_row_wrap(
     iterator: GhosttyRenderStateRowIterator,
 ) -> Result<bool, (&'static str, GhosttyResult)> {
-    let mut row: GhosttyRow = 0;
-    // SAFETY: `iterator` is live and on a row (caller contract); ROW_DATA_RAW
-    // writes one `GhosttyRow`.
-    let rc = unsafe {
-        ghostty_render_state_row_get(
-            iterator,
-            GHOSTTY_RENDER_STATE_ROW_DATA_RAW,
-            &mut row as *mut GhosttyRow as *mut c_void,
-        )
-    };
-    if rc != GHOSTTY_SUCCESS {
-        return Err(("render_state_row_get(RAW)", rc));
-    }
-    let mut wrap = false;
-    // SAFETY: `row` is a value just read from the library; DATA_WRAP writes
-    // one `bool`.
-    let rc = unsafe {
-        ghostty_row_get(
-            row,
-            GHOSTTY_ROW_DATA_WRAP,
-            &mut wrap as *mut bool as *mut c_void,
-        )
-    };
-    if rc != GHOSTTY_SUCCESS {
-        return Err(("row_get(WRAP)", rc));
-    }
-    Ok(wrap)
-}
-
-/// Copies the render state's colors into `out`, which must come from
-/// [`GhosttyRenderStateColors::init_sized`]. `state` must be live.
-pub(crate) fn render_state_colors(
-    state: GhosttyRenderState,
-    out: &mut GhosttyRenderStateColors,
-) -> bool {
-    // SAFETY: `state` is live (owned by `crate::Terminal`); `out` is a sized
-    // struct whose `size` field the library checks before writing.
-    unsafe {
-        ghostty_render_state_get(
-            state,
-            GHOSTTY_RENDER_STATE_DATA_COLORS,
-            out as *mut GhosttyRenderStateColors as *mut c_void,
-        ) == GHOSTTY_SUCCESS
-    }
+    let row = row_data_raw(iterator).map_err(|rc| ("render_state_row_get(RAW)", rc))?;
+    row_value_wrap(row).map_err(|rc| ("row_get(WRAP)", rc))
 }
 
 /// Sets `event`'s text and the unshifted codepoint taken from its first
@@ -2100,10 +2347,17 @@ pub(crate) fn key_event_set_text(event: GhosttyKeyEvent, text: Option<&str>) {
     };
     // SAFETY: `event` is live (caller contract); `ptr` is null with length
     // 0, or points at `text.len()` bytes that outlive the encode.
-    unsafe {
-        ghostty_key_event_set_utf8(event, ptr, text.len());
-        ghostty_key_event_set_unshifted_codepoint(event, codepoint);
-    }
+    let rc = unsafe {
+        ghostty_key_event_set_utf8(
+            event,
+            GhosttyString {
+                ptr,
+                len: text.len(),
+            },
+        )
+    };
+    log_refused("key_event_set_utf8", rc);
+    key_event_set_unshifted_codepoint(event, codepoint);
 }
 
 /// A new key event from the default allocator; free it with [`key_event_free`].
@@ -2129,7 +2383,9 @@ pub(crate) fn key_event_free(event: GhosttyKeyEvent) {
 /// then encodes only modifier keys. `event` must be live.
 pub(crate) fn key_event_set_composing(event: GhosttyKeyEvent, composing: bool) {
     // SAFETY: `event` is live (caller contract).
-    unsafe { ghostty_key_event_set_composing(event, composing) }
+    log_refused("key_event_set_composing", unsafe {
+        ghostty_key_event_set_composing(event, composing)
+    });
 }
 
 /// Sets `event`'s UTF-8 text without touching its unshifted codepoint; `""`
@@ -2145,7 +2401,16 @@ pub(crate) fn key_event_set_utf8(event: GhosttyKeyEvent, text: &str) {
     };
     // SAFETY: `event` is live; `ptr` is null with length 0, or points at
     // `text.len()` bytes that outlive the encode (caller contract).
-    unsafe { ghostty_key_event_set_utf8(event, ptr, text.len()) }
+    let rc = unsafe {
+        ghostty_key_event_set_utf8(
+            event,
+            GhosttyString {
+                ptr,
+                len: text.len(),
+            },
+        )
+    };
+    log_refused("key_event_set_utf8", rc);
 }
 
 /// A zero-filled buffer from libghostty-vt's allocator, freed on drop
@@ -2244,69 +2509,63 @@ impl Drop for CallbackUserdata {
 /// `terminal` must be live, and `state` must outlive it (see
 /// [`CallbackUserdata`]).
 pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUserdata) -> Vec<i32> {
-    let write_pty: GhosttyTerminalWritePtyFn = write_pty_trampoline;
-    let size: GhosttyTerminalSizeFn = size_trampoline;
-    let device_attributes: GhosttyTerminalDeviceAttributesFn = device_attributes_trampoline;
-    let xtversion: GhosttyTerminalXtversionFn = xtversion_trampoline;
-    let title_changed: unsafe extern "C" fn(GhosttyTerminal, *mut c_void) =
-        title_changed_trampoline;
-    let bell: unsafe extern "C" fn(GhosttyTerminal, *mut c_void) = bell_trampoline;
-    let notification: GhosttyTerminalDesktopNotificationFn = desktop_notification_trampoline;
-    let progress: GhosttyTerminalProgressReportFn = progress_report_trampoline;
-    let pwd_changed: GhosttyTerminalPwdChangedFn = pwd_changed_trampoline;
-    let render_hold: GhosttyTerminalRenderHoldFn = render_hold_trampoline;
-    let clipboard_write: GhosttyTerminalClipboardWriteFn = clipboard_write_trampoline;
-    let clipboard_read: GhosttyTerminalClipboardReadFn = clipboard_read_trampoline;
-    let options = [
+    let results = [
         (
             GHOSTTY_TERMINAL_OPT_USERDATA,
-            state.0.as_ptr() as *const c_void,
+            terminal_opt_userdata(terminal, state.0.as_ptr() as *const c_void),
         ),
-        (GHOSTTY_TERMINAL_OPT_WRITE_PTY, write_pty as *const c_void),
-        (GHOSTTY_TERMINAL_OPT_SIZE, size as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_WRITE_PTY,
+            terminal_opt_write_pty(terminal, write_pty_trampoline),
+        ),
+        (
+            GHOSTTY_TERMINAL_OPT_SIZE,
+            terminal_opt_size(terminal, size_trampoline),
+        ),
         (
             GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES,
-            device_attributes as *const c_void,
+            terminal_opt_device_attributes(terminal, device_attributes_trampoline),
         ),
-        (GHOSTTY_TERMINAL_OPT_XTVERSION, xtversion as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_XTVERSION,
+            terminal_opt_xtversion(terminal, xtversion_trampoline),
+        ),
         (
             GHOSTTY_TERMINAL_OPT_TITLE_CHANGED,
-            title_changed as *const c_void,
+            terminal_opt_title_changed(terminal, title_changed_trampoline),
         ),
-        (GHOSTTY_TERMINAL_OPT_BELL, bell as *const c_void),
+        (
+            GHOSTTY_TERMINAL_OPT_BELL,
+            terminal_opt_bell(terminal, bell_trampoline),
+        ),
         (
             GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
-            notification as *const c_void,
+            terminal_opt_desktop_notification(terminal, desktop_notification_trampoline),
         ),
         (
             GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT,
-            progress as *const c_void,
+            terminal_opt_progress_report(terminal, progress_report_trampoline),
         ),
         (
             GHOSTTY_TERMINAL_OPT_PWD_CHANGED,
-            pwd_changed as *const c_void,
+            terminal_opt_pwd_changed(terminal, pwd_changed_trampoline),
         ),
         (
             GHOSTTY_TERMINAL_OPT_RENDER_HOLD,
-            render_hold as *const c_void,
+            terminal_opt_render_hold(terminal, render_hold_trampoline),
         ),
         (
             GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
-            clipboard_write as *const c_void,
+            terminal_opt_clipboard_write(terminal, clipboard_write_trampoline),
         ),
         (
             GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
-            clipboard_read as *const c_void,
+            terminal_opt_clipboard_read(terminal, clipboard_read_trampoline),
         ),
     ];
-    options
+    results
         .into_iter()
-        .filter(|&(option, value)| {
-            // SAFETY: `terminal` is live (caller contract); the userdata
-            // outlives it and every function is `'static` with the C
-            // signature its option expects.
-            unsafe { ghostty_terminal_set(terminal, option, value) != GHOSTTY_SUCCESS }
-        })
+        .filter(|&(_, rc)| rc != GHOSTTY_SUCCESS)
         .map(|(option, _)| option)
         .collect()
 }
@@ -2315,24 +2574,11 @@ pub(crate) fn register_callbacks(terminal: GhosttyTerminal, state: &CallbackUser
 ///
 /// `terminal` must be live.
 pub(crate) fn terminal_title(terminal: GhosttyTerminal) -> Vec<u8> {
-    let mut gs = GhosttyString {
-        ptr: std::ptr::null(),
-        len: 0,
-    };
-    // SAFETY: `terminal` is live (caller contract) and `gs` is a valid out
-    // pointer of the type DATA_TITLE writes.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_TITLE,
-            &mut gs as *mut GhosttyString as *mut c_void,
-        )
-    };
-    if rc != GHOSTTY_SUCCESS {
-        return Vec::new();
+    match terminal_data_title(terminal) {
+        // SAFETY: the buffer is borrowed until the next write; copied here.
+        Ok(gs) => unsafe { raw_slice(gs.ptr, gs.len) }.to_vec(),
+        Err(_) => Vec::new(),
     }
-    // SAFETY: the buffer is borrowed until the next write; copied here.
-    unsafe { raw_slice(gs.ptr, gs.len) }.to_vec()
 }
 
 // The trampolines below run synchronously inside a libghostty-vt call made
@@ -2453,7 +2699,7 @@ unsafe extern "C" fn bell_trampoline(_terminal: GhosttyTerminal, userdata: *mut 
     }
 }
 
-/// Queues an OSC 9/777 notification; a struct smaller than ours is ignored.
+/// Queues an OSC 9/777 notification.
 unsafe extern "C" fn desktop_notification_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
@@ -2463,19 +2709,12 @@ unsafe extern "C" fn desktop_notification_trampoline(
     let Some(state) = (unsafe { callback_state(userdata) }) else {
         return;
     };
-    if notification.is_null() {
+    // SAFETY: a non-null `notification` is valid for this call.
+    let Some(n) = (unsafe { notification.as_ref() }) else {
         return;
-    }
-    // SAFETY: `notification` is valid for this call; `size` is the first
-    // field of every version of the struct, so it is read before the rest.
-    let size = unsafe { (*notification).size };
-    if size < std::mem::size_of::<GhosttyTerminalDesktopNotification>() {
-        return;
-    }
-    // SAFETY: the struct is at least as large as ours; the strings are
-    // borrowed for this call and copied before it returns.
+    };
+    // SAFETY: the strings are borrowed for this call and copied before it returns.
     let (title, body) = unsafe {
-        let n = &*notification;
         (
             raw_slice(n.title.ptr, n.title.len),
             raw_slice(n.body.ptr, n.body.len),
@@ -2484,7 +2723,7 @@ unsafe extern "C" fn desktop_notification_trampoline(
     state.on_desktop_notification(title, body);
 }
 
-/// Queues an OSC 9;4 progress report; a struct smaller than ours is ignored.
+/// Queues an OSC 9;4 progress report.
 unsafe extern "C" fn progress_report_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
@@ -2494,16 +2733,10 @@ unsafe extern "C" fn progress_report_trampoline(
     let Some(state) = (unsafe { callback_state(userdata) }) else {
         return;
     };
-    if report.is_null() {
+    // SAFETY: a non-null `report` is valid for this call.
+    let Some(report) = (unsafe { report.as_ref() }) else {
         return;
-    }
-    // SAFETY: as in `desktop_notification_trampoline`.
-    let size = unsafe { (*report).size };
-    if size < std::mem::size_of::<GhosttyTerminalProgressReport>() {
-        return;
-    }
-    // SAFETY: the struct is at least as large as ours.
-    let report = unsafe { *report };
+    };
     state.on_progress_report(report.state, report.progress);
 }
 
@@ -2516,8 +2749,7 @@ unsafe extern "C" fn pwd_changed_trampoline(terminal: GhosttyTerminal, userdata:
 }
 
 /// Answers a clipboard write (OSC 52, OSC 1337 Copy, OSC 5522) and queues
-/// its event. A struct smaller than ours is left unanswered, which
-/// libghostty takes as a denial.
+/// its event. Without an answer libghostty takes the write as denied.
 unsafe extern "C" fn clipboard_write_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
@@ -2527,16 +2759,10 @@ unsafe extern "C" fn clipboard_write_trampoline(
     let Some(state) = (unsafe { callback_state(userdata) }) else {
         return;
     };
-    if write.is_null() {
+    // SAFETY: a non-null `write` is valid for this call.
+    let Some(request) = (unsafe { write.as_ref() }) else {
         return;
-    }
-    // SAFETY: as in `desktop_notification_trampoline`.
-    let size = unsafe { (*write).size };
-    if size < std::mem::size_of::<GhosttyClipboardWrite>() {
-        return;
-    }
-    // SAFETY: the struct is at least as large as ours and valid for this call.
-    let request = unsafe { &*write };
+    };
     let contents: &[GhosttyClipboardContent] =
         if request.contents.is_null() || request.contents_len == 0 {
             &[]
@@ -2578,8 +2804,7 @@ unsafe extern "C" fn clipboard_write_trampoline(
 
 /// Notes a read without answering it: libghostty then writes its empty
 /// OSC 52 answer (dropped by `CallbackState::on_write_pty`) or OSC 5522's
-/// EPERM (passed through). A struct smaller than ours is ignored, which
-/// leaves the program libghostty's empty answer.
+/// EPERM (passed through).
 unsafe extern "C" fn clipboard_read_trampoline(
     _terminal: GhosttyTerminal,
     userdata: *mut c_void,
@@ -2589,17 +2814,13 @@ unsafe extern "C" fn clipboard_read_trampoline(
     let Some(state) = (unsafe { callback_state(userdata) }) else {
         return;
     };
-    if read.is_null() {
+    // SAFETY: a non-null `read` is valid for this call.
+    let Some(request) = (unsafe { read.as_ref() }) else {
         return;
-    }
-    // SAFETY: as in `desktop_notification_trampoline`.
-    let size = unsafe { (*read).size };
-    if size < std::mem::size_of::<GhosttyClipboardRead>() {
-        return;
-    }
-    // SAFETY: the struct is at least as large as ours and valid for this call.
-    let location = unsafe { (*read).location };
-    state.on_clipboard_read(crate::clipboard::ClipboardLocation::from_ghostty(location));
+    };
+    state.on_clipboard_read(crate::clipboard::ClipboardLocation::from_ghostty(
+        request.location,
+    ));
 }
 
 // == render two-phase ==
@@ -2699,38 +2920,13 @@ impl RenderStateHandles {
 
     /// Global dirty state; an error reads as fully dirty.
     pub(crate) fn dirty(&self) -> i32 {
-        let mut dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
-        // SAFETY: `state` is live; DATA_DIRTY writes one `int`.
-        let rc = unsafe {
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_DIRTY,
-                &mut dirty as *mut i32 as *mut c_void,
-            )
-        };
-        if rc == GHOSTTY_SUCCESS {
-            dirty
-        } else {
-            GHOSTTY_RENDER_STATE_DIRTY_FULL
-        }
+        render_data_dirty(self.state).unwrap_or(GHOSTTY_RENDER_STATE_DIRTY_FULL)
     }
 
     /// `(rows, cols)` captured by the last update.
     pub(crate) fn size(&self) -> (usize, usize) {
-        let (mut rows, mut cols) = (0u16, 0u16);
-        // SAFETY: `state` is live; DATA_ROWS and DATA_COLS write one `uint16_t` each.
-        unsafe {
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_ROWS,
-                &mut rows as *mut u16 as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_COLS,
-                &mut cols as *mut u16 as *mut c_void,
-            );
-        }
+        let rows = render_data_rows(self.state).unwrap_or(0);
+        let cols = render_data_cols(self.state).unwrap_or(0);
         (usize::from(rows), usize::from(cols))
     }
 }
@@ -2771,72 +2967,26 @@ pub(crate) struct RenderCursor {
 impl RenderStateHandles {
     /// Cursor position, visibility, blink and DECSCUSR style.
     pub(crate) fn cursor(&self) -> RenderCursor {
-        let mut has_value = false;
-        let (mut x, mut y) = (0u16, 0u16);
-        let mut visible = true;
-        let mut blinking = false;
-        let mut style = GHOSTTY_CURSOR_STYLE_BLOCK;
-        // SAFETY: `state` is live; each DATA kind writes the type of the
-        // local it is given (bool, uint16_t, bool, bool, int).
-        unsafe {
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_HAS_VALUE,
-                &mut has_value as *mut bool as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_X,
-                &mut x as *mut u16 as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_VIEWPORT_Y,
-                &mut y as *mut u16 as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_VISIBLE,
-                &mut visible as *mut bool as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_BLINKING,
-                &mut blinking as *mut bool as *mut c_void,
-            );
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE,
-                &mut style as *mut i32 as *mut c_void,
-            );
-        }
+        let has_value = render_data_cursor_viewport_has_value(self.state).unwrap_or(false);
+        let x = render_data_cursor_viewport_x(self.state).unwrap_or(0);
+        let y = render_data_cursor_viewport_y(self.state).unwrap_or(0);
         RenderCursor {
             viewport: has_value.then_some((y, x)),
-            visible,
-            blinking,
-            style,
+            visible: render_data_cursor_visible(self.state).unwrap_or(true),
+            blinking: render_data_cursor_blinking(self.state).unwrap_or(false),
+            style: render_data_cursor_visual_style(self.state)
+                .unwrap_or(GHOSTTY_CURSOR_STYLE_BLOCK),
         }
     }
 
     /// Default colours and the 256-colour palette, or `None` on error.
     pub(crate) fn colors(&self) -> Option<GhosttyRenderStateColors> {
-        let mut colors = GhosttyRenderStateColors::init_sized();
-        render_state_colors(self.state, &mut colors).then_some(colors)
+        render_data_colors(self.state, GhosttyRenderStateColors::init_sized()).ok()
     }
 
     /// Points the row iterator at the captured rows; false on error.
     pub(crate) fn load_rows(&mut self) -> bool {
-        let mut rows = self.rows;
-        // SAFETY: `state` and `rows` are live; DATA_ROW_ITERATOR fills the
-        // iterator whose handle it is given.
-        let rc = unsafe {
-            ghostty_render_state_get(
-                self.state,
-                GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR,
-                &mut rows as *mut GhosttyRenderStateRowIterator as *mut c_void,
-            )
-        };
-        rc == GHOSTTY_SUCCESS
+        render_data_row_iterator(self.state, self.rows).is_ok()
     }
 
     /// Advances to the next row; false past the last one.
@@ -2847,16 +2997,7 @@ impl RenderStateHandles {
 
     /// Whether the current row changed since the last clean; an error reads as dirty.
     pub(crate) fn row_dirty(&self) -> bool {
-        let mut dirty = true;
-        // SAFETY: `rows` is live and on a row; ROW_DATA_DIRTY writes one bool.
-        let rc = unsafe {
-            ghostty_render_state_row_get(
-                self.rows,
-                GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY,
-                &mut dirty as *mut bool as *mut c_void,
-            )
-        };
-        rc != GHOSTTY_SUCCESS || dirty
+        row_data_dirty(self.rows).unwrap_or(true)
     }
 
     /// The current row's id, compared for equality only: it stays with the row while the
@@ -2864,41 +3005,20 @@ impl RenderStateHandles {
     /// same ids, and a scroll region (DECSTBM) gives the rows it moves new ids. `[0, 0]`
     /// (never a valid id) on error.
     pub(crate) fn row_id(&self) -> [u64; 2] {
-        let mut id = [0u64; 2];
-        // SAFETY: `rows` is live and on a row; ROW_DATA_ID writes one
-        // `GhosttyRenderStateRowId { uint64_t bits[2]; }`, the layout of `[u64; 2]`.
-        let rc = unsafe {
-            ghostty_render_state_row_get(
-                self.rows,
-                GHOSTTY_RENDER_STATE_ROW_DATA_ID,
-                id.as_mut_ptr() as *mut c_void,
-            )
-        };
-        if rc == GHOSTTY_SUCCESS {
-            id
-        } else {
-            [0, 0]
-        }
+        row_data_id(self.rows).map_or([0, 0], |id| id.bits)
     }
 
     /// The current row's selected columns `(start, end)`, inclusive; `None` when none of its
     /// cells is selected, or on error.
     pub(crate) fn row_selection(&self) -> Option<(u16, u16)> {
-        let mut sel = GhosttyRenderStateRowSelection {
+        let seed = GhosttyRenderStateRowSelection {
             size: std::mem::size_of::<GhosttyRenderStateRowSelection>(),
             start_x: 0,
             end_x: 0,
         };
-        // SAFETY: `rows` is live and on a row; ROW_DATA_SELECTION writes one sized
-        // `GhosttyRenderStateRowSelection`.
-        let rc = unsafe {
-            ghostty_render_state_row_get(
-                self.rows,
-                GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
-                &mut sel as *mut GhosttyRenderStateRowSelection as *mut c_void,
-            )
-        };
-        (rc == GHOSTTY_SUCCESS).then_some((sel.start_x, sel.end_x))
+        row_data_selection(self.rows, seed)
+            .ok()
+            .map(|selection| (selection.start_x, selection.end_x))
     }
 
     /// Soft-wrap flag of the current row; an error reads as not wrapped.
@@ -2911,17 +3031,7 @@ impl RenderStateHandles {
 
     /// Points the cell iterator at the current row's cells; false on error.
     pub(crate) fn load_cells(&mut self) -> bool {
-        let mut cells = self.cells;
-        // SAFETY: `rows` is on a row and `cells` is live; ROW_DATA_CELLS
-        // fills the cell iterator whose handle it is given.
-        let rc = unsafe {
-            ghostty_render_state_row_get(
-                self.rows,
-                GHOSTTY_RENDER_STATE_ROW_DATA_CELLS,
-                &mut cells as *mut GhosttyRenderStateRowCells as *mut c_void,
-            )
-        };
-        rc == GHOSTTY_SUCCESS
+        row_data_cells(self.rows, self.cells).is_ok()
     }
 
     /// Advances to the next cell of the current row; false past the last one.
@@ -2931,78 +3041,43 @@ impl RenderStateHandles {
     }
 
     /// Reads the current cell; its codepoints replace `codepoints`' contents.
+    ///
+    /// The library is asked for the cell's codepoints with the vector's
+    /// capacity (at least 8) as the buffer size; a cell with more of them (a
+    /// long combining or ZWJ sequence) is asked for again once, with the
+    /// total the library reported. A cell that still fails reads as empty.
     pub(crate) fn cell(&self, codepoints: &mut Vec<u32>) -> RawCell {
-        let mut len: u32 = 0;
-        // SAFETY: `cells` is on a cell; GRAPHEMES_LEN writes one uint32_t.
-        unsafe {
-            ghostty_render_state_row_cells_get(
-                self.cells,
-                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_LEN,
-                &mut len as *mut u32 as *mut c_void,
-            );
-        }
+        const FIRST_TRY: usize = 8;
         codepoints.clear();
-        codepoints.resize(len as usize, 0);
-        if len > 0 {
-            // SAFETY: the buffer holds exactly `len` elements; GRAPHEMES_BUF
-            // writes that many with no bounds check.
-            unsafe {
-                ghostty_render_state_row_cells_get(
-                    self.cells,
-                    GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_BUF,
-                    codepoints.as_mut_ptr() as *mut c_void,
-                );
+        codepoints.resize(codepoints.capacity().max(FIRST_TRY), 0);
+        let mut total = 0;
+        for attempt in 0..2 {
+            let seed = GhosttyCodepointBuffer {
+                ptr: codepoints.as_mut_ptr(),
+                cap: codepoints.len(),
+                len: 0,
+            };
+            let (rc, buffer) = cells_data_graphemes_buf(self.cells, seed);
+            match rc {
+                GHOSTTY_SUCCESS => {
+                    total = buffer.len;
+                    break;
+                }
+                GHOSTTY_OUT_OF_SPACE if attempt == 0 => codepoints.resize(buffer.len, 0),
+                _ => break,
             }
         }
-        let mut raw: GhosttyCell = 0;
-        // SAFETY: ROW_CELLS_DATA_RAW writes one GhosttyCell (uint64_t).
-        let raw_ok = unsafe {
-            ghostty_render_state_row_cells_get(
-                self.cells,
-                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW,
-                &mut raw as *mut GhosttyCell as *mut c_void,
-            )
-        } == GHOSTTY_SUCCESS;
-        let mut wide = GHOSTTY_CELL_WIDE_NARROW;
-        let mut hyperlink = false;
-        if raw_ok && raw != 0 {
-            let mut value: i32 = GHOSTTY_CELL_WIDE_NARROW;
-            // SAFETY: `raw` was just read from the library; DATA_WIDE writes one int.
-            if unsafe {
-                ghostty_cell_get(
-                    raw,
-                    GHOSTTY_CELL_DATA_WIDE,
-                    &mut value as *mut i32 as *mut c_void,
-                )
-            } == GHOSTTY_SUCCESS
-            {
-                wide = value;
-            }
-            let mut linked = false;
-            // SAFETY: `raw` was just read from the library; DATA_HAS_HYPERLINK
-            // writes one bool.
-            if unsafe {
-                ghostty_cell_get(
-                    raw,
-                    GHOSTTY_CELL_DATA_HAS_HYPERLINK,
-                    &mut linked as *mut bool as *mut c_void,
-                )
-            } == GHOSTTY_SUCCESS
-            {
-                hyperlink = linked;
+        codepoints.truncate(total);
+        let (mut wide, mut hyperlink) = (GHOSTTY_CELL_WIDE_NARROW, false);
+        if let Ok(raw) = cells_data_raw(self.cells) {
+            if raw != 0 {
+                wide = cell_data_wide(raw).unwrap_or(GHOSTTY_CELL_WIDE_NARROW);
+                hyperlink = cell_data_has_hyperlink(raw).unwrap_or(false);
             }
         }
-        let mut style = GhosttyStyle::init_sized();
-        // SAFETY: `style` is a sized struct the library checks before writing.
-        unsafe {
-            ghostty_render_state_row_cells_get(
-                self.cells,
-                GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE,
-                &mut style as *mut GhosttyStyle as *mut c_void,
-            );
-        }
+        let style = cells_data_style(self.cells).unwrap_or_default();
         RawCell {
-            len: len as usize,
+            len: total,
             wide,
             hyperlink,
             style,
@@ -3018,7 +3093,14 @@ impl GhosttyStyleColor {
     pub fn from_palette(index: u8) -> Self {
         Self {
             tag: GHOSTTY_STYLE_COLOR_PALETTE,
-            value: GhosttyStyleColorValue { palette: index },
+            // All three bytes written: the palette index is the union's first byte.
+            value: GhosttyStyleColorValue {
+                rgb: GhosttyColorRgb {
+                    r: index,
+                    g: 0,
+                    b: 0,
+                },
+            },
         }
     }
 
@@ -3041,50 +3123,30 @@ impl GhosttyStyleColor {
     }
 }
 
-/// Per-image generation stamp (`uint64_t`); never 0 for a stored image.
-pub const GHOSTTY_KITTY_IMAGE_DATA_GENERATION: i32 = 9;
-
-/// Generation stamp of `image`, which changes on every add or replace; 0 on error.
+/// Generation stamp of `image`, which changes on every add, replace or
+/// animation frame; 0 on error.
 ///
 /// `image` must be borrowed from storage of a terminal not mutated since.
 pub(crate) fn kitty_image_generation(image: GhosttyKittyGraphicsImage) -> u64 {
-    let mut generation: u64 = 0;
-    // SAFETY: `image` is live (caller contract); DATA_GENERATION writes one uint64_t.
-    unsafe {
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_GENERATION,
-            &mut generation as *mut u64 as *mut c_void,
-        );
-    }
-    generation
+    kitty_image_data_generation(image).unwrap_or(0)
 }
 
 /// Z-index of the placement `iterator` is on; 0 on error.
 ///
 /// `iterator` must be positioned by `ghostty_kitty_graphics_placement_next`.
 pub(crate) fn kitty_placement_z(iterator: GhosttyKittyGraphicsPlacementIterator) -> i32 {
-    let mut z: i32 = 0;
-    // SAFETY: `iterator` is live and on a placement; DATA_Z writes one int32_t.
-    unsafe {
-        ghostty_kitty_graphics_placement_get(
-            iterator,
-            GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z,
-            &mut z as *mut i32 as *mut c_void,
-        );
-    }
-    z
+    kitty_placement_data_z(iterator).unwrap_or(0)
 }
 
 // == render hold / mode ==
 
 /// `GHOSTTY_TERMINAL_OPT_MODE`: sets a mode's current value; never invokes
 /// the render-hold callback (terminal.h, "Changing the mode yourself").
-pub const GHOSTTY_TERMINAL_OPT_MODE: i32 = 34;
+pub const GHOSTTY_TERMINAL_OPT_MODE: i32 = 35;
 /// DEC private mode 2026, synchronized output.
 pub const GHOSTTY_MODE_SYNC_OUTPUT: GhosttyMode = ghostty_mode_new(2026, false);
 /// `GHOSTTY_TERMINAL_OPT_RENDER_HOLD`: callback fired when synchronized output begins or ends.
-pub const GHOSTTY_TERMINAL_OPT_RENDER_HOLD: i32 = 41;
+pub const GHOSTTY_TERMINAL_OPT_RENDER_HOLD: i32 = 42;
 
 /// Render-hold callback: `held` is true when a hold begins, false when it
 /// ends (mode reset, RIS, resize). Runs on the feeding thread.
@@ -3105,7 +3167,7 @@ unsafe extern "C" fn render_hold_trampoline(
 
 /// `GHOSTTY_TERMINAL_OPT_MODE_DEFAULT`: sets a mode's current value and the
 /// value a full reset (RIS) restores.
-pub const GHOSTTY_TERMINAL_OPT_MODE_DEFAULT: i32 = 33;
+pub const GHOSTTY_TERMINAL_OPT_MODE_DEFAULT: i32 = 34;
 /// DEC private mode 2027, grapheme clustering: a cluster takes its Unicode
 /// width, so an emoji made wide by VS16 (`⚠️`) gets two cells.
 pub const GHOSTTY_MODE_GRAPHEME_CLUSTER: GhosttyMode = ghostty_mode_new(2027, false);
@@ -3118,31 +3180,13 @@ pub(crate) fn terminal_set_mode_default(
     value: bool,
 ) -> bool {
     let config = GhosttyTerminalModeConfig { mode, value };
-    // SAFETY: `terminal` is live (caller contract); OPT_MODE_DEFAULT reads
-    // one `GhosttyTerminalModeConfig`, which outlives the call.
-    let rc = unsafe {
-        ghostty_terminal_set(
-            terminal,
-            GHOSTTY_TERMINAL_OPT_MODE_DEFAULT,
-            &config as *const GhosttyTerminalModeConfig as *const c_void,
-        )
-    };
-    rc == GHOSTTY_SUCCESS
+    terminal_opt_mode_default(terminal, &config) == GHOSTTY_SUCCESS
 }
 
 /// Sets `mode` on a live `terminal`; false when libghostty refuses it.
 pub(crate) fn terminal_set_mode(terminal: GhosttyTerminal, mode: GhosttyMode, value: bool) -> bool {
     let config = GhosttyTerminalModeConfig { mode, value };
-    // SAFETY: `terminal` is live (caller contract); OPT_MODE reads one
-    // `GhosttyTerminalModeConfig`, which outlives the call.
-    let rc = unsafe {
-        ghostty_terminal_set(
-            terminal,
-            GHOSTTY_TERMINAL_OPT_MODE,
-            &config as *const GhosttyTerminalModeConfig as *const c_void,
-        )
-    };
-    rc == GHOSTTY_SUCCESS
+    terminal_opt_mode(terminal, &config) == GHOSTTY_SUCCESS
 }
 
 // == terminal ==
@@ -3182,70 +3226,40 @@ pub(crate) fn terminal_resize(
     }
 }
 
-/// Reads one plain value of type `T` for `data`; `T::default()` when the
-/// library refuses.
-///
-/// `T` must be exactly the type `data` writes; the public callers below
-/// each name a matching pair.
-fn terminal_get_value<T: Copy + Default>(terminal: GhosttyTerminal, data: i32) -> T {
-    let mut value = T::default();
-    // SAFETY: `terminal` is live (caller contract); `value` is a valid out
-    // pointer of the type `data` writes (contract of this private helper).
-    unsafe {
-        ghostty_terminal_get(terminal, data, &mut value as *mut T as *mut c_void);
-    }
-    value
-}
-
 /// Whether a live `terminal`'s cursor has a pending wrap: the last print filled the last
 /// column and the next one soft-wraps first. False when the library refuses.
 pub(crate) fn terminal_cursor_pending_wrap(terminal: GhosttyTerminal) -> bool {
-    terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP)
+    terminal_data_cursor_pending_wrap(terminal).unwrap_or(false)
 }
 
 /// A live `terminal`'s size in pixels, `(width, height)`; 0 when unknown.
 pub(crate) fn terminal_pixel_size(terminal: GhosttyTerminal) -> (u32, u32) {
     (
-        terminal_get_value::<u32>(terminal, GHOSTTY_TERMINAL_DATA_WIDTH_PX),
-        terminal_get_value::<u32>(terminal, GHOSTTY_TERMINAL_DATA_HEIGHT_PX),
+        terminal_data_width_px(terminal).unwrap_or(0),
+        terminal_data_height_px(terminal).unwrap_or(0),
     )
 }
 
 /// Rows of scrollback a live `terminal` stores.
 pub(crate) fn terminal_scrollback_rows(terminal: GhosttyTerminal) -> usize {
-    terminal_get_value::<usize>(terminal, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS)
+    terminal_data_scrollback_rows(terminal).unwrap_or(0)
 }
 
 /// Whether any mouse tracking mode is on in a live `terminal`.
 pub(crate) fn terminal_mouse_tracking(terminal: GhosttyTerminal) -> bool {
-    terminal_get_value::<bool>(terminal, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING)
+    terminal_data_mouse_tracking(terminal).unwrap_or(false)
 }
 
 /// Whether a live `terminal` shows its alternate screen; a refused read counts as primary.
 pub(crate) fn terminal_alternate_screen(terminal: GhosttyTerminal) -> bool {
-    // `GhosttyTerminalScreen` is a C enum, so an `int`.
-    terminal_get_value::<std::ffi::c_int>(terminal, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN)
-        == GHOSTTY_TERMINAL_SCREEN_ALTERNATE
+    terminal_data_active_screen(terminal)
+        .is_ok_and(|screen| screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
 }
 
 /// A live `terminal`'s scrollbar `(total, offset, len)`; zeros when the
 /// library refuses.
 pub(crate) fn terminal_scrollbar(terminal: GhosttyTerminal) -> (u64, u64, u64) {
-    let mut sb = GhosttyTerminalScrollbar {
-        total: 0,
-        offset: 0,
-        len: 0,
-    };
-    // SAFETY: `terminal` is live (caller contract); DATA_SCROLLBAR writes one
-    // `GhosttyTerminalScrollbar`.
-    unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_SCROLLBAR,
-            &mut sb as *mut GhosttyTerminalScrollbar as *mut c_void,
-        );
-    }
-    (sb.total, sb.offset, sb.len)
+    terminal_data_scrollbar(terminal).map_or((0, 0, 0), |sb| (sb.total, sb.offset, sb.len))
 }
 
 /// Scrolls a live `terminal`'s viewport.
@@ -3254,7 +3268,10 @@ pub(crate) fn terminal_scroll_viewport(
     behavior: GhosttyTerminalScrollViewport,
 ) {
     // SAFETY: `terminal` is live (caller contract); `behavior` is passed by value.
-    unsafe { ghostty_terminal_scroll_viewport(terminal, behavior) }
+    let rc = unsafe { ghostty_terminal_scroll_viewport(terminal, behavior) };
+    if rc != GHOSTTY_SUCCESS {
+        log::warn!("libghostty-vt refused a viewport scroll: code {rc}");
+    }
 }
 
 /// Writes the OSC 8 URI of viewport cell `(x, y)` of a live `terminal` into
@@ -3277,7 +3294,7 @@ pub(crate) fn terminal_cell_hyperlink(
             coordinate: GhosttyPointCoordinate { x, y },
         },
     };
-    let mut grid_ref = GhosttyGridRef::init_sized();
+    let mut grid_ref = GhosttyGridRef::empty();
     // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized
     // struct the library writes on success only.
     if unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) } != GHOSTTY_SUCCESS {
@@ -3319,13 +3336,14 @@ pub(crate) fn key_encoder_free(encoder: GhosttyKeyEncoder) {
     unsafe { ghostty_key_encoder_free(encoder) }
 }
 
-/// Copies a live `terminal`'s keyboard modes into a live `encoder`.
-pub(crate) fn key_encoder_setopt_from_terminal(
-    encoder: GhosttyKeyEncoder,
-    terminal: GhosttyTerminal,
-) {
+/// Copies a live `terminal`'s keyboard modes into a live `encoder`. A refusal
+/// leaves the encoder on stale modes, so it is logged as a warning.
+pub(crate) fn key_encoder_set_from_terminal(encoder: GhosttyKeyEncoder, terminal: GhosttyTerminal) {
     // SAFETY: both handles are live (caller contract); the terminal is only read.
-    unsafe { ghostty_key_encoder_setopt_from_terminal(encoder, terminal) }
+    let rc = unsafe { ghostty_key_encoder_set_from_terminal(encoder, terminal) };
+    if rc != GHOSTTY_SUCCESS {
+        log::warn!("libghostty-vt refused key_encoder_set_from_terminal: code {rc}");
+    }
 }
 
 /// Encodes `event` into `buf`; returns the result code and the length
@@ -3354,7 +3372,9 @@ pub(crate) fn key_event_set_action(event: GhosttyKeyEvent, action: i32) {
     }
     // SAFETY: `event` is live (caller contract); `action` is a valid
     // `GhosttyKeyAction` (an out-of-range enum is UB in the release build).
-    unsafe { ghostty_key_event_set_action(event, action) }
+    log_refused("key_event_set_action", unsafe {
+        ghostty_key_event_set_action(event, action)
+    });
 }
 
 /// Sets a live `event`'s key (`GHOSTTY_KEY_*`); a value outside the enum
@@ -3367,25 +3387,33 @@ pub(crate) fn key_event_set_key(event: GhosttyKeyEvent, key: i32) {
     };
     // SAFETY: `event` is live (caller contract); `key` is a valid
     // `GhosttyKey` (an out-of-range enum is UB in the release build).
-    unsafe { ghostty_key_event_set_key(event, key) }
+    log_refused("key_event_set_key", unsafe {
+        ghostty_key_event_set_key(event, key)
+    });
 }
 
 /// Sets a live `event`'s modifiers (`GHOSTTY_MODS_*` bits).
 pub(crate) fn key_event_set_mods(event: GhosttyKeyEvent, mods: GhosttyMods) {
     // SAFETY: `event` is live (caller contract).
-    unsafe { ghostty_key_event_set_mods(event, mods) }
+    log_refused("key_event_set_mods", unsafe {
+        ghostty_key_event_set_mods(event, mods)
+    });
 }
 
 /// Sets a live `event`'s unshifted codepoint (0 for none).
 pub(crate) fn key_event_set_unshifted_codepoint(event: GhosttyKeyEvent, codepoint: u32) {
     // SAFETY: `event` is live (caller contract).
-    unsafe { ghostty_key_event_set_unshifted_codepoint(event, codepoint) }
+    log_refused("key_event_set_unshifted_codepoint", unsafe {
+        ghostty_key_event_set_unshifted_codepoint(event, codepoint)
+    });
 }
 
 /// Sets the modifiers a live `event`'s text already accounts for.
 pub(crate) fn key_event_set_consumed_mods(event: GhosttyKeyEvent, mods: GhosttyMods) {
     // SAFETY: `event` is live (caller contract).
-    unsafe { ghostty_key_event_set_consumed_mods(event, mods) }
+    log_refused("key_event_set_consumed_mods", unsafe {
+        ghostty_key_event_set_consumed_mods(event, mods)
+    });
 }
 
 // == mouse and focus encoding ==
@@ -3409,40 +3437,34 @@ pub(crate) fn mouse_encoder_free(encoder: GhosttyMouseEncoder) {
     unsafe { ghostty_mouse_encoder_free(encoder) }
 }
 
-/// Copies a live `terminal`'s mouse modes into a live `encoder`.
-pub(crate) fn mouse_encoder_setopt_from_terminal(
+/// Copies a live `terminal`'s mouse modes into a live `encoder`. A refusal
+/// leaves the encoder on stale modes, so it is logged as a warning.
+pub(crate) fn mouse_encoder_set_from_terminal(
     encoder: GhosttyMouseEncoder,
     terminal: GhosttyTerminal,
 ) {
     // SAFETY: both handles are live (caller contract); the terminal is only read.
-    unsafe { ghostty_mouse_encoder_setopt_from_terminal(encoder, terminal) }
+    let rc = unsafe { ghostty_mouse_encoder_set_from_terminal(encoder, terminal) };
+    if rc != GHOSTTY_SUCCESS {
+        log::warn!("libghostty-vt refused mouse_encoder_set_from_terminal: code {rc}");
+    }
 }
 
 /// Sets a live `encoder`'s screen and cell geometry.
 pub(crate) fn mouse_encoder_set_size(encoder: GhosttyMouseEncoder, size: &GhosttyMouseEncoderSize) {
-    // SAFETY: `encoder` is live (caller contract); OPT_SIZE reads one sized
-    // `GhosttyMouseEncoderSize`, borrowed for the call.
-    unsafe {
-        ghostty_mouse_encoder_setopt(
-            encoder,
-            GHOSTTY_MOUSE_ENCODER_OPT_SIZE,
-            size as *const GhosttyMouseEncoderSize as *const c_void,
-        );
-    }
+    log_refused(
+        "mouse_encoder_set(SIZE)",
+        mouse_encoder_opt_size(encoder, size),
+    );
 }
 
 /// Tells a live `encoder` whether a mouse button is held, which lets it
 /// report motion outside the screen.
 pub(crate) fn mouse_encoder_set_any_button_pressed(encoder: GhosttyMouseEncoder, pressed: bool) {
-    // SAFETY: `encoder` is live (caller contract); OPT_ANY_BUTTON_PRESSED reads
-    // one C `bool` (ABI-identical to Rust's), borrowed for the call.
-    unsafe {
-        ghostty_mouse_encoder_setopt(
-            encoder,
-            GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED,
-            &pressed as *const bool as *const c_void,
-        );
-    }
+    log_refused(
+        "mouse_encoder_set(ANY_BUTTON_PRESSED)",
+        mouse_encoder_opt_any_button_pressed(encoder, &pressed),
+    );
 }
 
 /// Encodes `event` into `buf`; returns the result code and the length
@@ -3464,7 +3486,9 @@ pub(crate) fn mouse_encoder_encode(
 /// Clears a live `encoder`'s motion deduplication state.
 pub(crate) fn mouse_encoder_reset(encoder: GhosttyMouseEncoder) {
     // SAFETY: `encoder` is live (caller contract).
-    unsafe { ghostty_mouse_encoder_reset(encoder) }
+    log_refused("mouse_encoder_reset", unsafe {
+        ghostty_mouse_encoder_reset(encoder)
+    });
 }
 
 /// A new mouse event from the default allocator; free it with [`mouse_event_free`].
@@ -3494,7 +3518,9 @@ pub(crate) fn mouse_event_set_action(event: GhosttyMouseEvent, action: i32) {
     }
     // SAFETY: `event` is live (caller contract); `action` is a valid
     // `GhosttyMouseAction` (an out-of-range enum is UB in the release build).
-    unsafe { ghostty_mouse_event_set_action(event, action) }
+    log_refused("mouse_event_set_action", unsafe {
+        ghostty_mouse_event_set_action(event, action)
+    });
 }
 
 /// Sets a live `event`'s button (`GHOSTTY_MOUSE_BUTTON_*`); `None` clears it,
@@ -3509,24 +3535,29 @@ pub(crate) fn mouse_event_set_button(event: GhosttyMouseEvent, button: Option<i3
     });
     // SAFETY: `event` is live (caller contract); `button` is a valid
     // `GhosttyMouseButton` (an out-of-range enum is UB in the release build).
-    unsafe {
+    let rc = unsafe {
         match button {
             Some(button) => ghostty_mouse_event_set_button(event, button),
             None => ghostty_mouse_event_clear_button(event),
         }
-    }
+    };
+    log_refused("mouse_event_set_button", rc);
 }
 
 /// Sets a live `event`'s modifiers (`GHOSTTY_MODS_*` bits).
 pub(crate) fn mouse_event_set_mods(event: GhosttyMouseEvent, mods: GhosttyMods) {
     // SAFETY: `event` is live (caller contract).
-    unsafe { ghostty_mouse_event_set_mods(event, mods) }
+    log_refused("mouse_event_set_mods", unsafe {
+        ghostty_mouse_event_set_mods(event, mods)
+    });
 }
 
 /// Sets a live `event`'s position, in surface pixels.
 pub(crate) fn mouse_event_set_position(event: GhosttyMouseEvent, x: f32, y: f32) {
     // SAFETY: `event` is live (caller contract); the position is passed by value.
-    unsafe { ghostty_mouse_event_set_position(event, GhosttyMousePosition { x, y }) }
+    log_refused("mouse_event_set_position", unsafe {
+        ghostty_mouse_event_set_position(event, GhosttyMousePosition { x, y })
+    });
 }
 
 /// Encodes focus `event` (`GHOSTTY_FOCUS_*`) into `buf`; returns the result
@@ -3557,7 +3588,7 @@ pub(crate) fn paste_encode(
     let out_ptr = if out.is_empty() {
         std::ptr::null_mut()
     } else {
-        out.as_mut_ptr() as *mut c_char
+        out.as_mut_ptr()
     };
     let mut written: usize = 0;
     // SAFETY: `data` is writable for its length, `out_ptr` is NULL with
@@ -3600,20 +3631,16 @@ pub(crate) fn kitty_placement_iterator_free(iterator: GhosttyKittyGraphicsPlacem
     unsafe { ghostty_kitty_graphics_placement_iterator_free(iterator) }
 }
 
-/// Restricts a live `iterator` to `layer` (`GHOSTTY_KITTY_PLACEMENT_LAYER_*`).
+/// Restricts a live `iterator` to the layers in `mask`
+/// (`GHOSTTY_IMAGE_LAYER_MASK_*` bits); 0 visits every layer.
 pub(crate) fn kitty_placement_iterator_set_layer(
     iterator: GhosttyKittyGraphicsPlacementIterator,
-    layer: i32,
+    mask: u32,
 ) {
-    // SAFETY: `iterator` is live (caller contract); OPTION_LAYER reads one
-    // int32_t, borrowed for the call.
-    unsafe {
-        ghostty_kitty_graphics_placement_iterator_set(
-            iterator,
-            GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPTION_LAYER,
-            &layer as *const i32 as *const c_void,
-        );
-    }
+    log_refused(
+        "placement_iterator_set(LAYER)",
+        kitty_placement_iterator_opt_layer(iterator, &mask),
+    );
 }
 
 /// Fills a live `iterator` with the placements of `graphics`; false on error.
@@ -3623,17 +3650,7 @@ pub(crate) fn kitty_graphics_fill_iterator(
     graphics: GhosttyKittyGraphics,
     iterator: GhosttyKittyGraphicsPlacementIterator,
 ) -> bool {
-    let mut iterator = iterator;
-    // SAFETY: both handles are live (caller contract); DATA_PLACEMENT_ITERATOR
-    // reads the iterator handle through the pointer and fills that iterator.
-    let rc = unsafe {
-        ghostty_kitty_graphics_get(
-            graphics,
-            GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR,
-            &mut iterator as *mut GhosttyKittyGraphicsPlacementIterator as *mut c_void,
-        )
-    };
-    rc == GHOSTTY_SUCCESS
+    kitty_data_placement_iterator(graphics, iterator).is_ok()
 }
 
 /// Advances a filled `iterator`; false once it is past the last placement.
@@ -3641,23 +3658,6 @@ pub(crate) fn kitty_placement_next(iterator: GhosttyKittyGraphicsPlacementIterat
     // SAFETY: `iterator` is live and filled from storage not mutated since
     // (caller contract).
     unsafe { ghostty_kitty_graphics_placement_next(iterator) }
-}
-
-/// One `uint32_t` field of the placement `iterator` is on; 0 on error.
-///
-/// `data` must be a `GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_*` of that type
-/// (image id, x or y offset).
-pub(crate) fn kitty_placement_u32(
-    iterator: GhosttyKittyGraphicsPlacementIterator,
-    data: i32,
-) -> u32 {
-    let mut value: u32 = 0;
-    // SAFETY: `iterator` is live and on a placement, and `data` writes one
-    // uint32_t (caller contract).
-    unsafe {
-        ghostty_kitty_graphics_placement_get(iterator, data, &mut value as *mut u32 as *mut c_void);
-    }
-    value
 }
 
 /// The image `image_id` in `graphics`, or `None` when it is not stored.
@@ -3684,7 +3684,8 @@ pub(crate) struct KittyImageRaw<'t> {
 }
 
 /// Reads `image`'s size, format and pixels; fields the library refuses stay
-/// 0 (format: RGBA), and missing data is empty.
+/// 0 (format: RGBA), and pixels it does not have yet (a pending transmission)
+/// read as empty.
 ///
 /// `image` must come from the Kitty storage of `_terminal`: the shared
 /// borrow keeps the terminal, and so the pixels, unmutated for `'t`.
@@ -3692,57 +3693,23 @@ pub(crate) fn kitty_image_raw<'t>(
     image: GhosttyKittyGraphicsImage,
     _terminal: &'t crate::Terminal,
 ) -> KittyImageRaw<'t> {
-    let mut width: u32 = 0;
-    let mut height: u32 = 0;
-    let mut format: i32 = GHOSTTY_KITTY_IMAGE_FORMAT_RGBA;
-    let mut data_ptr: *const u8 = std::ptr::null();
-    let mut data_len: usize = 0;
-    // SAFETY: `image` is live (caller contract); each field writes the type
-    // of the local it is given.
-    unsafe {
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_WIDTH,
-            &mut width as *mut u32 as *mut c_void,
-        );
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_HEIGHT,
-            &mut height as *mut u32 as *mut c_void,
-        );
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_FORMAT,
-            &mut format as *mut i32 as *mut c_void,
-        );
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_DATA_PTR,
-            &mut data_ptr as *mut *const u8 as *mut c_void,
-        );
-        ghostty_kitty_graphics_image_get(
-            image,
-            GHOSTTY_KITTY_IMAGE_DATA_DATA_LEN,
-            &mut data_len as *mut usize as *mut c_void,
-        );
-    }
+    let pixels = kitty_image_data_pixels(image).unwrap_or(GhosttyString {
+        ptr: std::ptr::null(),
+        len: 0,
+    });
     KittyImageRaw {
-        width,
-        height,
-        format,
-        // SAFETY: the library reports `data_len` readable bytes at
-        // `data_ptr`, owned by the storage the `'t` borrow keeps unmutated.
-        data: unsafe { raw_slice(data_ptr, data_len) },
+        width: kitty_image_data_width(image).unwrap_or(0),
+        height: kitty_image_data_height(image).unwrap_or(0),
+        format: kitty_image_data_format(image).unwrap_or(GHOSTTY_KITTY_IMAGE_FORMAT_RGBA),
+        // SAFETY: the library reports `pixels.len` readable bytes at
+        // `pixels.ptr`, owned by the storage the `'t` borrow keeps unmutated.
+        data: unsafe { raw_slice(pixels.ptr, pixels.len) },
     }
 }
 
 /// Installs `decode` as libghostty-vt's process-global PNG decoder.
 pub(crate) fn sys_set_decode_png(decode: GhosttySysDecodePngFn) {
-    // SAFETY: `decode` is a `'static` fn with the C signature
-    // OPT_DECODE_PNG expects.
-    unsafe {
-        ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, decode as *const c_void);
-    }
+    log_refused("sys_set(DECODE_PNG)", sys_opt_decode_png(decode));
 }
 
 /// The PNG decoder libghostty-vt calls from the feed path; decodes with
@@ -3780,7 +3747,7 @@ pub(crate) fn terminal_grid_ref(
             coordinate: GhosttyPointCoordinate { x, y },
         },
     };
-    let mut grid_ref = GhosttyGridRef::init_sized();
+    let mut grid_ref = GhosttyGridRef::empty();
     // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized
     // struct the library writes on success only.
     let rc = unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) };
@@ -3809,31 +3776,14 @@ pub(crate) fn terminal_set_selection(
     terminal: GhosttyTerminal,
     selection: Option<&GhosttySelection>,
 ) -> bool {
-    let ptr = selection.map_or(std::ptr::null(), |s| {
-        s as *const GhosttySelection as *const c_void
-    });
-    // SAFETY: `terminal` is live (caller contract); OPT_SELECTION reads one
-    // `GhosttySelection` through `ptr` during the call, or clears on NULL.
-    unsafe {
-        ghostty_terminal_set(terminal, GHOSTTY_TERMINAL_OPT_SELECTION, ptr) == GHOSTTY_SUCCESS
-    }
+    terminal_opt_selection(terminal, selection) == GHOSTTY_SUCCESS
 }
 
 /// An untracked copy of a live `terminal`'s active-screen selection, ends in
 /// the order they were installed; `None` without one. Valid only until the
 /// terminal next changes.
 pub(crate) fn terminal_selection(terminal: GhosttyTerminal) -> Option<GhosttySelection> {
-    let mut selection = GhosttySelection::init_sized();
-    // SAFETY: `terminal` is live (caller contract); DATA_SELECTION writes one
-    // `GhosttySelection` into the sized struct on success.
-    let rc = unsafe {
-        ghostty_terminal_get(
-            terminal,
-            GHOSTTY_TERMINAL_DATA_SELECTION,
-            &mut selection as *mut GhosttySelection as *mut c_void,
-        )
-    };
-    (rc == GHOSTTY_SUCCESS).then_some(selection)
+    terminal_data_selection(terminal).ok()
 }
 
 /// The base codepoint (0 when empty or a wide character's second half) and the
@@ -3845,56 +3795,32 @@ pub(crate) fn grid_ref_cell(grid_ref: &GhosttyGridRef) -> (u32, i32) {
     if unsafe { ghostty_grid_ref_cell(grid_ref, &mut cell) } != GHOSTTY_SUCCESS {
         return (0, GHOSTTY_CELL_WIDE_NARROW);
     }
-    let (mut codepoint, mut wide) = (0u32, GHOSTTY_CELL_WIDE_NARROW);
-    // SAFETY: `cell` was just read from the library; CODEPOINT writes one `uint32_t`, WIDE one
-    // `int`; on error each keeps its default.
-    unsafe {
-        ghostty_cell_get(
-            cell,
-            GHOSTTY_CELL_DATA_CODEPOINT,
-            &mut codepoint as *mut u32 as *mut c_void,
-        );
-        ghostty_cell_get(
-            cell,
-            GHOSTTY_CELL_DATA_WIDE,
-            &mut wide as *mut i32 as *mut c_void,
-        );
-    }
-    (codepoint, wide)
+    (
+        cell_data_codepoint(cell).unwrap_or(0),
+        cell_data_wide(cell).unwrap_or(GHOSTTY_CELL_WIDE_NARROW),
+    )
 }
 
 /// Whether the row of the cell `grid_ref` names soft-wraps onto the next one; false on error.
 /// `grid_ref` must be valid: its terminal unchanged since it was made.
 pub(crate) fn grid_ref_row_wraps(grid_ref: &GhosttyGridRef) -> bool {
     let mut row: GhosttyRow = 0;
-    let mut wrap = false;
-    // SAFETY: `grid_ref` is valid (caller contract); `row` is a writable out value, then a value
-    // just read from the library, and DATA_WRAP writes one `bool`.
-    unsafe {
-        ghostty_grid_ref_row(grid_ref, &mut row) == GHOSTTY_SUCCESS
-            && ghostty_row_get(
-                row,
-                GHOSTTY_ROW_DATA_WRAP,
-                &mut wrap as *mut bool as *mut c_void,
-            ) == GHOSTTY_SUCCESS
-            && wrap
-    }
+    // SAFETY: `grid_ref` is valid (caller contract); `row` is a writable out value.
+    let read = unsafe { ghostty_grid_ref_row(grid_ref, &mut row) };
+    read == GHOSTTY_SUCCESS && row_value_wrap(row).unwrap_or(false)
 }
 
 /// `GhosttyFormatterFormat`: plain text, no styling.
 pub const GHOSTTY_FORMATTER_FORMAT_PLAIN: i32 = 0;
 
-/// Options of `ghostty_terminal_selection_format_alloc`, passed by value.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct GhosttyTerminalSelectionFormatOptions {
-    pub size: usize,
-    pub emit: i32,
-    pub unwrap: bool,
-    pub trim: bool,
-    /// Null: the terminal's active selection.
-    pub selection: *const GhosttySelection,
-}
+// `GhosttyFormatterOption` keys.
+pub const GHOSTTY_FORMATTER_OPT_EMIT: i32 = 1;
+pub const GHOSTTY_FORMATTER_OPT_UNWRAP: i32 = 2;
+pub const GHOSTTY_FORMATTER_OPT_TRIM: i32 = 3;
+pub const GHOSTTY_FORMATTER_OPT_SELECTION: i32 = 4;
+pub const GHOSTTY_FORMATTER_OPT_EXTRAS: i32 = 5;
+/// `GhosttyFormatterExtras` with no extra: plain output has none to give.
+pub const GHOSTTY_FORMATTER_EXTRAS_NONE: u32 = 0;
 
 /// Whether two selections hold the same pins (libghostty's equality); false on error. Both
 /// must be valid for a live `terminal`'s active screen, unchanged since.
@@ -3913,30 +3839,22 @@ pub(crate) fn terminal_selection_equal(
 /// A live `terminal`'s active selection as Ghostty copies it: plain text, soft-wrapped rows
 /// joined, trailing blanks trimmed, any length. `None` with no selection or on error.
 pub(crate) fn terminal_selection_text(terminal: GhosttyTerminal) -> Option<Vec<u8>> {
-    let options = GhosttyTerminalSelectionFormatOptions {
-        size: std::mem::size_of::<GhosttyTerminalSelectionFormatOptions>(),
-        emit: GHOSTTY_FORMATTER_FORMAT_PLAIN,
-        unwrap: true,
-        trim: true,
-        selection: std::ptr::null(),
-    };
+    let selection = terminal_data_selection(terminal).ok()?;
+    let formatter = Formatter::plain(terminal, true, true, Some(&selection)).ok()?;
     let (mut ptr, mut len) = (std::ptr::null_mut::<u8>(), 0usize);
-    // SAFETY: `terminal` is live; a null allocator selects the default one; `ptr` and `len` are
-    // writable out values.
+    // SAFETY: `formatter` is live for its terminal; a null allocator selects the default
+    // one; `ptr` and `len` are writable out values.
     let rc = unsafe {
-        ghostty_terminal_selection_format_alloc(
-            terminal,
-            std::ptr::null(),
-            options,
-            &mut ptr,
-            &mut len,
-        )
+        ghostty_formatter_format_alloc(formatter.raw, std::ptr::null(), &mut ptr, &mut len)
     };
-    if rc != GHOSTTY_SUCCESS || ptr.is_null() {
-        return (rc == GHOSTTY_SUCCESS).then(Vec::new);
+    if rc != GHOSTTY_SUCCESS {
+        return None;
     }
-    // SAFETY: on success the library returned `len` initialised bytes at `ptr`, ours until the
-    // free below.
+    if ptr.is_null() {
+        return Some(Vec::new());
+    }
+    // SAFETY: on success the library returned `len` initialised bytes at `ptr`, ours until
+    // the free below.
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
     // SAFETY: `ptr`/`len` came from the default allocator above and are freed once.
     unsafe { ghostty_free(std::ptr::null(), ptr, len) };
@@ -3992,7 +3910,7 @@ impl TrackedRef {
     /// An untracked ref to the cell followed now, valid until the terminal next changes; `None`
     /// once that cell was discarded or its screen reinitialised.
     pub(crate) fn snapshot(&self) -> Option<GhosttyGridRef> {
-        let mut out = GhosttyGridRef::init_sized();
+        let mut out = GhosttyGridRef::empty();
         // SAFETY: `self.0` is live until drop; `out` is a sized, writable out value.
         let rc = unsafe { ghostty_tracked_grid_ref_snapshot(self.0.as_ptr(), &mut out) };
         (rc == GHOSTTY_SUCCESS).then_some(out)
@@ -4013,78 +3931,6 @@ pub struct GhosttyRenderStateRowSelection {
     pub size: usize,
     pub start_x: u16,
     pub end_x: u16,
-}
-
-/// Screen state only the styled formats emit; all off for plain text.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GhosttyFormatterScreenExtra {
-    pub size: usize,
-    pub cursor: bool,
-    pub style: bool,
-    pub hyperlink: bool,
-    pub protection: bool,
-    pub kitty_keyboard: bool,
-    pub charsets: bool,
-}
-
-/// Terminal state only the styled formats emit; all off for plain text.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GhosttyFormatterTerminalExtra {
-    pub size: usize,
-    pub palette: bool,
-    pub modes: bool,
-    pub scrolling_region: bool,
-    pub tabstops: bool,
-    pub pwd: bool,
-    pub keyboard: bool,
-    pub screen: GhosttyFormatterScreenExtra,
-}
-
-/// Options for `ghostty_formatter_terminal_new`, passed by value.
-#[repr(C)]
-#[derive(Debug, Clone, Copy)]
-pub struct GhosttyFormatterTerminalOptions {
-    pub size: usize,
-    pub emit: i32,
-    pub unwrap: bool,
-    pub trim: bool,
-    pub extra: GhosttyFormatterTerminalExtra,
-    /// Restricts the output; must stay valid until the last format call.
-    pub selection: *const GhosttySelection,
-}
-
-impl GhosttyFormatterTerminalOptions {
-    /// Plain text with `unwrap` off, every extra off and no selection; all
-    /// `size` fields set.
-    pub fn plain(trim: bool) -> Self {
-        Self {
-            size: std::mem::size_of::<Self>(),
-            emit: GHOSTTY_FORMATTER_FORMAT_PLAIN,
-            unwrap: false,
-            trim,
-            extra: GhosttyFormatterTerminalExtra {
-                size: std::mem::size_of::<GhosttyFormatterTerminalExtra>(),
-                palette: false,
-                modes: false,
-                scrolling_region: false,
-                tabstops: false,
-                pwd: false,
-                keyboard: false,
-                screen: GhosttyFormatterScreenExtra {
-                    size: std::mem::size_of::<GhosttyFormatterScreenExtra>(),
-                    cursor: false,
-                    style: false,
-                    hyperlink: false,
-                    protection: false,
-                    kitty_keyboard: false,
-                    charsets: false,
-                },
-            },
-            selection: std::ptr::null(),
-        }
-    }
 }
 
 /// `GhosttyWriterFn`: must accept all `len` bytes (true) or fail; must not
@@ -4116,6 +3962,61 @@ unsafe extern "C" fn append_to_vec(userdata: *mut c_void, data: *const u8, len: 
     true
 }
 
+/// A plain-text formatter of a live terminal, freed on drop. It borrows its terminal, so it
+/// must not outlive the call that made it.
+struct Formatter {
+    raw: GhosttyFormatter,
+}
+
+impl Formatter {
+    /// A formatter with every option our callers rely on set explicitly (a new one defaults
+    /// to `trim` on and `unwrap` off): plain output, no extras, `unwrap` and `trim` as given,
+    /// and `selection` or, with `None`, the whole screen. `terminal` must be live and
+    /// unchanged while the formatter is used; the library copies `selection`.
+    fn plain(
+        terminal: GhosttyTerminal,
+        unwrap: bool,
+        trim: bool,
+        selection: Option<&GhosttySelection>,
+    ) -> Result<Self, (&'static str, GhosttyResult)> {
+        let mut raw: GhosttyFormatter = std::ptr::null_mut();
+        // SAFETY: `terminal` is live (caller contract); `raw` is a writable out pointer.
+        let rc = unsafe { ghostty_formatter_terminal_new(std::ptr::null(), &mut raw, terminal) };
+        if rc != GHOSTTY_SUCCESS {
+            return Err(("formatter_terminal_new", rc));
+        }
+        let formatter = Self { raw };
+        for (step, rc) in [
+            (
+                "formatter_set(EMIT)",
+                formatter_opt_emit(raw, &GHOSTTY_FORMATTER_FORMAT_PLAIN),
+            ),
+            (
+                "formatter_set(EXTRAS)",
+                formatter_opt_extras(raw, &GHOSTTY_FORMATTER_EXTRAS_NONE),
+            ),
+            ("formatter_set(UNWRAP)", formatter_opt_unwrap(raw, &unwrap)),
+            ("formatter_set(TRIM)", formatter_opt_trim(raw, &trim)),
+            (
+                "formatter_set(SELECTION)",
+                formatter_opt_selection(raw, selection),
+            ),
+        ] {
+            if rc != GHOSTTY_SUCCESS {
+                return Err((step, rc));
+            }
+        }
+        Ok(formatter)
+    }
+}
+
+impl Drop for Formatter {
+    fn drop(&mut self) {
+        // SAFETY: `raw` came from `ghostty_formatter_terminal_new` and is freed once.
+        unsafe { ghostty_formatter_free(self.raw) };
+    }
+}
+
 /// An untracked grid ref to SCREEN point `(x, y)` of a live `terminal`; valid
 /// only until the terminal next changes, so it never leaves this module.
 fn screen_grid_ref(
@@ -4123,7 +4024,7 @@ fn screen_grid_ref(
     x: u16,
     y: u32,
 ) -> Result<GhosttyGridRef, GhosttyResult> {
-    let mut grid_ref = GhosttyGridRef::init_sized();
+    let mut grid_ref = GhosttyGridRef::empty();
     // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized,
     // writable out value.
     let rc = unsafe { ghostty_terminal_grid_ref(terminal, screen_point(x, y), &mut grid_ref) };
@@ -4169,7 +4070,7 @@ impl<'t> ScreenRows<'t> {
             selection: GhosttySelection {
                 start,
                 end,
-                ..GhosttySelection::init_sized()
+                rectangle: false,
             },
         })
     }
@@ -4183,31 +4084,18 @@ impl<'t> ScreenRows<'t> {
         out: &mut Vec<u8>,
     ) -> Result<(), (&'static str, GhosttyResult)> {
         let terminal = self.terminal.raw_handle();
-        let mut options = GhosttyFormatterTerminalOptions::plain(layout.trim);
-        options.unwrap = layout.unwrap;
-        options.selection = &self.selection;
-        let mut formatter: GhosttyFormatter = std::ptr::null_mut();
-        // SAFETY: `terminal` is live and unchanged since the grid refs were
-        // made (`self` borrows the `Terminal`, whose mutators take `&mut`);
-        // `options` and the `selection` it points at outlive the formatter,
-        // which is freed below in this same call; `formatter` is a writable
-        // out pointer.
-        let rc = unsafe {
-            ghostty_formatter_terminal_new(std::ptr::null(), &mut formatter, terminal, options)
-        };
-        if rc != GHOSTTY_SUCCESS {
-            return Err(("formatter_terminal_new", rc));
-        }
+        // `terminal` is unchanged since the grid refs were made (`self` borrows the
+        // `Terminal`, whose mutators take `&mut`), and the formatter copies the selection.
+        let formatter =
+            Formatter::plain(terminal, layout.unwrap, layout.trim, Some(&self.selection))?;
         let writer = GhosttyWriter {
             write: append_to_vec,
             userdata: out as *mut Vec<u8> as *mut c_void,
         };
-        // SAFETY: `formatter` was created just above for this unchanged
-        // terminal; the writer's userdata is `out`, exclusively borrowed for
-        // this call, and `append_to_vec` calls no libghostty function.
-        let rc = unsafe { ghostty_formatter_format(formatter, writer) };
-        // SAFETY: created above and freed exactly once.
-        unsafe { ghostty_formatter_free(formatter) };
+        // SAFETY: `formatter` was created just above for this unchanged terminal; the writer's
+        // userdata is `out`, exclusively borrowed for this call, and `append_to_vec` calls no
+        // libghostty function.
+        let rc = unsafe { ghostty_formatter_format(formatter.raw, writer) };
         if rc == GHOSTTY_SUCCESS {
             Ok(())
         } else {
@@ -4233,26 +4121,12 @@ pub(crate) fn screen_row_wrapped(
     if rc != GHOSTTY_SUCCESS {
         return Err(("grid_ref_row", rc));
     }
-    let mut wrap = false;
-    // SAFETY: `row` is a value just read from the library; DATA_WRAP writes
-    // one `bool`.
-    let rc = unsafe {
-        ghostty_row_get(
-            row,
-            GHOSTTY_ROW_DATA_WRAP,
-            &mut wrap as *mut bool as *mut c_void,
-        )
-    };
-    if rc == GHOSTTY_SUCCESS {
-        Ok(wrap)
-    } else {
-        Err(("row_get(WRAP)", rc))
-    }
+    row_value_wrap(row).map_err(|rc| ("row_get(WRAP)", rc))
 }
 
 /// Rows of a live `terminal`'s active screen, scrollback included.
 pub(crate) fn terminal_total_rows(terminal: GhosttyTerminal) -> usize {
-    terminal_get_value::<usize>(terminal, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS)
+    terminal_data_total_rows(terminal).unwrap_or(0)
 }
 
 /// A new tracked ref on SCREEN row `y` (column 0) of a live `terminal`'s
@@ -4362,7 +4236,7 @@ mod tests {
         let selection = GhosttySelection {
             start: at(7, 3),
             end: at(2, 1),
-            ..GhosttySelection::init_sized()
+            rectangle: false,
         };
         assert!(terminal_set_selection(handle, Some(&selection)));
 
@@ -4388,46 +4262,15 @@ mod tests {
     #[test]
     fn ffi_terminal_new_uses_requested_grid_and_scrollback() {
         let handle = terminal_new(80, 24, None, Some(100_000)).expect("terminal creation");
-        let (mut cols, mut rows, mut max_lines, mut max_bytes) = (0u16, 0u16, 0usize, 0usize);
-        // SAFETY: `handle` is live until the free below; DATA_COLS/ROWS
-        // write one `uint16_t` each, the scrollback limits one `size_t` each.
-        let rcs = unsafe {
-            let rcs = [
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_COLS,
-                    &mut cols as *mut u16 as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_ROWS,
-                    &mut rows as *mut u16 as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES,
-                    &mut max_lines as *mut usize as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES,
-                    &mut max_bytes as *mut usize as *mut c_void,
-                ),
-            ];
-            ghostty_terminal_free(handle);
-            rcs
-        };
-        // The byte cap is lifted, so it reads back as "no value".
-        assert_eq!(
-            rcs,
-            [
-                GHOSTTY_SUCCESS,
-                GHOSTTY_SUCCESS,
-                GHOSTTY_SUCCESS,
-                GHOSTTY_NO_VALUE
-            ]
-        );
-        assert_eq!((cols, rows, max_lines), (80, 24, 100_000));
+        let cols = terminal_data_cols(handle);
+        let rows = terminal_data_rows(handle);
+        let max_lines = terminal_data_scrollback_max_lines(handle);
+        let max_bytes = terminal_data_scrollback_max_bytes(handle);
+        terminal_free(handle);
+        assert_eq!((cols, rows, max_lines), (Ok(80), Ok(24), Ok(100_000)));
+        // The byte cap is lifted (sent as `usize::MAX`), so it reads back as "no value"; a NULL would
+        // have restored the 10 000-byte default and read back as `Ok(10_000)`.
+        assert_eq!(max_bytes, Err(GHOSTTY_NO_VALUE));
     }
 
     /// Every Kitty graphics option must reach libghostty-vt with its own
@@ -4440,47 +4283,22 @@ mod tests {
         let handle = terminal_new(80, 24, None, Some(1_000)).expect("terminal creation");
         let temp_dir_bytes = std::env::temp_dir().as_os_str().as_bytes().to_vec();
         let result = terminal_enable_kitty_graphics(handle, 64 * 1024 * 1024, &temp_dir_bytes);
-        let (mut limit, mut file, mut shm) = (0u64, false, false);
-        let mut temp = GhosttyString {
-            ptr: std::ptr::null(),
-            len: 0,
-        };
-        // SAFETY: `handle` is live until the free below; each DATA option
-        // writes the type of the local it is given, and the temp-dir string
-        // is copied out before the free.
-        let (rcs, temp_dir) = unsafe {
-            let rcs = [
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT,
-                    &mut limit as *mut u64 as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE,
-                    &mut file as *mut bool as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE,
-                    &mut temp as *mut GhosttyString as *mut c_void,
-                ),
-                ghostty_terminal_get(
-                    handle,
-                    GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM,
-                    &mut shm as *mut bool as *mut c_void,
-                ),
-            ];
-            let temp_dir = raw_slice(temp.ptr, temp.len).to_vec();
-            ghostty_terminal_free(handle);
-            (rcs, temp_dir)
-        };
+        let limit = terminal_data_kitty_image_storage_limit(handle);
+        let file = terminal_data_kitty_image_medium_file(handle);
+        let shm = terminal_data_kitty_image_medium_shared_mem(handle);
+        let temp = terminal_data_kitty_image_medium_temp_file(handle);
+        // SAFETY: the string is borrowed from the live terminal and copied out
+        // before the free.
+        let temp_dir = temp.map(|t| unsafe { raw_slice(t.ptr, t.len) }.to_vec());
+        terminal_free(handle);
         result.expect("every kitty graphics option accepted");
-        assert_eq!(rcs, [GHOSTTY_SUCCESS; 4]);
-        assert_eq!((limit, file, shm), (64 * 1024 * 1024, true, true));
         assert_eq!(
-            temp_dir,
-            std::env::temp_dir().as_os_str().as_bytes(),
+            (limit, file, shm),
+            (Ok(64 * 1024 * 1024), Ok(true), Ok(true))
+        );
+        assert_eq!(
+            temp_dir.as_deref(),
+            Ok(std::env::temp_dir().as_os_str().as_bytes()),
             "temporary-file medium must be restricted to the temp dir"
         );
     }
@@ -4560,6 +4378,121 @@ mod tests {
         unsafe { ghostty_terminal_free(term) };
     }
 
+    /// A cell holding more codepoints than the first buffer (8) is read again
+    /// with the reported total, so the whole cluster reaches the caller.
+    #[test]
+    fn a_cluster_longer_than_the_first_buffer_is_read_whole() {
+        let term = terminal_new(20, 3, None, Some(100)).expect("terminal creation");
+        let mut text = String::from("a");
+        text.extend(std::iter::repeat_n('\u{0301}', 20));
+        // SAFETY: `term` is live until the free below.
+        unsafe { ghostty_terminal_vt_write(term, text.as_ptr(), text.len()) };
+        let mut rs = RenderStateHandles::new().expect("render state");
+        assert_eq!(rs.update(term), GHOSTTY_SUCCESS);
+        assert!(rs.load_rows() && rs.next_row() && rs.load_cells() && rs.next_cell());
+        let mut codepoints = Vec::new();
+        let cell = rs.cell(&mut codepoints);
+        let expected: Vec<u32> = text.chars().map(u32::from).collect();
+        assert_eq!(codepoints, expected);
+        assert_eq!(cell.len, 21);
+        drop(rs);
+        terminal_free(term);
+    }
+
+    /// The styles of the first `count` cells of the top row after `text` is fed.
+    fn first_row_styles(text: &str, count: usize) -> Vec<GhosttyStyle> {
+        let term = terminal_new(40, 3, None, Some(100)).expect("terminal creation");
+        // SAFETY: `term` is live until the free below.
+        unsafe { ghostty_terminal_vt_write(term, text.as_ptr(), text.len()) };
+        let mut rs = RenderStateHandles::new().expect("render state");
+        assert_eq!(rs.update(term), GHOSTTY_SUCCESS);
+        assert!(rs.load_rows() && rs.next_row() && rs.load_cells());
+        let mut codepoints = Vec::new();
+        let styles = (0..count)
+            .map(|_| {
+                assert!(rs.next_cell());
+                rs.cell(&mut codepoints).style
+            })
+            .collect();
+        drop(rs);
+        terminal_free(term);
+        styles
+    }
+
+    /// Each SGR attribute sets its own bit of the style's flag word, and no other.
+    #[test]
+    fn sgr_attributes_reach_the_style_flags() {
+        let cases = [
+            ("1", GHOSTTY_STYLE_FLAG_BOLD),
+            ("3", GHOSTTY_STYLE_FLAG_ITALIC),
+            ("2", GHOSTTY_STYLE_FLAG_FAINT),
+            ("5", GHOSTTY_STYLE_FLAG_BLINK),
+            ("7", GHOSTTY_STYLE_FLAG_INVERSE),
+            ("8", GHOSTTY_STYLE_FLAG_INVISIBLE),
+            ("9", GHOSTTY_STYLE_FLAG_STRIKETHROUGH),
+            ("53", GHOSTTY_STYLE_FLAG_OVERLINE),
+        ];
+        let text: String = cases
+            .iter()
+            .map(|(sgr, _)| format!("\x1b[{sgr}mx\x1b[0m"))
+            .collect();
+        let styles = first_row_styles(&text, cases.len());
+        for ((sgr, flag), style) in cases.iter().zip(&styles) {
+            assert_eq!(style.flags, *flag, "SGR {sgr}");
+            assert_eq!(style.underline(), GHOSTTY_SGR_UNDERLINE_NONE, "SGR {sgr}");
+        }
+    }
+
+    /// Every underline kind, and palette, RGB and no colour, reach the style.
+    #[test]
+    fn underline_kinds_and_colours_reach_the_style() {
+        let kinds = [
+            ("4", GHOSTTY_SGR_UNDERLINE_SINGLE),
+            ("4:2", GHOSTTY_SGR_UNDERLINE_DOUBLE),
+            ("4:3", GHOSTTY_SGR_UNDERLINE_CURLY),
+            ("4:4", GHOSTTY_SGR_UNDERLINE_DOTTED),
+            ("4:5", GHOSTTY_SGR_UNDERLINE_DASHED),
+        ];
+        let text: String = kinds
+            .iter()
+            .map(|(sgr, _)| format!("\x1b[{sgr}mx\x1b[0m"))
+            .collect();
+        for ((sgr, kind), style) in kinds.iter().zip(first_row_styles(&text, kinds.len())) {
+            assert_eq!(style.underline(), *kind, "SGR {sgr}");
+            assert_eq!(style.flags & !GHOSTTY_STYLE_UNDERLINE_MASK, 0, "SGR {sgr}");
+        }
+
+        let styles = first_row_styles("\x1b[31;48;2;1;2;3mx\x1b[0my", 2);
+        assert_eq!(styles[0].fg_color.palette_index(), Some(1));
+        assert_eq!(
+            styles[0].bg_color.rgb(),
+            Some(GhosttyColorRgb { r: 1, g: 2, b: 3 })
+        );
+        assert!(!styles[0].underline_color.is_set());
+        assert!(!styles[1].fg_color.is_set() && !styles[1].bg_color.is_set());
+    }
+
+    /// A rectangular selection copies its block, one line per row.
+    #[test]
+    fn a_rectangular_selection_copies_its_block() {
+        let term = terminal_new(10, 5, None, Some(100)).expect("terminal creation");
+        let text = "abcd\r\nefgh\r\nijkl";
+        // SAFETY: `term` is live until the free below.
+        unsafe { ghostty_terminal_vt_write(term, text.as_ptr(), text.len()) };
+        let at = |x, y| {
+            terminal_grid_ref(term, GHOSTTY_POINT_TAG_SCREEN, x, y).expect("cell on the grid")
+        };
+        let selection = GhosttySelection {
+            start: at(1, 0),
+            end: at(2, 2),
+            rectangle: true,
+        };
+        assert!(terminal_set_selection(term, Some(&selection)));
+        let copied = terminal_selection_text(term);
+        terminal_free(term);
+        assert_eq!(copied.as_deref(), Some(&b"bc\nfg\njk"[..]));
+    }
+
     /// The union is read only through the field its tag names; an unknown
     /// tag (a newer library) reads as neither palette nor RGB.
     #[test]
@@ -4577,168 +4510,12 @@ mod tests {
         assert_eq!(direct.palette_index(), None);
         let unknown = GhosttyStyleColor {
             tag: 3,
-            value: GhosttyStyleColorValue { _padding: u64::MAX },
+            value: GhosttyStyleColorValue { palette: 0 },
         };
         assert_eq!((unknown.palette_index(), unknown.rgb()), (None, None));
         assert_eq!(GHOSTTY_MODE_REVERSE_COLORS, 5);
     }
 
-    /// The value of `name = N,` in a C header, if it has an explicit one.
-    fn header_value(header: &str, name: &str) -> Option<i32> {
-        header.lines().find_map(|line| {
-            let (lhs, rhs) = line.trim().split_once('=')?;
-            if lhs.trim() != name {
-                return None;
-            }
-            rhs.trim().trim_end_matches(',').trim().parse().ok()
-        })
-    }
-
-    /// The implicit value of enumerator `name`: its position in its
-    /// `typedef enum GHOSTTY_ENUM_TYPED {` block, which has no explicit values
-    /// before it.
-    fn enum_position(header: &str, name: &str) -> Option<usize> {
-        let at = header.find(&format!("{name},"))?;
-        let open = header[..at].rfind("typedef enum")?;
-        Some(
-            header[open..at]
-                .lines()
-                .map(str::trim)
-                .filter(|l| l.starts_with("GHOSTTY_") && l.ends_with(',') && !l.contains('='))
-                .count(),
-        )
-    }
-
-    /// `text` without its `/* … */` comments, every run of whitespace
-    /// collapsed to one space: declarations compare without doc wording.
-    fn squash(text: &str) -> String {
-        let mut code = String::with_capacity(text.len());
-        let mut rest = text;
-        while let Some(open) = rest.find("/*") {
-            code.push_str(&rest[..open]);
-            code.push(' ');
-            rest = rest[open..]
-                .find("*/")
-                .map_or("", |close| &rest[open + close + 2..]);
-        }
-        code.push_str(rest);
-        code.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
-    const FORMATTER_H: &str = include_str!("../ghostty/include/ghostty/vt/formatter.h");
-    const IO_H: &str = include_str!("../ghostty/include/ghostty/vt/io.h");
-    const TYPES_H: &str = include_str!("../ghostty/include/ghostty/vt/types.h");
-    const POINT_H: &str = include_str!("../ghostty/include/ghostty/vt/point.h");
-    const TERMINAL_H: &str = include_str!("../ghostty/include/ghostty/vt/terminal.h");
-    const SELECTION_H: &str = include_str!("../ghostty/include/ghostty/vt/selection.h");
-    const GRID_REF_H: &str = include_str!("../ghostty/include/ghostty/vt/grid_ref.h");
-    const TRACKED_H: &str = include_str!("../ghostty/include/ghostty/vt/grid_ref_tracked.h");
-
-    #[test]
-    fn formatter_constants_and_struct_sizes_match_the_c_headers() {
-        assert_eq!(
-            enum_position(TYPES_H, "GHOSTTY_FORMATTER_FORMAT_PLAIN"),
-            Some(GHOSTTY_FORMATTER_FORMAT_PLAIN as usize)
-        );
-        // Field order and types as declared; the Rust structs mirror them.
-        let formatter = squash(FORMATTER_H);
-        for fields in [
-            "typedef struct { size_t size; bool cursor; bool style; bool hyperlink; bool protection; bool kitty_keyboard; bool charsets; } GhosttyFormatterScreenExtra;",
-            "typedef struct { size_t size; bool palette; bool modes; bool scrolling_region; bool tabstops; bool pwd; bool keyboard; GhosttyFormatterScreenExtra screen; } GhosttyFormatterTerminalExtra;",
-            "typedef struct { size_t size; GhosttyFormatterFormat emit; bool unwrap; bool trim; GhosttyFormatterTerminalExtra extra; const GhosttySelection *selection; } GhosttyFormatterTerminalOptions;",
-        ] {
-            assert!(formatter.contains(fields), "formatter.h: {fields}");
-        }
-        assert!(squash(IO_H)
-            .contains("typedef struct { GhosttyWriterFn write; void* userdata; } GhosttyWriter;"));
-        assert!(squash(SELECTION_H).contains("typedef struct { size_t size; GhosttyGridRef start; GhosttyGridRef end; bool rectangle; } GhosttySelection;"));
-        assert!(squash(GRID_REF_H).contains(
-            "typedef struct { size_t size; void *node; uint16_t x; uint16_t y; } GhosttyGridRef;"
-        ));
-        for (header, call) in [
-            (FORMATTER_H, "GHOSTTY_API GhosttyResult ghostty_formatter_terminal_new( const GhosttyAllocator* allocator, GhosttyFormatter* formatter, GhosttyTerminal terminal, GhosttyFormatterTerminalOptions options);"),
-            (FORMATTER_H, "GHOSTTY_API GhosttyResult ghostty_formatter_format( GhosttyFormatter formatter, GhosttyWriter writer);"),
-            (FORMATTER_H, "GHOSTTY_API void ghostty_formatter_free(GhosttyFormatter formatter);"),
-            (GRID_REF_H, "GHOSTTY_API GhosttyResult ghostty_grid_ref_row(const GhosttyGridRef *ref, GhosttyRow *out_row);"),
-        ] {
-            assert!(squash(header).contains(call), "{call}");
-        }
-        use std::mem::{offset_of, size_of};
-        assert_eq!(size_of::<GhosttyFormatterScreenExtra>(), 16);
-        assert_eq!(offset_of!(GhosttyFormatterScreenExtra, charsets), 13);
-        assert_eq!(size_of::<GhosttyFormatterTerminalExtra>(), 32);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalExtra, keyboard), 13);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalExtra, screen), 16);
-        assert_eq!(size_of::<GhosttyFormatterTerminalOptions>(), 56);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, emit), 8);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, unwrap), 12);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, trim), 13);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, extra), 16);
-        assert_eq!(offset_of!(GhosttyFormatterTerminalOptions, selection), 48);
-        assert_eq!(size_of::<GhosttyWriter>(), 16);
-        assert_eq!(size_of::<GhosttySelection>(), 64);
-        assert_eq!(offset_of!(GhosttySelection, end), 32);
-        assert_eq!(offset_of!(GhosttySelection, rectangle), 56);
-        assert_eq!(GhosttySelection::init_sized().size, 64);
-        assert_eq!(size_of::<GhosttyTerminalScrollViewportValue>(), 16);
-        let options = GhosttyFormatterTerminalOptions::plain(false);
-        assert_eq!(
-            (options.size, options.extra.size, options.extra.screen.size),
-            (56, 32, 16)
-        );
-        assert!(options.selection.is_null() && !options.unwrap && !options.trim);
-    }
-
-    #[test]
-    fn tracked_grid_ref_constants_match_the_c_headers() {
-        assert_eq!(
-            header_value(POINT_H, "GHOSTTY_POINT_TAG_SCREEN"),
-            Some(GHOSTTY_POINT_TAG_SCREEN)
-        );
-        assert_eq!(
-            header_value(POINT_H, "GHOSTTY_POINT_TAG_HISTORY"),
-            Some(GHOSTTY_POINT_TAG_HISTORY)
-        );
-        assert_eq!(
-            header_value(TERMINAL_H, "GHOSTTY_TERMINAL_SCREEN_PRIMARY"),
-            Some(GHOSTTY_TERMINAL_SCREEN_PRIMARY)
-        );
-        assert_eq!(
-            header_value(TERMINAL_H, "GHOSTTY_TERMINAL_SCREEN_ALTERNATE"),
-            Some(GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
-        );
-        assert_eq!(
-            enum_position(TERMINAL_H, "GHOSTTY_SCROLL_VIEWPORT_ROW"),
-            Some(GHOSTTY_SCROLL_VIEWPORT_ROW as usize)
-        );
-        for (name, value) in [
-            (
-                "GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN",
-                GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN,
-            ),
-            (
-                "GHOSTTY_TERMINAL_DATA_TOTAL_ROWS",
-                GHOSTTY_TERMINAL_DATA_TOTAL_ROWS,
-            ),
-            (
-                "GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS",
-                GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS,
-            ),
-        ] {
-            assert_eq!(header_value(TERMINAL_H, name), Some(value), "{name}");
-        }
-        assert_eq!(
-            header_value(TYPES_H, "GHOSTTY_NO_VALUE"),
-            Some(GHOSTTY_NO_VALUE)
-        );
-        for (header, call) in [
-            (TERMINAL_H, "GHOSTTY_API GhosttyResult ghostty_terminal_grid_ref_track( GhosttyTerminal terminal, GhosttyPoint point, GhosttyTrackedGridRef *out_ref);"),
-            (TRACKED_H, "GHOSTTY_API void ghostty_tracked_grid_ref_free(GhosttyTrackedGridRef ref);"),
-            (TRACKED_H, "GHOSTTY_API bool ghostty_tracked_grid_ref_has_value( GhosttyTrackedGridRef ref);"),
-            (TRACKED_H, "GHOSTTY_API GhosttyResult ghostty_tracked_grid_ref_point( GhosttyTrackedGridRef ref, GhosttyPointTag tag, GhosttyPointCoordinate *out_point);"),
-            (TRACKED_H, "GHOSTTY_API GhosttyResult ghostty_tracked_grid_ref_set( GhosttyTrackedGridRef ref, GhosttyTerminal terminal, GhosttyPoint point);"),
-        ] {
-            assert!(squash(header).contains(call), "{call}");
-        }
-    }
+    // The layout, constant, key and prototype checks live in `tests/abi_layout.rs`
+    // and `tests/abi_source.rs`; they read upstream's manifest and headers.
 }

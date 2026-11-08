@@ -24,14 +24,14 @@ unset LANGUAGE
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FILTER="${1:-}"
 
-# Zig 0.16.x; libghostty-vt's build.zig.zon requires 0.16.0.
-ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.16.0}"
+# Zig 0.17.x; libghostty-vt's build.zig.zon requires 0.17.0.
+ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
 if [ -x "$ZIG_DIR/zig" ]; then
   export ZIG_PATH="$ZIG_DIR/zig"
   export PATH="$ZIG_DIR:$PATH"
 fi
 command -v zig >/dev/null 2>&1 || {
-  echo "gtk-test: zig not found. Set ZIG_DIR to your Zig 0.16 directory." >&2
+  echo "gtk-test: zig not found. Set ZIG_DIR to your Zig 0.17 directory." >&2
   exit 2
 }
 command -v Xvfb >/dev/null 2>&1 || {

@@ -863,7 +863,7 @@ mod tests {
     use super::*;
 
     fn terminal() -> tililix_vt::Terminal {
-        tililix_vt::Terminal::new(24, 80, 0).expect("terminal")
+        tililix_vt::Terminal::without_scrollback(24, 80).expect("terminal")
     }
 
     #[test]

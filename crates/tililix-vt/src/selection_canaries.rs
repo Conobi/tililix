@@ -24,7 +24,7 @@ fn select(term: &mut Terminal, start: Cell, end: Cell) {
     let selection = ffi::GhosttySelection {
         start: at(start),
         end: at(end),
-        ..ffi::GhosttySelection::init_sized()
+        rectangle: false,
     };
     assert!(
         ffi::terminal_set_selection(handle, Some(&selection)),
@@ -201,7 +201,7 @@ fn a_narrowing_resize_that_prunes_the_selected_rows_clears_the_selection() {
 
 #[test]
 fn a_resize_without_scrollback_that_drops_the_selected_rows_clears_the_selection() {
-    let mut term = Terminal::new(ROWS, COLS, 0).expect("terminal");
+    let mut term = Terminal::without_scrollback(ROWS, COLS).expect("terminal");
     term.feed(b"1\r\n2\r\n3\r\n4\r\n5");
     select(&mut term, (0, 0), (0, 1));
     term.resize(3, COLS).expect("resize");
@@ -226,7 +226,7 @@ fn turning_the_scrollback_off_clears_a_selection_in_it() {
 
 #[test]
 fn a_line_feed_without_scrollback_that_drops_the_selected_row_clears_the_selection() {
-    let mut term = Terminal::new(ROWS, COLS, 0).expect("terminal");
+    let mut term = Terminal::without_scrollback(ROWS, COLS).expect("terminal");
     term.feed(b"1\r\n2\r\n3\r\n4\r\n5");
     select(&mut term, (0, 0), (3, 0));
     term.feed(b"\r\n");
@@ -235,7 +235,7 @@ fn a_line_feed_without_scrollback_that_drops_the_selected_row_clears_the_selecti
 
 #[test]
 fn a_line_feed_without_scrollback_clamps_a_selection_that_starts_on_the_dropped_row() {
-    let mut term = Terminal::new(ROWS, COLS, 0).expect("terminal");
+    let mut term = Terminal::without_scrollback(ROWS, COLS).expect("terminal");
     term.feed(b"1\r\n2\r\n3\r\n4\r\n5");
     select(&mut term, (2, 0), (1, 1));
     term.feed(b"\r\n");

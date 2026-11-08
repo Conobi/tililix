@@ -312,7 +312,7 @@ mod scheme_color_tests {
             cursor: hex(0xff, 0x88, 0x00),
             palette,
         };
-        let mut t = tililix_vt::Terminal::new(4, 20, 0).expect("terminal");
+        let mut t = tililix_vt::Terminal::without_scrollback(4, 20).expect("terminal");
         write_terminal_colors(&mut t, &colors);
         let reported = t.reported_colors();
         assert_eq!(reported.foreground, Some((0xc0, 0xc5, 0xce)));

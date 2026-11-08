@@ -153,7 +153,7 @@ impl KeyEncoder {
     ///
     /// Reads cursor key application mode, Kitty flags, etc. from the terminal.
     pub fn sync_from_terminal(&mut self, terminal: &Terminal) {
-        ffi::key_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
+        ffi::key_encoder_set_from_terminal(self.encoder, terminal.raw_handle());
     }
 
     /// Encode a key event into a byte sequence.
@@ -357,7 +357,7 @@ impl MouseEncoder {
 
     /// Sync encoder options from a terminal's current mode state.
     pub fn sync_from_terminal(&mut self, terminal: &Terminal) {
-        ffi::mouse_encoder_setopt_from_terminal(self.encoder, terminal.raw_handle());
+        ffi::mouse_encoder_set_from_terminal(self.encoder, terminal.raw_handle());
     }
 
     /// Set the size context for coordinate encoding.

@@ -1113,7 +1113,7 @@ pub(crate) mod test_support {
     /// (one fresh terminal, one copy), so two of these share a frame key; use `keyed` for
     /// frames that must differ.
     pub(crate) fn snapshot_of(text: &[u8]) -> Snapshot {
-        let mut terminal = tililix_vt::Terminal::new(4, 10, 0).expect("terminal");
+        let mut terminal = tililix_vt::Terminal::without_scrollback(4, 10).expect("terminal");
         terminal.feed(text);
         terminal.snapshot()
     }

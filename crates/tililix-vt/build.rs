@@ -47,7 +47,7 @@ fn main() {
 
     let status = cmd
         .status()
-        .expect("Failed to run zig build. Is Zig 0.16 installed and on PATH?");
+        .expect("Failed to run zig build. Is Zig 0.17 installed and on PATH?");
 
     if !status.success() {
         panic!("zig build failed with exit code: {:?}", status.code());
@@ -68,6 +68,7 @@ fn main() {
     );
     println!("cargo:rerun-if-changed=ghostty/src");
     println!("cargo:rerun-if-changed=ghostty/build.zig");
+    println!("cargo:rerun-if-changed=ghostty/build.zig.zon");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ZIG_PATH");
 
@@ -76,10 +77,10 @@ fn main() {
 }
 
 /// Zig release series libghostty-vt's `build.zig.zon` requires
-/// (`minimum_zig_version = "0.16.0"`).
-const ZIG_SERIES: &str = "0.16.";
+/// (`minimum_zig_version = "0.17.0"`). Any 0.17.x builds it; 0.16 and 0.18 do not.
+const ZIG_SERIES: &str = "0.17.";
 
-/// Finds a Zig 0.16.x compiler: `ZIG_PATH`, the local install, then `PATH`.
+/// Finds a Zig 0.17.x compiler: `ZIG_PATH`, the local install, then `PATH`.
 ///
 /// Other versions are skipped rather than tried: Ghostty's build rejects
 /// older ones, and Zig breaks its build API between minor releases.
@@ -93,7 +94,7 @@ fn find_zig() -> String {
     }
 
     candidates.extend([
-        format!("{home}/.local/zig-x86_64-linux-0.16.0/zig"),
+        format!("{home}/.local/zig-x86_64-linux-0.17.1/zig"),
         format!("{home}/.local/bin/zig"),
         "/usr/local/bin/zig".to_string(),
         "zig".to_string(),
@@ -113,7 +114,8 @@ fn find_zig() -> String {
     }
 
     panic!(
-        "Zig 0.16.x not found. libghostty-vt's build.zig.zon requires Zig 0.16.0. \
-         Install from https://ziglang.org/download/ or set ZIG_PATH."
+        "Zig 0.17.x not found. libghostty-vt's build.zig.zon requires Zig 0.17 \
+         (any 0.17.x works; 0.16 and 0.18 do not). \
+         Install it from https://ziglang.org/download/ or set ZIG_PATH."
     );
 }

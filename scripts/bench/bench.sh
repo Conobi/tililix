@@ -48,13 +48,13 @@ command -v Xvfb >/dev/null 2>&1 || fail "Xvfb not found (install: sudo pacman -S
 command -v dbus-run-session >/dev/null 2>&1 || fail "dbus-run-session not found (install: sudo pacman -S dbus)"
 
 if [ "$IN_SCOPE" = 0 ]; then
-  # Zig 0.16.x; libghostty-vt's build.zig.zon requires 0.16.0.
-  ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.16.0}"
+  # Zig 0.17.x; libghostty-vt's build.zig.zon requires 0.17.0.
+  ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
   if [ -x "$ZIG_DIR/zig" ]; then
     export ZIG_PATH="$ZIG_DIR/zig"
     export PATH="$ZIG_DIR:$PATH"
   fi
-  command -v zig >/dev/null 2>&1 || fail "zig not found. Set ZIG_DIR to your Zig 0.16 directory."
+  command -v zig >/dev/null 2>&1 || fail "zig not found. Set ZIG_DIR to your Zig 0.17 directory."
   if [ "$SHIPPED" = 1 ]; then
     (cd "$ROOT" && cargo build --release --quiet -p tililix-gtk)
   else

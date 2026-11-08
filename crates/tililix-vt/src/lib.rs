@@ -524,7 +524,10 @@ mod tests {
         // The cell should have captured the full grapheme (or at least not crashed).
         let mut buf = String::new();
         cell.write_grapheme(&mut buf);
-        assert!(buf.starts_with('a'), "grapheme should start with 'a'");
+        assert_eq!(
+            buf, zalgo,
+            "the whole 21-codepoint cluster reaches the snapshot"
+        );
     }
 
     /// Cell::write_grapheme produces the correct output for single chars.
@@ -622,13 +625,14 @@ mod tests {
         }
     }
 
-    /// Zero lines means no scrollback at all, not one page of it.
+    /// Zero lines means unlimited history: nothing is pruned, at any width.
     #[test]
-    fn scrollback_zero_keeps_nothing() {
+    fn scrollback_zero_keeps_everything() {
+        const FED: usize = 5_000;
         for &cols in &[20, 80, 300] {
             let mut term = Terminal::new(24, cols, 0).expect("terminal creation");
-            term.feed(scrollback_lines("plain", 0, 5_000).as_bytes());
-            assert_eq!(term.scrollback_rows(), 0, "cols={cols}");
+            term.feed(scrollback_lines("plain", 0, FED).as_bytes());
+            assert_eq!(term.scrollback_rows() as usize, FED - 24 + 1, "cols={cols}");
         }
     }
 

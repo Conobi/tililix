@@ -477,7 +477,7 @@ pub(super) mod tests {
             (&b""[..], [200, 201, 202]),
             (&b"\x1b]10;rgb:01/02/03\x07"[..], [1, 2, 3]),
         ] {
-            let mut term = tililix_vt::Terminal::new(2, 4, 0).expect("terminal");
+            let mut term = tililix_vt::Terminal::without_scrollback(2, 4).expect("terminal");
             term.set_default_colors((200, 201, 202), (10, 10, 10), None, &[]);
             term.feed(program);
             term.feed(b"\x1b[?5hA\x1b[7mB");

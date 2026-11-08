@@ -113,8 +113,9 @@ impl FontPreview {
 /// A terminal of the sample's size in `scheme`'s colours (set as a pane's are), fed the
 /// sample once.
 fn sample_snapshot(scheme: &tililix_core::ColorScheme) -> Snapshot {
-    let mut terminal = tililix_vt::Terminal::new(FONT_PREVIEW_ROWS, FONT_PREVIEW_COLS, 0)
-        .expect("a terminal of the preview's fixed size");
+    let mut terminal =
+        tililix_vt::Terminal::without_scrollback(FONT_PREVIEW_ROWS, FONT_PREVIEW_COLS)
+            .expect("a terminal of the preview's fixed size");
     let colors = tililix_core::ColorConfig {
         foreground: scheme.foreground,
         background: scheme.background,

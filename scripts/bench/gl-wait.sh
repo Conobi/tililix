@@ -14,7 +14,7 @@ set -euo pipefail
 KIT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$KIT/../.." && pwd)"
 BIN="$ROOT/target/bench/release/tililix"
-ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.16.0}"
+ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
 BUILD_CMD="ZIG_PATH=$ZIG_DIR/zig PATH=$ZIG_DIR:\$PATH cargo build --release -p tililix-gtk --features bench --target-dir target/bench"
 
 fail() {
@@ -52,7 +52,7 @@ if [ ! -x "$BIN" ]; then
     (cd "$ROOT" && ZIG_PATH="$ZIG_DIR/zig" PATH="$ZIG_DIR:$PATH" \
       cargo build --release -p tililix-gtk --features bench --target-dir "$ROOT/target/bench")
   else
-    fail "no bench build at $BIN and no Zig 0.16 at $ZIG_DIR. Build it with:
+    fail "no bench build at $BIN and no Zig 0.17 at $ZIG_DIR. Build it with:
     (cd $ROOT && $BUILD_CMD)"
   fi
 fi

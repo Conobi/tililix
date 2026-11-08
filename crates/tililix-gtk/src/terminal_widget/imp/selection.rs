@@ -547,7 +547,7 @@ mod tests {
 
     #[test]
     fn url_under_a_viewport_cell() {
-        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
         term.feed(b"see https://example.com now");
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 6).expect("URL under col 6");
@@ -559,7 +559,7 @@ mod tests {
 
     #[test]
     fn a_concealed_suffix_is_cut_from_the_url() {
-        let mut term = Terminal::new(2, 60, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 60).expect("terminal");
         term.feed(b"see https://exa\x1b[8mmple.evil/x\x1b[28m now");
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 6).expect("the visible part is a URL");
@@ -570,7 +570,7 @@ mod tests {
 
     #[test]
     fn never_written_cells_break_a_url() {
-        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
         term.feed(b"https://exa\x1b[3Cmple.evil/x");
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 2).expect("the part before the gap");
@@ -598,7 +598,7 @@ mod tests {
 
     #[test]
     fn a_fully_concealed_url_is_no_url() {
-        let mut term = Terminal::new(2, 40, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
         term.feed(b"\x1b[8mhttps://example.com\x1b[28m");
         let snap = term.snapshot();
         for col in 0..19 {
@@ -610,7 +610,7 @@ mod tests {
     /// link's own cells are never regex text.
     #[test]
     fn a_url_running_into_an_osc8_link_is_cut_at_the_link() {
-        let mut term = Terminal::new(2, 60, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(2, 60).expect("terminal");
         term.feed(b"https://good.example/\x1b]8;;https://evil.example/\x1b\\../evil\x1b]8;;\x1b\\");
         let snap = term.snapshot();
         let url = url_at(&snap, 0, 3).expect("the plain part is a URL");
@@ -632,7 +632,7 @@ mod tests {
     /// stale when one of them changes.
     #[test]
     fn a_hover_stays_fresh_until_its_rows_change() {
-        let mut term = Terminal::new(4, 40, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(4, 40).expect("terminal");
         let mut snap = Snapshot::new();
         term.feed(b"see https://example.com now\x1b[4;1H");
         refresh(&mut term, &mut snap);
@@ -650,7 +650,7 @@ mod tests {
     /// stale. The row below its line is not part of it.
     #[test]
     fn a_hover_goes_stale_when_the_row_above_changes() {
-        let mut term = Terminal::new(4, 40, 0).expect("terminal");
+        let mut term = Terminal::without_scrollback(4, 40).expect("terminal");
         let mut snap = Snapshot::new();
         term.feed(b"\r\nsee https://example.com now\x1b[4;1H");
         refresh(&mut term, &mut snap);

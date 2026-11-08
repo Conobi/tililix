@@ -1037,8 +1037,8 @@ fn build_profile_editor(
     // Translators: [row-title] Preferences › Profile › Terminal. Names the scrollback size field. Max 30 chars.
     scrollback_row.set_title(&gettext("Scrollback Lines"));
     scrollback_row.set_subtitle(&gettext(
-        // Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no limit.
-        "Lines of history kept in memory. 0 for unlimited.",
+        // Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no line limit. "GiB" is a unit of memory (gibibytes).
+        "Lines of history kept in memory. 0 for unlimited, up to 1 GiB per pane.",
     ));
     scrollback_row.set_numeric(true);
 

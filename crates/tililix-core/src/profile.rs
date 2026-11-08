@@ -325,7 +325,7 @@ pub struct Profile {
     pub shell: String,
     /// Working directory. Empty string = `$HOME` at runtime.
     pub working_directory: String,
-    /// Maximum scrollback lines, clamped to `[0, 500_000]`.
+    /// Maximum scrollback lines, clamped to `[0, 500_000]`; 0 keeps up to 1 GiB of history per pane.
     pub scrollback_lines: usize,
     /// Icon name from icon theme (shown in tab header).
     pub icon: Option<String>,
