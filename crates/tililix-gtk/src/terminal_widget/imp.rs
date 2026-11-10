@@ -2,6 +2,7 @@
 //! and keeps its state in a struct of its own, grouped here as one field.
 
 mod age_inputs;
+mod animation;
 mod clipboard;
 mod controllers;
 mod draw;
@@ -21,6 +22,7 @@ mod visibility;
 pub(super) use links::WALK_CAP;
 pub(crate) use search::SearchUi;
 
+use animation::AnimationState;
 use draw::FrameState;
 use focus::FocusState;
 use pty_io::PaneIo;
@@ -64,6 +66,10 @@ const INITIAL_ROWS: usize = 24;
 /// Initial terminal columns.
 const INITIAL_COLS: usize = 80;
 
+/// Kitty image storage per screen, in bytes: Ghostty's default
+/// `image-storage-limit`.
+const KITTY_IMAGE_STORAGE_BYTES: u64 = 320 * 1000 * 1000;
+
 /// Selection overlay RGBA in `0..=1` until the pane's accent is resynced.
 const DEFAULT_SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
 
@@ -85,6 +91,8 @@ pub struct TerminalWidget {
     pub(super) focus: FocusState,
     /// Whether the pane can be seen.
     pub(super) vis: VisibilityState,
+    /// The Kitty animation timer and the clock it ticks on.
+    pub(super) anim: AnimationState,
     /// The input method, its preedit and the text it commits.
     pub(super) ime: ime::ImState,
     /// Programs' clipboard requests: the terminal's switches and the dialogs.
@@ -170,6 +178,7 @@ impl Default for TerminalWidget {
             sel: SelectionState::default(),
             focus: FocusState::default(),
             vis: VisibilityState::default(),
+            anim: AnimationState::default(),
             ime: ime::ImState::default(),
             clip: clipboard::ClipboardState::default(),
             age: age_inputs::AgeInputState::default(),
@@ -304,8 +313,8 @@ impl ObjectImpl for TerminalWidget {
             .expect("libghostty-vt terminal creation should succeed");
         self.attach_clipboard(terminal.clipboard_shared());
 
-        // Enable Kitty graphics: 64 MiB storage, all transmission mediums.
-        if let Err(e) = enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024) {
+        // Enable Kitty graphics: all transmission mediums.
+        if let Err(e) = enable_kitty_graphics(&mut terminal, KITTY_IMAGE_STORAGE_BYTES) {
             log::warn!("Kitty graphics left disabled: {e}");
         }
 
@@ -354,6 +363,7 @@ impl ObjectImpl for TerminalWidget {
     fn dispose(&self) {
         // A closing pane's dialogs go with it, before anything they could act on.
         self.close_clipboard_dialogs();
+        self.stop_animation_timer();
         self.stop_cursor_blink();
         self.forget_shader();
 
@@ -437,5 +447,17 @@ impl TerminalWidget {
             return TryLock::Refused;
         };
         shared.try_with_terminal_for(site, budget, f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::KITTY_IMAGE_STORAGE_BYTES;
+
+    // The only path that builds the terminal is display-gated, so the
+    // contract is pinned on the constant.
+    #[test]
+    fn kitty_storage_matches_ghosttys_default() {
+        assert_eq!(KITTY_IMAGE_STORAGE_BYTES, 320_000_000);
     }
 }

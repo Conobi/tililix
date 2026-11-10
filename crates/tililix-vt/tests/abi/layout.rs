@@ -94,20 +94,6 @@ fn rows() -> Vec<Row> {
         }),
         row!(GhosttyTerminalScrollViewport { tag, value }),
         row!(GhosttyTerminalModeConfig { mode, value }),
-        row!(GhosttyKittyGraphicsPlacementRenderInfo {
-            size,
-            pixel_width,
-            pixel_height,
-            grid_cols,
-            grid_rows,
-            viewport_col,
-            viewport_row,
-            viewport_visible,
-            source_x,
-            source_y,
-            source_width,
-            source_height
-        }),
         row!(GhosttyAllocatorVtable {
             alloc,
             resize,

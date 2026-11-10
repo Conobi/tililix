@@ -85,6 +85,11 @@ pub(super) fn lead_col(cells: &[Cell], col: usize) -> usize {
     }
 }
 
+/// Whether `cell` draws no glyph and no line: concealed (SGR 8) or a Kitty image placeholder.
+pub(super) fn hides_glyph(cell: &Cell) -> bool {
+    cell.attrs.invisible || cell.is_image_placeholder()
+}
+
 /// Fills `state.anchors` and moves every quad of the row onto its cell's anchor, so a glyph
 /// cluster moves as one piece. A wide character's second half belongs to its first cell.
 /// Pango reports ligatures as one-cell clusters, so they are found from ink:
@@ -120,7 +125,9 @@ pub(super) fn anchor_clusters(
         }
     }
     let spacer = |c: usize| cells[c].flags.contains(CellFlags::WIDE_CHAR_SPACER);
-    let part = |c: usize| cells[c].has_text() && !spacer(c) && ink[c].is_none();
+    let part = |c: usize| {
+        cells[c].has_text() && !cells[c].is_image_placeholder() && !spacer(c) && ink[c].is_none()
+    };
     let centre = |c: usize| i64::from(cell_x(c, m)) + i64::from(m.width / 2);
     let anchors = &mut state.anchors;
     anchors.clear();
@@ -211,12 +218,12 @@ pub(super) fn cell_inputs<'a>(
             .zip(colors)
             .enumerate()
             .map(|(col, (cell, colors))| CellInput {
-                c: if cell.attrs.invisible { ' ' } else { cell.c },
+                c: if hides_glyph(cell) { ' ' } else { cell.c },
                 extra: cell
                     .extra
                     .as_deref()
                     .map(Vec::as_slice)
-                    .filter(|_| !cell.attrs.invisible && cell.flags.contains(CellFlags::HAS_EXTRA)),
+                    .filter(|_| !hides_glyph(cell) && cell.flags.contains(CellFlags::HAS_EXTRA)),
                 kind: if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
                     CellKind::Spacer
                 } else if cell.flags.contains(CellFlags::WIDE_CHAR) {
@@ -319,7 +326,7 @@ pub(super) fn decorations(
             Decoration::Underline => (cell.attrs.underline == Underline::Single, c.underline),
             Decoration::Strikethrough => (cell.attrs.strikethrough, c.fg),
         };
-        if on && !cell.attrs.invisible && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+        if on && !hides_glyph(cell) && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
             let width = span(cell).saturating_mul(m.width);
             out.push(
                 anchored(solid(cell_x(col, m), y, width, thickness, color), col, row),
@@ -342,7 +349,7 @@ pub(super) fn patterned_underlines(
 ) {
     let baseline = cell_y(row, m).saturating_add(i32::try_from(m.baseline).unwrap_or(i32::MAX));
     for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
-        if cell.attrs.invisible || cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
+        if hides_glyph(cell) || cell.flags.contains(CellFlags::WIDE_CHAR_SPACER) {
             continue;
         }
         let Some(glyph) = underline_glyph(cell.attrs.underline) else {
@@ -389,7 +396,7 @@ pub(super) fn redacted_blocks(
 ) {
     for (col, (cell, c)) in cells.iter().zip(colors).enumerate() {
         if cell.has_text()
-            && !cell.attrs.invisible
+            && !hides_glyph(cell)
             && !cell.flags.contains(CellFlags::WIDE_CHAR_SPACER)
         {
             let width = span(cell).saturating_mul(m.width);
@@ -819,6 +826,31 @@ pub(super) mod tests {
         let mut curly = hidden.clone();
         curly.attrs.underline = Underline::Curly;
         let (cells, colors) = ([hidden, curly], [cc(W, Some(R)), cc(W, Some(R))]);
+        let mut s = RowState::default();
+        let mut lookup = |_| Some(entry(AtlasFormat::R8));
+        patterned_underlines(0, &cells, &colors, &M, &mut lookup, &mut s);
+        decorations(0, &cells, &colors, &M, Decoration::Underline, &mut s);
+        decorations(0, &cells, &colors, &M, Decoration::Strikethrough, &mut s);
+        redacted_blocks(0, &cells, &colors, &M, &mut s);
+        assert!(s.glyphs.is_empty());
+    }
+
+    /// A Kitty placeholder cell shapes as a blank and draws no line, whatever colours (image
+    /// id, placement id) and underline style its escape sequence set.
+    #[test]
+    fn image_placeholder_cells_shape_as_blanks_and_draw_nothing() {
+        let mut cell = Cell {
+            extra: Some(Arc::new(vec!['\u{10EEEE}', '\u{305}', '\u{305}'])),
+            ..vt_cell('\u{10EEEE}', CellFlags::HAS_EXTRA)
+        };
+        cell.attrs.underline = Underline::Single;
+        cell.attrs.strikethrough = true;
+        let mut curly = cell.clone();
+        curly.attrs.underline = Underline::Curly;
+        let (cells, colors) = ([cell, curly], [cc(W, Some(R)), cc(W, Some(R))]);
+        let mut out = Vec::new();
+        cell_inputs(&cells, &colors, None, &mut out);
+        assert_eq!((out[0].c, out[0].extra), (' ', None));
         let mut s = RowState::default();
         let mut lookup = |_| Some(entry(AtlasFormat::R8));
         patterned_underlines(0, &cells, &colors, &M, &mut lookup, &mut s);

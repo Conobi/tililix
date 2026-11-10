@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use tililix_vt::snapshot::{CursorShape, SearchRun, Snapshot, SnapshotColors};
-use tililix_vt::{PlacementLayer, PlacementRenderInfo};
+use tililix_vt::{ImageEntry, PlacementLayer};
 
 use crate::font::registry::GridHandle;
 use crate::font::shape::{CellInput, ShapedGlyph};
@@ -1529,40 +1529,41 @@ pub fn apply_unfocused_effects(
 }
 
 /// In device px (libghostty's placement pixels are device px): destination relative to the
-/// grid origin, source in texels, both cropped to the `grid_px` rectangle. libghostty gives
-/// negative rows and columns for placements partly scrolled off the top or left; uncropped,
-/// they would paint over the pane header the surface also covers. None when a cell size or a
+/// grid origin, source in texels, both cropped to the `grid_px` rectangle. Fixed and relative
+/// entries come at full size and may start above or left of the grid; uncropped, they would
+/// paint over the pane header the surface also covers. None when a cell size or a
 /// destination/source extent is zero (libghostty and Ghostty skip those) or nothing of the
-/// placement lies on the grid.
+/// entry lies on the grid. Products are f64 and may round for extreme inputs; every result is
+/// clamped, so the output is finite, inside the grid and inside the entry's source rectangle.
 pub fn placement_geometry(
-    info: &PlacementRenderInfo,
+    entry: ImageEntry,
     cell_px: (u32, u32),
     grid_px: (u32, u32),
 ) -> Option<ImageInstance> {
     let extents = [
         cell_px.0,
         cell_px.1,
-        info.pixel_width,
-        info.pixel_height,
-        info.source_width,
-        info.source_height,
+        entry.pixel_width,
+        entry.pixel_height,
+        entry.source_width,
+        entry.source_height,
     ];
     if extents.contains(&0) {
         return None;
     }
     let (cw, ch) = (f64::from(cell_px.0), f64::from(cell_px.1));
     let x = crop_axis(
-        f64::from(info.viewport_col) * cw + f64::from(info.x_offset),
-        f64::from(info.pixel_width),
-        f64::from(info.source_x),
-        f64::from(info.source_width),
+        f64::from(entry.viewport_col) * cw + f64::from(entry.cell_offset_x),
+        f64::from(entry.pixel_width),
+        f64::from(entry.source_x),
+        f64::from(entry.source_width),
         f64::from(grid_px.0),
     )?;
     let y = crop_axis(
-        f64::from(info.viewport_row) * ch + f64::from(info.y_offset),
-        f64::from(info.pixel_height),
-        f64::from(info.source_y),
-        f64::from(info.source_height),
+        f64::from(entry.viewport_row) * ch + f64::from(entry.cell_offset_y),
+        f64::from(entry.pixel_height),
+        f64::from(entry.source_y),
+        f64::from(entry.source_height),
         f64::from(grid_px.1),
     )?;
     Some(ImageInstance {
@@ -1598,11 +1599,15 @@ fn crop_axis(dest: f64, dest_len: f64, src: f64, src_len: f64, limit: f64) -> Op
         return None;
     }
     let texels_per_px = src_len / dest_len;
+    let src_end = src + src_len;
+    // Clamped to the source rectangle: rounding at huge magnitudes must not read outside it.
+    let src_start = (src + (start - dest) * texels_per_px).clamp(src, src_end);
+    let src_stop = (src_start + (end - start) * texels_per_px).min(src_end);
     Some(Span {
         dest: start,
         dest_len: end - start,
-        src: src + (start - dest) * texels_per_px,
-        src_len: (end - start) * texels_per_px,
+        src: src_start,
+        src_len: (src_stop - src_start).max(0.0),
     })
 }
 
@@ -1610,6 +1615,7 @@ fn crop_axis(dest: f64, dest_len: f64, src: f64, src_len: f64, limit: f64) -> Op
 mod tests {
     use super::*;
     use crate::types::UnfocusedEffects;
+    use proptest::prelude::*;
 
     const NONE: UnfocusedEffects = UnfocusedEffects {
         transparency: 0.0,
@@ -1658,99 +1664,99 @@ mod tests {
         assert!(apply_unfocused_effects([0.5; 3], 0.5, fx).2);
     }
 
-    use tililix_vt::PlacementRenderInfo;
+    use tililix_vt::{ImageEntry, PlacementKind, PlacementLayer};
 
     /// A grid large enough that nothing in the older cases is cropped.
     const BIG: (u32, u32) = (1000, 1000);
 
-    /// A 4x2-pixel image placed at cell (1, 2), drawn at 8x4 px.
-    fn info() -> PlacementRenderInfo {
-        PlacementRenderInfo {
+    /// A 4x2-pixel image placed at cell (2, 1), drawn at 8x4 px.
+    fn info() -> ImageEntry {
+        ImageEntry {
             image_id: 1,
+            generation: 1,
+            layer: PlacementLayer::AboveText,
+            z: 0,
+            kind: PlacementKind::Fixed,
+            placement_id: 0,
             viewport_col: 2,
             viewport_row: 1,
-            visible: true,
-            pixel_width: 8,
-            pixel_height: 4,
             grid_cols: 1,
             grid_rows: 1,
+            cell_offset_x: 0,
+            cell_offset_y: 0,
+            pixel_width: 8,
+            pixel_height: 4,
             source_x: 0,
             source_y: 0,
             source_width: 4,
             source_height: 2,
-            x_offset: 0,
-            y_offset: 0,
         }
     }
 
     #[test]
     fn geometry_scales_source_to_placement_pixel_size() {
-        let g = placement_geometry(&info(), (10, 20), BIG).expect("drawable placement");
+        let g = placement_geometry(info(), (10, 20), BIG).expect("drawable placement");
         assert_eq!(g.dest, [20.0, 20.0, 8.0, 4.0]);
         assert_eq!(g.src, [0.0, 0.0, 4.0, 2.0]);
     }
 
     #[test]
     fn geometry_ignores_grid_size() {
-        let i = PlacementRenderInfo {
+        let i = ImageEntry {
             grid_cols: 0,
             grid_rows: 0,
             ..info()
         };
-        assert!(placement_geometry(&i, (10, 20), BIG).is_some());
+        assert!(placement_geometry(i, (10, 20), BIG).is_some());
     }
 
     #[test]
     fn geometry_rejects_zero_destination() {
         for (w, h) in [(0, 4), (8, 0), (0, 0)] {
-            let i = PlacementRenderInfo {
+            let i = ImageEntry {
                 pixel_width: w,
                 pixel_height: h,
                 ..info()
             };
-            assert_eq!(placement_geometry(&i, (10, 20), BIG), None, "dest {w}x{h}");
+            assert_eq!(placement_geometry(i, (10, 20), BIG), None, "dest {w}x{h}");
         }
     }
 
     #[test]
     fn geometry_rejects_zero_source() {
         for (w, h) in [(0, 2), (4, 0)] {
-            let i = PlacementRenderInfo {
+            let i = ImageEntry {
                 source_width: w,
                 source_height: h,
                 ..info()
             };
-            assert_eq!(
-                placement_geometry(&i, (10, 20), BIG),
-                None,
-                "source {w}x{h}"
-            );
+            assert_eq!(placement_geometry(i, (10, 20), BIG), None, "source {w}x{h}");
         }
     }
 
     #[test]
     fn geometry_rejects_zero_cell_size() {
-        assert_eq!(placement_geometry(&info(), (0, 20), BIG), None);
-        assert_eq!(placement_geometry(&info(), (10, 0), BIG), None);
+        assert_eq!(placement_geometry(info(), (0, 20), BIG), None);
+        assert_eq!(placement_geometry(info(), (10, 0), BIG), None);
     }
 
     #[test]
     fn geometry_keeps_offsets() {
-        let i = PlacementRenderInfo {
+        let i = ImageEntry {
             viewport_col: 1,
-            x_offset: 3,
-            y_offset: 2,
+            cell_offset_x: 3,
+            cell_offset_y: 2,
             source_x: 1,
             ..info()
         };
-        let g = placement_geometry(&i, (10, 20), BIG).expect("drawable placement");
+        let g = placement_geometry(i, (10, 20), BIG).expect("drawable placement");
         assert_eq!((g.dest[0], g.dest[1]), (13.0, 22.0));
         assert_eq!(g.src[0], 1.0);
     }
 
     /// A 50x70 image drawn 1:1 at cell (0, 0) on a 10x5 grid of 11x24 cells.
-    fn tall() -> PlacementRenderInfo {
-        PlacementRenderInfo {
+    fn tall() -> ImageEntry {
+        ImageEntry {
             viewport_col: 0,
             viewport_row: 0,
             pixel_width: 50,
@@ -1766,23 +1772,23 @@ mod tests {
 
     #[test]
     fn geometry_crops_rows_scrolled_above_the_grid() {
-        let i = PlacementRenderInfo {
+        let i = ImageEntry {
             viewport_row: -1,
             ..tall()
         };
-        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        let g = placement_geometry(i, CELL, GRID).expect("partly visible");
         assert_eq!(g.dest, [0.0, 0.0, 50.0, 46.0]);
         assert_eq!(g.src, [0.0, 24.0, 50.0, 46.0]);
     }
 
     #[test]
     fn geometry_crops_right_and_bottom_overflow() {
-        let i = PlacementRenderInfo {
+        let i = ImageEntry {
             viewport_col: 8,
             viewport_row: 4,
             ..tall()
         };
-        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        let g = placement_geometry(i, CELL, GRID).expect("partly visible");
         assert_eq!(g.dest, [88.0, 96.0, 22.0, 24.0]);
         assert_eq!(g.src, [0.0, 0.0, 22.0, 24.0]);
     }
@@ -1790,13 +1796,13 @@ mod tests {
     #[test]
     fn geometry_crops_the_source_in_proportion_when_scaled() {
         // 50x70 texels drawn at 100x140 px, one row (24 px) scrolled off: 12 texels go.
-        let i = PlacementRenderInfo {
+        let i = ImageEntry {
             viewport_row: -1,
             pixel_width: 100,
             pixel_height: 140,
             ..tall()
         };
-        let g = placement_geometry(&i, CELL, GRID).expect("partly visible");
+        let g = placement_geometry(i, CELL, GRID).expect("partly visible");
         assert_eq!(g.dest, [0.0, 0.0, 100.0, 116.0]);
         assert_eq!(g.src, [0.0, 12.0, 50.0, 58.0]);
     }
@@ -1804,16 +1810,12 @@ mod tests {
     #[test]
     fn geometry_drops_placements_outside_the_grid() {
         for (col, row) in [(0, -3), (10, 0), (0, 5), (-5, 0)] {
-            let i = PlacementRenderInfo {
+            let i = ImageEntry {
                 viewport_col: col,
                 viewport_row: row,
                 ..tall()
             };
-            assert_eq!(
-                placement_geometry(&i, CELL, GRID),
-                None,
-                "at ({col}, {row})"
-            );
+            assert_eq!(placement_geometry(i, CELL, GRID), None, "at ({col}, {row})");
         }
     }
 
@@ -1838,5 +1840,91 @@ mod tests {
         let mut s = Scratch::default();
         s.inked.reserve_exact(64);
         assert!(s.bytes() >= 64, "{}", s.bytes());
+    }
+
+    /// Entries built from extreme but valid-looking values: positions anywhere in `i32`,
+    /// offsets, sizes and cells anywhere in `u32`, a source rectangle inside an image.
+    fn extreme_entry(
+        (col, row): (i32, i32),
+        (ox, oy): (u32, u32),
+        (pw, ph): (u32, u32),
+        (sx, sy, sw, sh): (u32, u32, u32, u32),
+    ) -> ImageEntry {
+        ImageEntry {
+            viewport_col: col,
+            viewport_row: row,
+            cell_offset_x: ox,
+            cell_offset_y: oy,
+            pixel_width: pw,
+            pixel_height: ph,
+            source_x: sx,
+            source_y: sy,
+            source_width: sw,
+            source_height: sh,
+            ..info()
+        }
+    }
+
+    proptest! {
+        /// Finite, positive, inside the grid, source inside the image (the image is as large
+        /// as the source rectangle's far corner).
+        #[test]
+        fn geometry_is_finite_inside_the_grid_and_inside_the_image(
+            pos in (any::<i32>(), any::<i32>()),
+            off in (any::<u32>(), any::<u32>()),
+            size in (any::<u32>(), any::<u32>()),
+            cell in (any::<u32>(), any::<u32>()),
+            grid in (0u32..=1 << 24, 0u32..=1 << 24),
+            src in (0u32..1 << 24, 0u32..1 << 24, 1u32..=1 << 24, 1u32..=1 << 24),
+        ) {
+            let e = extreme_entry(pos, off, size, src);
+            let (image_w, image_h) = (f64::from(src.0) + f64::from(src.2), f64::from(src.1) + f64::from(src.3));
+            if let Some(g) = placement_geometry(e, cell, grid) {
+                prop_assert!(g.dest.iter().chain(g.src.iter()).all(|v| v.is_finite()));
+                let d = g.dest.map(f64::from);
+                let s = g.src.map(f64::from);
+                prop_assert!(d[2] > 0.0 && d[3] > 0.0, "positive size {d:?}");
+                prop_assert!(d[0] >= 0.0 && d[1] >= 0.0);
+                prop_assert!(d[0] + d[2] <= f64::from(grid.0) + 2.0, "inside the grid width");
+                prop_assert!(d[1] + d[3] <= f64::from(grid.1) + 2.0, "inside the grid height");
+                let slack_x = image_w * 1e-6 + 1e-3;
+                let slack_y = image_h * 1e-6 + 1e-3;
+                prop_assert!(s[0] >= f64::from(src.0) - slack_x && s[0] + s[2] <= image_w + slack_x);
+                prop_assert!(s[1] >= f64::from(src.1) - slack_y && s[1] + s[3] <= image_h + slack_y);
+                prop_assert!(s[2] >= 0.0 && s[3] >= 0.0);
+            }
+        }
+
+        /// Whatever the grid (up to `u32::MAX`): finite, non-negative origin, positive size.
+        #[test]
+        fn geometry_survives_a_grid_of_any_size(
+            pos in (any::<i32>(), any::<i32>()),
+            off in (any::<u32>(), any::<u32>()),
+            size in (any::<u32>(), any::<u32>()),
+            cell in (any::<u32>(), any::<u32>()),
+            grid in (any::<u32>(), any::<u32>()),
+            src in (any::<u32>(), any::<u32>(), any::<u32>(), any::<u32>()),
+        ) {
+            if let Some(g) = placement_geometry(extreme_entry(pos, off, size, src), cell, grid) {
+                prop_assert!(g.dest.iter().chain(g.src.iter()).all(|v| v.is_finite()));
+                prop_assert!(g.dest[0] >= 0.0 && g.dest[1] >= 0.0);
+                prop_assert!(g.dest[2] > 0.0 && g.dest[3] > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn geometry_extremes_do_not_panic() {
+        for col in [i32::MIN, -1, 0, i32::MAX] {
+            for cell in [(1, 1), (u32::MAX, u32::MAX)] {
+                let e = extreme_entry(
+                    (col, col),
+                    (u32::MAX, u32::MAX),
+                    (u32::MAX, u32::MAX),
+                    (0, 0, u32::MAX, u32::MAX),
+                );
+                let _ = placement_geometry(e, cell, (u32::MAX, u32::MAX));
+            }
+        }
     }
 }

@@ -57,6 +57,20 @@ fn run(
 
 fn no_tweak(_: &mut Snapshot, _: &mut FrameParams) {}
 
+/// `run` for a probe that needs the snapshot (to read the image list).
+fn run_with_snapshot(scene: Scene<'_>, probe: impl Fn(&Fixture, &FrameParams, &Image, &Snapshot)) {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, scene.family, POINTS);
+        let mut term = fx.kitty_terminal(scene.rows, scene.cols);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, scene.bytes);
+        let params = fx.params(&snap);
+        let (_, img) = fx.draw(&snap, &params);
+        probe(&fx, &params, &img, &snap);
+        assert_frame_golden(scene.name, &img);
+    }
+}
+
 /// Brightest luma in cell (0, col).
 fn max_luma(fx: &Fixture, img: &Image, col: u32) -> u32 {
     let m = fx.metrics;
@@ -332,6 +346,37 @@ fn colour_emoji() {
     });
 }
 
+/// Writing a new frame into an image's texture shows the new pixels, not the old ones.
+#[test]
+fn kitty_new_frame_shows_the_new_pixels() {
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        let mut term = fx.kitty_terminal(1, 4);
+        let mut snap = Snapshot::new();
+        refresh(
+            &mut term,
+            &mut snap,
+            b"\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=1,C=1,q=2;/wAA/w==\x1b\\",
+        );
+        let p = fx.params(&snap);
+        let (_, first) = fx.draw(&snap, &p);
+        assert!(
+            near(px(&first, fx.center(&p, 0, 0)), [255, 0, 0, 255], 2),
+            "{api:?}: red"
+        );
+        refresh(
+            &mut term,
+            &mut snap,
+            b"\x1b[1;1H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=1,C=1,q=2;AAD//w==\x1b\\",
+        );
+        let (_, second) = fx.draw(&snap, &p);
+        assert!(
+            near(px(&second, fx.center(&p, 0, 0)), [0, 0, 255, 255], 2),
+            "{api:?}: blue"
+        );
+    }
+}
+
 #[test]
 fn kitty_images_in_three_layers() {
     let mut bytes = b"\x1b[1;2H\x1b[48;2;40;90;160m \x1b[0m\x1b[1;4HX\x1b[1;7HY".to_vec();
@@ -365,6 +410,146 @@ fn kitty_images_in_three_layers() {
             fx.in_cell(p, img, 0, 6, |c| !near(c, [0, 0, 255, 255], 2)),
             0,
             "above-text image hides 'Y'"
+        );
+    });
+}
+
+/// Base64 of a 16x16 RGBA image: red, green / blue, white, in four solid 8x8 blocks.
+fn quadrants() -> String {
+    const COLOURS: [[u8; 4]; 4] = [
+        [255, 0, 0, 255],
+        [0, 255, 0, 255],
+        [0, 0, 255, 255],
+        [255; 4],
+    ];
+    let raw: Vec<u8> = (0..16usize)
+        .flat_map(|y| (0..16usize).map(move |x| (y / 8) * 2 + x / 8))
+        .flat_map(|q| COLOURS[q])
+        .collect();
+    let table = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    raw.chunks(3)
+        .flat_map(|c| {
+            let n = c
+                .iter()
+                .enumerate()
+                .fold(0u32, |a, (i, b)| a | u32::from(*b) << (16 - 8 * i));
+            (0..4).map(move |i| {
+                if i <= c.len() {
+                    table[(n >> (18 - 6 * i) & 63) as usize] as char
+                } else {
+                    '='
+                }
+            })
+        })
+        .collect()
+}
+
+/// A 16x16 quadrant image shown through 2x2 placeholder cells: all four colours at the places the
+/// entry's own geometry gives, and no glyph box or line over any cell.
+#[test]
+fn kitty_placeholder_image() {
+    let mut bytes = format!(
+        "\x1b_Ga=T,U=1,f=32,s=16,v=16,i=3,p=1,c=2,r=2,q=2;{}\x1b\\\x1b[2;2H\x1b[38;5;3;58;5;1;4m",
+        quadrants()
+    )
+    .into_bytes();
+    bytes.extend_from_slice("\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}".as_bytes());
+    bytes.extend_from_slice("\x1b[3;2H".as_bytes());
+    bytes.extend_from_slice("\u{10EEEE}\u{30D}\u{305}\u{10EEEE}\u{30D}\u{30D}\x1b[0m".as_bytes());
+    let scene = Scene {
+        name: "kitty_placeholder",
+        family: "Fira Code",
+        rows: 4,
+        cols: 6,
+        bytes: &bytes,
+        kitty: true,
+    };
+    run_with_snapshot(scene, |fx, p, img, snap| {
+        let wanted = [
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [255, 255, 255, 255],
+        ];
+        let entries = &snap.kitty().entries;
+        assert_eq!(
+            entries.len(),
+            2,
+            "one entry per placeholder row: {entries:?}"
+        );
+        let (x0, y0) = (0, p.top_inset_px);
+        let m = fx.metrics;
+        let first = &entries[0];
+        let top =
+            (y0 as i32 + first.viewport_row * m.height as i32 + first.cell_offset_y as i32) as u32;
+        let x = (x0 + first.viewport_col * m.width as i32 + 3) as u32;
+        assert!(
+            near(px(img, (x, top)), wanted[0], 2),
+            "image starts on its entry's top row"
+        );
+        assert!(
+            !near(px(img, (x, top - 1)), wanted[0], 40),
+            "and not one row above it"
+        );
+        for (row, e) in entries.iter().enumerate() {
+            for (half, expect) in [wanted[2 * row], wanted[2 * row + 1]]
+                .into_iter()
+                .enumerate()
+            {
+                let cx = f64::from(x0)
+                    + f64::from(e.viewport_col) * f64::from(m.width)
+                    + f64::from(e.cell_offset_x)
+                    + (half as f64 + 0.5) * f64::from(e.pixel_width) / 2.0;
+                let cy = f64::from(y0)
+                    + f64::from(e.viewport_row) * f64::from(m.height)
+                    + f64::from(e.cell_offset_y)
+                    + 0.5 * f64::from(e.pixel_height);
+                let got = px(img, (cx as u32, cy as u32));
+                assert!(near(got, expect, 2), "row {row}, half {half}: {got:?}");
+            }
+        }
+    });
+}
+
+/// A fixed red image and a green image placed relative to it (3 cells right, 1 down).
+#[test]
+fn kitty_relative_placement() {
+    let bytes = [
+        &b"\x1b[2;2H\x1b_Ga=T,f=32,s=1,v=1,c=2,r=1,i=1,p=1,C=1,q=2;/wAA/w==\x1b\\"[..],
+        b"\x1b_Ga=t,f=32,s=1,v=1,i=2,q=2;AP8A/w==\x1b\\",
+        b"\x1b_Ga=p,i=2,p=2,P=1,Q=1,H=3,V=1,c=1,r=2,C=1,q=2\x1b\\",
+    ]
+    .concat();
+    let scene = Scene {
+        name: "kitty_relative",
+        family: "Fira Code",
+        rows: 5,
+        cols: 10,
+        bytes: &bytes,
+        kitty: true,
+    };
+    run(scene, no_tweak, |fx, p, img| {
+        let red = [255, 0, 0, 255];
+        let green = [0, 255, 0, 255];
+        assert!(
+            near(px(img, fx.center(p, 1, 1)), red, 2),
+            "parent, first cell"
+        );
+        assert!(
+            near(px(img, fx.center(p, 1, 2)), red, 2),
+            "parent, second cell"
+        );
+        assert!(
+            near(px(img, fx.center(p, 2, 4)), green, 2),
+            "child, top cell"
+        );
+        assert!(
+            near(px(img, fx.center(p, 3, 4)), green, 2),
+            "child, bottom cell"
+        );
+        assert!(
+            !near(px(img, fx.center(p, 2, 3)), green, 2),
+            "nothing left of the child"
         );
     });
 }

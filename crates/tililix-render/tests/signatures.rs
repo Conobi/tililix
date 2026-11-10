@@ -418,6 +418,7 @@ fn gl_signatures() {
     let _: fn(&Gl, &ImagePixels) -> Result<ImageTexture, GlError> = ImageTexture::upload;
     let _: fn(&ImageTexture) -> u64 = ImageTexture::bytes;
     let _: fn(ImageTexture, &Gl) = ImageTexture::delete;
+    let _: fn(&mut ImageTexture, &Gl, &ImagePixels) -> Result<(), GlError> = ImageTexture::update;
 
     let _ = FrameUniforms {
         viewport_px: (1, 1),
@@ -458,7 +459,7 @@ fn frame_signatures() {
     use tililix_render::gl::Gl;
     use tililix_render::types::{FenceHandle, PaneMemory, PresentMode, TargetId, UnfocusedEffects};
     use tililix_vt::snapshot::Snapshot;
-    use tililix_vt::PlacementRenderInfo;
+    use tililix_vt::ImageEntry;
 
     let _: fn() -> Renderer = Renderer::new;
     let _: fn() -> Renderer = Renderer::default;
@@ -478,7 +479,7 @@ fn frame_signatures() {
     let _: fn(&mut Renderer, PresentMode) = <Renderer as FrameRenderer>::set_present_mode;
     let _: fn([f32; 3], f32, UnfocusedEffects) -> ([f32; 3], f32, bool) =
         frame::apply_unfocused_effects;
-    let _: fn(&PlacementRenderInfo, (u32, u32), (u32, u32)) -> Option<ImageInstance> =
+    let _: fn(ImageEntry, (u32, u32), (u32, u32)) -> Option<ImageInstance> =
         frame::placement_geometry;
     let _: Option<FrameStats> = None;
 }

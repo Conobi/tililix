@@ -71,10 +71,9 @@ fn kitty_terminal() -> Terminal {
     terminal
 }
 
-/// Visible placements in the terminal's snapshot (the image-list work renames
-/// `placements` and updates this line).
+/// Drawable placements in the terminal's snapshot.
 fn placements(terminal: &mut Terminal) -> usize {
-    terminal.snapshot().kitty().placements.len()
+    terminal.snapshot().kitty().entries.len()
 }
 
 /// Feeds `command` on a helper thread and returns the terminal. If the

@@ -8,7 +8,7 @@ use std::cell::Cell;
 
 use crate::callbacks::CallbackState;
 use crate::ffi;
-use crate::kitty_graphics::PlacementIterator;
+use crate::kitty_graphics::{StorageStamp, TickOutcome};
 use crate::snapshot::RenderHandle;
 use crate::VtError;
 
@@ -102,8 +102,6 @@ pub struct Terminal {
     /// The search's tracked row, owned here so it is freed exactly once
     /// (cleared, or dropped with the terminal).
     pub(crate) anchor: Option<crate::reader::Anchor>,
-    /// Reused by every snapshot's Kitty copy; created on first use.
-    pub(crate) kitty_iter: Option<PlacementIterator>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
     /// freed only once the handle that points at it is gone.
     pub(crate) callback_state: ffi::CallbackUserdata,
@@ -168,7 +166,6 @@ impl Terminal {
             render,
             force_full: false,
             anchor: None,
-            kitty_iter: None,
             callback_state,
             rows,
             cols,
@@ -366,6 +363,23 @@ impl Terminal {
         self.ghostty_resize(state.cols.get(), state.rows.get());
     }
 
+    /// Sets the Kitty image memory of both screens, in bytes. Lowering evicts the oldest
+    /// images until the rest fits; 0 deletes every image and placement and refuses new
+    /// transmissions.
+    pub fn set_kitty_image_storage_limit(&mut self, bytes: u64) -> Result<(), VtError> {
+        let rc = ffi::terminal_opt_kitty_image_storage_limit(self.handle, &bytes);
+        if rc == ffi::GHOSTTY_SUCCESS {
+            Ok(())
+        } else {
+            Err(VtError::InitFailed("kitty_image_storage_limit", rc))
+        }
+    }
+
+    /// The Kitty image memory in force, in bytes.
+    pub fn kitty_image_storage_limit(&self) -> Option<u64> {
+        ffi::terminal_data_kitty_image_storage_limit(self.handle).ok()
+    }
+
     /// Terminal size in pixels `(width, height)` as libghostty sees it.
     pub fn pixel_size(&self) -> (u32, u32) {
         ffi::terminal_pixel_size(self.handle)
@@ -468,6 +482,43 @@ impl Terminal {
         } else {
             crate::snapshot::ScreenKey::Primary
         }
+    }
+
+    /// Advances the active screen's playing Kitty animations to `now_ms`.
+    ///
+    /// `now_ms` is a monotonic clock the caller keeps for the terminal's whole
+    /// life (same origin on every call). At most one frame per animation per
+    /// call; late calls slow playback, nothing is skipped. Needs `&mut`:
+    /// storage handles and image pointers die with the tick.
+    pub fn kitty_animation_tick(&mut self, now_ms: u64) -> TickOutcome {
+        let screen = self.active_screen();
+        let Some(storage) = ffi::terminal_kitty_graphics(self.raw_handle_mut()) else {
+            return TickOutcome {
+                advanced: false,
+                next_ms: None,
+                generation: 0,
+                screen,
+            };
+        };
+        let before = ffi::kitty_data_generation(storage).unwrap_or(0);
+        let next_ms = ffi::kitty_animation_tick(storage, now_ms);
+        // The storage handle itself stays valid across the tick.
+        let generation = ffi::kitty_data_generation(storage).unwrap_or(0);
+        TickOutcome {
+            advanced: generation != before,
+            next_ms,
+            generation,
+            screen,
+        }
+    }
+
+    /// The active screen's storage generation, `None` while Kitty graphics are off.
+    pub(crate) fn kitty_stamp(&self) -> Option<StorageStamp> {
+        let storage = ffi::terminal_kitty_graphics(self.raw_handle())?;
+        Some(StorageStamp {
+            screen: self.active_screen(),
+            generation: ffi::kitty_data_generation(storage).unwrap_or(0),
+        })
     }
 
     /// Scrollback rows the active screen stores (SCREEN rows `0..n` are history).

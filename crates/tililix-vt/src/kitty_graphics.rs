@@ -1,316 +1,132 @@
-//! Safe wrappers for the libghostty-vt Kitty graphics protocol API.
-//!
-//! Provides placement iteration, image pixel data access, and rendering
-//! geometry queries — all backed by libghostty-vt's native Kitty graphics
-//! storage rather than a custom parser/decoder.
+//! Kitty graphics glue for libghostty-vt: pixel access for the image list, the PNG decoder
+//! callback and the terminal-level switches. What to draw comes from the render-state image
+//! list (`crate::kitty_list`), never from walking the storage: doing both draws images twice.
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::ffi;
-use crate::snapshot::{ImagePixels, KittyFrame, KittyPlacement};
+use crate::kitty_list::{
+    to_rgba, ImageEntry, PixelFormat, PlacementKind, PlacementLayer, MAX_READ_ENTRIES,
+};
+use crate::snapshot::ImagePixels;
 use crate::terminal::Terminal;
 use crate::VtError;
 
-/// Z-layer classification for placement rendering order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PlacementLayer {
-    /// All placements, no filtering.
-    All,
-    /// z < INT32_MIN/2 — below cell backgrounds.
-    BelowBackground,
-    /// INT32_MIN/2 <= z < 0 — above background, below text.
-    BelowText,
-    /// z >= 0 — above text.
-    AboveText,
-}
-
-impl PlacementLayer {
-    /// The iterator filter for this layer (`GHOSTTY_IMAGE_LAYER_MASK_*`; 0 is no filter).
-    fn to_mask(self) -> u32 {
-        match self {
-            Self::All => 0,
-            Self::BelowBackground => ffi::GHOSTTY_IMAGE_LAYER_MASK_BELOW_BACKGROUND,
-            Self::BelowText => ffi::GHOSTTY_IMAGE_LAYER_MASK_BELOW_TEXT,
-            Self::AboveText => ffi::GHOSTTY_IMAGE_LAYER_MASK_ABOVE_TEXT,
-        }
-    }
-
-    /// The layer a placement with z-index `z` draws in (never `All`).
-    pub(crate) fn of_z(z: i32) -> Self {
-        if z < i32::MIN / 2 {
-            Self::BelowBackground
-        } else if z < 0 {
-            Self::BelowText
-        } else {
-            Self::AboveText
-        }
+fn layer_from_raw(raw: i32) -> Option<PlacementLayer> {
+    match raw {
+        ffi::GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND => Some(PlacementLayer::BelowBackground),
+        ffi::GHOSTTY_IMAGE_LAYER_BELOW_TEXT => Some(PlacementLayer::BelowText),
+        ffi::GHOSTTY_IMAGE_LAYER_ABOVE_TEXT => Some(PlacementLayer::AboveText),
+        _ => None,
     }
 }
 
-/// Rendering geometry for a single placement.
-#[derive(Debug, Clone, Copy)]
-pub struct PlacementRenderInfo {
-    /// Kitty graphics image ID for cache keying.
-    pub image_id: u32,
-    /// Viewport-relative column (may be negative for partially visible).
-    pub viewport_col: i32,
-    /// Viewport-relative row (may be negative for partially visible).
-    pub viewport_row: i32,
-    /// Whether the placement is at least partially visible.
-    pub visible: bool,
-    /// Rendered width in pixels.
-    pub pixel_width: u32,
-    /// Rendered height in pixels.
-    pub pixel_height: u32,
-    /// Number of grid columns occupied.
-    pub grid_cols: u32,
-    /// Number of grid rows occupied.
-    pub grid_rows: u32,
-    /// Source rectangle in the image (pixels).
-    pub source_x: u32,
-    /// Source rectangle y origin.
-    pub source_y: u32,
-    /// Source rectangle width.
-    pub source_width: u32,
-    /// Source rectangle height.
-    pub source_height: u32,
-    /// Sub-cell pixel offset from left edge.
-    pub x_offset: u32,
-    /// Sub-cell pixel offset from top edge.
-    pub y_offset: u32,
+fn kind_from_raw(raw: i32) -> Option<PlacementKind> {
+    match raw {
+        ffi::GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_VIRTUAL => Some(PlacementKind::Virtual),
+        ffi::GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_RELATIVE => Some(PlacementKind::Relative),
+        ffi::GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_FIXED => Some(PlacementKind::Fixed),
+        _ => None,
+    }
 }
 
-/// Pixel data for a Kitty graphics image.
-#[derive(Debug)]
-pub struct ImageData<'a> {
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Raw RGBA pixel data (4 bytes per pixel).
-    pub pixels: &'a [u8],
+fn format_from_raw(raw: i32) -> Option<PixelFormat> {
+    match raw {
+        ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGB => Some(PixelFormat::Rgb),
+        ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA => Some(PixelFormat::Rgba),
+        ffi::GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA => Some(PixelFormat::GrayAlpha),
+        ffi::GHOSTTY_KITTY_IMAGE_FORMAT_GRAY => Some(PixelFormat::Gray),
+        _ => None,
+    }
 }
 
-/// One placement's pixels exactly as libghostty-vt stores them.
-struct RawImage<'a> {
-    width: u32,
-    height: u32,
-    rgb: bool,
-    data: &'a [u8],
+/// `None` for a layer or kind a newer libghostty-vt added: such entries are skipped, not drawn wrong.
+fn entry_from_raw(raw: &ffi::RawImageEntry) -> Option<ImageEntry> {
+    Some(ImageEntry {
+        image_id: raw.image_id,
+        generation: raw.generation,
+        layer: layer_from_raw(raw.layer)?,
+        z: raw.z,
+        kind: kind_from_raw(raw.kind)?,
+        placement_id: raw.placement_id,
+        viewport_col: raw.col,
+        viewport_row: raw.row,
+        grid_cols: raw.grid_cols,
+        grid_rows: raw.grid_rows,
+        cell_offset_x: raw.offset_x,
+        cell_offset_y: raw.offset_y,
+        pixel_width: raw.width,
+        pixel_height: raw.height,
+        source_x: raw.source_x,
+        source_y: raw.source_y,
+        source_width: raw.source_width,
+        source_height: raw.source_height,
+    })
 }
 
-impl RawImage<'_> {
-    /// RGBA8 pixels; RGB data is converted (alpha 255) into a new buffer.
-    fn to_rgba(&self) -> Cow<'_, [u8]> {
-        if self.rgb {
-            Cow::Owned(rgb_to_rgba(self.data))
-        } else {
-            Cow::Borrowed(self.data)
+/// Replaces `out` with the placements of the list the last `begin_update` captured, in
+/// libghostty's order (not draw order), stopping at [`MAX_READ_ENTRIES`] so a hostile list
+/// costs a bounded number of FFI calls (and a bounded `out`). Needs the render mutex.
+pub(crate) fn read_entries(handles: &mut ffi::RenderStateHandles, out: &mut Vec<ImageEntry>) {
+    out.clear();
+    if !handles.fill_image_iterator() {
+        return;
+    }
+    while out.len() < MAX_READ_ENTRIES && handles.next_image() {
+        if let Some(entry) = handles.read_image().as_ref().and_then(entry_from_raw) {
+            out.push(entry);
         }
     }
 }
 
-/// A visible placement with what the snapshot needs beyond its geometry.
-struct Visited<'a> {
-    info: PlacementRenderInfo,
-    z: i32,
-    generation: u64,
-    image: RawImage<'a>,
-}
-
-/// Owned placement iterator for Kitty graphics.
+/// Kitty graphics storage of a terminal, borrowed for one frame, used only to read pixels.
 ///
-/// Created once and reused across frames. Must be populated from a
-/// `KittyGraphics` handle each frame before iterating.
-pub struct PlacementIterator {
-    handle: ffi::GhosttyKittyGraphicsPlacementIterator,
-}
-
-impl PlacementIterator {
-    /// Create a new placement iterator.
-    pub fn new() -> Result<Self, VtError> {
-        let handle = ffi::kitty_placement_iterator_new().map_err(|rc| {
-            VtError::InitFailed("ghostty_kitty_graphics_placement_iterator_new", rc)
-        })?;
-        Ok(Self { handle })
-    }
-}
-
-impl Drop for PlacementIterator {
-    fn drop(&mut self) {
-        if !self.handle.is_null() {
-            ffi::kitty_placement_iterator_free(self.handle);
-        }
-    }
-}
-
-/// Kitty graphics storage of a terminal, borrowed for one frame.
-///
-/// Create it inside the render scope and drop it before the frame ends;
-/// never store it. The shared borrow of the [`Terminal`] is what keeps the
-/// storage handle valid: every call that could free or move the storage
-/// (`feed`, `resize`, `reset`) takes `&mut Terminal`, so none can run while
-/// this value exists.
-pub struct KittyGraphics<'t> {
+/// The shared borrow of the [`Terminal`] keeps the storage handle valid: every call that
+/// could free or move the storage (`feed`, `resize`, `reset`, an animation tick) takes
+/// `&mut Terminal`.
+pub(crate) struct KittyGraphics<'t> {
     handle: ffi::GhosttyKittyGraphics,
     terminal: &'t Terminal,
 }
 
 impl<'t> KittyGraphics<'t> {
-    /// Borrow the Kitty graphics storage of `terminal`.
-    ///
-    /// Returns `None` if Kitty graphics is not enabled or has no images.
-    pub fn from_terminal(terminal: &'t Terminal) -> Option<Self> {
+    /// `None` when Kitty graphics is not available on `terminal`.
+    pub(crate) fn from_terminal(terminal: &'t Terminal) -> Option<Self> {
         let handle = ffi::terminal_kitty_graphics(terminal.raw_handle())?;
         Some(Self { handle, terminal })
     }
 
-    /// Walks the visible placements of `layer` whose image has RGB or RGBA pixels.
-    fn visit(
+    /// RGBA pixels of image `id`. The generation is read right before the pixels, in the same
+    /// lock hold; `kept` is returned as is when it carries that generation. `None` for an
+    /// unknown image, pixels still arriving, an unknown format or a size mismatch.
+    pub(crate) fn pixels(
         &self,
-        iterator: &PlacementIterator,
-        layer: PlacementLayer,
-        mut callback: impl FnMut(Visited<'_>),
-    ) {
-        ffi::kitty_placement_iterator_set_layer(iterator.handle, layer.to_mask());
-
-        // Populate the iterator from storage.
-        if !ffi::kitty_graphics_fill_iterator(self.handle, iterator.handle) {
-            return;
+        id: u32,
+        kept: Option<&Arc<ImagePixels>>,
+    ) -> Option<Arc<ImagePixels>> {
+        let image = ffi::kitty_graphics_image(self.handle, id)?;
+        let generation = ffi::kitty_image_generation(image);
+        if generation == 0 {
+            return None;
         }
-
-        while ffi::kitty_placement_next(iterator.handle) {
-            let image_id = ffi::kitty_placement_data_image_id(iterator.handle).unwrap_or(0);
-            let Some(image) = ffi::kitty_graphics_image(self.handle, image_id) else {
-                continue;
-            };
-
-            let Some(info) = ffi::kitty_placement_render_info(
-                iterator.handle,
-                image,
-                self.terminal.raw_handle(),
-            ) else {
-                continue;
-            };
-            if !info.viewport_visible {
-                continue;
-            }
-
-            // Get sub-cell offsets.
-            let x_offset = ffi::kitty_placement_data_x_offset(iterator.handle).unwrap_or(0);
-            let y_offset = ffi::kitty_placement_data_y_offset(iterator.handle).unwrap_or(0);
-
-            // Get image dimensions and pixel data.
-            let raw = ffi::kitty_image_raw(image, self.terminal);
-            let (img_w, img_h) = (raw.width, raw.height);
-            if img_w == 0 || img_h == 0 || raw.data.is_empty() {
-                continue;
-            }
-
-            let (rgb, bytes_per_pixel) = match raw.format {
-                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGBA => (false, 4),
-                ffi::GHOSTTY_KITTY_IMAGE_FORMAT_RGB => (true, 3),
-                _ => continue,
-            };
-            let expected_len = (img_w as usize) * (img_h as usize) * bytes_per_pixel;
-            let Some(data) = raw.data.get(..expected_len) else {
-                continue;
-            };
-            callback(Visited {
-                info: PlacementRenderInfo {
-                    image_id,
-                    viewport_col: info.viewport_col,
-                    viewport_row: info.viewport_row,
-                    visible: info.viewport_visible,
-                    pixel_width: info.pixel_width,
-                    pixel_height: info.pixel_height,
-                    grid_cols: info.grid_cols,
-                    grid_rows: info.grid_rows,
-                    source_x: info.source_x,
-                    source_y: info.source_y,
-                    source_width: info.source_width,
-                    source_height: info.source_height,
-                    x_offset,
-                    y_offset,
-                },
-                z: ffi::kitty_placement_z(iterator.handle),
-                generation: ffi::kitty_image_generation(image),
-                image: RawImage {
-                    width: img_w,
-                    height: img_h,
-                    rgb,
-                    data,
-                },
-            });
+        if let Some(kept) = kept.filter(|k| k.fingerprint == generation) {
+            return Some(Arc::clone(kept));
         }
+        let raw = ffi::kitty_image_raw(image, self.terminal)?;
+        let rgba = to_rgba(
+            format_from_raw(raw.format)?,
+            raw.width,
+            raw.height,
+            raw.data,
+        )?;
+        Some(Arc::new(ImagePixels {
+            id,
+            fingerprint: generation,
+            width: raw.width,
+            height: raw.height,
+            rgba,
+        }))
     }
-
-    /// Iterate visible placements for a given z-layer.
-    ///
-    /// Calls `callback` for each visible placement with its render info
-    /// and image pixel data.
-    pub fn for_each_placement(
-        &self,
-        iterator: &PlacementIterator,
-        layer: PlacementLayer,
-        mut callback: impl FnMut(&PlacementRenderInfo, &ImageData),
-    ) {
-        self.visit(iterator, layer, |placement| {
-            let pixels = placement.image.to_rgba();
-            callback(
-                &placement.info,
-                &ImageData {
-                    width: placement.image.width,
-                    height: placement.image.height,
-                    pixels: &pixels[..],
-                },
-            );
-        });
-    }
-
-    /// Replaces `frame` with this frame's visible placements. An image's pixels
-    /// are copied only when its generation differs from the one already in
-    /// `frame`; otherwise its `Arc` is reused. Images no visible placement
-    /// shows are dropped.
-    pub(crate) fn collect_frame(&self, iterator: &PlacementIterator, frame: &mut KittyFrame) {
-        let previous = std::mem::take(&mut frame.images);
-        frame.placements.clear();
-        self.visit(iterator, PlacementLayer::All, |placement| {
-            let id = placement.info.image_id;
-            frame.placements.push(KittyPlacement {
-                layer: PlacementLayer::of_z(placement.z),
-                info: placement.info,
-            });
-            if frame.images.contains_key(&id) {
-                return;
-            }
-            let pixels = match previous.get(&id) {
-                Some(kept) if kept.fingerprint == placement.generation => Arc::clone(kept),
-                _ => Arc::new(ImagePixels {
-                    id,
-                    fingerprint: placement.generation,
-                    width: placement.image.width,
-                    height: placement.image.height,
-                    rgba: placement.image.to_rgba().into_owned().into_boxed_slice(),
-                }),
-            };
-            frame.images.insert(id, pixels);
-        });
-    }
-}
-
-/// Convert RGB pixel data (3 bytes/pixel) to RGBA (4 bytes/pixel, alpha=255).
-fn rgb_to_rgba(rgb: &[u8]) -> Vec<u8> {
-    let pixel_count = rgb.len() / 3;
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    for chunk in rgb.as_chunks::<3>().0 {
-        rgba.push(chunk[0]);
-        rgba.push(chunk[1]);
-        rgba.push(chunk[2]);
-        rgba.push(255);
-    }
-    rgba
 }
 
 /// Register the PNG decoder callback with libghostty-vt.
@@ -419,6 +235,31 @@ pub fn install_png_decoder() {
     register_png_decoder(ffi::decode_png_trampoline);
 }
 
+/// What one [`Terminal::kitty_animation_tick`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickOutcome {
+    /// A frame changed: the active screen's storage generation moved during the tick.
+    pub advanced: bool,
+    /// Absolute time of the next frame change on the caller's clock; `None`
+    /// when nothing is playing (also when Kitty graphics are off).
+    pub next_ms: Option<u64>,
+    /// The storage generation after the tick, 0 without storage.
+    pub generation: u64,
+    /// The screen whose storage was ticked. Generations are per screen, so a
+    /// generation is only comparable with one from the same screen.
+    pub screen: crate::snapshot::ScreenKey,
+}
+
+/// The Kitty storage generation a snapshot refresh saw, with its screen.
+///
+/// Not part of the snapshot's change key: an off-screen animation's tick moves
+/// it without anything visible changing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StorageStamp {
+    pub screen: crate::snapshot::ScreenKey,
+    pub generation: u64,
+}
+
 /// Enable Kitty graphics on a terminal: set a storage limit and allow the
 /// file, shared-memory and temporary-file mediums, the latter restricted
 /// to the process temp directory (`$TMPDIR`, else `/tmp`) like Ghostty.
@@ -515,23 +356,23 @@ mod tests {
         assert!(!decodes(&rgba_png(1, MAX_IMAGE_DIMENSION + 1)));
     }
 
-    /// Kitty protocol z thresholds: below backgrounds under i32::MIN / 2,
-    /// below text under 0, above text otherwise.
     #[test]
-    fn layer_follows_z() {
+    fn raw_layers_kinds_and_formats_map_and_unknown_ones_do_not() {
         assert_eq!(
-            PlacementLayer::of_z(i32::MIN),
-            PlacementLayer::BelowBackground
+            layer_from_raw(ffi::GHOSTTY_IMAGE_LAYER_ABOVE_TEXT),
+            Some(PlacementLayer::AboveText)
         );
+        assert_eq!(layer_from_raw(99), None);
         assert_eq!(
-            PlacementLayer::of_z(i32::MIN / 2 - 1),
-            PlacementLayer::BelowBackground
+            kind_from_raw(ffi::GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_RELATIVE),
+            Some(PlacementKind::Relative)
         );
+        assert_eq!(kind_from_raw(-1), None);
         assert_eq!(
-            PlacementLayer::of_z(i32::MIN / 2),
-            PlacementLayer::BelowText
+            format_from_raw(ffi::GHOSTTY_KITTY_IMAGE_FORMAT_GRAY),
+            Some(PixelFormat::Gray)
         );
-        assert_eq!(PlacementLayer::of_z(-1), PlacementLayer::BelowText);
-        assert_eq!(PlacementLayer::of_z(0), PlacementLayer::AboveText);
+        // PNG (2) is decoded before storage and never reported.
+        assert_eq!(format_from_raw(2), None);
     }
 }

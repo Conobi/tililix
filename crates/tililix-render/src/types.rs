@@ -693,6 +693,8 @@ pub struct FrameStats {
     pub texture_bytes_resident: u64,
     /// Kitty images, resident.
     pub image_texture_bytes: u64,
+    /// Frames whose Kitty image set was the one already synced, so no planning ran.
+    pub image_syncs_skipped: u32,
     pub atlas_growths: u32,
     pub atlas_resets: u32,
     pub glyphs_rasterized: u32,
@@ -723,6 +725,7 @@ impl FrameStats {
             texture_bytes_allocated,
             texture_bytes_resident,
             image_texture_bytes,
+            image_syncs_skipped,
             atlas_growths,
             atlas_resets,
             glyphs_rasterized,
@@ -749,6 +752,7 @@ impl FrameStats {
             .texture_bytes_resident
             .saturating_add(texture_bytes_resident);
         self.image_texture_bytes = self.image_texture_bytes.saturating_add(image_texture_bytes);
+        self.image_syncs_skipped = self.image_syncs_skipped.saturating_add(image_syncs_skipped);
         self.atlas_growths = self.atlas_growths.saturating_add(atlas_growths);
         self.atlas_resets = self.atlas_resets.saturating_add(atlas_resets);
         self.glyphs_rasterized = self.glyphs_rasterized.saturating_add(glyphs_rasterized);

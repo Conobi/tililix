@@ -412,6 +412,26 @@ mod tests {
     }
 
     #[test]
+    fn an_images_placeholder_cells_copy_as_blank_space() {
+        let mut t = Terminal::new(4, 20, 0).expect("terminal");
+        crate::kitty_graphics::enable_kitty_graphics(&mut t, 1024 * 1024).expect("kitty graphics");
+        // A 1x1 image placed virtually over 3 cells, then its placeholders as
+        // `kitten icat --unicode-placeholder` prints them: U+10EEEE, the row
+        // mark and the column mark, with the image id (7) in the foreground.
+        t.feed(b"\x1b_Ga=T,U=1,f=32,s=1,v=1,c=3,r=1,i=7,q=2;AAAA/w==\x1b\\");
+        let cells = [
+            "\u{10EEEE}\u{305}\u{305}",
+            "\u{10EEEE}\u{305}\u{30D}",
+            "\u{10EEEE}\u{305}\u{30E}",
+        ];
+        let image = format!("\x1b[38;5;7m{}\x1b[39m", cells.concat());
+        t.feed(format!("ab{image}cd\r\n{image}\r\nend {image}").as_bytes());
+        t.set_selection(t.grid_ref(0, 0).zip(t.grid_ref(2, 19)));
+        let text = t.selection_text().expect("selected text");
+        assert_eq!(text, "ab   cd\n\nend");
+    }
+
+    #[test]
     fn an_equal_selection_is_not_written_again() {
         use crate::snapshot::Snapshot;
         let mut t = Terminal::new(3, 10, 0).expect("terminal");

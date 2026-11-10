@@ -36,6 +36,7 @@ pub mod clipboard;
 pub mod hold;
 pub mod input;
 pub mod kitty_graphics;
+pub mod kitty_list;
 pub mod log_bridge;
 pub mod paste;
 pub mod reader;
@@ -51,9 +52,10 @@ pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseEncoder,
 };
-pub use kitty_graphics::{
-    enable_kitty_graphics, install_png_decoder, ImageData, KittyGraphics, PlacementIterator,
-    PlacementLayer, PlacementRenderInfo,
+pub use kitty_graphics::{enable_kitty_graphics, install_png_decoder, StorageStamp, TickOutcome};
+pub use kitty_list::{
+    draw_order, kitty_changed, ImageEntry, KittyKey, PlacementKind, PlacementLayer,
+    MAX_DRAWN_ENTRIES, MAX_READ_ENTRIES,
 };
 pub use screen::Screen;
 pub use terminal::{ProgressState, ReportedColors, Terminal, TerminalEvent};
@@ -559,6 +561,19 @@ mod tests {
         assert!(!spacer.has_text(), "spacer cell should not have text");
     }
 
+    #[test]
+    fn image_placeholder_is_recognised_by_its_codepoint() {
+        let mut cell = Cell::default();
+        assert!(!cell.is_image_placeholder());
+        cell.c = Cell::IMAGE_PLACEHOLDER;
+        assert!(cell.is_image_placeholder());
+        cell.c = '\u{10EEED}';
+        assert!(
+            !cell.is_image_placeholder(),
+            "the neighbouring codepoint is text"
+        );
+    }
+
     /// `n` lines of the given kind: plain ASCII, long (60 columns, so it
     /// wraps on narrow grids), SGR-heavy (a new 256-colour fg/bg pair per
     /// line, which fills page style tables), or wide characters plus
@@ -740,7 +755,7 @@ mod tests {
         // 1x1 RGBA pixel, placed over 4 columns x 2 rows, quiet mode.
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;AAAA/w==\x1b\\");
         let snap = term.snapshot();
-        let infos: Vec<_> = snap.kitty().placements.iter().map(|p| p.info).collect();
+        let infos: Vec<_> = snap.kitty().entries.clone();
 
         assert_eq!(infos.len(), 1, "expected exactly one placement");
         let info = infos[0];

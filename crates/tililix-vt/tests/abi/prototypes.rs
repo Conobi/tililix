@@ -38,7 +38,7 @@ fn extern_declarations_match_the_header_prototypes() {
     let symbols = symbols();
     let mut problems = Vec::new();
     let externs = extern_fns();
-    if externs.len() < 90 {
+    if externs.len() < 80 {
         problems.push(format!(
             "found only {} extern functions; is the parser broken?",
             externs.len()

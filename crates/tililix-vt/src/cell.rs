@@ -162,6 +162,15 @@ impl Cell {
         (self.c != '\0' && self.c != ' ') || self.flags.contains(CellFlags::HAS_EXTRA)
     }
 
+    /// The codepoint a program prints where a Kitty image should show.
+    pub const IMAGE_PLACEHOLDER: char = '\u{10EEEE}';
+
+    /// Whether this cell is a Kitty Unicode placeholder. Its colours carry the image and
+    /// placement ids, so it must never be drawn as text.
+    pub fn is_image_placeholder(&self) -> bool {
+        self.c == Self::IMAGE_PLACEHOLDER
+    }
+
     /// Update this cell in-place. Returns `true` if anything changed.
     #[inline]
     pub fn update(

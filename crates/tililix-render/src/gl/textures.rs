@@ -46,6 +46,34 @@ impl ImageTexture {
         })
     }
 
+    /// Rewrites the texels with `pixels` of the same width and height, in place
+    /// (`glTexSubImage2D`): no allocation, and GL orders the write after draws already issued
+    /// that sample this texture, so a frame still in flight is not torn.
+    pub fn update(&mut self, gl: &Gl, pixels: &ImagePixels) -> Result<(), GlError> {
+        let size = (pixels.width, pixels.height);
+        if size != self.size {
+            return Err(GlError::Other(format!(
+                "Kitty image {} is {}x{}, its texture {}x{}",
+                pixels.id, size.0, size.1, self.size.0, self.size.1
+            )));
+        }
+        let expected = u64::from(size.0) * u64::from(size.1) * 4;
+        if pixels.rgba.len() as u64 != expected {
+            return Err(GlError::Other(format!(
+                "Kitty image {} has {} bytes, {expected} expected",
+                pixels.id,
+                pixels.rgba.len()
+            )));
+        }
+        gl.raw().texture_upload_rect(
+            self.texture,
+            glow::RGBA,
+            size.0,
+            (0, 0, size.0, size.1),
+            &pixels.rgba,
+        )
+    }
+
     /// GPU bytes held (4 per pixel); feeds `image_texture_bytes`.
     pub fn bytes(&self) -> u64 {
         u64::from(self.size.0) * u64::from(self.size.1) * 4

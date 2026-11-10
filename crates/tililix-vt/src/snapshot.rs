@@ -7,6 +7,7 @@
 //! `RenderGuard::finish_snapshot` with only the render mutex held. Lock
 //! order is always terminal, then render.
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -15,9 +16,8 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::cell::{CellAttributes, CellFlags, Color, Underline};
 use crate::ffi;
-use crate::kitty_graphics::{
-    KittyGraphics, PlacementIterator, PlacementLayer, PlacementRenderInfo,
-};
+use crate::kitty_graphics::{read_entries, KittyGraphics, StorageStamp};
+use crate::kitty_list::{draw_order, kitty_changed, ImageEntry, KittyKey};
 use crate::screen::Screen;
 use crate::terminal::Terminal;
 use crate::VtError;
@@ -174,8 +174,8 @@ pub struct SnapshotModes {
 /// Decoded RGBA8 pixels, converted once when an image first appears or changes.
 ///
 /// `fingerprint` is libghostty-vt's per-image generation stamp: a new value
-/// means new pixels even at the same size, so renderer caches key on
-/// `(id, fingerprint)`.
+/// means new pixels even at the same size, so renderer caches key on the image id and
+/// `fingerprint`.
 #[derive(Debug)]
 pub struct ImagePixels {
     pub id: u32,
@@ -185,19 +185,16 @@ pub struct ImagePixels {
     pub rgba: Box<[u8]>,
 }
 
-/// One visible Kitty placement and the layer it draws in.
-#[derive(Debug, Clone, Copy)]
-pub struct KittyPlacement {
-    pub layer: PlacementLayer,
-    pub info: PlacementRenderInfo,
-}
-
-/// Visible placements plus the pixels of the images they show. A clone
-/// copies placements and bumps refcounts; it never copies pixels.
+/// What the renderer draws of Kitty graphics: placements in draw order and the pixels of the
+/// images they show. A clone copies the entries and bumps refcounts; it never copies pixels.
 #[derive(Debug, Default, Clone)]
 pub struct KittyFrame {
-    pub placements: Vec<KittyPlacement>,
+    /// Layer, then z, then image id; at most `MAX_DRAWN_ENTRIES`; each has pixels in `images`.
+    pub entries: Vec<ImageEntry>,
     pub images: HashMap<u32, Arc<ImagePixels>>,
+    /// Placements read from libghostty for this frame, at most `MAX_READ_ENTRIES`; larger than
+    /// `entries.len()` when ordering dropped some.
+    pub placements_read: usize,
 }
 
 /// Colours of a snapshot that has never been refreshed.
@@ -222,6 +219,10 @@ pub struct Snapshot {
     colors: SnapshotColors,
     modes: SnapshotModes,
     kitty: KittyFrame,
+    /// Render-state id and key of the last Kitty read.
+    kitty_key: Option<(u64, KittyKey)>,
+    /// Storage generation of the last begin; not a change key.
+    kitty_stamp: Option<StorageStamp>,
     generation: u64,
     /// Per viewport row, the `generation` value that last rewrote it.
     row_generations: Vec<u64>,
@@ -261,6 +262,8 @@ impl Snapshot {
             colors: INITIAL_COLORS,
             modes: SnapshotModes::default(),
             kitty: KittyFrame::default(),
+            kitty_key: None,
+            kitty_stamp: None,
             generation: 0,
             row_generations: Vec::new(),
             row_ids: Vec::new(),
@@ -313,6 +316,13 @@ impl Snapshot {
     /// Visible Kitty placements and the pixels they show.
     pub fn kitty(&self) -> &KittyFrame {
         &self.kitty
+    }
+
+    /// The Kitty storage generation read in the same terminal-lock hold as the
+    /// last copy; `None` while Kitty graphics are off. Deliberately outside the
+    /// change detection that bumps [`Self::generation`].
+    pub fn kitty_stamp(&self) -> Option<StorageStamp> {
+        self.kitty_stamp
     }
 
     /// Bumped by each copy that changed something, and by `release_memory`; never decreases.
@@ -546,20 +556,23 @@ impl Snapshot {
         }
     }
 
-    /// Phase 2: lets `collect` rewrite the Kitty frame; a frame that had or
-    /// has placements counts as a change.
-    pub(crate) fn note_kitty(&mut self, collect: impl FnOnce(&mut KittyFrame)) {
-        let had = !self.kitty.placements.is_empty();
-        collect(&mut self.kitty);
-        if had || !self.kitty.placements.is_empty() {
-            self.begin_changed = true;
-        }
+    /// Phase 2: records the Kitty key read from render state `source`; true when the Kitty
+    /// frame must be rebuilt. A key from another render state never matches.
+    fn note_kitty_key(&mut self, source: u64, key: KittyKey) -> bool {
+        let previous = self
+            .kitty_key
+            .filter(|(from, _)| *from == source)
+            .map(|(_, key)| key);
+        self.kitty_key = Some((source, key));
+        kitty_changed(previous, key)
     }
 
     /// Frees the grid and image cache (hidden pane); the next refresh does a full copy.
     pub fn release_memory(&mut self) {
         self.screen = Screen::new(0, 0);
         self.kitty = KittyFrame::default();
+        self.kitty_key = None;
+        self.kitty_stamp = None;
         self.cursor = None;
         self.generation += 1;
         self.needs_full_copy = true;
@@ -581,6 +594,12 @@ fn next_consumer_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+/// A process-unique id per render state, so a Kitty key is only compared within one.
+fn next_render_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Clone for Snapshot {
     /// A clone is a separate consumer, so its first refresh is a full copy;
     /// image pixels are shared, not copied.
@@ -592,6 +611,8 @@ impl Clone for Snapshot {
             colors: self.colors,
             modes: self.modes,
             kitty: self.kitty.clone(),
+            kitty_key: self.kitty_key,
+            kitty_stamp: self.kitty_stamp,
             generation: self.generation,
             row_generations: self.row_generations.clone(),
             row_ids: self.row_ids.clone(),
@@ -624,6 +645,11 @@ struct RenderInner {
     grapheme: Vec<char>,
     /// Consumer id of the snapshot the dirty flags were last cleaned for; 0 = none.
     last_consumer: u64,
+    /// Process-unique; a Kitty key is only comparable within one render state.
+    id: u64,
+    /// Entries of the last list read, before ordering; reused across frames. Capped at
+    /// `MAX_READ_ENTRIES`, so it never needs shrinking.
+    image_scratch: Vec<ImageEntry>,
 }
 
 /// Shared by every [`RenderHandle`] clone; the render state is freed when
@@ -651,6 +677,8 @@ impl RenderHandle {
                 codepoints: Vec::with_capacity(16),
                 grapheme: Vec::with_capacity(16),
                 last_consumer: 0,
+                id: next_render_id(),
+                image_scratch: Vec::new(),
             }),
         })))
     }
@@ -676,7 +704,7 @@ impl Terminal {
     }
 
     /// Phase 2: needs &mut Terminal and the render guard. begin_update +
-    /// viewport + Kitty placements/new pixels + the unswapped default fg/bg
+    /// viewport + the Kitty image list/new pixels + the unswapped default fg/bg
     /// (two FFI reads). `Held` while a render hold is active: nothing is read
     /// from the terminal.
     pub fn begin_snapshot(
@@ -710,7 +738,8 @@ impl Terminal {
             alt_screen: ffi::terminal_alternate_screen(self.raw_handle()),
             cursor_pending_wrap: ffi::terminal_cursor_pending_wrap(self.raw_handle()),
         });
-        self.collect_kitty(snap);
+        self.collect_kitty(render, snap);
+        snap.kitty_stamp = self.kitty_stamp();
         snap.screen_key = self.active_screen();
         // One SCREEN conversion, only while the search keeps an anchor.
         snap.origin = self.row_anchor().and_then(|at| {
@@ -722,19 +751,40 @@ impl Terminal {
         BeginOutcome::Updated
     }
 
-    /// Copies Kitty placements and new pixels while the storage handles are
-    /// valid (they die with the next terminal mutation).
-    fn collect_kitty(&mut self, snap: &mut Snapshot) {
-        if self.kitty_iter.is_none() {
-            self.kitty_iter = PlacementIterator::new().ok();
+    /// Phase 2, same lock hold as `begin_update`: rebuilds the Kitty frame from the render
+    /// state's image list when its key moved. Pixels are copied only for images whose
+    /// generation is new; the list and the pixels agree because nothing mutates the terminal
+    /// in between.
+    fn collect_kitty(&mut self, render: &mut RenderGuard<'_>, snap: &mut Snapshot) {
+        let inner = &mut *render.0;
+        let key = KittyKey {
+            active_screen: self.active_screen(),
+            placements_generation: inner.handles.image_placements_generation(),
+        };
+        if !snap.note_kitty_key(inner.id, key) {
+            return;
         }
-        match (self.kitty_iter.as_ref(), KittyGraphics::from_terminal(self)) {
-            (Some(iter), Some(gfx)) => snap.note_kitty(|frame| gfx.collect_frame(iter, frame)),
-            _ => snap.note_kitty(|frame| {
-                frame.placements.clear();
-                frame.images.clear();
-            }),
+        read_entries(&mut inner.handles, &mut inner.image_scratch);
+        snap.kitty.placements_read = inner.image_scratch.len();
+        let order = draw_order(&inner.image_scratch);
+        let previous = std::mem::take(&mut snap.kitty.images);
+        snap.kitty.entries.clear();
+        if let Some(graphics) = KittyGraphics::from_terminal(self) {
+            for &i in &order {
+                let entry = inner.image_scratch[i];
+                if let Entry::Vacant(slot) = snap.kitty.images.entry(entry.image_id) {
+                    let kept = previous.get(&entry.image_id);
+                    match graphics.pixels(entry.image_id, kept) {
+                        Some(pixels) => {
+                            slot.insert(pixels);
+                        }
+                        None => continue,
+                    }
+                }
+                snap.kitty.entries.push(entry);
+            }
         }
+        snap.begin_changed = true;
     }
 
     /// Convenience for tests (allocates; not for the hot path).
@@ -1144,7 +1194,7 @@ mod tests {
         assert_eq!(snap.cursor(), None);
         assert_eq!(snap.viewport(), Viewport::default());
         assert_eq!(snap.modes(), SnapshotModes::default());
-        assert!(snap.kitty().placements.is_empty() && snap.kitty().images.is_empty());
+        assert!(snap.kitty().entries.is_empty() && snap.kitty().images.is_empty());
     }
 
     #[test]
@@ -2238,6 +2288,7 @@ mod tests {
     }
 
     use crate::kitty_graphics::enable_kitty_graphics;
+    use crate::kitty_list::PlacementLayer;
 
     /// 1x1 red RGBA, transmitted and placed over 4x2 cells as image 7.
     const RED: &[u8] = b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=2,i=7,q=2;/wAA/w==\x1b\\";
@@ -2261,14 +2312,11 @@ mod tests {
         term.feed(RED);
         refresh(&mut term, &render, &mut snap);
         let kitty = snap.kitty();
-        assert_eq!(kitty.placements.len(), 1);
-        let placement = kitty.placements[0];
-        assert_eq!(placement.info.image_id, 7);
-        assert_eq!(
-            (placement.info.pixel_width, placement.info.pixel_height),
-            (40, 40)
-        );
-        assert_eq!(placement.layer, PlacementLayer::AboveText);
+        assert_eq!(kitty.entries.len(), 1);
+        let entry = kitty.entries[0];
+        assert_eq!(entry.image_id, 7);
+        assert_eq!((entry.pixel_width, entry.pixel_height), (40, 40));
+        assert_eq!(entry.layer, PlacementLayer::AboveText);
         let image = &kitty.images[&7];
         assert_eq!((image.width, image.height), (1, 1));
         assert_eq!(&image.rgba[..], &[255, 0, 0, 255]);
@@ -2317,7 +2365,7 @@ mod tests {
         refresh(&mut term, &render, &mut snap);
         term.feed(DELETE_ALL);
         refresh(&mut term, &render, &mut snap);
-        assert!(snap.kitty().placements.is_empty());
+        assert!(snap.kitty().entries.is_empty());
         assert!(snap.kitty().images.is_empty());
     }
 
@@ -2332,13 +2380,13 @@ mod tests {
         term.feed(&b"\r\n".repeat(30));
         refresh(&mut term, &render, &mut snap);
         assert!(
-            snap.kitty().placements.is_empty(),
+            snap.kitty().entries.is_empty(),
             "image scrolled out of the active area"
         );
         term.scroll_viewport_delta(-1000);
         refresh(&mut term, &render, &mut snap);
         assert_eq!(
-            snap.kitty().placements.len(),
+            snap.kitty().entries.len(),
             1,
             "the placement is visible in history"
         );
@@ -2346,9 +2394,9 @@ mod tests {
         term.scroll_viewport_delta(-1000);
         refresh(&mut term, &render, &mut snap);
         assert!(
-            snap.kitty().placements.is_empty(),
+            snap.kitty().entries.is_empty(),
             "{:?}",
-            snap.kitty().placements
+            snap.kitty().entries
         );
     }
 
@@ -2359,7 +2407,7 @@ mod tests {
         let (mut term, render, mut snap) = kitty_terminal();
         term.feed(b"\x1b_Ga=T,f=32,s=1,v=1,c=4,r=60,i=9,q=2;/wAA/w==\x1b\\\r\n");
         refresh(&mut term, &render, &mut snap);
-        let info = snap.kitty().placements[0].info;
+        let info = snap.kitty().entries[0];
         assert_eq!(info.grid_rows, 60);
         let last_image_row = info.viewport_row + 59;
         let cursor = snap.cursor().expect("cursor in viewport");

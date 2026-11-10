@@ -73,6 +73,14 @@ pub struct GhosttyRenderStateRowCellsOpaque {
 /// Row cells handle pointer.
 pub type GhosttyRenderStateRowCells = *mut GhosttyRenderStateRowCellsOpaque;
 
+/// Opaque handle to a render-state image iterator.
+#[repr(C)]
+pub struct GhosttyRenderStateImageIteratorOpaque {
+    _private: [u8; 0],
+}
+/// Render-state image iterator pointer.
+pub type GhosttyRenderStateImageIterator = *mut GhosttyRenderStateImageIteratorOpaque;
+
 // ---------------------------------------------------------------------------
 // String
 // ---------------------------------------------------------------------------
@@ -912,22 +920,32 @@ pub struct GhosttyKittyGraphicsImageOpaque {
 /// Kitty graphics image handle pointer (const — borrowed from storage).
 pub type GhosttyKittyGraphicsImage = *const GhosttyKittyGraphicsImageOpaque;
 
-/// Opaque handle to a Kitty graphics placement iterator.
-#[repr(C)]
-pub struct GhosttyKittyGraphicsPlacementIteratorOpaque {
-    _private: [u8; 0],
-}
-/// Placement iterator handle pointer.
-pub type GhosttyKittyGraphicsPlacementIterator = *mut GhosttyKittyGraphicsPlacementIteratorOpaque;
-
-// Kitty graphics storage data kinds.
-pub const GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR: i32 = 1;
-
-// Kitty graphics placement data kinds.
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID: i32 = 1;
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET: i32 = 4;
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET: i32 = 5;
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z: i32 = 12;
+// Render-state image list (render.h, types.h).
+pub const GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR: i32 = 22;
+pub const GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION: i32 = 23;
+pub const GHOSTTY_IMAGE_PROTOCOL_KITTY: i32 = 0;
+pub const GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_VIRTUAL: i32 = 0;
+pub const GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_RELATIVE: i32 = 1;
+pub const GHOSTTY_RENDER_STATE_KITTY_PLACEMENT_KIND_FIXED: i32 = 2;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL: i32 = 1;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID: i32 = 2;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION: i32 = 3;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER: i32 = 4;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_Z: i32 = 5;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL: i32 = 6;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW: i32 = 7;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_COLS: i32 = 8;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_ROWS: i32 = 9;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X: i32 = 10;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y: i32 = 11;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH: i32 = 12;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT: i32 = 13;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X: i32 = 14;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y: i32 = 15;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH: i32 = 16;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT: i32 = 17;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_PLACEMENT_ID: i32 = 18;
+pub const GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_KIND: i32 = 19;
 
 // Image layers (`GhosttyImageLayer`) and the filter masks built from them.
 pub const GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND: i32 = 0;
@@ -938,9 +956,9 @@ pub const GHOSTTY_IMAGE_LAYER_MASK_BELOW_BACKGROUND: u32 =
 pub const GHOSTTY_IMAGE_LAYER_MASK_BELOW_TEXT: u32 = 1 << GHOSTTY_IMAGE_LAYER_BELOW_TEXT;
 pub const GHOSTTY_IMAGE_LAYER_MASK_ABOVE_TEXT: u32 = 1 << GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
 
-// Placement iterator options. The layer value is a `u32` mask of
-// `GHOSTTY_IMAGE_LAYER_MASK_*` bits; 0 visits every layer.
-pub const GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT_LAYER: i32 = 1;
+/// `GhosttyKittyGraphicsData`: the storage's generation (`uint64_t`); moves on
+/// send, place, delete and every animation frame change.
+pub const GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION: i32 = 2;
 
 // Image data kinds.
 pub const GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH: i32 = 3;
@@ -977,45 +995,6 @@ pub const GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_MEDIUM_SHARED_MEM: i32 = 19;
 pub const GHOSTTY_SYS_OPT_DECODE_PNG: i32 = 2;
 // Sys option for the log callback.
 pub const GHOSTTY_SYS_OPT_LOG: i32 = 3;
-
-/// Combined rendering geometry for a Kitty graphics placement.
-#[repr(C)]
-#[derive(Debug, Copy, Clone)]
-pub struct GhosttyKittyGraphicsPlacementRenderInfo {
-    /// Size of this struct in bytes.
-    pub size: usize,
-    /// Rendered width in pixels.
-    pub pixel_width: u32,
-    /// Rendered height in pixels.
-    pub pixel_height: u32,
-    /// Number of grid columns the placement occupies.
-    pub grid_cols: u32,
-    /// Number of grid rows the placement occupies.
-    pub grid_rows: u32,
-    /// Viewport-relative column (may be negative).
-    pub viewport_col: i32,
-    /// Viewport-relative row (may be negative).
-    pub viewport_row: i32,
-    /// False when the placement is fully off-screen or virtual.
-    pub viewport_visible: bool,
-    /// Resolved source rectangle x origin in pixels.
-    pub source_x: u32,
-    /// Resolved source rectangle y origin in pixels.
-    pub source_y: u32,
-    /// Resolved source rectangle width in pixels.
-    pub source_width: u32,
-    /// Resolved source rectangle height in pixels.
-    pub source_height: u32,
-}
-
-impl GhosttyKittyGraphicsPlacementRenderInfo {
-    /// Create a zeroed render info with the `size` field set.
-    pub fn init_sized() -> Self {
-        let mut s: Self = unsafe { std::mem::zeroed() };
-        s.size = std::mem::size_of::<Self>();
-        s
-    }
-}
 
 /// Allocator vtable for libghostty-vt.
 #[repr(C)]
@@ -1572,6 +1551,23 @@ extern "C" {
 
     pub(crate) fn ghostty_render_state_row_cells_free(cells: GhosttyRenderStateRowCells);
 
+    // Render-state image list
+    pub(crate) fn ghostty_render_state_image_iterator_new(
+        allocator: *const GhosttyAllocator,
+        out_iterator: *mut GhosttyRenderStateImageIterator,
+    ) -> GhosttyResult;
+    pub(crate) fn ghostty_render_state_image_iterator_free(
+        iterator: GhosttyRenderStateImageIterator,
+    );
+    pub(crate) fn ghostty_render_state_image_iterator_next(
+        iterator: GhosttyRenderStateImageIterator,
+    ) -> bool;
+    pub(crate) fn ghostty_render_state_image_get(
+        iterator: GhosttyRenderStateImageIterator,
+        data: i32,
+        out: *mut c_void,
+    ) -> GhosttyResult;
+
     // Key encoder
     pub(crate) fn ghostty_key_encoder_new(
         allocator: *const GhosttyAllocator,
@@ -1707,37 +1703,17 @@ extern "C" {
     pub(crate) fn ghostty_alloc(allocator: *const GhosttyAllocator, len: usize) -> *mut u8;
     pub(crate) fn ghostty_free(allocator: *const GhosttyAllocator, ptr: *mut u8, len: usize);
 
-    // Kitty graphics placement iterator
-    pub(crate) fn ghostty_kitty_graphics_placement_iterator_new(
-        allocator: *const GhosttyAllocator,
-        out_iterator: *mut GhosttyKittyGraphicsPlacementIterator,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_iterator_free(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-    );
-
-    pub(crate) fn ghostty_kitty_graphics_placement_iterator_set(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        option: i32,
-        value: *const c_void,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_next(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-    ) -> bool;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_get(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        data: i32,
-        out: *mut c_void,
-    ) -> GhosttyResult;
-
-    // Kitty graphics storage
+    // Kitty graphics storage.
     pub(crate) fn ghostty_kitty_graphics_get(
         graphics: GhosttyKittyGraphics,
         data: i32,
         out: *mut c_void,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_kitty_graphics_animation_tick(
+        graphics: GhosttyKittyGraphics,
+        now_ms: u64,
+        next_ms: *mut u64,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_kitty_graphics_image(
@@ -1749,39 +1725,6 @@ extern "C" {
         image: GhosttyKittyGraphicsImage,
         data: i32,
         out: *mut c_void,
-    ) -> GhosttyResult;
-
-    // Kitty graphics placement rendering helpers
-    pub(crate) fn ghostty_kitty_graphics_placement_viewport_pos(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        image: GhosttyKittyGraphicsImage,
-        terminal: GhosttyTerminal,
-        out_col: *mut i32,
-        out_row: *mut i32,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_grid_size(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        image: GhosttyKittyGraphicsImage,
-        terminal: GhosttyTerminal,
-        out_cols: *mut u32,
-        out_rows: *mut u32,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_source_rect(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        image: GhosttyKittyGraphicsImage,
-        out_x: *mut u32,
-        out_y: *mut u32,
-        out_width: *mut u32,
-        out_height: *mut u32,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_kitty_graphics_placement_render_info(
-        iterator: GhosttyKittyGraphicsPlacementIterator,
-        image: GhosttyKittyGraphicsImage,
-        terminal: GhosttyTerminal,
-        out_info: *mut GhosttyKittyGraphicsPlacementRenderInfo,
     ) -> GhosttyResult;
 
     // Paste utilities
@@ -1970,7 +1913,7 @@ typed_get!(#[cfg(test)] fn terminal_data_rows(GhosttyTerminal) = ghostty_termina
 typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_lines(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES -> usize);
 typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES -> usize);
 typed_get!(#[cfg(test)] fn terminal_data_clipboard_write_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES -> usize);
-typed_get!(#[cfg(test)] fn terminal_data_kitty_image_storage_limit(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT -> u64);
+typed_get!(fn terminal_data_kitty_image_storage_limit(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT -> u64);
 typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_file(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_FILE -> bool);
 typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_temp_file(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_TEMP_FILE -> GhosttyString);
 typed_get!(#[cfg(test)] fn terminal_data_kitty_image_medium_shared_mem(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_MEDIUM_SHARED_MEM -> bool);
@@ -2016,6 +1959,27 @@ typed_get!(fn render_data_cursor_blinking(GhosttyRenderState) = ghostty_render_s
 typed_get!(fn render_data_cursor_visual_style(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_CURSOR_VISUAL_STYLE -> i32);
 typed_get!(fn render_data_colors(GhosttyRenderState, seed: GhosttyRenderStateColors) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_COLORS);
 typed_get!(fn render_data_row_iterator(GhosttyRenderState, seed: GhosttyRenderStateRowIterator) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR);
+typed_get!(fn render_data_image_placements_generation(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION -> u64);
+typed_get!(fn render_data_image_iterator(GhosttyRenderState, seed: GhosttyRenderStateImageIterator) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR);
+typed_get!(fn image_data_protocol(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_PROTOCOL -> i32);
+typed_get!(fn image_data_image_id(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID -> u32);
+typed_get!(fn image_data_generation(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION -> u64);
+typed_get!(fn image_data_layer(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER -> i32);
+typed_get!(fn image_data_z(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_Z -> i32);
+typed_get!(fn image_data_col(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL -> i32);
+typed_get!(fn image_data_row(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW -> i32);
+typed_get!(fn image_data_grid_cols(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_COLS -> u32);
+typed_get!(fn image_data_grid_rows(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_GRID_ROWS -> u32);
+typed_get!(fn image_data_offset_x(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X -> u32);
+typed_get!(fn image_data_offset_y(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y -> u32);
+typed_get!(fn image_data_pixel_width(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH -> u32);
+typed_get!(fn image_data_pixel_height(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT -> u32);
+typed_get!(fn image_data_source_x(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X -> u32);
+typed_get!(fn image_data_source_y(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y -> u32);
+typed_get!(fn image_data_source_width(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH -> u32);
+typed_get!(fn image_data_source_height(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT -> u32);
+typed_get!(fn image_data_placement_id(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_PLACEMENT_ID -> u32);
+typed_get!(fn image_data_kind(GhosttyRenderStateImageIterator) = ghostty_render_state_image_get, GHOSTTY_RENDER_STATE_IMAGE_DATA_KITTY_KIND -> i32);
 typed_get!(fn row_data_dirty(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_DIRTY -> bool);
 typed_get!(fn row_data_raw(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_RAW -> GhosttyRow);
 typed_get!(fn row_data_id(GhosttyRenderStateRowIterator) = ghostty_render_state_row_get, GHOSTTY_RENDER_STATE_ROW_DATA_ID -> GhosttyRenderStateRowId);
@@ -2030,17 +1994,12 @@ typed_get!(fn cell_data_codepoint(GhosttyCell) = ghostty_cell_get, GHOSTTY_CELL_
 typed_get!(fn row_value_wrap(GhosttyRow) = ghostty_row_get, GHOSTTY_ROW_DATA_WRAP -> bool);
 
 // -- Kitty graphics
-typed_get!(fn kitty_data_placement_iterator(GhosttyKittyGraphics, seed: GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_get, GHOSTTY_KITTY_GRAPHICS_DATA_PLACEMENT_ITERATOR);
+typed_get!(fn kitty_data_generation(GhosttyKittyGraphics) = ghostty_kitty_graphics_get, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION -> u64);
 typed_get!(fn kitty_image_data_width(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH -> u32);
 typed_get!(fn kitty_image_data_height(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT -> u32);
 typed_get!(fn kitty_image_data_format(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT -> i32);
 typed_get!(fn kitty_image_data_pixels(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS -> GhosttyString);
 typed_get!(fn kitty_image_data_generation(GhosttyKittyGraphicsImage) = ghostty_kitty_graphics_image_get, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_GENERATION -> u64);
-typed_get!(fn kitty_placement_data_image_id(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_IMAGE_ID -> u32);
-typed_get!(fn kitty_placement_data_x_offset(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_X_OFFSET -> u32);
-typed_get!(fn kitty_placement_data_y_offset(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Y_OFFSET -> u32);
-typed_get!(fn kitty_placement_data_z(GhosttyKittyGraphicsPlacementIterator) = ghostty_kitty_graphics_placement_get, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_DATA_Z -> i32);
-typed_set!(fn kitty_placement_iterator_opt_layer(GhosttyKittyGraphicsPlacementIterator, &u32) = ghostty_kitty_graphics_placement_iterator_set, GHOSTTY_KITTY_GRAPHICS_PLACEMENT_ITERATOR_OPT_LAYER);
 
 // -- Kitty graphics
 
@@ -2301,25 +2260,6 @@ pub(crate) fn terminal_kitty_graphics(terminal: GhosttyTerminal) -> Option<Ghost
     terminal_data_kitty_graphics(terminal)
         .ok()
         .filter(|handle| !handle.is_null())
-}
-
-/// Render geometry of the placement `iterator` is on, or `None` on error.
-///
-/// All three handles must be live: `iterator` positioned by
-/// `ghostty_kitty_graphics_placement_next` on a placement showing `image`,
-/// and `terminal` the owner of that storage.
-pub(crate) fn kitty_placement_render_info(
-    iterator: GhosttyKittyGraphicsPlacementIterator,
-    image: GhosttyKittyGraphicsImage,
-    terminal: GhosttyTerminal,
-) -> Option<GhosttyKittyGraphicsPlacementRenderInfo> {
-    let mut info = GhosttyKittyGraphicsPlacementRenderInfo::init_sized();
-    // SAFETY: the handles are live (caller contract); `info` is a sized
-    // struct whose `size` field the library checks before writing.
-    let rc = unsafe {
-        ghostty_kitty_graphics_placement_render_info(iterator, image, terminal, &mut info)
-    };
-    (rc == GHOSTTY_SUCCESS).then_some(info)
 }
 
 /// Whether the render-state row `iterator` is on is soft-wrapped.
@@ -2853,6 +2793,7 @@ pub(crate) struct RenderStateHandles {
     state: GhosttyRenderState,
     rows: GhosttyRenderStateRowIterator,
     cells: GhosttyRenderStateRowCells,
+    images: GhosttyRenderStateImageIterator,
 }
 
 // SAFETY: the handles are owned by this value alone, libghostty-vt ties
@@ -2860,7 +2801,7 @@ pub(crate) struct RenderStateHandles {
 unsafe impl Send for RenderStateHandles {}
 
 impl RenderStateHandles {
-    /// Allocates the three handles; on failure frees what was made and
+    /// Allocates the four handles; on failure frees what was made and
     /// returns the failing step and its code.
     pub(crate) fn new() -> Result<Self, (&'static str, GhosttyResult)> {
         let mut state: GhosttyRenderState = std::ptr::null_mut();
@@ -2888,7 +2829,24 @@ impl RenderStateHandles {
             }
             return Err(("ghostty_render_state_row_cells_new", rc));
         }
-        Ok(Self { state, rows, cells })
+        let mut images: GhosttyRenderStateImageIterator = std::ptr::null_mut();
+        // SAFETY: as above.
+        let rc = unsafe { ghostty_render_state_image_iterator_new(std::ptr::null(), &mut images) };
+        if rc != GHOSTTY_SUCCESS {
+            // SAFETY: all three were created above and are freed once.
+            unsafe {
+                ghostty_render_state_row_cells_free(cells);
+                ghostty_render_state_row_iterator_free(rows);
+                ghostty_render_state_free(state);
+            }
+            return Err(("ghostty_render_state_image_iterator_new", rc));
+        }
+        Ok(Self {
+            state,
+            rows,
+            cells,
+            images,
+        })
     }
 
     /// Phase 1: captures `terminal` into the render state.
@@ -2935,10 +2893,80 @@ impl Drop for RenderStateHandles {
     fn drop(&mut self) {
         // SAFETY: each handle was created in `new` and is freed exactly once.
         unsafe {
+            ghostty_render_state_image_iterator_free(self.images);
             ghostty_render_state_row_cells_free(self.cells);
             ghostty_render_state_row_iterator_free(self.rows);
             ghostty_render_state_free(self.state);
         }
+    }
+}
+
+/// One placement of the render-state image list, as libghostty-vt reports it.
+pub(crate) struct RawImageEntry {
+    pub(crate) image_id: u32,
+    pub(crate) generation: u64,
+    pub(crate) layer: i32,
+    pub(crate) z: i32,
+    pub(crate) kind: i32,
+    pub(crate) placement_id: u32,
+    pub(crate) col: i32,
+    pub(crate) row: i32,
+    pub(crate) grid_cols: u32,
+    pub(crate) grid_rows: u32,
+    pub(crate) offset_x: u32,
+    pub(crate) offset_y: u32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) source_x: u32,
+    pub(crate) source_y: u32,
+    pub(crate) source_width: u32,
+    pub(crate) source_height: u32,
+}
+
+impl RenderStateHandles {
+    /// Opaque change counter of the image list; equality only. 0 when Kitty is off.
+    pub(crate) fn image_placements_generation(&self) -> u64 {
+        render_data_image_placements_generation(self.state).unwrap_or(0)
+    }
+
+    /// Points the image iterator at the list the last `begin_update` captured; false on error.
+    pub(crate) fn fill_image_iterator(&mut self) -> bool {
+        // The seed form returns the (filled) handle; it is the same iterator.
+        render_data_image_iterator(self.state, self.images).is_ok()
+    }
+
+    /// Moves to the next placement; false past the last.
+    pub(crate) fn next_image(&mut self) -> bool {
+        // SAFETY: `images` is live and was filled from the current render state.
+        unsafe { ghostty_render_state_image_iterator_next(self.images) }
+    }
+
+    /// The current placement, or `None` for another protocol or on any read error.
+    pub(crate) fn read_image(&self) -> Option<RawImageEntry> {
+        let it = self.images;
+        if image_data_protocol(it).ok()? != GHOSTTY_IMAGE_PROTOCOL_KITTY {
+            return None;
+        }
+        Some(RawImageEntry {
+            image_id: image_data_image_id(it).ok()?,
+            generation: image_data_generation(it).ok()?,
+            layer: image_data_layer(it).ok()?,
+            z: image_data_z(it).ok()?,
+            kind: image_data_kind(it).ok()?,
+            placement_id: image_data_placement_id(it).ok()?,
+            col: image_data_col(it).ok()?,
+            row: image_data_row(it).ok()?,
+            grid_cols: image_data_grid_cols(it).ok()?,
+            grid_rows: image_data_grid_rows(it).ok()?,
+            offset_x: image_data_offset_x(it).ok()?,
+            offset_y: image_data_offset_y(it).ok()?,
+            width: image_data_pixel_width(it).ok()?,
+            height: image_data_pixel_height(it).ok()?,
+            source_x: image_data_source_x(it).ok()?,
+            source_y: image_data_source_y(it).ok()?,
+            source_width: image_data_source_width(it).ok()?,
+            source_height: image_data_source_height(it).ok()?,
+        })
     }
 }
 
@@ -3131,11 +3159,24 @@ pub(crate) fn kitty_image_generation(image: GhosttyKittyGraphicsImage) -> u64 {
     kitty_image_data_generation(image).unwrap_or(0)
 }
 
-/// Z-index of the placement `iterator` is on; 0 on error.
+/// Advances the playing animations of `graphics` to `now_ms` and returns the
+/// absolute time of the next frame change; `None` when nothing is playing.
 ///
-/// `iterator` must be positioned by `ghostty_kitty_graphics_placement_next`.
-pub(crate) fn kitty_placement_z(iterator: GhosttyKittyGraphicsPlacementIterator) -> i32 {
-    kitty_placement_data_z(iterator).unwrap_or(0)
+/// `graphics` must be a live storage handle of a terminal the caller holds
+/// exclusively (the tick mutates storage and invalidates image handles).
+pub(crate) fn kitty_animation_tick(graphics: GhosttyKittyGraphics, now_ms: u64) -> Option<u64> {
+    let mut next_ms: u64 = 0;
+    // SAFETY: `graphics` is live and exclusively held (caller contract);
+    // `next_ms` is a valid out pointer, written only on GHOSTTY_SUCCESS.
+    let rc = unsafe { ghostty_kitty_graphics_animation_tick(graphics, now_ms, &mut next_ms) };
+    match rc {
+        GHOSTTY_SUCCESS => Some(next_ms),
+        GHOSTTY_NO_VALUE => None,
+        other => {
+            log::warn!("ghostty_kitty_graphics_animation_tick failed with code {other}");
+            None
+        }
+    }
 }
 
 // == render hold / mode ==
@@ -3609,57 +3650,6 @@ pub(crate) fn paste_encode(
 
 // == kitty graphics ==
 
-/// A new placement iterator from the default allocator; free it with
-/// [`kitty_placement_iterator_free`].
-pub(crate) fn kitty_placement_iterator_new(
-) -> Result<GhosttyKittyGraphicsPlacementIterator, GhosttyResult> {
-    let mut iterator: GhosttyKittyGraphicsPlacementIterator = std::ptr::null_mut();
-    // SAFETY: a null allocator selects the default one; `iterator` is a
-    // valid out pointer, written on success.
-    let rc =
-        unsafe { ghostty_kitty_graphics_placement_iterator_new(std::ptr::null(), &mut iterator) };
-    if rc == GHOSTTY_SUCCESS {
-        Ok(iterator)
-    } else {
-        Err(rc)
-    }
-}
-
-/// Frees `iterator`, which must be live and is never used again.
-pub(crate) fn kitty_placement_iterator_free(iterator: GhosttyKittyGraphicsPlacementIterator) {
-    // SAFETY: `iterator` is live and dropped by its only owner (caller contract).
-    unsafe { ghostty_kitty_graphics_placement_iterator_free(iterator) }
-}
-
-/// Restricts a live `iterator` to the layers in `mask`
-/// (`GHOSTTY_IMAGE_LAYER_MASK_*` bits); 0 visits every layer.
-pub(crate) fn kitty_placement_iterator_set_layer(
-    iterator: GhosttyKittyGraphicsPlacementIterator,
-    mask: u32,
-) {
-    log_refused(
-        "placement_iterator_set(LAYER)",
-        kitty_placement_iterator_opt_layer(iterator, &mask),
-    );
-}
-
-/// Fills a live `iterator` with the placements of `graphics`; false on error.
-///
-/// `graphics` must be borrowed from a terminal not mutated since.
-pub(crate) fn kitty_graphics_fill_iterator(
-    graphics: GhosttyKittyGraphics,
-    iterator: GhosttyKittyGraphicsPlacementIterator,
-) -> bool {
-    kitty_data_placement_iterator(graphics, iterator).is_ok()
-}
-
-/// Advances a filled `iterator`; false once it is past the last placement.
-pub(crate) fn kitty_placement_next(iterator: GhosttyKittyGraphicsPlacementIterator) -> bool {
-    // SAFETY: `iterator` is live and filled from storage not mutated since
-    // (caller contract).
-    unsafe { ghostty_kitty_graphics_placement_next(iterator) }
-}
-
 /// The image `image_id` in `graphics`, or `None` when it is not stored.
 ///
 /// `graphics` must be borrowed from a terminal not mutated since.
@@ -3679,32 +3669,28 @@ pub(crate) struct KittyImageRaw<'t> {
     pub(crate) height: u32,
     /// `GHOSTTY_KITTY_IMAGE_FORMAT_*`.
     pub(crate) format: i32,
-    /// Empty when the library reports no data.
     pub(crate) data: &'t [u8],
 }
 
-/// Reads `image`'s size, format and pixels; fields the library refuses stay
-/// 0 (format: RGBA), and pixels it does not have yet (a pending transmission)
-/// read as empty.
+/// Reads `image`'s size, format and pixels; `None` while the pixels are still arriving or
+/// when the size or format cannot be read.
 ///
 /// `image` must come from the Kitty storage of `_terminal`: the shared
 /// borrow keeps the terminal, and so the pixels, unmutated for `'t`.
 pub(crate) fn kitty_image_raw<'t>(
     image: GhosttyKittyGraphicsImage,
     _terminal: &'t crate::Terminal,
-) -> KittyImageRaw<'t> {
-    let pixels = kitty_image_data_pixels(image).unwrap_or(GhosttyString {
-        ptr: std::ptr::null(),
-        len: 0,
-    });
-    KittyImageRaw {
-        width: kitty_image_data_width(image).unwrap_or(0),
-        height: kitty_image_data_height(image).unwrap_or(0),
-        format: kitty_image_data_format(image).unwrap_or(GHOSTTY_KITTY_IMAGE_FORMAT_RGBA),
+) -> Option<KittyImageRaw<'t>> {
+    // `NO_VALUE` while the image is pending.
+    let pixels = kitty_image_data_pixels(image).ok()?;
+    Some(KittyImageRaw {
+        width: kitty_image_data_width(image).ok()?,
+        height: kitty_image_data_height(image).ok()?,
+        format: kitty_image_data_format(image).ok()?,
         // SAFETY: the library reports `pixels.len` readable bytes at
         // `pixels.ptr`, owned by the storage the `'t` borrow keeps unmutated.
         data: unsafe { raw_slice(pixels.ptr, pixels.len) },
-    }
+    })
 }
 
 /// Installs `decode` as libghostty-vt's process-global PNG decoder.

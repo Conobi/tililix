@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 
+mod animation;
 mod search;
 
 /// A widget running `cat`, which prints nothing that could disturb the
@@ -2143,7 +2144,7 @@ mod pacer_tests {
     /// pinned on the first pane, so `focused()` holds for it alone whatever
     /// Xvfb's focus does. Returns the app (keep it alive), the window, the
     /// focused pane and the unfocused one.
-    fn two_panes() -> (
+    pub(super) fn two_panes() -> (
         Application,
         crate::window::Window,
         TerminalWidget,
@@ -2205,7 +2206,7 @@ mod pacer_tests {
     }
 
     /// Frames the pane's presenter rendered so far.
-    fn renders(pane: &TerminalWidget) -> u64 {
+    pub(super) fn renders(pane: &TerminalWidget) -> u64 {
         presenter_counters(&surface(pane)).renders
     }
 

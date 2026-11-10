@@ -269,6 +269,30 @@ fn malformed_atlas_views_are_refused_before_any_gl_call() {
 }
 
 #[test]
+fn kitty_images_update_in_place_and_refuse_another_size() {
+    for api in apis_under_test() {
+        let h = harness(api);
+        let gl = h.gl();
+        let mut image =
+            ImageTexture::upload(gl, &image_pixels(2, 1, vec![255; 8])).expect("upload");
+        image
+            .update(gl, &image_pixels(2, 1, vec![0; 8]))
+            .expect("same size");
+        assert!(
+            image.update(gl, &image_pixels(1, 2, vec![0; 8])).is_err(),
+            "{api:?}: other size"
+        );
+        assert!(
+            image.update(gl, &image_pixels(2, 1, vec![0; 7])).is_err(),
+            "{api:?}: short"
+        );
+        assert_eq!(image.bytes(), 8);
+        gl.check_error().expect("no GL error");
+        image.delete(gl);
+    }
+}
+
+#[test]
 fn kitty_images_upload_once_and_check_their_pixels() {
     for api in apis_under_test() {
         let h = harness(api);

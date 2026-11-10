@@ -5,10 +5,7 @@
 
 #![deny(unsafe_code)]
 
-use tililix_vt::{
-    enable_kitty_graphics, install_png_decoder, KittyGraphics, PlacementIterator, PlacementLayer,
-    Terminal,
-};
+use tililix_vt::{enable_kitty_graphics, install_png_decoder, Terminal};
 
 /// Registers the PNG decoder once per test binary: libghostty-vt keeps it in
 /// an unsynchronised global, and tests run on parallel threads.
@@ -108,47 +105,17 @@ fn kitty_graphics_transmit_and_query_placements() {
         eprintln!("Response {i}: {:?}", text);
     }
 
-    // 5. Query Kitty graphics storage from the terminal.
-    let gfx = KittyGraphics::from_terminal(&terminal);
-    assert!(
-        gfx.is_some(),
-        "KittyGraphics should be available after transmitting an image"
+    // 5. The snapshot lists the placement and holds its RGBA pixels.
+    let snap = terminal.snapshot();
+    let kitty = snap.kitty();
+    assert_eq!(
+        kitty.entries.len(),
+        1,
+        "one placement after transmit+display"
     );
-    let gfx = gfx.unwrap();
-
-    // 6. Create an iterator and query placements.
-    let iter = PlacementIterator::new().expect("placement iterator creation");
-    let mut found_placements = 0;
-    gfx.for_each_placement(&iter, PlacementLayer::All, |info, image| {
-        found_placements += 1;
-        eprintln!(
-            "Placement: viewport=({}, {}), grid={}x{}, image={}x{}",
-            info.viewport_col,
-            info.viewport_row,
-            info.grid_cols,
-            info.grid_rows,
-            image.width,
-            image.height
-        );
-        // Verify image dimensions match our 2x2 PNG.
-        assert_eq!(image.width, 2);
-        assert_eq!(image.height, 2);
-        // Verify pixel data is RGBA red.
-        assert!(image.pixels.len() >= 16);
-        assert_eq!(image.pixels[0], 255); // R
-        assert_eq!(image.pixels[1], 0); // G
-        assert_eq!(image.pixels[2], 0); // B
-        assert_eq!(image.pixels[3], 255); // A
-    });
-
-    assert!(
-        found_placements > 0,
-        "expected at least one visible placement after transmit+display"
-    );
-    eprintln!(
-        "Found {} placement(s) — Kitty graphics pipeline works!",
-        found_placements
-    );
+    let image = &kitty.images[&kitty.entries[0].image_id];
+    assert_eq!((image.width, image.height), (2, 2));
+    assert_eq!(&image.rgba[..4], &[255, 0, 0, 255], "red, opaque");
 }
 
 /// One PNG colour type / depth and the RGBA8 it must decode to.
@@ -185,13 +152,8 @@ fn decode_through_kitty(png: &[u8]) -> Option<Vec<u8>> {
     enable_kitty_graphics(&mut terminal, 64 * 1024 * 1024).expect("kitty graphics enabled");
     terminal.set_cell_size(8, 16);
     terminal.feed(&kitty_transmit_display_png(png));
-    let gfx = KittyGraphics::from_terminal(&terminal)?;
-    let iter = PlacementIterator::new().expect("placement iterator creation");
-    let mut pixels = None;
-    gfx.for_each_placement(&iter, PlacementLayer::All, |_, image| {
-        pixels = Some(image.pixels.to_vec());
-    });
-    pixels
+    let snap = terminal.snapshot();
+    snap.kitty().images.values().next().map(|p| p.rgba.to_vec())
 }
 
 /// Every PNG colour type decodes to RGBA8: grey at any depth, with or

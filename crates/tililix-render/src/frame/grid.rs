@@ -8,6 +8,7 @@ use tililix_vt::{Cell, CellFlags, Underline};
 use super::age::{self, AgeClock, AgeCursor, CellAge, TypedList};
 use super::colors::FramePalette;
 use super::overlay::selected_cols;
+use super::rows::hides_glyph;
 #[cfg(feature = "test-egl")]
 use super::search::sorted_runs;
 use super::search::{mark_changed_rows, row_marks, runs_in_row, Mark};
@@ -54,7 +55,8 @@ impl GridView {
 /// highlighted cell carries the highlight's fg and bg and no scheme mark, so a pond never
 /// hides its box; there is no highlight flag bit.
 /// Concealed and redacted cells keep their colours but lose their character and their `more`
-/// mark; concealed cells also lose underline and strikethrough, which they never draw.
+/// mark; concealed cells also lose underline and strikethrough, which they never draw. Kitty
+/// image placeholder cells are treated as concealed.
 /// Word 3 and bits 29–31 of word 2 are always 0: they belong to the cell-age stamp.
 fn pack_cell(
     cell: &Cell,
@@ -64,7 +66,7 @@ fn pack_cell(
     highlight: Mark,
 ) -> ([u32; 4], u32) {
     let palette = &view.palette;
-    let hidden = cell.attrs.invisible || palette.redacted();
+    let hidden = hides_glyph(cell) || palette.redacted();
     let spacer = cell.flags.contains(CellFlags::WIDE_CHAR_SPACER);
     let code = if hidden || spacer || !cell.has_text() {
         0
@@ -77,10 +79,10 @@ fn pack_cell(
         | bit(a.italic, STYLE_ITALIC)
         | bit(a.dim, STYLE_FAINT)
         | bit(
-            a.underline != Underline::None && !a.invisible,
+            a.underline != Underline::None && !hides_glyph(cell),
             STYLE_UNDERLINE,
         )
-        | bit(a.strikethrough && !a.invisible, STYLE_STRIKETHROUGH);
+        | bit(a.strikethrough && !hides_glyph(cell), STYLE_STRIKETHROUGH);
     let (text, background, scheme) = match highlight.colours(&palette.search()) {
         Some((fg, bg)) => (fg, bg, false),
         None => (
@@ -776,10 +778,31 @@ mod tests {
             &mut snap,
             b"abc\x1b[1;2H\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=3,z=1,C=1,q=2;AAD//w==\x1b\\",
         );
-        assert!(!snap.kitty().placements.is_empty(), "image over 'b'");
+        assert!(!snap.kitty().entries.is_empty(), "image over 'b'");
         let v = view(&snap, &params());
         let b = pack_cell(snap.screen().cell(0, 1), &v, false, false, Mark::None).0;
         assert_eq!(b[0], u32::from('b'));
+    }
+
+    #[test]
+    fn grid_pack_image_placeholders_pack_no_character_and_no_lines() {
+        // Underline + strikethrough on, fg = image id 3, SGR 58 = placement id 1.
+        let t = row0(
+            &mut terminal(1, 3),
+            "\x1b[4;9;38;5;3;58;5;1m\u{10EEEE}\u{305}\u{305}".as_bytes(),
+            &params(),
+        );
+        assert_eq!(t[0][0], 0, "no character");
+        assert_eq!(
+            t[0][1] >> 24 & (STYLE_UNDERLINE | STYLE_STRIKETHROUGH),
+            0,
+            "no lines"
+        );
+        assert_eq!(
+            t[0][2] >> 24,
+            FLAG_SCHEME_BACKGROUND,
+            "background kept, no `more` mark"
+        );
     }
 
     #[test]

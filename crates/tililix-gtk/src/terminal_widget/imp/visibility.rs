@@ -112,8 +112,8 @@ impl super::TerminalWidget {
     }
 
     /// Resamples, then acts on the edges: hide → free the snapshot and the
-    /// surface's GL targets, leave the window's pacer; reveal → render visible
-    /// again, draw (a full copy, a full rebuild) and poke the search worker;
+    /// surface's GL targets, stop the animation timer, leave the window's pacer;
+    /// reveal → arm a 0 ms animation timer, render visible again, draw (a full copy, a full rebuild) and poke the search worker;
     /// focus gain → leave the
     /// pacer and draw now; focus loss → end its echo wait; either focus edge
     /// → tell the program (DECSET 1004); blink edges → start/stop the timer.
@@ -122,11 +122,14 @@ impl super::TerminalWidget {
         let prev = self.vis.state.replace(next);
         let change = transition(prev, next);
         if change.hidden {
+            self.stop_animation_timer();
             self.release_snapshot();
             self.set_surface_visible(false);
             self.pacer_forget();
         }
         if change.revealed {
+            // Playback resumes at once; the first tick advances at most one frame.
+            self.arm_animation_timer(std::time::Duration::ZERO);
             self.set_surface_visible(true);
             self.queue_draw();
             // A hidden pane's worker missed its output pokes.
@@ -227,6 +230,11 @@ impl super::TerminalWidget {
     ) {
         self.vis.forced.set((active, suspended));
         self.refresh_visibility();
+    }
+
+    /// Runs the root-change handler without moving the pane.
+    pub(in crate::terminal_widget) fn rewire_toplevel_for_test(&self) {
+        self.rewire_toplevel();
     }
 
     /// The window whose state this pane listens to.

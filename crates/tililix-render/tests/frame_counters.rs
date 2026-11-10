@@ -160,6 +160,127 @@ fn kitty_textures_upload_once_and_go_with_their_image() {
     }
 }
 
+/// Frames that show the images already synced skip the cache planning; a lost context or a
+/// hidden pane makes the next frame do the work again.
+#[test]
+fn an_unchanged_image_set_skips_the_cache_sync_until_the_cache_is_emptied() {
+    for api in apis_under_test() {
+        let (mut fx, _term, snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        let first = fx.frame(&snap, &p);
+        assert_eq!(
+            (first.image_syncs_skipped, first.upload_image_bytes),
+            (0, 12)
+        );
+        let second = fx.frame(&snap, &p);
+        assert_eq!(
+            (second.image_syncs_skipped, second.upload_image_bytes),
+            (1, 0),
+            "{api:?}"
+        );
+        fx.context_lost();
+        let lost = fx.frame(&snap, &p);
+        assert_eq!(
+            (lost.image_syncs_skipped, lost.upload_image_bytes),
+            (0, 12),
+            "{api:?}: textures died with the context"
+        );
+        assert_eq!(fx.frame(&snap, &p).image_syncs_skipped, 1);
+        fx.hide(None);
+        let shown = fx.frame(&snap, &p);
+        assert_eq!(
+            (shown.image_syncs_skipped, shown.upload_image_bytes),
+            (0, 12),
+            "{api:?}: hiding deleted the textures"
+        );
+    }
+}
+
+const BLUE_IMAGE_2: &[u8] =
+    b"\x1b[1;4H\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=2,z=-1,C=1,q=2;AAD//w==\x1b\\";
+const TALL_IMAGE_2: &[u8] =
+    b"\x1b[1;4H\x1b_Ga=T,f=32,s=1,v=2,c=1,r=1,i=2,z=-1,C=1,q=2;/wAA/wD/AP8=\x1b\\";
+
+/// An animated image's next frame (same size, new generation) is written into its texture:
+/// no texture is allocated, only the frame's bytes are uploaded.
+#[test]
+fn a_new_frame_of_the_same_size_is_written_in_place() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        fx.frame(&snap, &p);
+        let steady = fx.frame(&snap, &p);
+        refresh(&mut term, &mut snap, BLUE_IMAGE_2);
+        let updated = fx.frame(&snap, &p);
+        assert_eq!(
+            updated.texture_allocations, steady.texture_allocations,
+            "{api:?}"
+        );
+        assert_eq!(updated.upload_image_bytes, 4, "{api:?}: one 1x1 frame");
+        assert_eq!(updated.image_texture_bytes, 12, "{api:?}");
+    }
+}
+
+/// The animation tick moves the image generation, so the cache sync memo must not skip the
+/// frame it advanced: the new frame is uploaded in place, then the memo holds again.
+#[test]
+fn an_advanced_animation_frame_is_uploaded_not_skipped_by_the_sync_memo() {
+    const ANIMATION: &[u8] = b"\x1b[1;4H\x1b_Ga=T,f=32,i=9,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\\
+        \x1b_Ga=f,f=32,i=9,s=1,v=1,z=40,q=2;AAD//w==\x1b\\\
+        \x1b_Ga=a,i=9,r=1,z=30,q=2\x1b\\\x1b_Ga=a,i=9,s=3,q=2\x1b\\";
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = kitty_setup(api, false);
+        refresh(&mut term, &mut snap, ANIMATION);
+        let p = fx.params(&snap);
+        let first = fx.frame(&snap, &p);
+        assert_eq!(first.upload_image_bytes, 4, "{api:?}: the root frame");
+        let steady = fx.frame(&snap, &p);
+        assert_eq!(steady.image_syncs_skipped, 1, "{api:?}: memo armed");
+
+        term.kitty_animation_tick(1000);
+        assert!(term.kitty_animation_tick(1030).advanced, "{api:?}");
+        refresh(&mut term, &mut snap, b"");
+        let advanced = fx.frame(&snap, &p);
+        assert_eq!(
+            advanced.image_syncs_skipped, 0,
+            "{api:?}: the memo skipped a new frame"
+        );
+        assert_eq!(
+            advanced.upload_image_bytes, 4,
+            "{api:?}: one 1x1 frame, in place"
+        );
+        assert_eq!(
+            advanced.texture_allocations, steady.texture_allocations,
+            "{api:?}"
+        );
+        assert_eq!(
+            fx.frame(&snap, &p).image_syncs_skipped,
+            1,
+            "{api:?}: memo re-armed"
+        );
+    }
+}
+
+/// A frame of another size cannot reuse the texture: exactly one allocation.
+#[test]
+fn a_frame_of_another_size_reallocates_its_texture() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        fx.frame(&snap, &p);
+        let steady = fx.frame(&snap, &p);
+        refresh(&mut term, &mut snap, TALL_IMAGE_2);
+        let grown = fx.frame(&snap, &p);
+        assert_eq!(
+            grown.texture_allocations,
+            steady.texture_allocations + 1,
+            "{api:?}"
+        );
+        assert_eq!(grown.upload_image_bytes, 8, "{api:?}");
+        assert_eq!(grown.image_texture_bytes, 16, "{api:?}");
+    }
+}
+
 #[test]
 fn textures_of_an_old_size_go_when_released() {
     for api in apis_under_test() {
@@ -207,10 +328,10 @@ fn kitty_placement_draws_are_capped_per_frame() {
                 .extend_from_slice(format!("\x1b_Ga=p,i=5,p={n},c=1,r=1,C=1,q=2\x1b\\").as_bytes());
         }
         refresh(&mut term, &mut snap, &bytes);
-        assert!(
-            snap.kitty().placements.len() > 1024,
-            "{api:?}: {} placements",
-            snap.kitty().placements.len()
+        assert_eq!(
+            snap.kitty().entries.len(),
+            1024,
+            "{api:?}: 1100 placed, the first 1024 in draw order kept"
         );
         let p = fx.params(&snap);
         let stats = fx.frame(&snap, &p);

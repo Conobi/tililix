@@ -894,10 +894,14 @@ impl super::TerminalWidget {
         }
         let background =
             matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
+        let kitty_stamp = matches!(refresh, Refresh::Copied(_))
+            .then(|| snap.kitty_stamp())
+            .flatten();
         drop(snap);
         if let Some(background) = background {
             self.note_terminal_background(background);
         }
+        self.consider_animation_kick(kitty_stamp);
         self.record_lock_use(Some(mode), refresh, site);
         let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
@@ -1005,6 +1009,7 @@ impl super::TerminalWidget {
                 guard.finish_snapshot(&mut snap);
                 if outcome == BeginOutcome::Updated {
                     self.frame.snapshot_usable.set(true);
+                    self.consider_animation_kick(snap.kitty_stamp());
                 }
                 #[cfg(test)]
                 self.frame.lock_uses.borrow_mut().push(match outcome {

@@ -1277,16 +1277,13 @@ mod tests {
             scene.advance();
             let kitty = scene.panes[0].snap.kitty();
             assert_eq!(kitty.images.len(), 3, "transmitted once, still stored");
-            assert_eq!(kitty.placements.len(), 3);
+            assert_eq!(kitty.entries.len(), 3);
             for layer in [
                 PlacementLayer::BelowBackground,
                 PlacementLayer::BelowText,
                 PlacementLayer::AboveText,
             ] {
-                assert!(
-                    kitty.placements.iter().any(|p| p.layer == layer),
-                    "{layer:?}"
-                );
+                assert!(kitty.entries.iter().any(|p| p.layer == layer), "{layer:?}");
             }
         }
     }

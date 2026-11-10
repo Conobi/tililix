@@ -58,8 +58,13 @@ pub const KEY_GRAPHEME: u32 = 1 << 31;
 /// The cell's character as a 32-bit key: its code point (plus `KEY_WIDE` for a wide first
 /// half), `KEY_SPACER` for a wide second half (`KEY_SPACER_HEAD` for a spacer head), or `KEY_GRAPHEME` plus a 31-bit FNV-1a hash
 /// of every code point and the wide flag. Read from the cell itself, so concealment and
-/// redaction never change it; 0 and 32 are the blank characters.
+/// redaction never change it; 0 and 32 are the blank characters. A Kitty image placeholder
+/// is the exception: it draws no text, so it keys as blank, not as a grapheme of its
+/// diacritics.
 pub fn cell_key(cell: &Cell) -> u32 {
+    if cell.is_image_placeholder() {
+        return 0;
+    }
     if cell.flags.contains(CellFlags::WIDE_CHAR_SPACER_HEAD) {
         return KEY_SPACER_HEAD;
     }
@@ -1546,6 +1551,20 @@ mod tests {
         let head = CellFlags::WIDE_CHAR_SPACER | CellFlags::WIDE_CHAR_SPACER_HEAD;
         assert_eq!(cell_key(&cell('\0', head, None)), KEY_SPACER_HEAD);
         assert_eq!(KEY_SPACER_HEAD & KEY_GRAPHEME, 0, "never a grapheme key");
+    }
+
+    #[test]
+    fn an_image_placeholder_cell_is_blank_whatever_its_diacritics() {
+        let placeholder = cell(
+            Cell::IMAGE_PLACEHOLDER,
+            CellFlags::HAS_EXTRA,
+            Some(&[Cell::IMAGE_PLACEHOLDER, '\u{305}', '\u{30D}']),
+        );
+        assert_eq!(cell_key(&placeholder), 0);
+        assert_eq!(
+            cell_key(&cell('a', CellFlags::empty(), None)),
+            u32::from('a')
+        );
     }
 
     #[test]
