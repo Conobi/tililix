@@ -505,6 +505,7 @@ pub(crate) fn create_tab_drop_surface(
 ) -> (gtk4::DrawingArea, gtk4::DropTarget, Rc<SurfaceState>) {
     let surface = gtk4::DrawingArea::new();
     surface.set_can_target(false);
+    surface.set_visible(false);
     surface.set_hexpand(true);
     surface.set_vexpand(true);
 

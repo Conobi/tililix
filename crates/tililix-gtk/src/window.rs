@@ -1890,10 +1890,13 @@ impl Window {
 
     /// Arms or disarms this window's tab drop surface.
     ///
-    /// Inert at rest so it cannot swallow pane drags, clicks or scrolling.
+    /// Hidden and inert at rest: it cannot swallow pane drags, clicks or
+    /// scrolling, and GTK does not rasterise a window-sized cairo node under
+    /// every redraw.
     pub(crate) fn set_drop_surface_active(&self, active: bool) {
         if let Some(ref surface) = *self.imp().drop_surface.borrow() {
             surface.set_can_target(active);
+            surface.set_visible(active);
             if !active {
                 if let Some(ref state) = *self.imp().drop_surface_state.borrow() {
                     state.active.set(false);
@@ -2851,6 +2854,31 @@ mod tests {
             "the handler id is back in its cell"
         );
         assert_eq!(window.imp().close_page_depth.get(), 0);
+    }
+
+    /// The tab drop surface is a window-sized cairo widget: visible only
+    /// during a tab drag, or GTK repaints it beneath every redraw.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_tab_drop_surface_is_visible_only_while_active"]
+    fn the_tab_drop_surface_is_visible_only_while_active() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::default();
+        let window = Window::new_empty(&app);
+        let surface = window
+            .imp()
+            .drop_surface
+            .borrow()
+            .clone()
+            .expect("the window owns a drop surface");
+        // The widget's own flag: `is_visible` also needs a presented window.
+        let shown = |w: &gtk4::DrawingArea| w.property::<bool>("visible");
+        assert!(!shown(&surface), "hidden on a fresh window");
+        window.set_drop_surface_active(true);
+        assert!(shown(&surface), "visible while a tab is dragged");
+        assert!(surface.can_target(), "and it receives the drop");
+        window.set_drop_surface_active(false);
+        assert!(!shown(&surface), "hidden again after the drag");
     }
 
     /// A menu opened from a tab must wear the system theme's foreground, not
