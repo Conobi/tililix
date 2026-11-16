@@ -506,9 +506,9 @@ mod tests {
 
     fn test_profile() -> SchemeColorProfile {
         SchemeColorProfile {
-            palette_hct: vec![(0.0, 40.0, 50.0); 16],
-            median_chroma: 40.0,
-            bg_tone: 10.0,
+            palette_oklch: vec![(0.0, 0.13, 0.5); 16],
+            median_chroma: 0.13,
+            bg_lightness: 0.2,
         }
     }
 

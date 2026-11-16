@@ -1935,8 +1935,8 @@ const vec3 WATER_CLARITY = vec3(0.20, 0.30, 0.34);     // the floor's own light 
 const vec3 WATER_LAB = vec3(0.4613, -0.0488, -0.0571);  // WATER_BODY in OKLab
 // How tinted the pane is, read from how far its painted background lies from the theme's in
 // OKLab (a, b): the tint's strength is not given to shaders, and the gap it makes depends on
-// the theme (HCT chroma is worth less OKLab chroma near white). From TINT_SEEN_LOW to
-// _HIGH the water turns; past it, it is the context's whole. Tililix's default tint (0.3)
+// the theme (the tint starts from the theme's own colour). From TINT_SEEN_LOW to
+// _HIGH the water turns; past it, it is the context's whole. Tililix's default tint (0.6)
 // lies past _HIGH on dark and light themes alike; a tint of 0 leaves the water as designed.
 const float TINT_SEEN_LOW = 0.005;   // under it, 8-bit rounding of a translucent pane
 const float TINT_SEEN_HIGH = 0.015;

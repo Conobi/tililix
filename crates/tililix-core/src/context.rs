@@ -1,11 +1,11 @@
-//! Context color model and HCT-based harmonization pipeline.
+//! Context color model and OKLCH-based harmonization pipeline.
 
+use crate::accent::{from_oklch, in_gamut, oklab, oklch};
 use crate::color_scheme::ColorScheme;
 use crate::config::HexColor;
 use crate::paned_model::TerminalLeaf;
 use crate::tab::Tab;
 use crate::types::PaneId;
-use hct_cam16::Hct;
 use serde::{Deserialize, Serialize};
 use tililix_i18n::gettext_noop;
 
@@ -20,7 +20,7 @@ pub struct ContextSeed {
     pub name: &'static str,
 }
 
-/// 12 evenly-spaced seed hues at 30° intervals in HCT hue space.
+/// 12 evenly-spaced seed hues at 30° intervals in OKLCH hue space.
 pub const CONTEXT_SEEDS: &[ContextSeed] = &[
     ContextSeed {
         hue: 25.0,
@@ -266,7 +266,7 @@ fn same_color_group(a: &ContextColorSpec, b: &ContextColorSpec) -> bool {
 fn hue_of(spec: &ContextColorSpec) -> f32 {
     match spec {
         ContextColorSpec::Harmonized { hue, .. } => *hue,
-        ContextColorSpec::Fixed(c) => Hct::from_rgb(c.r, c.g, c.b).hue() as f32,
+        ContextColorSpec::Fixed(c) => oklch((c.r, c.g, c.b)).1 as f32,
     }
 }
 
@@ -338,18 +338,27 @@ impl Tab {
     }
 }
 
+/// Distance in OKLab lightness an indicator keeps from the background.
+const INDICATOR_CONTRAST: f32 = 0.39;
+
+/// Lightness range indicators are clamped to, so they stay legible and colourful.
+const INDICATOR_LIGHTNESS: (f32, f32) = (0.4, 0.8);
+
+/// Least OKLab chroma an indicator asks for, whatever the scheme's palette.
+const MIN_INDICATOR_CHROMA: f32 = 0.13;
+
 /// Precomputed color characteristics of a terminal color scheme.
 ///
 /// Built from the 16 ANSI palette colors. Cached per-pane, recomputed
 /// on scheme change.
 #[derive(Debug, Clone)]
 pub struct SchemeColorProfile {
-    /// All 16 ANSI colors as HCT triplets (hue, chroma, tone), sorted by hue.
-    pub palette_hct: Vec<(f32, f32, f32)>,
+    /// All 16 ANSI colors as OKLCH `(hue°, chroma, lightness)`, sorted by hue.
+    pub palette_oklch: Vec<(f32, f32, f32)>,
     /// Median chroma across the palette — the scheme's "energy level."
     pub median_chroma: f32,
-    /// Background tone (HCT T) for contrast computation.
-    pub bg_tone: f32,
+    /// Background OKLab lightness, for contrast computation.
+    pub bg_lightness: f32,
 }
 
 impl SchemeColorProfile {
@@ -372,24 +381,22 @@ impl SchemeColorProfile {
 
     /// Build a color profile from a terminal color scheme.
     ///
-    /// Converts each of the 16 ANSI palette colors to HCT, sorts them
-    /// by hue, and precomputes the median chroma and background tone.
+    /// Converts each of the 16 ANSI palette colors to OKLCH, sorts them
+    /// by hue, and precomputes the median chroma and background lightness.
     pub fn from_scheme(scheme: &ColorScheme) -> Self {
-        // Convert each palette color to HCT.
-        let mut palette_hct: Vec<(f32, f32, f32)> = scheme
+        let mut palette_oklch: Vec<(f32, f32, f32)> = scheme
             .palette
             .iter()
             .map(|c| {
-                let hct = Hct::from_rgb(c.r, c.g, c.b);
-                (hct.hue() as f32, hct.chroma() as f32, hct.tone() as f32)
+                let (l, h, chroma) = oklch((c.r, c.g, c.b));
+                (h as f32, chroma as f32, l as f32)
             })
             .collect();
 
-        // Sort by hue angle.
-        palette_hct.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        palette_oklch.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
 
         // Compute median chroma.
-        let mut chromas: Vec<f32> = palette_hct.iter().map(|&(_, c, _)| c).collect();
+        let mut chromas: Vec<f32> = palette_oklch.iter().map(|&(_, c, _)| c).collect();
         chromas.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let median_chroma = if chromas.len().is_multiple_of(2) {
             (chromas[chromas.len() / 2 - 1] + chromas[chromas.len() / 2]) / 2.0
@@ -397,18 +404,13 @@ impl SchemeColorProfile {
             chromas[chromas.len() / 2]
         };
 
-        // Background tone from the scheme's background color.
-        let bg_hct = Hct::from_rgb(
-            scheme.background.r,
-            scheme.background.g,
-            scheme.background.b,
-        );
-        let bg_tone = bg_hct.tone() as f32;
+        let bg = scheme.background;
+        let bg_lightness = oklab((bg.r, bg.g, bg.b)).0 as f32;
 
         Self {
-            palette_hct,
+            palette_oklch,
             median_chroma,
-            bg_tone,
+            bg_lightness,
         }
     }
 
@@ -417,7 +419,7 @@ impl SchemeColorProfile {
     /// Handles 360-degree wraparound (shortest arc). Returns the hue
     /// of the nearest palette entry.
     pub fn nearest_palette_hue(&self, target_hue: f32) -> f32 {
-        self.palette_hct
+        self.palette_oklch
             .iter()
             .map(|&(h, _, _)| {
                 let diff = (h - target_hue).abs();
@@ -429,27 +431,27 @@ impl SchemeColorProfile {
             .unwrap_or(target_hue)
     }
 
-    /// Compute the indicator tone that contrasts with the background.
-    ///
-    /// For dark backgrounds (tone < 50): `bg_tone + 45`, clamped to [20, 80].
-    /// For light backgrounds (tone >= 50): `bg_tone - 45`, clamped to [20, 80].
-    pub fn compute_indicator_tone(&self) -> f32 {
-        let raw = if self.bg_tone < 50.0 {
-            self.bg_tone + 45.0
+    /// Lightness for indicator colours: [`INDICATOR_CONTRAST`] away from the
+    /// background (lighter on dark, darker on light), clamped to
+    /// [`INDICATOR_LIGHTNESS`].
+    pub fn indicator_lightness(&self) -> f32 {
+        let raw = if self.bg_lightness < LIGHTNESS_MID as f32 {
+            self.bg_lightness + INDICATOR_CONTRAST
         } else {
-            self.bg_tone - 45.0
+            self.bg_lightness - INDICATOR_CONTRAST
         };
-        raw.clamp(20.0, 80.0)
+        raw.clamp(INDICATOR_LIGHTNESS.0, INDICATOR_LIGHTNESS.1)
     }
 
     /// Resolve a context color spec into an sRGB triplet, harmonized
     /// with this scheme's palette.
     ///
     /// - `Harmonized`: shifts hue toward the nearest palette hue (max 15
-    ///   degrees), adopts the scheme's median chroma (floor 32), and sets
-    ///   tone for contrast against the background.
+    ///   degrees), adopts the scheme's median chroma (floor
+    ///   [`MIN_INDICATOR_CHROMA`]), and sets lightness for contrast against
+    ///   the background.
     /// - `Fixed`: preserves hue and chroma from the literal color; only
-    ///   adjusts tone for contrast.
+    ///   adjusts lightness for contrast.
     pub fn resolve_context_color(&self, spec: &ContextColorSpec) -> (u8, u8, u8) {
         match spec {
             ContextColorSpec::Harmonized { hue, chroma } => {
@@ -475,78 +477,69 @@ impl SchemeColorProfile {
                 // 4. Harmonized hue.
                 let harmonized_hue = (seed_hue + rotation).rem_euclid(360.0);
 
-                // 5. Effective chroma: scheme median with a floor of 32.
-                // The floor ensures indicators stay distinguishable even on
-                // desaturated schemes. Note: the HCT gamut solver may clamp
-                // below 32 if the sRGB gamut is narrow at this hue/tone.
-                let effective_chroma = self.median_chroma.max(32.0);
+                // 5. Scheme median chroma, floored so indicators stay
+                // distinguishable on desaturated schemes (sRGB may clamp it).
+                let chroma = self.median_chroma.max(MIN_INDICATOR_CHROMA);
 
-                // 6. Indicator tone for contrast.
-                let indicator_tone = self.compute_indicator_tone();
-
-                // 7. Convert to sRGB via HCT solver.
-                let result = Hct::new(
+                // 6. Lightness for contrast.
+                from_oklch(
+                    self.indicator_lightness() as f64,
                     harmonized_hue as f64,
-                    effective_chroma as f64,
-                    indicator_tone as f64,
-                );
-                result.to_rgb()
+                    chroma as f64,
+                )
             }
             ContextColorSpec::Fixed(color) => {
-                // Preserve original hue and chroma; only adjust tone.
-                let original = Hct::from_rgb(color.r, color.g, color.b);
-                let indicator_tone = self.compute_indicator_tone();
-                let adjusted = Hct::new(original.hue(), original.chroma(), indicator_tone as f64);
-                adjusted.to_rgb()
+                let (_, hue, chroma) = oklch((color.r, color.g, color.b));
+                from_oklch(self.indicator_lightness() as f64, hue, chroma)
             }
         }
     }
 }
 
-/// The most chroma a context tint ever puts into a pane background.
+/// OKLab chroma of the colour a pane background is pulled towards at full
+/// strength.
 ///
 /// A background is a reading surface first. This caps how colourful the tint
-/// gets at full strength, so "which context is this" never costs legibility.
-const MAX_TINT_CHROMA: f64 = 24.0;
+/// gets, so "which context is this" never costs legibility.
+const MAX_TINT_CHROMA: f64 = 0.08;
 
-/// The most tone a tint may borrow from a background at the extremes, in HCT
-/// tone units (which run 0..=100, near enough to L*).
-const MAX_TONE_SHIFT: f64 = 10.0;
+/// The most lightness a tint may borrow from a background at the extremes.
+const MAX_LIGHTNESS_SHIFT: f64 = 0.07;
 
-/// How far into the extremes a tone has to be before it gives any up.
+/// OKLab lightness of a mid-toned background (CIE L* 50), the centre of the
+/// range that keeps its lightness exactly.
+const LIGHTNESS_MID: f64 = 0.6;
+
+/// How far from [`LIGHTNESS_MID`] a lightness has to be before it gives any up.
 ///
-/// Backgrounds within this distance of mid-tone keep their tone exactly; past
-/// it the allowance ramps in linearly, reaching the full [`MAX_TONE_SHIFT`] at
-/// pure black or white.
-const TONE_COMFORT_ZONE: f64 = 25.0;
+/// Past it the allowance ramps in linearly, reaching the full
+/// [`MAX_LIGHTNESS_SHIFT`] this much further out.
+const COMFORT_ZONE: f64 = 0.2;
 
-/// How much tone `tone` may give up to make room for chroma, in `0.0..=1.0`.
+/// How much lightness `l` may give up to make room for chroma, in `0.0..=1.0`.
 ///
 /// Near-black and near-white have almost no room in the sRGB gamut for any
-/// saturation at all — ask for chroma at tone 97 and you get about 1 unit back,
-/// which is invisible. Mid-tones have plenty and need no help. So the allowance
-/// is zero through the middle of the range and ramps in towards either end,
-/// which is what lets a light theme take a visible tint while a mid-toned one
-/// keeps its exact lightness.
-fn tone_headroom(tone: f64) -> f64 {
-    ((tone - 50.0).abs() - TONE_COMFORT_ZONE).max(0.0) / (50.0 - TONE_COMFORT_ZONE)
+/// saturation at all, so a tint there would be invisible. Mid-tones have plenty
+/// and need no help: the allowance is zero through the middle of the range and
+/// ramps in towards either end.
+fn lightness_headroom(l: f64) -> f64 {
+    (((l - LIGHTNESS_MID).abs() - COMFORT_ZONE).max(0.0) / COMFORT_ZONE).min(1.0)
 }
 
-/// Tints `background` toward `context`, keeping its tone or very nearly.
+/// Tints `background` toward `context`, keeping its lightness or very nearly.
 ///
-/// The result takes the context colour's hue and a chroma scaled by `strength`
-/// (clamped to `0.0..=1.0`). Tone is preserved outright for any background in
-/// the comfortable middle of the range, so contrast against the terminal's
-/// foreground and its whole palette is unchanged by construction and only the
-/// hue of the surface moves. That is the point of working in HCT here rather
-/// than blending sRGB.
+/// The background's colour is blended as a vector in the OKLab a/b plane
+/// towards [`MAX_TINT_CHROMA`] at the context's hue, by `strength` (clamped to
+/// `0.0..=1.0`). A same-hue tint therefore never drains a saturated
+/// background, while an opposite hue first cancels its colour and then turns
+/// it; a neutral background simply takes the context hue at
+/// `MAX_TINT_CHROMA * strength`.
 ///
-/// Near-black and near-white backgrounds are the exception: at those tones the
-/// gamut holds almost no chroma, so a tint that preserved tone exactly would be
-/// invisible — which is what it was for light themes. They move their tone
-/// towards the middle by at most [`MAX_TONE_SHIFT`], scaled by how extreme they
-/// are and by `strength`, buying room for the colour. A few tone units against
-/// text tens of units away is a rounding error in contrast terms.
+/// Lightness is preserved outright for any background in the comfortable
+/// middle of the range, so contrast against the terminal's foreground and its
+/// whole palette is unchanged by construction. Near-black and near-white
+/// backgrounds move towards the middle by at most [`MAX_LIGHTNESS_SHIFT`],
+/// scaled by [`lightness_headroom`] and `strength`, buying room for the colour.
 ///
 /// A strength of `0.0` returns the background untouched.
 pub fn tinted_background(
@@ -558,14 +551,18 @@ pub fn tinted_background(
     if strength == 0.0 {
         return background;
     }
-    let bg = Hct::from_rgb(background.r, background.g, background.b);
-    let ctx = Hct::from_rgb(context.0, context.1, context.2);
+    let (l, a, b) = oklab((background.r, background.g, background.b));
+    let (sin, cos) = oklch(context).1.to_radians().sin_cos();
 
-    let tone = bg.tone();
-    let towards_middle = if tone > 50.0 { -1.0 } else { 1.0 };
-    let tone = tone + towards_middle * MAX_TONE_SHIFT * tone_headroom(tone) * strength;
+    let towards_middle = if l > LIGHTNESS_MID { -1.0 } else { 1.0 };
+    let l = l + towards_middle * MAX_LIGHTNESS_SHIFT * lightness_headroom(l) * strength;
 
-    let (r, g, b) = Hct::new(ctx.hue(), MAX_TINT_CHROMA * strength, tone).to_rgb();
+    let blend = |from: f64, to: f64| from + (to - from) * strength;
+    let (r, g, b) = in_gamut(
+        l,
+        blend(a, MAX_TINT_CHROMA * cos),
+        blend(b, MAX_TINT_CHROMA * sin),
+    );
     crate::HexColor { r, g, b }
 }
 
@@ -878,12 +875,15 @@ mod tests {
             .get("catppuccin-mocha")
             .expect("catppuccin-mocha must exist");
         let profile = SchemeColorProfile::from_scheme(scheme);
-        assert_eq!(profile.palette_hct.len(), 16);
+        assert_eq!(profile.palette_oklch.len(), 16);
         assert!(
             profile.median_chroma > 0.0,
             "catppuccin-mocha is not zero-chroma"
         );
-        assert!(profile.bg_tone < 50.0, "catppuccin-mocha is a dark theme");
+        assert!(
+            profile.bg_lightness < 0.5,
+            "catppuccin-mocha is a dark theme"
+        );
     }
 
     #[test]
@@ -892,19 +892,22 @@ mod tests {
             .get("solarized-light")
             .expect("solarized-light must exist");
         let profile = SchemeColorProfile::from_scheme(scheme);
-        assert!(profile.bg_tone > 50.0, "solarized-light is a light theme");
+        assert!(
+            profile.bg_lightness > 0.5,
+            "solarized-light is a light theme"
+        );
     }
 
     #[test]
-    fn palette_hct_sorted_by_hue() {
+    fn palette_oklch_sorted_by_hue() {
         let scheme = crate::color_scheme::bundled_color_schemes()
             .get("catppuccin-mocha")
             .expect("catppuccin-mocha must exist");
         let profile = SchemeColorProfile::from_scheme(scheme);
-        for window in profile.palette_hct.windows(2) {
+        for window in profile.palette_oklch.windows(2) {
             assert!(
                 window[0].0 <= window[1].0,
-                "palette_hct must be sorted by hue"
+                "palette_oklch must be sorted by hue"
             );
         }
     }
@@ -913,19 +916,22 @@ mod tests {
     fn all_bundled_schemes_produce_valid_profiles() {
         for (name, scheme) in crate::color_scheme::bundled_color_schemes().iter() {
             let profile = SchemeColorProfile::from_scheme(scheme);
-            assert_eq!(profile.palette_hct.len(), 16, "scheme {name}");
+            assert_eq!(profile.palette_oklch.len(), 16, "scheme {name}");
             assert!(
                 profile.median_chroma >= 0.0,
                 "scheme {name} has negative chroma"
             );
             assert!(
-                (0.0..=100.0).contains(&profile.bg_tone),
-                "scheme {name} bg_tone out of range"
+                (0.0..=1.0).contains(&profile.bg_lightness),
+                "scheme {name} lightness out of range"
             );
-            for (h, c, t) in &profile.palette_hct {
+            for (h, c, l) in &profile.palette_oklch {
                 assert!(!h.is_nan(), "scheme {name} has NaN hue");
                 assert!(*c >= 0.0, "scheme {name} has negative chroma");
-                assert!((0.0..=100.0).contains(t), "scheme {name} tone out of range");
+                assert!(
+                    (0.0..=1.0).contains(l),
+                    "scheme {name} lightness out of range"
+                );
             }
         }
     }
@@ -963,8 +969,7 @@ mod tests {
             chroma: 48.0,
         };
         let (r, g, b) = profile.resolve_context_color(&spec);
-        let result_hct = Hct::from_rgb(r, g, b);
-        let result_hue = result_hct.hue() as f32;
+        let result_hue = oklch((r, g, b)).1 as f32;
         let hue_diff = (result_hue - seed_hue)
             .abs()
             .min(360.0 - (result_hue - seed_hue).abs());
@@ -986,11 +991,10 @@ mod tests {
                 chroma: seed.chroma,
             };
             let (r, g, b) = profile.resolve_context_color(&spec);
-            let result_hct = Hct::from_rgb(r, g, b);
-            let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+            let tone_diff = (oklab((r, g, b)).0 as f32 - profile.bg_lightness).abs();
             assert!(
-                tone_diff >= 30.0,
-                "seed {} has only {tone_diff} tone gap (need >=30)",
+                tone_diff >= 0.2,
+                "seed {} has only {tone_diff} tone gap (need >=0.2)",
                 seed.name
             );
         }
@@ -1008,10 +1012,9 @@ mod tests {
                 chroma: seed.chroma,
             };
             let (r, g, b) = profile.resolve_context_color(&spec);
-            let result_hct = Hct::from_rgb(r, g, b);
-            let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+            let tone_diff = (oklab((r, g, b)).0 as f32 - profile.bg_lightness).abs();
             assert!(
-                tone_diff >= 30.0,
+                tone_diff >= 0.2,
                 "seed {} has only {tone_diff} tone gap on light bg",
                 seed.name
             );
@@ -1020,12 +1023,9 @@ mod tests {
 
     #[test]
     fn chroma_floor_enforced() {
-        // The algorithm requests chroma >= 32, but the HCT gamut solver
-        // clamps to the maximum achievable chroma for the given hue/tone
-        // in sRGB. For red hues at mid tones the sRGB boundary is tight,
-        // so the realized chroma is lower. We verify it is non-trivial
-        // (above 8) to confirm the floor is applied rather than falling
-        // to zero.
+        // The algorithm requests the chroma floor, but sRGB may clamp it for
+        // the given hue and lightness; the realized chroma must still be
+        // non-trivial rather than collapsing to grey.
         let scheme = crate::color_scheme::bundled_color_schemes()
             .get("nord")
             .unwrap();
@@ -1035,12 +1035,8 @@ mod tests {
             chroma: 48.0,
         };
         let (r, g, b) = profile.resolve_context_color(&spec);
-        let result_hct = Hct::from_rgb(r, g, b);
-        assert!(
-            result_hct.chroma() >= 8.0,
-            "chroma should be non-trivial (floor was 32, gamut-clamped), got {}",
-            result_hct.chroma()
-        );
+        let chroma = oklch((r, g, b)).2;
+        assert!(chroma >= 0.04, "chroma should be non-trivial, got {chroma}");
     }
 
     #[test]
@@ -1086,11 +1082,10 @@ mod tests {
                 };
                 let (r, g, b) = profile.resolve_context_color(&spec);
 
-                let result_hct = Hct::from_rgb(r, g, b);
-                let tone_diff = (result_hct.tone() as f32 - profile.bg_tone).abs();
+                let tone_diff = (oklab((r, g, b)).0 as f32 - profile.bg_lightness).abs();
                 assert!(
-                    tone_diff >= 30.0,
-                    "scheme={name} seed={}: tone_diff={tone_diff:.1} (need ≥30)",
+                    tone_diff >= 0.2,
+                    "scheme={name} seed={}: tone_diff={tone_diff:.2} (need ≥0.2)",
                     seed.name,
                 );
             }
@@ -1117,13 +1112,16 @@ mod tests {
         };
         let from_scheme = SchemeColorProfile::from_scheme(scheme);
         let from_config = SchemeColorProfile::from_color_config(&config);
-        assert_eq!(from_scheme.palette_hct.len(), from_config.palette_hct.len());
+        assert_eq!(
+            from_scheme.palette_oklch.len(),
+            from_config.palette_oklch.len()
+        );
         assert!(
             (from_scheme.median_chroma - from_config.median_chroma).abs() < 0.01,
             "median chroma should match"
         );
         assert!(
-            (from_scheme.bg_tone - from_config.bg_tone).abs() < 0.01,
+            (from_scheme.bg_lightness - from_config.bg_lightness).abs() < 0.01,
             "bg tone should match"
         );
     }
@@ -1137,23 +1135,23 @@ mod tests {
             g: 110,
             b: 110,
         };
-        let before = Hct::from_rgb(bg.r, bg.g, bg.b).tone();
+        let before = lch(bg).0;
         assert!(
-            (25.0..=75.0).contains(&before),
+            (0.4..=0.8).contains(&before),
             "this fixture must sit in the comfort zone, it is at {before}"
         );
         for strength in [0.05_f32, 0.25, 0.5, 1.0] {
             let out = tinted_background(bg, (200, 60, 60), strength);
-            let after = Hct::from_rgb(out.r, out.g, out.b).tone();
+            let after = lch(out).0;
             assert!(
-                (before - after).abs() < 1.5,
+                (before - after).abs() < 0.015,
                 "tone moved from {before} to {after} at strength {strength}"
             );
         }
     }
 
     /// A near-white background gives up a little tone, and never more than the
-    /// cap: at tone 97 the gamut holds no chroma at all, so a tint that kept
+    /// cap: at lightness 0.97 the gamut holds no chroma at all, so a tint that kept
     /// the tone would be invisible.
     #[test]
     fn a_light_background_trades_a_little_tone_for_a_visible_tint() {
@@ -1162,16 +1160,15 @@ mod tests {
             g: 0xf6,
             b: 0xe3,
         };
-        let before = Hct::from_rgb(bg.r, bg.g, bg.b).tone();
+        let before = lch(bg).0;
         let out = tinted_background(bg, (200, 60, 60), 0.3);
-        let after = Hct::from_rgb(out.r, out.g, out.b);
+        let after = lch(out).0;
         assert!(
-            before - after.tone() > 0.5,
-            "a light background must give up some tone: {before} to {}",
-            after.tone()
+            before - after > 0.005,
+            "a light background must give up some lightness: {before} to {after}"
         );
         assert!(
-            before - after.tone() <= MAX_TONE_SHIFT,
+            before - after <= MAX_LIGHTNESS_SHIFT + 0.003,
             "and never more than the cap"
         );
         assert_ne!(
@@ -1239,16 +1236,16 @@ mod tests {
         }
     }
 
-    /// The tone allowance is zero through the middle and ramps in at the ends.
+    /// The lightness allowance is zero through the middle and ramps in at the ends.
     #[test]
-    fn tone_headroom_is_zero_in_the_comfort_zone() {
-        assert_eq!(tone_headroom(50.0), 0.0);
-        assert_eq!(tone_headroom(30.0), 0.0);
-        assert_eq!(tone_headroom(70.0), 0.0);
-        assert!(tone_headroom(90.0) > 0.0);
-        assert!(tone_headroom(10.0) > 0.0);
-        assert!((tone_headroom(100.0) - 1.0).abs() < 1e-9);
-        assert!((tone_headroom(0.0) - 1.0).abs() < 1e-9);
+    fn lightness_headroom_is_zero_in_the_comfort_zone() {
+        assert_eq!(lightness_headroom(0.6), 0.0);
+        assert_eq!(lightness_headroom(0.45), 0.0);
+        assert_eq!(lightness_headroom(0.75), 0.0);
+        assert!(lightness_headroom(0.9) > 0.0);
+        assert!(lightness_headroom(0.2) > 0.0);
+        assert!((lightness_headroom(1.0) - 1.0).abs() < 1e-9);
+        assert!((lightness_headroom(0.0) - 1.0).abs() < 1e-9);
     }
 
     /// Zero strength is the identity, so an untagged pane is bit-for-bit the
@@ -1263,18 +1260,15 @@ mod tests {
         assert_eq!(tinted_background(bg, (255, 0, 130), 0.0), bg);
     }
 
-    /// More strength means more colour, monotonically.
+    /// On a neutral background, more strength means more colour, monotonically.
     #[test]
     fn tinted_background_gains_chroma_with_strength() {
-        let bg = crate::HexColor {
-            r: 13,
-            g: 25,
-            b: 38,
+        let grey = crate::HexColor {
+            r: 40,
+            g: 40,
+            b: 40,
         };
-        let chroma = |s| {
-            let c = tinted_background(bg, (255, 0, 130), s);
-            Hct::from_rgb(c.r, c.g, c.b).chroma()
-        };
+        let chroma = |s| lch(tinted_background(grey, (255, 0, 130), s)).2;
         let (low, mid, high) = (chroma(0.05), chroma(0.3), chroma(0.9));
         assert!(low < mid && mid < high, "{low} {mid} {high}");
     }
@@ -1292,6 +1286,52 @@ mod tests {
             tinted_background(bg, (255, 0, 130), 1.0)
         );
         assert_eq!(tinted_background(bg, (255, 0, 130), -1.0), bg);
+    }
+
+    fn lch(c: crate::HexColor) -> (f64, f64, f64) {
+        oklch((c.r, c.g, c.b))
+    }
+
+    /// Smallest angular distance between two hues, in degrees.
+    fn hue_gap(a: f64, b: f64) -> f64 {
+        let d = (a - b).rem_euclid(360.0);
+        d.min(360.0 - d)
+    }
+
+    const NAVY: crate::HexColor = crate::HexColor {
+        r: 0x0D,
+        g: 0x19,
+        b: 0x26,
+    };
+
+    #[test]
+    fn a_same_hue_tint_does_not_lower_the_chroma_of_a_saturated_background() {
+        let after = lch(tinted_background(NAVY, (0x35, 0x84, 0xE4), 0.3));
+        let before = lch(NAVY);
+        assert!(after.2 >= before.2, "{} -> {}", before.2, after.2);
+        assert!(hue_gap(before.1, after.1) < 15.0);
+    }
+
+    #[test]
+    fn a_neutral_background_takes_the_context_hue_at_scaled_chroma() {
+        let grey = crate::HexColor {
+            r: 128,
+            g: 128,
+            b: 128,
+        };
+        let ctx = (0xE0, 0x30, 0x40);
+        let got = lch(tinted_background(grey, ctx, 0.3));
+        assert!((got.2 - MAX_TINT_CHROMA * 0.3).abs() < 0.005, "{got:?}");
+        assert!(hue_gap(got.1, oklch(ctx).1) < 5.0, "{got:?}");
+    }
+
+    #[test]
+    fn an_opposite_hue_tint_cancels_the_background_before_turning_it() {
+        let orange = (0xF5, 0x79, 0x00);
+        let weak = lch(tinted_background(NAVY, orange, 0.3));
+        assert!(weak.2 < lch(NAVY).2, "{weak:?}");
+        let full = lch(tinted_background(NAVY, orange, 1.0));
+        assert!(hue_gap(full.1, oklch(orange).1) < 8.0, "{full:?}");
     }
 
     // -----------------------------------------------------------------------

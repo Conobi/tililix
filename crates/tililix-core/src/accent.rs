@@ -166,6 +166,18 @@ pub(crate) fn chroma(rgb: Rgb) -> f64 {
     a.hypot(b)
 }
 
+/// OKLCH `(lightness, hue in degrees 0..360, chroma)` of `rgb`.
+pub(crate) fn oklch(rgb: Rgb) -> (f64, f64, f64) {
+    let (l, a, b) = oklab(rgb);
+    (l, b.atan2(a).to_degrees().rem_euclid(360.0), a.hypot(b))
+}
+
+/// The colour at OKLCH `(l, hue°, c)`, chroma reduced only as far as sRGB needs.
+pub(crate) fn from_oklch(l: f64, hue: f64, c: f64) -> Rgb {
+    let (sin, cos) = hue.to_radians().sin_cos();
+    in_gamut(l, c * cos, c * sin)
+}
+
 fn auto_source(scheme: &ColorScheme) -> Rgb {
     [scheme.cursor, scheme.palette[4], scheme.palette[12]]
         .into_iter()

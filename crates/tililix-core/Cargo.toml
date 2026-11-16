@@ -16,7 +16,6 @@ uuid = { workspace = true }
 thiserror = { workspace = true }
 tililix-i18n = { path = "../tililix-i18n" }
 bitflags = { workspace = true }
-hct-cam16 = { workspace = true }
 unicode-segmentation = { workspace = true }
 # WHATWG URL parsing, as browsers do: one parse for the link pill and for opening.
 url = "2.5.8"

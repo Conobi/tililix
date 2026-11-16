@@ -18,7 +18,7 @@ use crate::profile::{
 pub const DEFAULT_MAX_SCROLLBACK: usize = 100_000;
 
 /// Default context tint strength for profiles.
-pub const DEFAULT_CONTEXT_TINT: f32 = 0.30;
+pub const DEFAULT_CONTEXT_TINT: f32 = 0.60;
 
 /// Parsed RGB color from a hex string like `"#cdd6f4"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
