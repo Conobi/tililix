@@ -723,7 +723,7 @@ impl KeybindTable {
                 key: Key::Named(NamedKey::Tab),
                 mods: KeyModifiers::CTRL,
             },
-            "win.next-tab",
+            "win.cycle-tabs",
             consumed,
         );
         table.bind(
@@ -1134,6 +1134,15 @@ pub fn action_registry() -> HashMap<&'static str, ActionMeta> {
         },
     );
     m.insert(
+        "win.cycle-tabs",
+        ActionMeta {
+            // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab used before the current one; holding Ctrl opens a list of tabs to pick from. Max 40 chars.
+            label: pgettext_noop("shortcut", "Switch to Recently Used Tab"),
+            section: tab,
+            display_order: 9,
+        },
+    );
+    m.insert(
         "win.first-tab",
         ActionMeta {
             // Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Max 40 chars.
@@ -1289,13 +1298,41 @@ mod tests {
         let table = KeybindTable::defaults();
         // 3 terminal + 4 zoom + 1 emoji + 3 split + 1 maximize + 4 focus
         // + 4 resize + 3 win-mgmt + 6 tab-nav + 9 alt-digit = 38
-        // (Ctrl+Tab & Ctrl+PageDown both map to win.next-tab but are
-        // separate combos, so duplicates only push the count up.)
+        // (Ctrl+Tab is win.cycle-tabs and Ctrl+PageDown is win.next-tab:
+        // separate combos, so alternates only push the count up.)
         assert!(
             table.bindings.len() >= 38,
             "expected at least 38 default bindings, got {}",
             table.bindings.len()
         );
+    }
+
+    #[test]
+    fn ctrl_tab_cycles_by_recent_use_and_page_down_keeps_bar_order() {
+        let table = KeybindTable::defaults();
+        let action = |s: &str| table.lookup(&combo(s)).map(|b| b.action.as_str());
+        assert_eq!(action("ctrl+tab"), Some("win.cycle-tabs"));
+        assert_eq!(action("ctrl+page_down"), Some("win.next-tab"));
+        assert_eq!(action("ctrl+page_up"), Some("win.prev-tab"));
+        assert_eq!(action("ctrl+shift+iso_left_tab"), Some("win.prev-tab"));
+    }
+
+    #[test]
+    fn an_override_can_bind_ctrl_tab_back_to_next_tab() {
+        let mut table = KeybindTable::defaults();
+        table.rebuild_with_overrides(&overrides(&[("ctrl+tab", "win.next-tab")]));
+        assert_eq!(
+            table.lookup(&combo("ctrl+tab")).map(|b| b.action.as_str()),
+            Some("win.next-tab")
+        );
+    }
+
+    #[test]
+    fn the_recent_tab_action_is_registered_in_the_tab_section() {
+        let meta = &action_registry()["win.cycle-tabs"];
+        assert_eq!(meta.label.english(), "Switch to Recently Used Tab");
+        assert_eq!(meta.label.ctxt, "shortcut");
+        assert_eq!(meta.section, ActionSection::Tab);
     }
 
     #[test]
@@ -1633,7 +1670,8 @@ mod tests {
         let table = KeybindTable::defaults();
         for (action, shown) in [
             ("terminal.zoom-in", "ctrl+equal"),
-            ("win.next-tab", "ctrl+tab"),
+            ("win.cycle-tabs", "ctrl+tab"),
+            ("win.next-tab", "ctrl+page_down"),
             ("win.prev-tab", "ctrl+shift+iso_left_tab"),
             ("pane.split-right", "ctrl+alt+r"),
         ] {
@@ -1657,6 +1695,7 @@ mod tests {
     fn display_combo_falls_back_then_hides_as_the_user_unbinds() {
         let mut table = KeybindTable::defaults();
         table.rebuild_with_overrides(&overrides(&[("ctrl+tab", "")]));
+        assert_eq!(table.display_combo("win.cycle-tabs"), None);
         assert_eq!(
             table.display_combo("win.next-tab"),
             Some(combo("ctrl+page_down"))

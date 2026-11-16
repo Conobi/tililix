@@ -565,6 +565,8 @@ fn restrip_window(app: &Application, wid: WindowId) {
         }
     }
     window.refresh_active_tab(app);
+    // Every tab operation that ends a cycle in the core restrips its window.
+    window.sync_cycle_with_core();
 }
 
 /// Updates context visuals for a tab (tab-wide indicator + per pane)

@@ -172,6 +172,9 @@ pub struct BehaviorConfig {
     /// Ask before closing a window that holds two tabs or more, even with
     /// nothing running (Tilix's `prompt-on-close`).
     pub prompt_on_close_multiple_tabs: bool,
+    /// Ctrl+Tab switches tabs in recently used order; off keeps tab-bar
+    /// order. Read when the shortcut runs, so a change needs no re-apply.
+    pub cycle_tabs_by_recent_use: bool,
 }
 
 impl Default for BehaviorConfig {
@@ -179,6 +182,7 @@ impl Default for BehaviorConfig {
         Self {
             prompt_on_close_process: true,
             prompt_on_close_multiple_tabs: true,
+            cycle_tabs_by_recent_use: true,
         }
     }
 }
@@ -1093,6 +1097,10 @@ impl Config {
             prompt_on_close_multiple_tabs: behavior_bool(
                 "prompt_on_close_multiple_tabs",
                 behavior_defaults.prompt_on_close_multiple_tabs,
+            ),
+            cycle_tabs_by_recent_use: behavior_bool(
+                "cycle_tabs_by_recent_use",
+                behavior_defaults.cycle_tabs_by_recent_use,
             ),
         };
 
@@ -2306,6 +2314,11 @@ impl Config {
                 "prompt_on_close_multiple_tabs",
                 behavior.prompt_on_close_multiple_tabs,
                 defaults.prompt_on_close_multiple_tabs,
+            ),
+            (
+                "cycle_tabs_by_recent_use",
+                behavior.cycle_tabs_by_recent_use,
+                defaults.cycle_tabs_by_recent_use,
             ),
         ] {
             put(table, key, value.into(), value == default);
@@ -4763,6 +4776,49 @@ unfocused_text_desaturation = -0.3
     }
 
     #[test]
+    fn cycle_tabs_by_recent_use_defaults_on_and_parses() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(cfg.behavior.cycle_tabs_by_recent_use);
+        let (cfg, warnings) = Config::from_toml("[behavior]\ncycle_tabs_by_recent_use = false\n");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(!cfg.behavior.cycle_tabs_by_recent_use);
+        assert!(
+            cfg.behavior.prompt_on_close_process && cfg.behavior.prompt_on_close_multiple_tabs,
+            "the other keys keep their defaults"
+        );
+        let (cfg, warnings) = Config::from_toml("[behavior]\ncycle_tabs_by_recent_use = \"no\"\n");
+        assert!(
+            cfg.behavior.cycle_tabs_by_recent_use,
+            "a bad value keeps the default"
+        );
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+    }
+
+    #[test]
+    fn the_recent_cycling_key_round_trips_through_its_writer() {
+        let off = BehaviorConfig {
+            cycle_tabs_by_recent_use: false,
+            ..BehaviorConfig::default()
+        };
+        let text = Config::write_behavior_to_toml("", &off).unwrap();
+        assert_eq!(text.trim(), "[behavior]\ncycle_tabs_by_recent_use = false");
+        assert_eq!(Config::from_toml(&text).0.behavior, off);
+        let text = Config::write_behavior_to_toml(&text, &BehaviorConfig::default()).unwrap();
+        assert!(
+            !text.contains("[behavior]"),
+            "defaults write no table: {text}"
+        );
+    }
+
+    #[test]
+    fn a_recent_cycling_edit_is_a_behavior_change() {
+        let mut edited = Config::default();
+        edited.behavior.cycle_tabs_by_recent_use = false;
+        assert_eq!(Config::default().diff(&edited), ConfigChange::BEHAVIOR);
+    }
+
+    #[test]
     fn prompt_on_close_process_defaults_on_and_parses() {
         let (cfg, warnings) = Config::from_toml("");
         assert!(warnings.is_empty(), "{warnings:?}");
@@ -4785,6 +4841,7 @@ unfocused_text_desaturation = -0.3
         let off = BehaviorConfig {
             prompt_on_close_process: false,
             prompt_on_close_multiple_tabs: false,
+            cycle_tabs_by_recent_use: false,
         };
         let text = Config::write_behavior_to_toml(existing, &off).unwrap();
         assert_eq!(Config::from_toml(&text).0.behavior, off, "{text}");
@@ -4954,6 +5011,7 @@ unfocused_text_desaturation = -0.3
         cfg.behavior = BehaviorConfig {
             prompt_on_close_process: false,
             prompt_on_close_multiple_tabs: false,
+            cycle_tabs_by_recent_use: false,
         };
         cfg
     }

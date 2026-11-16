@@ -8,8 +8,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-09 23:52+0100\n"
-"PO-Revision-Date: 2026-11-10 13:12+0000\n"
+"POT-Creation-Date: 2026-11-16 11:27+0100\n"
+"PO-Revision-Date: 2026-11-16 10:28+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: zh_CN\n"
@@ -20,34 +20,34 @@ msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=cce7a16032320e86 note=f135278b4349ace1
 #. Translators: [error] Preferences › Profile › Name. Shown above the name field while it is empty.
-#: crates/tililix-core/src/config.rs:1522
+#: crates/tililix-core/src/config.rs:1530
 msgid "A profile needs a name."
 msgstr "配置文件需要名称。"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=af199f2d3fb23340 note=f0d94fdb27a365fa
 #. Translators: [error] Preferences › Profile › Name. The typed name is already another profile's. {name}: the typed name, e.g. `work`.
-#: crates/tililix-core/src/config.rs:1526
+#: crates/tililix-core/src/config.rs:1534
 #, rust-format
 msgid "Another profile is already called “{name}”."
 msgstr "已有另一个配置文件名为“{name}”。"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=3ccf6332dbb088ae note=c43e5874ca76b190
 #. Translators: [error] Preferences › Profile › Name. The profile was deleted while being renamed. {name}: its old name, e.g. `work`.
-#: crates/tililix-core/src/config.rs:1532
+#: crates/tililix-core/src/config.rs:1540
 #, rust-format
 msgid "There is no profile called “{name}”."
 msgstr "不存在名为“{name}”的配置文件。"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=2222ef82e063fe33 note=0bae68b99fd9234c
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
-#: crates/tililix-core/src/config.rs:1570
+#: crates/tililix-core/src/config.rs:1578
 #, rust-format
 msgid "config.toml is not valid TOML ({detail})"
 msgstr "config.toml 不是有效的 TOML（{detail}）"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0655f2ac7a0bdfa8 note=95ff17106799f18b
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
-#: crates/tililix-core/src/config.rs:1576
+#: crates/tililix-core/src/config.rs:1584
 #, rust-format
 msgid "config.toml has an unexpected value for {key} (a table was expected)"
 msgstr "config.toml 中 {key} 的值不符合预期（应为表）"
@@ -157,7 +157,7 @@ msgstr "搜索"
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=5e562a44e2ccb6d1 note=ac480f8e5d750c69
 #. Translators: [group-title] Keyboard Shortcuts › Pane section. Shortcuts that split, focus and resize panes. Max 40 chars.
 #: crates/tililix-core/src/keybinds.rs:876
-#: crates/tililix-core/src/keybinds.rs:1283
+#: crates/tililix-core/src/keybinds.rs:1292
 msgctxt "shortcut"
 msgid "Pane"
 msgstr "窗格"
@@ -344,100 +344,107 @@ msgctxt "shortcut"
 msgid "Previous Tab"
 msgstr "上一个标签页"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=b10308b2c2740880 note=fd4ead525e490548
+#. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab used before the current one; holding Ctrl opens a list of tabs to pick from. Max 40 chars.
+#: crates/tililix-core/src/keybinds.rs:1140
+msgctxt "shortcut"
+msgid "Switch to Recently Used Tab"
+msgstr "切换到最近使用的标签页"
+
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=21c5fb024b9420fb note=181c45eee0d14b12
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1140
+#: crates/tililix-core/src/keybinds.rs:1149
 msgctxt "shortcut"
 msgid "First Tab"
 msgstr "第一个标签页"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=bffd10285e53d818 note=34395b07e585663f
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the last tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1149
+#: crates/tililix-core/src/keybinds.rs:1158
 msgctxt "shortcut"
 msgid "Last Tab"
 msgstr "最后一个标签页"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=42ad7ca02a4928bb note=1b1e406677fd370d
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Shows the tab overview, or hides it when it is open. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1158
+#: crates/tililix-core/src/keybinds.rs:1167
 msgctxt "shortcut"
 msgid "Toggle Overview"
 msgstr "切换概览"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0713b06f09c66031 note=ad141c48f8ea7b90
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Fills the tab with the focused pane, or restores the layout when it is maximized. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1167
+#: crates/tililix-core/src/keybinds.rs:1176
 msgctxt "shortcut"
 msgid "Toggle Maximize"
 msgstr "切换最大化"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=3e6cc1a4e67a5ddc note=bda64d9c1f39ac59
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Opens the field to type a new title for the current tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1176
+#: crates/tililix-core/src/keybinds.rs:1185
 msgctxt "shortcut"
 msgid "Rename Tab"
 msgstr "重命名标签页"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=edbaa37e2bcd3302 note=8e7d77c747b83945
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Keep the digit 1. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1187
+#: crates/tililix-core/src/keybinds.rs:1196
 msgctxt "shortcut"
 msgid "Switch to Tab 1"
 msgstr "切换到标签页 1"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=fb4f4f198ae37ec2 note=fc12a096b110db19
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the second tab. Keep the digit 2. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1196
+#: crates/tililix-core/src/keybinds.rs:1205
 msgctxt "shortcut"
 msgid "Switch to Tab 2"
 msgstr "切换到标签页 2"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0f78ae9b67d823e9 note=b41f5591e0674a4a
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the third tab. Keep the digit 3. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1205
+#: crates/tililix-core/src/keybinds.rs:1214
 msgctxt "shortcut"
 msgid "Switch to Tab 3"
 msgstr "切换到标签页 3"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=f23588cbea9527ec note=e0246b145bf528f4
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fourth tab. Keep the digit 4. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1214
+#: crates/tililix-core/src/keybinds.rs:1223
 msgctxt "shortcut"
 msgid "Switch to Tab 4"
 msgstr "切换到标签页 4"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0ae3e8e7c4a1a3af note=41ad870c1ab87391
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fifth tab. Keep the digit 5. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1223
+#: crates/tililix-core/src/keybinds.rs:1232
 msgctxt "shortcut"
 msgid "Switch to Tab 5"
 msgstr "切换到标签页 5"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=5ad3cd476f9c72ee note=6fca5594e2d3952c
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the sixth tab. Keep the digit 6. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1232
+#: crates/tililix-core/src/keybinds.rs:1241
 msgctxt "shortcut"
 msgid "Switch to Tab 6"
 msgstr "切换到标签页 6"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=212a73f6eef86244 note=d551c7293083c532
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the seventh tab. Keep the digit 7. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1241
+#: crates/tililix-core/src/keybinds.rs:1250
 msgctxt "shortcut"
 msgid "Switch to Tab 7"
 msgstr "切换到标签页 7"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=4932f43b75e69f46 note=808b0d98e6f0ea82
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the eighth tab. Keep the digit 8. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1250
+#: crates/tililix-core/src/keybinds.rs:1259
 msgctxt "shortcut"
 msgid "Switch to Tab 8"
 msgstr "切换到标签页 8"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=23a890f75f567744 note=3f6fc9b403b56a76
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the ninth tab. Keep the digit 9. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1259
+#: crates/tililix-core/src/keybinds.rs:1268
 msgctxt "shortcut"
 msgid "Switch to Tab 9"
 msgstr "切换到标签页 9"
@@ -446,8 +453,8 @@ msgstr "切换到标签页 9"
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1329 crates/tililix-gtk/src/window.rs:1375
-#: crates/tililix-gtk/src/window.rs:2031
+#: crates/tililix-gtk/src/window.rs:1743 crates/tililix-gtk/src/window.rs:1789
+#: crates/tililix-gtk/src/window.rs:2448
 #, rust-format
 msgid "Tab {n}"
 msgstr "标签页 {n}"
@@ -590,13 +597,13 @@ msgid "{cols} × {rows}"
 msgstr "{cols} × {rows}"
 
 #. Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
-#: crates/tililix-gtk/src/application.rs:982
+#: crates/tililix-gtk/src/application.rs:988
 msgid "translator-credits"
 msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=97d4db009b2b9813 note=cb81f911eec997a6
 #. Translators: [about] About dialog › Details. One-line description of the application.
-#: crates/tililix-gtk/src/application.rs:984
+#: crates/tililix-gtk/src/application.rs:990
 msgid "A tiling terminal emulator for Linux"
 msgstr "适用于 Linux 的平铺式终端模拟器"
 
@@ -2312,21 +2319,36 @@ msgstr "关闭含多个标签页的窗口前确认"
 msgid "Ask before closing a window that has two tabs or more open."
 msgstr "关闭打开了两个或更多标签页的窗口前询问。"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=9aaa907552174360 note=f03147c708ee1980
+#. Translators: [row-title] Preferences › General › Behavior. A switch: Ctrl+Tab goes to the tab used before instead of the next one in the tab bar. Max 50 chars.
+#: crates/tililix-gtk/src/preferences.rs:2882
+msgid "Switch Tabs in Recently Used Order"
+msgstr "按最近使用顺序切换标签页"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=483d9851032f98a7 note=e3a60aefefb40d10
+#. Translators: [row-subtitle] Preferences › General › Behavior › Switch Tabs in Recently Used Order. Explains the switch; Ctrl+Tab, Ctrl+Page Up and Ctrl+Page Down are key combinations, keep the key names as they are written on keyboards. Max 100 chars.
+#: crates/tililix-gtk/src/preferences.rs:2884
+msgid ""
+"Ctrl+Tab goes back to the tab used before; Ctrl+Page Up and Page Down keep "
+"the tab bar order."
+msgstr ""
+"Ctrl+Tab 返回之前使用的标签页；Ctrl+Page Up 和 Page Down 仍按标签栏顺序切换。"
+
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=e8414d6af7a4b1a3 note=a60e2af30d914c04
 #. Translators: [group-title] Preferences › General › Pane Feedback group. Brief hints a pane shows. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2911
+#: crates/tililix-gtk/src/preferences.rs:2918
 msgid "Pane Feedback"
 msgstr "窗格反馈"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=10fd81a98992bc7f note=7539c3f2b149f6a7
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the size hint shown while resizing. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2919
+#: crates/tililix-gtk/src/preferences.rs:2926
 msgid "Show Size While Resizing"
 msgstr "调整大小时显示尺寸"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=815afae78144d04c note=dbcfd8522d9a21c8
 #. Translators: [row-subtitle] Preferences › General › Show Size While Resizing. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:2921
+#: crates/tililix-gtk/src/preferences.rs:2928
 msgid ""
 "Columns and rows briefly appear in the middle of a pane when its size or "
 "zoom changes."
@@ -2334,25 +2356,25 @@ msgstr "窗格的大小或缩放改变时，其中央会短暂显示列数和行
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=f640b4d99ba345b2 note=1d7a770433d2fdb2
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the notification shown after a copy. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2927
+#: crates/tililix-gtk/src/preferences.rs:2934
 msgid "Confirm Copies"
 msgstr "确认复制"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=808a58665a36e057 note=29a00cf9db710725
 #. Translators: [row-subtitle] Preferences › General › Confirm Copies. Keep the same words as the “Copied to clipboard” notification, in your language's quotes.
-#: crates/tililix-gtk/src/preferences.rs:2929
+#: crates/tililix-gtk/src/preferences.rs:2936
 msgid "A brief “Copied to clipboard” toast names the pane that copied."
 msgstr "短暂显示的“已复制到剪贴板”通知会注明执行复制的窗格。"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=316345b6d80991a4 note=3f0db2a2f07bdfae
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for showing a hovered link's address. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2935
+#: crates/tililix-gtk/src/preferences.rs:2942
 msgid "Show Link Targets"
 msgstr "显示链接目标"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=a9a37bdd01b94f94 note=2764661f2b07fabb
 #. Translators: [row-subtitle] Preferences › General › Show Link Targets. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:2937
+#: crates/tililix-gtk/src/preferences.rs:2944
 msgid "Hovering a link shows where it leads."
 msgstr "鼠标悬停在链接上时显示其指向的地址。"
 
@@ -3058,6 +3080,13 @@ msgstr "选择文件…"
 msgid "{path}: {reason}"
 msgstr "{path}：{reason}"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=ec5b329e8dfc11ca note=e2772ffa3a8fe80b
+#. Translators: [a11y-name] Tab switcher card. Names the list of tabs shown while Ctrl+Tab is held. Max 30 chars.
+#: crates/tililix-gtk/src/switcher_card.rs:62
+msgctxt "tab-switcher"
+msgid "Recently Used Tabs"
+msgstr "最近使用的标签页"
+
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=47e78c9ae06a8a5e note=9c6f44d90c491fef
 #. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes side by side. Max 30 chars.
 #: crates/tililix-gtk/src/tab.rs:1037
@@ -3282,28 +3311,28 @@ msgstr "关闭"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=f94bace7d81b1a29 note=a7bc7496d0dd942a
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name of the icon button that opens a new tab in this window. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:264
+#: crates/tililix-gtk/src/window.rs:285
 msgctxt "header-bar"
 msgid "New Tab"
 msgstr "新建标签页"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=b5ffc93f528ae267 note=dcc0a71bbf5cacbe
 #. Translators: [a11y-name] Header bar › Split vertically button. Screen-reader name of the icon button that splits the focused pane in two, one above the other. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:266
+#: crates/tililix-gtk/src/window.rs:287
 msgctxt "header-bar"
 msgid "Split Vertically"
 msgstr "垂直拆分"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=73cd9fe820d74e4b note=ab43b8a3442bb855
 #. Translators: [a11y-name] Header bar › Split horizontally button. Screen-reader name of the icon button that splits the focused pane in two, side by side. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:268
+#: crates/tililix-gtk/src/window.rs:289
 msgctxt "header-bar"
 msgid "Split Horizontally"
 msgstr "水平拆分"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=bffc185ad901b834 note=f108403a005b04a9
 #. Translators: [a11y-name] Window › Title. Read by screen readers for the coloured mark of the current tab's context colour. Max 30 chars.
-#: crates/tililix-gtk/src/window.rs:390
+#: crates/tililix-gtk/src/window.rs:411
 msgid "Tab context mark"
 msgstr "标签页上下文标记"
 
@@ -3311,33 +3340,33 @@ msgstr "标签页上下文标记"
 #. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
 #. button that opens the main menu; screen readers also read it as the
 #. button's name.
-#: crates/tililix-gtk/src/window.rs:457
+#: crates/tililix-gtk/src/window.rs:478
 msgid "Main Menu"
 msgstr "主菜单"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=f036d4a1f783a9cf note=e73ffa8cfb1d2149
 #. Translators: [tooltip] Header bar › Tab overview button. Shows every tab of the window as a grid of thumbnails. Max 30 chars.
-#: crates/tililix-gtk/src/window.rs:474
+#: crates/tililix-gtk/src/window.rs:495
 msgid "Tab Overview"
 msgstr "标签页概览"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=69e284369106c7df note=4b7715ed34f5a656
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:1067
+#: crates/tililix-gtk/src/window.rs:1106
 msgctxt "main-menu"
 msgid "New Tab"
 msgstr "新建标签页"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=dd91ee0497de136b note=d58726b1edd95954
 #. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
-#: crates/tililix-gtk/src/window.rs:1072
+#: crates/tililix-gtk/src/window.rs:1111
 msgctxt "main-menu"
 msgid "New Window"
 msgstr "新建窗口"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=e29736c59d53d50b note=bced60ec2b196ed2
 #. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
-#: crates/tililix-gtk/src/window.rs:1079
+#: crates/tililix-gtk/src/window.rs:1118
 msgctxt "main-menu"
 msgid "Preferences"
 msgstr "首选项"
@@ -3345,14 +3374,14 @@ msgstr "首选项"
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=ae81405056bf6c91 note=945cd2d3931f9fcb
 #. Translators: [menu-item] Header bar › Main menu. Opens the window listing
 #. every keyboard shortcut.
-#: crates/tililix-gtk/src/window.rs:1085
+#: crates/tililix-gtk/src/window.rs:1124
 msgctxt "main-menu"
 msgid "Keyboard Shortcuts"
 msgstr "键盘快捷键"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=20a62eb453dc95ba note=eab1c99f5b824e88
 #. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
-#: crates/tililix-gtk/src/window.rs:1090
+#: crates/tililix-gtk/src/window.rs:1129
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr "关于 Tililix"

@@ -186,11 +186,7 @@ impl Workspace {
         let layout = PanedModel::with_root(ids.new_pane());
         let mut tabs = HashMap::new();
         tabs.insert(tid, Tab::new(tid, layout));
-        let windows = vec![Window {
-            id: wid,
-            tabs: vec![tid],
-            active: tid,
-        }];
+        let windows = vec![Window::new(wid, vec![tid], tid)];
         Self { tabs, windows, ids }
     }
 
@@ -385,11 +381,7 @@ impl Workspace {
         let wid = self.ids.new_window();
         let layout = PanedModel::with_root(self.ids.new_pane());
         self.tabs.insert(tid, Tab::new(tid, layout));
-        self.windows.push(Window {
-            id: wid,
-            tabs: vec![tid],
-            active: tid,
-        });
+        self.windows.push(Window::new(wid, vec![tid], tid));
         Ok(ChangeSummary {
             created_windows: vec![wid],
             created_tabs: vec![tid],
@@ -569,7 +561,9 @@ impl Workspace {
     }
 
     /// Makes `tab` the active tab of `window`. `UnknownTab` if the
-    /// tab is not a tab of that window; `NoOp` if already active.
+    /// tab is not a tab of that window; `NoOp` if already active (a running
+    /// recent-order cycle is left alone). Otherwise any running cycle is
+    /// cancelled and `tab` moves to the front of the window's recent history.
     pub fn activate_tab(&mut self, window: WindowId, tab: TabId) -> Result<ChangeSummary, OpError> {
         let widx = self
             .window_index(window)
@@ -581,11 +575,78 @@ impl Workspace {
         if w.active == tab {
             return Err(OpError::NoOp);
         }
-        w.active = tab;
+        w.activate(tab);
         Ok(ChangeSummary {
             restrip: vec![window],
             ..Default::default()
         })
+    }
+
+    /// One step of recent-order cycling: moves the cycle's candidate to the
+    /// next-older tab of the window's history (the next-newer one when
+    /// `backwards`), starting a cycle if none runs and wrapping over the
+    /// whole list. The active tab and the history do not change until
+    /// [`Self::commit_recent_cycle`]. `NoOp` with fewer than two tabs. The
+    /// summary is empty: nothing is redrawn.
+    pub fn cycle_recent(
+        &mut self,
+        window: WindowId,
+        backwards: bool,
+    ) -> Result<ChangeSummary, OpError> {
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
+        if !self.windows[widx].cycle_step(backwards) {
+            return Err(OpError::NoOp);
+        }
+        Ok(ChangeSummary::default())
+    }
+
+    /// Moves the running cycle's candidate to `recent[index]` (the switcher
+    /// card's Home, End and row clicks). `NoOp` when no cycle runs or `index`
+    /// is past the history. The summary is empty.
+    pub fn set_recent_candidate(
+        &mut self,
+        window: WindowId,
+        index: usize,
+    ) -> Result<ChangeSummary, OpError> {
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
+        if !self.windows[widx].set_candidate(index) {
+            return Err(OpError::NoOp);
+        }
+        Ok(ChangeSummary::default())
+    }
+
+    /// Ends a running cycle by activating its candidate, which moves to the
+    /// front of the history. `NoOp` when no cycle runs, so a late release is
+    /// harmless. The summary restrips the window only when the active tab
+    /// changed (a cycle that wrapped back to the active tab changes nothing).
+    pub fn commit_recent_cycle(&mut self, window: WindowId) -> Result<ChangeSummary, OpError> {
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
+        match self.windows[widx].commit_cycle() {
+            None => Err(OpError::NoOp),
+            Some(true) => Ok(ChangeSummary {
+                restrip: vec![window],
+                ..Default::default()
+            }),
+            Some(false) => Ok(ChangeSummary::default()),
+        }
+    }
+
+    /// Ends a running cycle, leaving the active tab and the history as they
+    /// were. `NoOp` when no cycle runs.
+    pub fn cancel_recent_cycle(&mut self, window: WindowId) -> Result<ChangeSummary, OpError> {
+        let widx = self
+            .window_index(window)
+            .ok_or(OpError::UnknownWindow(window))?;
+        if !self.windows[widx].cancel_cycle() {
+            return Err(OpError::NoOp);
+        }
+        Ok(ChangeSummary::default())
     }
 
     /// Grafts every pane of `source` into `target_tab` at
@@ -782,11 +843,8 @@ impl Workspace {
         };
         self.tabs
             .insert(new_tid, Tab::new(new_tid, PanedModel::with_root_leaf(leaf)));
-        self.windows.push(Window {
-            id: new_wid,
-            tabs: vec![new_tid],
-            active: new_tid,
-        });
+        self.windows
+            .push(Window::new(new_wid, vec![new_tid], new_tid));
         // A pane crossing a tab boundary can leave either side in a
         // shape that no longer matches what it displays: the source lost a pane and the new tab holds it.
         self.renormalize_contexts(&[tab, new_tid], &mut summary);
@@ -964,11 +1022,7 @@ impl Workspace {
             !emptied,
             "a window with >= 2 tabs cannot empty by losing one"
         );
-        self.windows.push(Window {
-            id: new_wid,
-            tabs: vec![tab],
-            active: tab,
-        });
+        self.windows.push(Window::new(new_wid, vec![tab], tab));
         Ok(ChangeSummary {
             created_windows: vec![new_wid],
             restrip: vec![src_win_id],
@@ -3471,6 +3525,436 @@ mod tests {
         assert_eq!(s.layout.find_leaf(b).unwrap().context, Some(ctx_tag(145.0)));
     }
 
+    // -- Recent tab history ---------------------------------------------------
+
+    /// One window with tabs A, B, C, D in bar order and the spec's history
+    /// C, A, D, B (C active).
+    fn history_workspace() -> (Workspace, WindowId, [TabId; 4]) {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let a = ws.windows()[0].tabs[0];
+        let mut tabs = vec![a];
+        for index in 1..4 {
+            tabs.push(ws.new_tab_in_window(w, index, None).unwrap().created_tabs[0]);
+        }
+        let [a, b, c, d] = [tabs[0], tabs[1], tabs[2], tabs[3]];
+        for tab in [b, d, a, c] {
+            ws.activate_tab(w, tab).expect("activate");
+        }
+        (ws, w, [a, b, c, d])
+    }
+
+    fn recent_of(ws: &Workspace, w: WindowId) -> Vec<TabId> {
+        ws.window(w).expect("window").recent().to_vec()
+    }
+
+    /// Names `seq` by each tab's position in `ids` ("A" is `ids[0]`).
+    fn spell(ids: &[TabId], seq: &[TabId]) -> String {
+        seq.iter()
+            .map(|t| {
+                let i = ids.iter().position(|x| x == t).expect("known tab");
+                char::from(b'A' + u8::try_from(i).expect("few tabs"))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn recent_history_fixture_matches_the_spec_example() {
+        let (ws, w, [a, b, c, d]) = history_workspace();
+        assert_eq!(recent_of(&ws, w), vec![c, a, d, b]);
+        assert_eq!(ws.window(w).unwrap().active, c);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_a_quick_tap_flips_to_the_previous_tab() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        assert_eq!(
+            ws.cycle_recent(w, false).expect("cycle"),
+            ChangeSummary::default()
+        );
+        assert_eq!(ws.window(w).unwrap().active, c, "the active tab holds");
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(a));
+        assert_eq!(recent_of(&ws, w), vec![c, a, d, b]);
+        check_invariants(&ws);
+        let summary = ws.commit_recent_cycle(w).expect("commit");
+        assert_eq!(summary.restrip, vec![w]);
+        assert!(!ws.window(w).unwrap().is_cycling());
+        assert_eq!(ws.window(w).unwrap().active, a);
+        assert_eq!(recent_of(&ws, w), vec![a, c, d, b]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_cycle_follows_the_spec_table() {
+        // (Tab presses, candidates in turn, history after the release)
+        let cases = [
+            (1, "A", "ACDB"),
+            (2, "AD", "DCAB"),
+            (3, "ADB", "BCAD"),
+            (4, "ADBC", "CADB"),
+            (5, "ADBCA", "ACDB"),
+        ];
+        for (presses, walked, after) in cases {
+            let (mut ws, w, ids) = history_workspace();
+            let mut seen = Vec::new();
+            for _ in 0..presses {
+                ws.cycle_recent(w, false).expect("cycle");
+                seen.push(ws.window(w).unwrap().cycle_candidate().expect("cycling"));
+                assert_eq!(ws.window(w).unwrap().active, ids[2], "active holds");
+                check_invariants(&ws);
+            }
+            assert_eq!(spell(&ids, &seen), walked, "{presses} presses");
+            assert_eq!(recent_of(&ws, w), vec![ids[2], ids[0], ids[3], ids[1]]);
+            let summary = ws.commit_recent_cycle(w).expect("commit");
+            assert_eq!(spell(&ids, &recent_of(&ws, w)), after, "{presses} presses");
+            assert_eq!(
+                summary.restrip.is_empty(),
+                presses % 4 == 0,
+                "{presses} presses: a restrip exactly when the tab changed"
+            );
+            assert_eq!(
+                ws.window(w).unwrap().active,
+                recent_of(&ws, w)[0],
+                "{presses} presses: the candidate is active and first"
+            );
+            check_invariants(&ws);
+        }
+    }
+
+    #[test]
+    fn recent_stepping_back_wraps_and_returns() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        ws.cycle_recent(w, true).expect("back");
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(b));
+        ws.cycle_recent(w, false).expect("forward");
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(c));
+        ws.cycle_recent(w, false).expect("forward");
+        ws.cycle_recent(w, false).expect("forward");
+        ws.cycle_recent(w, true).expect("back");
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(a));
+        assert_eq!(recent_of(&ws, w), vec![c, a, d, b]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_setting_the_candidate_then_committing_selects_that_row() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        assert_eq!(
+            ws.set_recent_candidate(w, 1),
+            Err(OpError::NoOp),
+            "no cycle runs"
+        );
+        ws.cycle_recent(w, false).expect("cycle");
+        assert_eq!(
+            ws.set_recent_candidate(w, 3).expect("set"),
+            ChangeSummary::default()
+        );
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(b));
+        assert_eq!(ws.window(w).unwrap().active, c, "the active tab holds");
+        check_invariants(&ws);
+        assert_eq!(ws.set_recent_candidate(w, 4), Err(OpError::NoOp));
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(b));
+        ws.set_recent_candidate(w, 2).expect("set");
+        ws.commit_recent_cycle(w).expect("commit");
+        assert_eq!(recent_of(&ws, w), vec![d, c, a, b]);
+        check_invariants(&ws);
+        let ghost = WindowId(uuid::Uuid::from_u128(999));
+        assert_eq!(
+            ws.set_recent_candidate(ghost, 0),
+            Err(OpError::UnknownWindow(ghost))
+        );
+    }
+
+    #[test]
+    fn recent_cancelling_changes_nothing() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        ws.cycle_recent(w, false).expect("cycle");
+        ws.cycle_recent(w, false).expect("cycle");
+        assert_eq!(
+            ws.cancel_recent_cycle(w).expect("cancel"),
+            ChangeSummary::default()
+        );
+        assert!(!ws.window(w).unwrap().is_cycling());
+        assert_eq!(ws.window(w).unwrap().active, c);
+        assert_eq!(recent_of(&ws, w), vec![c, a, d, b]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_two_tabs_alternate_and_release_commits_where_it_stands() {
+        for presses in 1..=8usize {
+            let mut ws = Workspace::new(IdSource::counter());
+            let w = ws.windows()[0].id;
+            let x = ws.windows()[0].tabs[0];
+            let y = ws.new_tab_in_window(w, 1, None).unwrap().created_tabs[0];
+            for _ in 0..presses {
+                ws.cycle_recent(w, false).expect("cycle");
+                check_invariants(&ws);
+            }
+            let expected = if presses % 2 == 1 { x } else { y };
+            assert_eq!(
+                ws.window(w).unwrap().cycle_candidate(),
+                Some(expected),
+                "{presses} presses"
+            );
+            ws.commit_recent_cycle(w).expect("commit");
+            assert_eq!(ws.window(w).unwrap().active, expected, "{presses} presses");
+            assert_eq!(recent_of(&ws, w)[0], expected, "{presses} presses");
+            check_invariants(&ws);
+        }
+    }
+
+    #[test]
+    fn recent_cycle_refusals_change_nothing() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let w = ws.windows()[0].id;
+        let before = ws.windows().to_vec();
+        assert_eq!(ws.cycle_recent(w, false), Err(OpError::NoOp), "one tab");
+        assert_eq!(ws.cycle_recent(w, true), Err(OpError::NoOp), "one tab");
+        assert_eq!(ws.commit_recent_cycle(w), Err(OpError::NoOp), "no cycle");
+        assert_eq!(ws.cancel_recent_cycle(w), Err(OpError::NoOp), "no cycle");
+        let ghost = WindowId(uuid::Uuid::from_u128(999));
+        assert_eq!(
+            ws.cycle_recent(ghost, false),
+            Err(OpError::UnknownWindow(ghost))
+        );
+        assert_eq!(
+            ws.commit_recent_cycle(ghost),
+            Err(OpError::UnknownWindow(ghost))
+        );
+        assert_eq!(
+            ws.cancel_recent_cycle(ghost),
+            Err(OpError::UnknownWindow(ghost))
+        );
+        assert_eq!(ws.windows(), &before[..]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_activating_the_active_tab_stays_a_noop_and_keeps_the_cycle() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        ws.cycle_recent(w, false).expect("cycle");
+        assert_eq!(ws.activate_tab(w, c), Err(OpError::NoOp));
+        assert!(ws.window(w).unwrap().is_cycling());
+        assert_eq!(ws.window(w).unwrap().cycle_candidate(), Some(a));
+        assert_eq!(recent_of(&ws, w), vec![c, a, d, b]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_activating_another_tab_cancels_the_cycle_and_fronts_it() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        ws.cycle_recent(w, false).expect("cycle");
+        let summary = ws.activate_tab(w, b).expect("activate");
+        assert_eq!(summary.restrip, vec![w]);
+        assert!(!ws.window(w).unwrap().is_cycling());
+        assert_eq!(recent_of(&ws, w), vec![b, c, a, d]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn recent_activating_without_a_cycle_fronts_the_tab() {
+        let (mut ws, w, [a, b, c, d]) = history_workspace();
+        ws.activate_tab(w, d).expect("activate");
+        assert_eq!(recent_of(&ws, w), vec![d, c, a, b]);
+        check_invariants(&ws);
+    }
+
+    #[test]
+    fn check_invariants_detects_a_broken_history() {
+        let (ws, _, _) = history_workspace();
+        let mut missing = ws.clone();
+        missing.windows[0].recent.pop();
+        assert!(invariants_violated(&missing), "permutation");
+        let mut stale = ws.clone();
+        stale.windows[0].recent.swap(0, 1);
+        assert!(invariants_violated(&stale), "front is the active tab");
+        let mut off = ws;
+        off.windows[0].recent_cycle = Some(9);
+        assert!(invariants_violated(&off), "candidate index in range");
+    }
+
+    /// One step of a history scenario; letters name tabs (A..D from
+    /// `history_workspace`, E the lone tab of a second window, F the first tab
+    /// a `NewTab` step creates).
+    #[derive(Clone, Copy, Debug)]
+    enum Step {
+        Cycle,
+        Back,
+        Commit,
+        Cancel,
+        Activate(char),
+        Close(char),
+        NewTab,
+        Reorder(char, usize),
+        MoveOut(char),
+        MoveIn(char),
+        TearOff(char),
+    }
+
+    fn named(names: &[TabId], letter: char) -> TabId {
+        names[usize::from(letter as u8 - b'A')]
+    }
+
+    /// Runs `steps` against the spec's history window (plus a second window
+    /// holding E), asserting the whole-workspace invariants after each step.
+    /// Refusals are part of the scenarios and are ignored.
+    fn run_recent_scenario(steps: &[Step]) -> (Workspace, WindowId, Vec<TabId>) {
+        let (mut ws, w, abcd) = history_workspace();
+        let second = ws.new_window().expect("second window");
+        let w2 = second.created_windows[0];
+        let mut names = abcd.to_vec();
+        names.push(second.created_tabs[0]);
+        for step in steps {
+            let _ = match *step {
+                Step::Cycle => ws.cycle_recent(w, false),
+                Step::Back => ws.cycle_recent(w, true),
+                Step::Commit => ws.commit_recent_cycle(w),
+                Step::Cancel => ws.cancel_recent_cycle(w),
+                Step::Activate(c) => ws.activate_tab(w, named(&names, c)),
+                Step::Close(c) => ws.close_tab(named(&names, c)),
+                Step::NewTab => {
+                    let result = ws.new_tab_in_window(w, 99, None);
+                    if let Ok(summary) = &result {
+                        names.push(summary.created_tabs[0]);
+                    }
+                    result
+                }
+                Step::Reorder(c, index) => ws.move_tab_to_window(named(&names, c), w, index),
+                Step::MoveOut(c) => ws.move_tab_to_window(named(&names, c), w2, 0),
+                Step::MoveIn(c) => ws.move_tab_to_window(named(&names, c), w, 1),
+                Step::TearOff(c) => ws.tear_off_tab_to_new_window(named(&names, c)),
+            };
+            check_invariants(&ws);
+        }
+        (ws, w, names)
+    }
+
+    #[test]
+    fn recent_history_scenarios() {
+        use Step::*;
+        // (name, steps, active, history, still cycling) of the history window,
+        // starting from tab bar A B C D and history C A D B.
+        let cases: Vec<(&str, Vec<Step>, &str, &str, bool)> = vec![
+            (
+                "closing the candidate",
+                vec![Cycle, Cycle, Close('D')],
+                "C",
+                "CAB",
+                false,
+            ),
+            (
+                "closing another tab mid-cycle",
+                vec![Cycle, Close('B')],
+                "C",
+                "CAD",
+                false,
+            ),
+            (
+                "a new tab mid-cycle",
+                vec![Cycle, NewTab],
+                "F",
+                "FCADB",
+                false,
+            ),
+            (
+                "a reorder mid-cycle",
+                vec![Cycle, Reorder('D', 0)],
+                "C",
+                "CADB",
+                true,
+            ),
+            (
+                "a reorder with no cycle",
+                vec![Reorder('B', 3)],
+                "C",
+                "CADB",
+                false,
+            ),
+            (
+                "selecting another tab mid-cycle",
+                vec![Cycle, Activate('B')],
+                "B",
+                "BCAD",
+                false,
+            ),
+            (
+                "selecting the active tab mid-cycle",
+                vec![Cycle, Activate('C')],
+                "C",
+                "CADB",
+                true,
+            ),
+            (
+                "moving the candidate to another window",
+                vec![Cycle, Cycle, MoveOut('D')],
+                "C",
+                "CAB",
+                false,
+            ),
+            (
+                "a tab arriving from another window",
+                vec![Cycle, MoveIn('E')],
+                "E",
+                "ECADB",
+                false,
+            ),
+            (
+                "tearing a tab off mid-cycle",
+                vec![Cycle, TearOff('B')],
+                "C",
+                "CAD",
+                false,
+            ),
+            (
+                "a second cycle after a commit",
+                vec![Cycle, Commit, Cycle],
+                "A",
+                "ACDB",
+                true,
+            ),
+            (
+                "two steps then a commit",
+                vec![Cycle, Cycle, Commit],
+                "D",
+                "DCAB",
+                false,
+            ),
+            ("a cancel", vec![Cycle, Cancel], "C", "CADB", false),
+            (
+                "a cycle after the candidate closed",
+                vec![Cycle, Cycle, Close('D'), Cycle],
+                "C",
+                "CAB",
+                true,
+            ),
+            (
+                "four steps wrap to the start",
+                vec![Cycle, Cycle, Cycle, Cycle],
+                "C",
+                "CADB",
+                true,
+            ),
+            (
+                "a step back undoes a step",
+                vec![Cycle, Back],
+                "C",
+                "CADB",
+                true,
+            ),
+            ("a commit with no cycle", vec![Commit], "C", "CADB", false),
+            ("a cancel with no cycle", vec![Cancel], "C", "CADB", false),
+        ];
+        for (name, steps, active, history, cycling) in cases {
+            let (ws, w, names) = run_recent_scenario(&steps);
+            let win = ws.window(w).expect(name);
+            assert_eq!(spell(&names, &[win.active]), active, "{name}: active");
+            assert_eq!(spell(&names, win.recent()), history, "{name}: history");
+            assert_eq!(win.is_cycling(), cycling, "{name}: cycling");
+        }
+    }
+
     // `DragQuadrant` and `SplitDirection` are already imported by the split-op
     // test block; `IdSource` by the lifecycle test block. Only `proptest` is new.
     use proptest::prelude::*;
@@ -3501,6 +3985,9 @@ mod tests {
         MovePaneToTab(usize, usize, usize, usize, DragQuadrant),
         TearOffPaneToNewWindow(usize, usize),
         ActivateTab(usize, usize),
+        CycleRecent(usize, bool),
+        CommitRecentCycle(usize),
+        CancelRecentCycle(usize),
     }
 
     /// The fixed profile vocabulary: one blank, one padded, two real names.
@@ -3568,6 +4055,9 @@ mod tests {
                 .prop_map(|(a, p, b, tp, q)| GenOp::MovePaneToTab(a, p, b, tp, q)),
             1 => (0usize..6, 0usize..6).prop_map(|(s, p)| GenOp::TearOffPaneToNewWindow(s, p)),
             1 => (0usize..6, 0usize..6).prop_map(|(w, s)| GenOp::ActivateTab(w, s)),
+            2 => (0usize..6, any::<bool>()).prop_map(|(w, b)| GenOp::CycleRecent(w, b)),
+            1 => (0usize..6).prop_map(GenOp::CommitRecentCycle),
+            1 => (0usize..6).prop_map(GenOp::CancelRecentCycle),
         ]
     }
 
@@ -3722,6 +4212,18 @@ mod tests {
                 let tid = pick(&tids, s).ok_or(OpError::NoOp)?;
                 ws.activate_tab(wid, tid)
             }
+            GenOp::CycleRecent(w, backwards) => {
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.cycle_recent(wid, backwards)
+            }
+            GenOp::CommitRecentCycle(w) => {
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.commit_recent_cycle(wid)
+            }
+            GenOp::CancelRecentCycle(w) => {
+                let wid = pick(&wids, w).ok_or(OpError::NoOp)?;
+                ws.cancel_recent_cycle(wid)
+            }
         }
     }
 
@@ -3742,7 +4244,11 @@ mod tests {
         let one = |s: usize| -> Vec<TabId> { pick(&tids, s).into_iter().collect() };
         match op.clone() {
             GenOp::NewWindow => Vec::new(),
-            GenOp::NewTabInWindow(w, ..) | GenOp::CloseWindow(w) => window_tabs(w),
+            GenOp::NewTabInWindow(w, ..)
+            | GenOp::CloseWindow(w)
+            | GenOp::CycleRecent(w, _)
+            | GenOp::CommitRecentCycle(w)
+            | GenOp::CancelRecentCycle(w) => window_tabs(w),
             GenOp::Split(s, ..)
             | GenOp::MovePaneWithin(s, ..)
             | GenOp::TearOffTab(s)
@@ -3881,6 +4387,7 @@ mod tests {
         let mut seen: HashSet<TabId> = HashSet::new();
         let mut counted = 0usize;
         for w in ws.windows() {
+            w.assert_recent_invariant();
             assert!(!w.tabs.is_empty(), "no window may be observed empty");
             assert!(w.tabs.contains(&w.active), "active must be a member");
             for &s in &w.tabs {
@@ -4083,6 +4590,55 @@ mod tests {
             for op in &ops {
                 let _ = apply(&mut ws, op);
                 check_invariants(&ws);
+            }
+        }
+    }
+
+    /// Operations that touch a window's history, drawn over a small index
+    /// range so cycles, closes, moves and activations keep colliding.
+    fn arb_recent_op() -> impl Strategy<Value = GenOp> {
+        prop_oneof![
+            6 => (0usize..3, any::<bool>()).prop_map(|(w, b)| GenOp::CycleRecent(w, b)),
+            2 => (0usize..3).prop_map(GenOp::CommitRecentCycle),
+            2 => (0usize..3).prop_map(GenOp::CancelRecentCycle),
+            3 => (0usize..3, 0usize..8).prop_map(|(w, s)| GenOp::ActivateTab(w, s)),
+            2 => (0usize..3, 0usize..6, any::<u8>())
+                .prop_map(|(w, i, n)| GenOp::NewTabInWindow(w, i, n)),
+            2 => (0usize..8, 0usize..3, 0usize..6).prop_map(|(s, w, i)| GenOp::MoveTab(s, w, i)),
+            1 => (0usize..8).prop_map(GenOp::TearOffTab),
+            1 => (0usize..8).prop_map(GenOp::CloseTab),
+        ]
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn recent_history_holds_over_cycling_sequences(
+            ops in prop::collection::vec(arb_recent_op(), 0..40),
+        ) {
+            let mut ws = build_workspace(&[]);
+            for op in &ops {
+                let wids: Vec<WindowId> = ws.windows().iter().map(|w| w.id).collect();
+                let before = match op {
+                    GenOp::CycleRecent(s, _) | GenOp::CancelRecentCycle(s) => pick(&wids, *s)
+                        .and_then(|wid| ws.window(wid))
+                        .map(|w| (w.id, w.active, w.recent().to_vec())),
+                    _ => None,
+                };
+                let result = apply(&mut ws, op);
+                check_invariants(&ws);
+                if let (Some((wid, active, recent)), Ok(_)) = (before, &result) {
+                    let w = ws.window(wid).expect("window");
+                    prop_assert_eq!(w.active, active, "a step or cancel keeps the active tab");
+                    prop_assert_eq!(w.recent(), &recent[..], "a step or cancel keeps the history");
+                }
+                if let (GenOp::CommitRecentCycle(s) | GenOp::CancelRecentCycle(s), Ok(_)) =
+                    (op, &result)
+                {
+                    let wid = pick(&wids, *s).expect("an applied op named a window");
+                    prop_assert!(!ws.window(wid).expect("window").is_cycling());
+                }
             }
         }
     }

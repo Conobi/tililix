@@ -2862,7 +2862,7 @@ fn build_behavior_group(
     let mut behavior = draft.config.borrow().behavior;
     /// Picks one switch out of the behavior config.
     type Field = fn(&mut tililix_core::BehaviorConfig) -> &mut bool;
-    let rows: [(String, String, Field); 2] = [
+    let rows: [(String, String, Field); 3] = [
         (
             // Translators: [row-title] Preferences › General › Behavior. A switch: ask before a close ends a running command. Max 50 chars.
             gettext("Confirm Closing Running Processes"),
@@ -2876,6 +2876,13 @@ fn build_behavior_group(
             // Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Windows with Several Tabs. Explains the switch. Max 100 chars.
             gettext("Ask before closing a window that has two tabs or more open."),
             |b| &mut b.prompt_on_close_multiple_tabs,
+        ),
+        (
+            // Translators: [row-title] Preferences › General › Behavior. A switch: Ctrl+Tab goes to the tab used before instead of the next one in the tab bar. Max 50 chars.
+            gettext("Switch Tabs in Recently Used Order"),
+            // Translators: [row-subtitle] Preferences › General › Behavior › Switch Tabs in Recently Used Order. Explains the switch; Ctrl+Tab, Ctrl+Page Up and Ctrl+Page Down are key combinations, keep the key names as they are written on keyboards. Max 100 chars.
+            gettext("Ctrl+Tab goes back to the tab used before; Ctrl+Page Up and Page Down keep the tab bar order."),
+            |b| &mut b.cycle_tabs_by_recent_use,
         ),
     ];
     for (title, subtitle, field) in rows {

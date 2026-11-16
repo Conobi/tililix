@@ -478,6 +478,17 @@ mod tests {
     }
 
     #[test]
+    fn the_recent_tab_shortcut_is_listed_under_tab() {
+        let tab = rows(&sections_with(&[]), "Tab");
+        assert!(tab.contains(&("Switch to Recently Used Tab", vec!["ctrl+tab".into()], None)));
+        let next = tab
+            .iter()
+            .find(|(label, ..)| *label == "Next Tab")
+            .expect("Next Tab row");
+        assert_eq!(next.1.first().map(String::as_str), Some("ctrl+page_down"));
+    }
+
+    #[test]
     fn a_rebound_member_splits_its_family() {
         // A different key, then different modifiers, then a second combo.
         for overrides in [

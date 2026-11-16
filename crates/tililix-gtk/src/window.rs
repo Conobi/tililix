@@ -149,6 +149,18 @@ mod imp {
         /// Where a user close of this window stands in the running-jobs
         /// confirmation.
         pub(super) close_gate: Cell<super::CloseGate>,
+        /// Ctrl, Alt and Super as held at this window's latest key press,
+        /// recorded by the capture observer; what a cycle started by that
+        /// press is held by.
+        pub(super) held_mods: Cell<tililix_core::KeyModifiers>,
+        /// The modifiers whose release commits the running recent-use cycle;
+        /// `NONE` while none runs.
+        pub(super) cycle_mods: Cell<tililix_core::KeyModifiers>,
+        /// The card listing the recently used tabs while a cycle runs.
+        pub(super) switcher: crate::switcher_card::SwitcherCard,
+        /// The pending delay before the card first shows, if the cycle's
+        /// first step is still waiting for it.
+        pub(super) switcher_timer: RefCell<Option<glib::SourceId>>,
     }
 
     impl Default for Window {
@@ -192,6 +204,10 @@ mod imp {
                 pacer_counts: Cell::new((0, 0)),
                 compositor_blur: Default::default(),
                 close_gate: Cell::new(super::CloseGate::Ask),
+                held_mods: Cell::new(tililix_core::KeyModifiers::NONE),
+                cycle_mods: Cell::new(tililix_core::KeyModifiers::NONE),
+                switcher: crate::switcher_card::SwitcherCard::new(),
+                switcher_timer: RefCell::new(None),
             }
         }
     }
@@ -218,6 +234,11 @@ mod imp {
             window.add_css_class(super::TILILIX_WINDOW_CLASS);
 
             let tab_view = &self.tab_view;
+            // The tab view's own switching shortcuts run in the capture phase,
+            // ahead of the terminal: they would pre-empt the keybind table,
+            // which owns these keys so that rebinding or unbinding them works.
+            // Alt+0 and the reorder shortcuts have no action of ours and stay.
+            tab_view.remove_shortcuts(super::TAB_VIEW_SHORTCUTS_OWNED_BY_KEYBINDS);
 
             // === Custom header bar: Box inside WindowHandle for full layout control ===
             let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
@@ -533,6 +554,13 @@ mod imp {
             let content_overlay = gtk4::Overlay::new();
             content_overlay.set_child(Some(tab_view));
             content_overlay.add_overlay(&drop_surface);
+            content_overlay.add_overlay(self.switcher.widget());
+            let w = window.downgrade();
+            self.switcher.connect_row_activated(move |index| {
+                if let Some(window) = w.upgrade() {
+                    window.commit_recent_cycle_at(index);
+                }
+            });
             drop_surface.add_controller(drop_target);
             *self.drop_surface.borrow_mut() = Some(drop_surface);
             *self.drop_surface_state.borrow_mut() = Some(surface_state);
@@ -881,7 +909,7 @@ mod imp {
             let tv = tab_view.downgrade();
             action_next.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
-                    tv.select_next_page();
+                    super::select_wrapped(&tv, true);
                 }
             });
             win_actions.add_action(&action_next);
@@ -890,10 +918,19 @@ mod imp {
             let tv = tab_view.downgrade();
             action_prev.connect_activate(move |_, _| {
                 if let Some(tv) = tv.upgrade() {
-                    tv.select_previous_page();
+                    super::select_wrapped(&tv, false);
                 }
             });
             win_actions.add_action(&action_prev);
+
+            let action_cycle = gio::SimpleAction::new("cycle-tabs", None);
+            let w = window.downgrade();
+            action_cycle.connect_activate(move |_, _| {
+                if let Some(window) = w.upgrade() {
+                    window.cycle_tabs(false);
+                }
+            });
+            win_actions.add_action(&action_cycle);
 
             let action_first = gio::SimpleAction::new("first-tab", None);
             let tv = tab_view.downgrade();
@@ -941,6 +978,8 @@ mod imp {
                     window.add_action(&action);
                 }
             }
+
+            window.install_cycle_observers();
 
             // Per-window stylesheet. Each window gets a unique CSS class
             // (e.g. `.tililix-w-1`) so its rules don't affect other windows
@@ -1096,6 +1135,38 @@ fn main_menu() -> gtk4::PopoverMenu {
     popover
 }
 
+/// The `AdwTabView` built-in shortcuts removed so the keybind table decides.
+const TAB_VIEW_SHORTCUTS_OWNED_BY_KEYBINDS: adw::TabViewShortcuts =
+    adw::TabViewShortcuts::CONTROL_TAB
+        .union(adw::TabViewShortcuts::CONTROL_SHIFT_TAB)
+        .union(adw::TabViewShortcuts::CONTROL_PAGE_UP)
+        .union(adw::TabViewShortcuts::CONTROL_PAGE_DOWN)
+        .union(adw::TabViewShortcuts::CONTROL_HOME)
+        .union(adw::TabViewShortcuts::CONTROL_END)
+        .union(adw::TabViewShortcuts::ALT_DIGITS);
+
+/// The tab `pos` steps to in a bar of `len` tabs, wrapping at both ends.
+fn wrapped_index(pos: i32, len: i32, forward: bool) -> i32 {
+    if len < 2 {
+        return pos;
+    }
+    if forward {
+        (pos + 1) % len
+    } else {
+        (pos + len - 1) % len
+    }
+}
+
+/// Selects the tab after (or before) the selected one in bar order, wrapping;
+/// `AdwTabView::select_next_page` and `select_previous_page` stop at the ends.
+fn select_wrapped(view: &adw::TabView, forward: bool) {
+    let Some(page) = view.selected_page() else {
+        return;
+    };
+    let target = wrapped_index(view.page_position(&page), view.n_pages(), forward);
+    view.set_selected_page(&view.nth_page(target));
+}
+
 impl Window {
     /// Creates a new main window attached to the given application.
     pub fn new(app: &crate::application::Application) -> Self {
@@ -1175,6 +1246,349 @@ impl Window {
     /// Tags this window with the `Workspace` id it renders.
     pub(crate) fn set_window_id(&self, id: tililix_core::WindowId) {
         self.imp().window_id.set(Some(id));
+    }
+
+    /// The application this window belongs to and this window's model id,
+    /// once both exist.
+    fn app_and_id(&self) -> Option<(crate::application::Application, tililix_core::WindowId)> {
+        let app = self
+            .application()
+            .and_then(|a| a.downcast::<crate::application::Application>().ok())?;
+        Some((app, self.window_id()?))
+    }
+
+    /// `win.cycle-tabs`: moves the cycle's candidate one tab back through the
+    /// recently used tabs (`backwards`: one forward again), or selects one tab
+    /// right with wrap when `cycle_tabs_by_recent_use` is off. The active tab
+    /// changes only when the cycle is committed.
+    ///
+    /// The modifiers the capture observer saw held become the cycle's; with
+    /// none (D-Bus, menu, a binding without modifiers) the step is a quick
+    /// tap and commits at once, as does every step in a window of fewer than
+    /// [`SWITCHER_MIN_TABS`] tabs. The switcher card shows on the cycle's second
+    /// step, or [`SWITCHER_DELAY`] after the first. Must not read the keybind
+    /// table: the terminal holds it while it runs this.
+    pub(crate) fn cycle_tabs(&self, backwards: bool) {
+        let Some((app, wid)) = self.app_and_id() else {
+            return;
+        };
+        if !app.config().behavior.cycle_tabs_by_recent_use {
+            select_wrapped(self.tab_view(), true);
+            return;
+        }
+        // Consumed: a later activation without a key must not inherit it.
+        let held = self
+            .imp()
+            .held_mods
+            .replace(tililix_core::KeyModifiers::NONE);
+        let was_cycling = self.imp().cycle_mods.get() != tililix_core::KeyModifiers::NONE;
+        // Borrow dropped at the semicolon.
+        let step = app.workspace().borrow_mut().cycle_recent(wid, backwards);
+        if settled("cycle_recent", step).is_none() {
+            return;
+        }
+        if !was_cycling {
+            // As in Firefox, two tabs leave nothing to pick: every press
+            // flips at once, like a quick tap, and no card shows.
+            let tabs = app
+                .workspace()
+                .borrow()
+                .window(wid)
+                .map_or(0, |w| w.tabs.len());
+            let few = tabs < SWITCHER_MIN_TABS;
+            self.imp().cycle_mods.set(if few {
+                tililix_core::KeyModifiers::NONE
+            } else {
+                held
+            });
+        }
+        if self.imp().cycle_mods.get() == tililix_core::KeyModifiers::NONE {
+            self.commit_recent_cycle();
+        } else if was_cycling {
+            self.refresh_switcher(true);
+        } else {
+            self.arm_switcher_timer();
+        }
+    }
+
+    /// Ends the running recent-use cycle by selecting its candidate, which
+    /// moves to the front of the history. A no-op when none runs.
+    pub(crate) fn commit_recent_cycle(&self) {
+        self.imp().cycle_mods.set(tililix_core::KeyModifiers::NONE);
+        if let Some((app, wid)) = self.app_and_id() {
+            // Borrow dropped at the semicolon, before `apply`.
+            let summary = app.workspace().borrow_mut().commit_recent_cycle(wid);
+            if let Some(summary) = settled("commit_recent_cycle", summary) {
+                crate::reconcile::apply(&app, &summary);
+            }
+        }
+        self.refresh_switcher(false);
+    }
+
+    /// Ends the running recent-use cycle leaving the tabs as they were. A
+    /// no-op when none runs.
+    pub(crate) fn cancel_recent_cycle(&self) {
+        self.imp().cycle_mods.set(tililix_core::KeyModifiers::NONE);
+        if let Some((app, wid)) = self.app_and_id() {
+            // Borrow dropped at the semicolon.
+            let result = app.workspace().borrow_mut().cancel_recent_cycle(wid);
+            settled("cancel_recent_cycle", result);
+        }
+        self.refresh_switcher(false);
+    }
+
+    /// Follows the core ending this window's cycle by itself (a tab opened,
+    /// closed or selected mid-cycle): forgets the cycle's modifiers, so Escape
+    /// and Shift+Tab stop being taken and the next Tab starts afresh, and
+    /// hides the card. A no-op while the core's cycle still runs.
+    pub(crate) fn sync_cycle_with_core(&self) {
+        let cycling = self.app_and_id().is_some_and(|(app, wid)| {
+            app.workspace()
+                .borrow()
+                .window(wid)
+                .is_some_and(|w| w.is_cycling())
+        });
+        if !cycling {
+            self.imp().cycle_mods.set(tililix_core::KeyModifiers::NONE);
+            self.refresh_switcher(false);
+        }
+    }
+
+    /// Makes the switcher card match the core: hidden (and its delay dropped)
+    /// when no cycle runs; otherwise listing the history with the candidate
+    /// highlighted, shown at once when `show_now`, else only if already shown.
+    fn refresh_switcher(&self, show_now: bool) {
+        let imp = self.imp();
+        let cycle = self.app_and_id().and_then(|(app, wid)| {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            let w = ws.window(wid)?;
+            let candidate = w.cycle_candidate()?;
+            let candidate = w.recent().iter().position(|&t| t == candidate)?;
+            Some((app.clone(), w.recent().to_vec(), candidate))
+        });
+        let Some((app, recent, candidate)) = cycle else {
+            self.drop_switcher_timer();
+            imp.switcher.set_shown(false);
+            return;
+        };
+        if show_now {
+            self.drop_switcher_timer();
+        } else if !imp.switcher.is_shown() {
+            return;
+        }
+        let rows: Vec<crate::switcher_card::Row> = recent
+            .iter()
+            .map(|&tid| {
+                let page = app
+                    .tab_widget(tid)
+                    .and_then(|tab| page_of_view(self.tab_view(), tab.upcast_ref()));
+                crate::switcher_card::Row {
+                    title: page
+                        .as_ref()
+                        .map(|p| p.title().to_string())
+                        .unwrap_or_default(),
+                    icon: page.and_then(|p| p.indicator_icon()),
+                }
+            })
+            .collect();
+        imp.switcher.set_rows(&rows, candidate);
+        imp.switcher.set_shown(true);
+    }
+
+    /// Starts the delay after which the card shows even if the cycle makes
+    /// no second step.
+    fn arm_switcher_timer(&self) {
+        self.drop_switcher_timer();
+        let w = self.downgrade();
+        let id = glib::timeout_add_local_once(SWITCHER_DELAY, move || {
+            if let Some(window) = w.upgrade() {
+                // Fired: the source is gone already, so it must not be removed.
+                window.imp().switcher_timer.borrow_mut().take();
+                window.refresh_switcher(true);
+            }
+        });
+        *self.imp().switcher_timer.borrow_mut() = Some(id);
+    }
+
+    /// Cancels the delay before the card first shows, if it is pending.
+    fn drop_switcher_timer(&self) {
+        // Taken in a statement of its own: `remove` must not run under the borrow.
+        let pending = self.imp().switcher_timer.borrow_mut().take();
+        if let Some(id) = pending {
+            id.remove();
+        }
+    }
+
+    /// Records the modifiers held at a key press and tells the capture
+    /// controller what to do with the event while a cycle runs: Escape
+    /// cancels and is taken, `win.prev-tab` steps the candidate back and is
+    /// taken, any other key cancels and goes on to do its normal job.
+    /// `bound_action` is what the live keybind table binds the press to.
+    pub(crate) fn observe_key_press(
+        &self,
+        keyval: gdk4::Key,
+        state: gdk4::ModifierType,
+        bound_action: Option<&str>,
+    ) -> glib::Propagation {
+        use crate::cycle_keys::PressEffect;
+        self.imp()
+            .held_mods
+            .set(crate::cycle_keys::held_cycle_mods(state));
+        if self.imp().cycle_mods.get() == tililix_core::KeyModifiers::NONE {
+            return glib::Propagation::Proceed;
+        }
+        let effect = crate::cycle_keys::press_effect(keyval, bound_action);
+        match effect {
+            PressEffect::Keep | PressEffect::Step => glib::Propagation::Proceed,
+            PressEffect::StepForward | PressEffect::StepBack => {
+                self.cycle_tabs(effect == PressEffect::StepBack);
+                self.taken_while_cycling()
+            }
+            PressEffect::First | PressEffect::Last => {
+                let last = effect == PressEffect::Last;
+                self.pick_candidate(|len| if last { len - 1 } else { 0 });
+                self.taken_while_cycling()
+            }
+            PressEffect::Commit => {
+                self.commit_recent_cycle();
+                glib::Propagation::Stop
+            }
+            PressEffect::Cancel => {
+                self.cancel_recent_cycle();
+                glib::Propagation::Stop
+            }
+            PressEffect::Abandon => {
+                self.cancel_recent_cycle();
+                glib::Propagation::Proceed
+            }
+        }
+    }
+
+    /// Stop while a cycle really runs; a refused step lets the key go on to
+    /// its action.
+    fn taken_while_cycling(&self) -> glib::Propagation {
+        if self.imp().cycle_mods.get() == tililix_core::KeyModifiers::NONE {
+            glib::Propagation::Proceed
+        } else {
+            glib::Propagation::Stop
+        }
+    }
+
+    /// Puts the running cycle's candidate on the row `index_in` picks from
+    /// the history's length, without redrawing the card. Whether it moved.
+    fn set_candidate_row(&self, index_in: impl FnOnce(usize) -> usize) -> bool {
+        let Some((app, wid)) = self.app_and_id() else {
+            return false;
+        };
+        let len = app
+            .workspace()
+            .borrow()
+            .window(wid)
+            .map_or(0, |w| w.recent().len());
+        if len == 0 {
+            return false;
+        }
+        // Borrow dropped at the semicolon.
+        let result = app
+            .workspace()
+            .borrow_mut()
+            .set_recent_candidate(wid, index_in(len));
+        settled("set_recent_candidate", result).is_some()
+    }
+
+    /// Moves the candidate (see [`Self::set_candidate_row`]) and redraws the
+    /// card.
+    fn pick_candidate(&self, index_in: impl FnOnce(usize) -> usize) {
+        if self.set_candidate_row(index_in) {
+            self.refresh_switcher(true);
+        }
+    }
+
+    /// A click on the card's row `index`: that tab is selected at once, while
+    /// the modifiers are still held. The rows are not rebuilt first: the
+    /// click is still being delivered to one of them.
+    fn commit_recent_cycle_at(&self, index: usize) {
+        if self.set_candidate_row(|_| index) {
+            self.commit_recent_cycle();
+        }
+    }
+
+    /// Commits the running cycle when `keyval` is the release of one of the
+    /// modifiers it was started with.
+    pub(crate) fn observe_key_release(&self, keyval: gdk4::Key) {
+        if crate::cycle_keys::releases_cycle_modifier(keyval, self.imp().cycle_mods.get()) {
+            self.commit_recent_cycle();
+        }
+    }
+
+    /// Whether the focus is in a terminal or the find card, which run bound
+    /// shortcuts themselves.
+    fn focus_dispatches_keys(&self) -> bool {
+        let mut widget = gtk4::prelude::GtkWindowExt::focus(self);
+        while let Some(w) = widget {
+            if w.is::<TerminalWidget>() || w.has_css_class("find-card") {
+                return true;
+            }
+            widget = w.parent();
+        }
+        false
+    }
+
+    /// Installs the observers that end a recent-use cycle: one capture-phase
+    /// key controller (it sees every press and release before the focused
+    /// terminal, and takes Escape and `win.prev-tab` presses during a cycle)
+    /// and the loss of window focus.
+    fn install_cycle_observers(&self) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let w = self.downgrade();
+        keys.connect_key_pressed(move |_, keyval, _, state| {
+            if let Some(window) = w.upgrade() {
+                // The guard is dropped before the observer runs.
+                let bound = {
+                    let guard = crate::keybinds::keybinds();
+                    crate::keybinds::lookup_layout_aware(
+                        crate::keybinds::key_combo_from_gdk(keyval, state),
+                        Vec::new,
+                        |combo| guard.lookup(combo).map(|b| b.action.clone()),
+                    )
+                };
+                if window.observe_key_press(keyval, state, bound.as_deref())
+                    == glib::Propagation::Stop
+                {
+                    return glib::Propagation::Stop;
+                }
+                // Focus outside the terminal and the find card (a tab, a
+                // button) reaches no key handler that runs the shortcut.
+                if bound
+                    .as_deref()
+                    .is_some_and(crate::cycle_keys::is_tab_switch_action)
+                    && !window.focus_dispatches_keys()
+                {
+                    if let Some(action) = bound {
+                        let _ = gtk4::prelude::WidgetExt::activate_action(&window, &action, None);
+                    }
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        let w = self.downgrade();
+        keys.connect_key_released(move |_, keyval, _, _| {
+            if let Some(window) = w.upgrade() {
+                window.observe_key_release(keyval);
+            }
+        });
+        self.add_controller(keys);
+
+        // A dialog taking the focus counts: its Ctrl release never arrives here.
+        self.connect_is_active_notify(|window| {
+            if !window.is_active() {
+                window.imp().held_mods.set(tililix_core::KeyModifiers::NONE);
+                window.cancel_recent_cycle();
+            }
+        });
     }
 
     /// Creates a tab with `profile_name` (`None` follows the default
@@ -2499,6 +2913,28 @@ pub(crate) const WINDOW_BAR_CLASS: &str = "window-bar";
 /// Fallback hold threshold when GTK has no settings object to ask.
 const HOLD_MS_FALLBACK: u32 = 500;
 
+/// The value of a cycle operation's result; `None` for the outcomes that
+/// only mean there was nothing to do (no cycle, one tab, window gone), and
+/// for a real refusal, which is logged.
+fn settled<T>(op: &str, result: Result<T, tililix_core::OpError>) -> Option<T> {
+    match result {
+        Ok(value) => Some(value),
+        Err(tililix_core::OpError::NoOp) | Err(tililix_core::OpError::UnknownWindow(_)) => None,
+        Err(e) => {
+            log::warn!("cycle-tabs: {op} refused: {e}");
+            None
+        }
+    }
+}
+
+/// How long a recent-use cycle's first step waits before the switcher card
+/// shows, so a quick tap never flashes it.
+const SWITCHER_DELAY: Duration = Duration::from_millis(200);
+
+/// The fewest tabs a window needs for a held Ctrl+Tab to open the switcher
+/// card; with fewer, there is only one other tab to go to (Firefox's rule).
+const SWITCHER_MIN_TABS: usize = 3;
+
 /// How long a press must be held before it counts as a hold.
 ///
 /// Read from GTK's `gtk-long-press-time`, the same setting `GtkGestureLongPress`
@@ -3193,6 +3629,51 @@ mod tests {
         let wid = app.workspace().borrow().windows()[0].id;
         let window = app.window_widget(wid).expect("seed window registered");
         (app, window)
+    }
+
+    /// Builds a window with three tabs, bar order t0, t1, t2, with t2
+    /// selected; `name` keys the scratch config home.
+    fn three_tab_window(
+        name: &str,
+    ) -> (
+        crate::application::Application,
+        Window,
+        tililix_core::WindowId,
+    ) {
+        let (app, window, _) = scratch_window(name);
+        window.create_tab(None);
+        window.create_tab(None);
+        pump(300);
+        let wid = window.window_id().expect("registered");
+        assert_eq!(window.tab_view().n_pages(), 3);
+        assert_eq!(selected_index(&window), 2, "the newest tab is selected");
+        (app, window, wid)
+    }
+
+    /// A copy of the model window `wid`.
+    fn model_of(
+        app: &crate::application::Application,
+        wid: tililix_core::WindowId,
+    ) -> tililix_core::Window {
+        app.workspace()
+            .borrow()
+            .windows()
+            .iter()
+            .find(|w| w.id == wid)
+            .cloned()
+            .expect("the window is in the model")
+    }
+
+    /// The position of the page the tab view shows.
+    fn selected_index(window: &Window) -> i32 {
+        let view = window.tab_view();
+        view.page_position(&view.selected_page().expect("a selected page"))
+    }
+
+    /// Activates `win.<name>` on `window` and lets the reconcile settle.
+    fn run_action(window: &Window, name: &str) {
+        gtk4::prelude::WidgetExt::activate_action(window, name, None).expect(name);
+        pump(100);
     }
 
     /// Every header hint is read from the live table when shown: the main
@@ -4014,5 +4495,619 @@ mod tests {
                 ("sleep".to_owned(), "/".to_owned()),
             ]
         );
+    }
+
+    /// Next on the last tab goes to the first, previous on the first goes to
+    /// the last; the tab view's own `select_*_page` stop at the ends.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh next_and_prev_tab_wrap_at_the_ends"]
+    fn next_and_prev_tab_wrap_at_the_ends() {
+        let (_app, window, _wid) = three_tab_window("wrap-ends");
+        run_action(&window, "win.next-tab");
+        assert_eq!(selected_index(&window), 0, "next on the last tab wraps");
+        run_action(&window, "win.prev-tab");
+        assert_eq!(
+            selected_index(&window),
+            2,
+            "previous on the first tab wraps"
+        );
+        run_action(&window, "win.prev-tab");
+        assert_eq!(selected_index(&window), 1);
+        run_action(&window, "win.next-tab");
+        assert_eq!(selected_index(&window), 2, "inside the bar nothing changes");
+    }
+
+    #[test]
+    fn wrapped_index_wraps_both_ways() {
+        assert_eq!(wrapped_index(2, 3, true), 0);
+        assert_eq!(wrapped_index(0, 3, false), 2);
+        assert_eq!(wrapped_index(1, 3, true), 2);
+        assert_eq!(wrapped_index(1, 3, false), 0);
+        assert_eq!(wrapped_index(0, 1, true), 0);
+    }
+
+    /// With Ctrl held, two steps move the candidate to the third most recent
+    /// tab without touching the selection; the release commits it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh cycle_steps_leave_the_selection_until_the_commit"]
+    fn cycle_steps_leave_the_selection_until_the_commit() {
+        let (app, window, wid) = three_tab_window("cycle-steps");
+        let tabs = model_of(&app, wid).tabs.clone();
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+
+        run_action(&window, "win.cycle-tabs");
+        let model = model_of(&app, wid);
+        assert_eq!(model.cycle_candidate(), Some(tabs[1]));
+        assert_eq!(model.active, tabs[2], "the active tab holds");
+        assert_eq!(selected_index(&window), 2, "and so does the page");
+
+        // Every real press records the held modifiers again before its action.
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+        run_action(&window, "win.cycle-tabs");
+        let model = model_of(&app, wid);
+        assert_eq!(model.cycle_candidate(), Some(tabs[0]));
+        assert_eq!(selected_index(&window), 2);
+
+        window.observe_key_release(gdk4::Key::Control_L);
+        pump(100);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, tabs[0]);
+        assert_eq!(
+            model.recent()[0],
+            tabs[0],
+            "the candidate moved to the front"
+        );
+        assert_eq!(selected_index(&window), 0, "the commit selected its page");
+    }
+
+    /// Without a held modifier (D-Bus, menu, bare binding) the step is a
+    /// quick tap: it commits at once and the tab becomes the most recent.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh cycle_without_a_modifier_is_a_quick_tap"]
+    fn cycle_without_a_modifier_is_a_quick_tap() {
+        let (app, window, wid) = three_tab_window("cycle-tap");
+        let tabs = model_of(&app, wid).tabs.clone();
+
+        run_action(&window, "win.cycle-tabs");
+        let model = model_of(&app, wid);
+        assert_eq!(model.active, tabs[1]);
+        assert!(!model.is_cycling());
+        assert_eq!(model.recent()[..2], [tabs[1], tabs[2]]);
+        assert_eq!(selected_index(&window), 1);
+        assert!(
+            !window.imp().switcher.is_shown(),
+            "a tap never shows the card"
+        );
+
+        run_action(&window, "win.cycle-tabs");
+        assert_eq!(model_of(&app, wid).active, tabs[2], "a tap flips back");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh cycle_in_two_tabs_flips_at_once_without_a_card"]
+    fn cycle_in_two_tabs_flips_at_once_without_a_card() {
+        let (app, window, _) = scratch_window("cycle-two");
+        window.create_tab(None);
+        pump(300);
+        let wid = window.window_id().expect("registered");
+        let tabs = model_of(&app, wid).tabs.clone();
+        assert_eq!(model_of(&app, wid).active, tabs[1]);
+
+        for expected in [tabs[0], tabs[1]] {
+            window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+            run_action(&window, "win.cycle-tabs");
+            pump(300);
+            let model = model_of(&app, wid);
+            assert_eq!(model.active, expected, "each held press flips at once");
+            assert!(!model.is_cycling());
+            assert_eq!(
+                window.imp().cycle_mods.get(),
+                tililix_core::KeyModifiers::NONE
+            );
+            assert!(!window.imp().switcher.is_shown(), "no card for two tabs");
+        }
+    }
+
+    /// With the setting off the action is `win.next-tab`: tab-bar order,
+    /// wrapping, no cycle.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh cycle_action_follows_tab_bar_order_when_the_setting_is_off"]
+    fn cycle_action_follows_tab_bar_order_when_the_setting_is_off() {
+        let (app, window, wid) = three_tab_window("cycle-off");
+        let mut config = app.config();
+        config.behavior.cycle_tabs_by_recent_use = false;
+        app.set_config_for_test(config);
+        let tabs = model_of(&app, wid).tabs.clone();
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+
+        run_action(&window, "win.cycle-tabs");
+        let model = model_of(&app, wid);
+        assert_eq!(model.active, tabs[0], "last tab + next wraps to the first");
+        assert!(!model.is_cycling());
+        assert!(!window.imp().switcher.is_shown());
+        run_action(&window, "win.cycle-tabs");
+        assert_eq!(model_of(&app, wid).active, tabs[1]);
+    }
+
+    /// Starts a Ctrl cycle one step in, on a three-tab window.
+    fn cycling_window(
+        name: &str,
+    ) -> (
+        crate::application::Application,
+        Window,
+        tililix_core::WindowId,
+    ) {
+        let (app, window, wid) = three_tab_window(name);
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+        run_action(&window, "win.cycle-tabs");
+        assert!(model_of(&app, wid).is_cycling());
+        (app, window, wid)
+    }
+
+    /// Releasing Ctrl commits the cycle; another modifier's release does not.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_observer_commits_the_cycle_on_the_ctrl_release"]
+    fn the_observer_commits_the_cycle_on_the_ctrl_release() {
+        let (app, window, wid) = cycling_window("observe-release");
+        let candidate = model_of(&app, wid).cycle_candidate().expect("cycling");
+        window.observe_key_release(gdk4::Key::Alt_L);
+        window.observe_key_release(gdk4::Key::Shift_L);
+        assert!(
+            model_of(&app, wid).is_cycling(),
+            "Alt and Shift do not hold it"
+        );
+        window.observe_key_release(gdk4::Key::Control_L);
+        pump(100);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, candidate);
+        assert_eq!(model.recent()[0], candidate);
+        assert_eq!(
+            window.imp().cycle_mods.get(),
+            tililix_core::KeyModifiers::NONE
+        );
+    }
+
+    /// Modifier presses and the cycle key's own repeat keep the cycle and
+    /// are left alone; Escape cancels and is taken; another key cancels and
+    /// goes on.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_observer_cancels_on_escape_and_other_keys"]
+    fn the_observer_cancels_on_escape_and_other_keys() {
+        use glib::Propagation::{Proceed, Stop};
+        let (app, window, wid) = cycling_window("observe-press");
+        let before = model_of(&app, wid);
+        let ctrl = gdk4::ModifierType::CONTROL_MASK;
+        assert_eq!(
+            window.observe_key_press(gdk4::Key::Shift_L, ctrl, None),
+            Proceed
+        );
+        assert_eq!(
+            window.observe_key_press(gdk4::Key::Tab, ctrl, Some("win.cycle-tabs")),
+            Proceed
+        );
+        assert!(model_of(&app, wid).is_cycling(), "repeat of the cycle key");
+
+        assert_eq!(
+            window.observe_key_press(gdk4::Key::Escape, ctrl, None),
+            Stop
+        );
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, before.active, "nothing changed");
+        assert_eq!(model.recent(), before.recent());
+        assert_eq!(selected_index(&window), 2);
+        assert!(!window.imp().switcher.is_shown());
+        assert_eq!(
+            window.observe_key_press(gdk4::Key::Escape, ctrl, None),
+            Proceed,
+            "outside a cycle Escape belongs to the terminal"
+        );
+
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+        run_action(&window, "win.cycle-tabs");
+        assert!(model_of(&app, wid).is_cycling());
+        assert_eq!(window.observe_key_press(gdk4::Key::a, ctrl, None), Proceed);
+        assert!(!model_of(&app, wid).is_cycling(), "another key cancels");
+        assert_eq!(model_of(&app, wid).active, before.active);
+    }
+
+    /// Down, Right, Up and Left walk the candidate and are taken; Home and
+    /// End jump to the first and last row; Return commits at once.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh switcher_keys_walk_jump_and_commit"]
+    fn switcher_keys_walk_jump_and_commit() {
+        use glib::Propagation::Stop;
+        let (app, window, wid) = three_tab_window("switcher-keys");
+        let tabs = model_of(&app, wid).tabs.clone();
+        let candidate = || model_of(&app, wid).cycle_candidate();
+        // Whatever modifiers are held, Shift included.
+        let mods = gdk4::ModifierType::CONTROL_MASK | gdk4::ModifierType::SHIFT_MASK;
+        let press = |key| window.observe_key_press(key, mods, Some("win.new-tab"));
+        step_with_ctrl(&window);
+        assert_eq!(candidate(), Some(tabs[1]));
+        assert_eq!(press(gdk4::Key::Down), Stop);
+        assert_eq!(candidate(), Some(tabs[0]));
+        assert_eq!(press(gdk4::Key::Right), Stop);
+        assert_eq!(candidate(), Some(tabs[2]), "wraps to the active tab");
+        assert_eq!(press(gdk4::Key::Up), Stop);
+        assert_eq!(candidate(), Some(tabs[0]));
+        assert_eq!(press(gdk4::Key::Left), Stop);
+        assert_eq!(candidate(), Some(tabs[1]));
+        assert_eq!(press(gdk4::Key::End), Stop);
+        assert_eq!(candidate(), Some(tabs[0]), "the last row");
+        assert_eq!(press(gdk4::Key::Home), Stop);
+        assert_eq!(candidate(), Some(tabs[2]), "the first row");
+        assert!(window.imp().switcher.is_shown());
+        assert_eq!(window.imp().switcher.candidate(), Some(0));
+        press(gdk4::Key::End);
+        assert_eq!(selected_index(&window), 2, "nothing selected before Enter");
+
+        assert_eq!(press(gdk4::Key::Return), Stop);
+        pump(100);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, tabs[0]);
+        assert_eq!(selected_index(&window), 0);
+        assert!(!window.imp().switcher.is_shown());
+    }
+
+    /// Clicking a row selects that row's tab at once, Ctrl still held.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_card_row_click_commits_that_tab"]
+    fn a_card_row_click_commits_that_tab() {
+        let (app, window, wid) = three_tab_window("switcher-click");
+        let tabs = model_of(&app, wid).tabs.clone();
+        step_with_ctrl(&window);
+        step_with_ctrl(&window);
+        let card = window.imp().switcher.clone();
+        assert!(card.is_shown());
+        // The history is t2, t1, t0: row 1 is t1. The pointer's row, not the
+        // candidate, is what a click names.
+        card.activate_row_for_test(1);
+        pump(100);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, tabs[1]);
+        assert_eq!(selected_index(&window), 1);
+        assert!(!card.is_shown());
+        assert_eq!(
+            window.imp().cycle_mods.get(),
+            tililix_core::KeyModifiers::NONE
+        );
+    }
+
+    /// While cycling, `win.prev-tab` steps the candidate back (wrapping) and
+    /// is taken; outside a cycle it moves left in the tab bar.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh prev_tab_steps_back_while_cycling"]
+    fn prev_tab_steps_back_while_cycling() {
+        use glib::Propagation::{Proceed, Stop};
+        let (app, window, wid) = three_tab_window("cycle-back");
+        let tabs = model_of(&app, wid).tabs.clone();
+        let ctrl = gdk4::ModifierType::CONTROL_MASK;
+        let ctrl_shift = ctrl | gdk4::ModifierType::SHIFT_MASK;
+        for _ in 0..2 {
+            window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+            run_action(&window, "win.cycle-tabs");
+        }
+        assert_eq!(model_of(&app, wid).cycle_candidate(), Some(tabs[0]));
+        let back = window.observe_key_press(gdk4::Key::Tab, ctrl_shift, Some("win.prev-tab"));
+        assert_eq!(back, Stop);
+        assert_eq!(model_of(&app, wid).cycle_candidate(), Some(tabs[1]));
+        let back = window.observe_key_press(gdk4::Key::Tab, ctrl_shift, Some("win.prev-tab"));
+        assert_eq!(back, Stop);
+        let back = window.observe_key_press(gdk4::Key::Tab, ctrl_shift, Some("win.prev-tab"));
+        assert_eq!(back, Stop);
+        assert_eq!(
+            model_of(&app, wid).cycle_candidate(),
+            Some(tabs[0]),
+            "stepping back past the active tab wraps to the oldest"
+        );
+        assert_eq!(selected_index(&window), 2);
+
+        window.cancel_recent_cycle();
+        assert_eq!(
+            window.observe_key_press(gdk4::Key::Tab, ctrl_shift, Some("win.prev-tab")),
+            Proceed,
+            "outside a cycle the key goes on to its action"
+        );
+        run_action(&window, "win.prev-tab");
+        assert_eq!(selected_index(&window), 1, "tab-bar order outside a cycle");
+    }
+
+    /// The observer is one capture-phase key controller, so it runs before
+    /// the focused terminal sees a press or a release.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_window_has_one_capture_phase_key_observer"]
+    fn the_window_has_one_capture_phase_key_observer() {
+        /// Capture-phase key controllers on `widget`.
+        fn capture_keys(widget: &impl IsA<gtk4::Widget>) -> usize {
+            let controllers = widget.observe_controllers();
+            (0..controllers.n_items())
+                .filter_map(|i| {
+                    controllers
+                        .item(i)
+                        .and_then(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+                })
+                .filter(|c| c.propagation_phase() == gtk4::PropagationPhase::Capture)
+                .count()
+        }
+        let (_app, window, _wid) = three_tab_window("observe-capture");
+        // GtkWindow keeps a capture controller of its own; ours is the extra one.
+        let baseline = capture_keys(&gtk4::Window::new());
+        assert_eq!(capture_keys(&window), baseline + 1);
+    }
+
+    /// A reload can unbind or switch off the cycle's key; the cycle is
+    /// cancelled on every window instead of waiting for a release that may never match.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_keybind_reload_cancels_the_running_cycle"]
+    fn a_keybind_reload_cancels_the_running_cycle() {
+        let (app, window, wid) = cycling_window("cycle-reload");
+        let active = model_of(&app, wid).active;
+        let config = app.config();
+        app.apply_config_changes(&config, tililix_core::ConfigChange::KEYBINDINGS);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, active, "a reload cancels");
+        assert_eq!(selected_index(&window), 2);
+        crate::keybinds::reload_keybinds(&std::collections::HashMap::new());
+    }
+
+    /// The tab view's built-in switching shortcuts would pre-empt the keybind
+    /// table; the ones we have no action for stay.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_tab_view_leaves_ctrl_tab_to_the_keybind_table"]
+    fn the_tab_view_leaves_ctrl_tab_to_the_keybind_table() {
+        use adw::TabViewShortcuts as S;
+        let (_app, window, _wid) = three_tab_window("tab-view-shortcuts");
+        let shortcuts = window.tab_view().shortcuts();
+        for owned in [
+            S::CONTROL_TAB,
+            S::CONTROL_SHIFT_TAB,
+            S::CONTROL_PAGE_UP,
+            S::CONTROL_PAGE_DOWN,
+            S::CONTROL_HOME,
+            S::CONTROL_END,
+            S::ALT_DIGITS,
+        ] {
+            assert!(!shortcuts.intersects(owned), "{owned:?} must be removed");
+        }
+        for kept in [
+            S::ALT_ZERO,
+            S::CONTROL_SHIFT_PAGE_UP,
+            S::CONTROL_SHIFT_PAGE_DOWN,
+            S::CONTROL_SHIFT_HOME,
+            S::CONTROL_SHIFT_END,
+        ] {
+            assert!(shortcuts.contains(kept), "{kept:?} must stay");
+        }
+    }
+
+    /// A held-modifier record is used once: a later activation without a key
+    /// is a quick tap, not a cycle waiting for a release that never comes.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_cycle_consumes_the_held_modifiers"]
+    fn a_cycle_consumes_the_held_modifiers() {
+        let (app, window, wid) = three_tab_window("cycle-consume");
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+        run_action(&window, "win.cycle-tabs");
+        assert!(model_of(&app, wid).is_cycling());
+        window.commit_recent_cycle();
+
+        run_action(&window, "win.cycle-tabs");
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling(), "no key held: a quick tap");
+        assert_eq!(model.recent()[0], model.active, "history committed");
+    }
+
+    /// Runs one cycle step as if Ctrl were held.
+    fn step_with_ctrl(window: &Window) {
+        window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
+        run_action(window, "win.cycle-tabs");
+    }
+
+    /// The card is not shown for a tap, shows on the second step listing the
+    /// history by page title with the candidate highlighted, and hides on a
+    /// commit or a cancel.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_shows_on_the_second_step_and_hides_at_the_end"]
+    fn the_card_shows_on_the_second_step_and_hides_at_the_end() {
+        let (app, window, wid) = three_tab_window("card-second");
+        let model = model_of(&app, wid);
+        let title_of = |tid| {
+            let tab = app.tab_widget(tid).expect("tab widget");
+            page_of_view(window.tab_view(), tab.upcast_ref())
+                .expect("page")
+                .title()
+                .to_string()
+        };
+        let history: Vec<String> = model.recent().iter().map(|&t| title_of(t)).collect();
+        let card = window.imp().switcher.clone();
+
+        step_with_ctrl(&window);
+        assert!(!card.is_shown(), "the first step waits for the delay");
+        step_with_ctrl(&window);
+        assert!(card.is_shown());
+        assert_eq!(card.titles(), history);
+        assert_eq!(card.candidate(), Some(2));
+        step_with_ctrl(&window);
+        assert_eq!(card.candidate(), Some(0), "the highlight follows the wrap");
+
+        window.observe_key_release(gdk4::Key::Control_L);
+        pump(100);
+        assert!(!card.is_shown(), "a commit hides it");
+
+        step_with_ctrl(&window);
+        step_with_ctrl(&window);
+        assert!(card.is_shown());
+        window.observe_key_press(gdk4::Key::Escape, gdk4::ModifierType::CONTROL_MASK, None);
+        assert!(!card.is_shown(), "a cancel hides it");
+    }
+
+    /// One step alone shows the card after the delay, not before.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_shows_after_the_delay_on_a_lone_step"]
+    fn the_card_shows_after_the_delay_on_a_lone_step() {
+        let (_app, window, _wid) = three_tab_window("card-delay");
+        let card = window.imp().switcher.clone();
+        step_with_ctrl(&window);
+        assert!(!card.is_shown());
+        pump(400);
+        assert!(card.is_shown(), "still cycling after the delay");
+        assert_eq!(card.candidate(), Some(1));
+    }
+
+    /// A cycle that ends before the delay leaves no card behind.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_delay_is_dropped_when_the_cycle_ends_first"]
+    fn the_delay_is_dropped_when_the_cycle_ends_first() {
+        let (_app, window, _wid) = three_tab_window("card-timer");
+        let card = window.imp().switcher.clone();
+        step_with_ctrl(&window);
+        assert!(window.imp().switcher_timer.borrow().is_some());
+        window.observe_key_release(gdk4::Key::Control_L);
+        assert!(window.imp().switcher_timer.borrow().is_none());
+        pump(400);
+        assert!(!card.is_shown(), "the delay must not show a finished cycle");
+    }
+
+    /// After a cycle the core ended itself, the window forgot it: card
+    /// hidden, no modifiers recorded, Escape not taken any more.
+    fn assert_cycle_forgotten(window: &Window) {
+        use glib::Propagation::Proceed;
+        assert!(!window.imp().switcher.is_shown(), "the card is hidden");
+        assert!(window.imp().switcher_timer.borrow().is_none());
+        assert_eq!(
+            window.imp().cycle_mods.get(),
+            tililix_core::KeyModifiers::NONE
+        );
+        let escape =
+            window.observe_key_press(gdk4::Key::Escape, gdk4::ModifierType::CONTROL_MASK, None);
+        assert_eq!(escape, Proceed, "Escape belongs to the terminal again");
+    }
+
+    /// Closing a tab mid-cycle cancels it in the core; the window follows.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_a_tab_mid_cycle_ends_it_in_the_window"]
+    fn closing_a_tab_mid_cycle_ends_it_in_the_window() {
+        let (app, window, wid) = three_tab_window("cycle-close");
+        step_with_ctrl(&window);
+        step_with_ctrl(&window);
+        assert!(window.imp().switcher.is_shown());
+        let tabs = model_of(&app, wid).tabs.clone();
+        let summary = app.workspace().borrow_mut().close_tab(tabs[0]);
+        crate::reconcile::apply(&app, &summary.expect("close"));
+        pump(100);
+        assert!(!model_of(&app, wid).is_cycling());
+        assert_cycle_forgotten(&window);
+    }
+
+    /// Selecting another page mid-cycle (a click on a tab) does the same.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh selecting_a_page_mid_cycle_ends_it_in_the_window"]
+    fn selecting_a_page_mid_cycle_ends_it_in_the_window() {
+        let (app, window, wid) = three_tab_window("cycle-click");
+        step_with_ctrl(&window);
+        step_with_ctrl(&window);
+        assert!(window.imp().switcher.is_shown());
+        let view = window.tab_view();
+        view.set_selected_page(&view.nth_page(1));
+        pump(100);
+        let model = model_of(&app, wid);
+        assert!(!model.is_cycling());
+        assert_eq!(model.active, model.tabs[1]);
+        assert_cycle_forgotten(&window);
+    }
+
+    /// A page's indicator (a bell, activity) shows on its card row too.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_rows_show_the_tab_indicator"]
+    fn the_card_rows_show_the_tab_indicator() {
+        let (app, window, wid) = three_tab_window("card-indicator");
+        let model = model_of(&app, wid);
+        let older = app.tab_widget(model.recent()[1]).expect("tab widget");
+        page_of_view(window.tab_view(), older.upcast_ref())
+            .expect("page")
+            .set_indicator_icon(Some(&gio::ThemedIcon::new("dialog-warning-symbolic")));
+        step_with_ctrl(&window);
+        step_with_ctrl(&window);
+        let card = window.imp().switcher.clone();
+        assert!(card.row_has_icon(1));
+        assert!(!card.row_has_icon(0));
+    }
+
+    /// Terminals and the find card run bound shortcuts themselves; other
+    /// focus, such as the tab view, leaves them to the window.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh focus_dispatches_keys_only_in_a_terminal"]
+    fn focus_dispatches_keys_only_in_a_terminal() {
+        let (_app, window, _wid) = three_tab_window("keys-outside");
+        window.present();
+        pump(100);
+        let tab = window.selected_tab().expect("a selected tab");
+        let terminal = tab
+            .terminal_for(tab.focused_pane())
+            .expect("the focused terminal");
+        terminal.grab_focus();
+        pump(50);
+        assert!(window.focus_dispatches_keys());
+        window.tab_view().set_focusable(true);
+        assert!(window.tab_view().grab_focus());
+        pump(50);
+        assert!(!window.focus_dispatches_keys());
+    }
+
+    /// With the focus on the tab view, a tab key reaches the window's own
+    /// capture controller, which runs the bound action once.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh tab_keys_work_with_the_focus_outside_a_terminal"]
+    fn tab_keys_work_with_the_focus_outside_a_terminal() {
+        let (app, window, wid) = three_tab_window("keys-outside-send");
+        window.present();
+        pump(100);
+        window.tab_view().set_focusable(true);
+        assert!(window.tab_view().grab_focus());
+        pump(50);
+        assert!(!window.focus_dispatches_keys());
+        // The press goes to the window's capture controllers: the one the
+        // window installed answers true (event taken) for a tab key.
+        let send = |key: gdk4::Key, mods: gdk4::ModifierType| {
+            use glib::translate::IntoGlib;
+            let controllers = window.observe_controllers();
+            let taken = (0..controllers.n_items())
+                .filter_map(|i| {
+                    controllers
+                        .item(i)
+                        .and_then(|c| c.downcast::<gtk4::EventControllerKey>().ok())
+                })
+                .filter(|c| c.propagation_phase() == gtk4::PropagationPhase::Capture)
+                .any(|c| c.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &0u32, &mods]));
+            assert!(taken, "the window took the key");
+            pump(100);
+        };
+        let ctrl = gdk4::ModifierType::CONTROL_MASK;
+        send(gdk4::Key::Page_Down, ctrl);
+        assert_eq!(
+            selected_index(&window),
+            0,
+            "Ctrl+PageDown wraps from the last tab"
+        );
+        window.tab_view().set_focusable(true);
+        assert!(window.tab_view().grab_focus());
+        pump(50);
+        send(gdk4::Key::Tab, ctrl);
+        let model = model_of(&app, wid);
+        assert_eq!(
+            model.cycle_candidate(),
+            Some(model.tabs[2]),
+            "Ctrl+Tab picks the tab used before"
+        );
+        window.observe_key_release(gdk4::Key::Control_L);
+        pump(100);
+        let model = model_of(&app, wid);
+        assert_eq!(model.active, model.tabs[2], "the release selects it");
     }
 }

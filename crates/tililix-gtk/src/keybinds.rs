@@ -139,7 +139,10 @@ fn gdk_mods_to_key_modifiers(state: ModifierType) -> KeyModifiers {
 /// (SHIFT is tracked in modifiers, not in the key value).
 fn gdk_keyval_to_key(keyval: GdkKey) -> Key {
     // Named keys ---------------------------------------------------------
-    if keyval == GdkKey::Tab {
+    // The keypad's navigation keys shortcut like their main-block twins, as
+    // the tab view's own shortcuts did. Lookup only: the terminal encodes
+    // keypad keys for programs by itself.
+    if keyval == GdkKey::Tab || keyval == GdkKey::KP_Tab {
         return Key::Named(NamedKey::Tab);
     }
     if keyval == GdkKey::ISO_Left_Tab {
@@ -160,16 +163,16 @@ fn gdk_keyval_to_key(keyval: GdkKey) -> Key {
     if keyval == GdkKey::Insert {
         return Key::Named(NamedKey::Insert);
     }
-    if keyval == GdkKey::Home {
+    if keyval == GdkKey::Home || keyval == GdkKey::KP_Home {
         return Key::Named(NamedKey::Home);
     }
-    if keyval == GdkKey::End {
+    if keyval == GdkKey::End || keyval == GdkKey::KP_End {
         return Key::Named(NamedKey::End);
     }
-    if keyval == GdkKey::Page_Up {
+    if keyval == GdkKey::Page_Up || keyval == GdkKey::KP_Page_Up {
         return Key::Named(NamedKey::PageUp);
     }
-    if keyval == GdkKey::Page_Down {
+    if keyval == GdkKey::Page_Down || keyval == GdkKey::KP_Page_Down {
         return Key::Named(NamedKey::PageDown);
     }
     if keyval == GdkKey::Up {
@@ -335,6 +338,21 @@ mod tests {
             || others,
             |combo| table.lookup(combo).map(|bound| bound.action.clone()),
         )
+    }
+
+    #[test]
+    fn keypad_navigation_keys_shortcut_like_their_main_block_twins() {
+        for (keypad, main) in [
+            (GdkKey::KP_Tab, GdkKey::Tab),
+            (GdkKey::KP_Home, GdkKey::Home),
+            (GdkKey::KP_End, GdkKey::End),
+            (GdkKey::KP_Page_Up, GdkKey::Page_Up),
+            (GdkKey::KP_Page_Down, GdkKey::Page_Down),
+        ] {
+            assert_eq!(gdk_keyval_to_key(keypad), gdk_keyval_to_key(main));
+        }
+        // Alt+keypad digit already resolves to the digit.
+        assert_eq!(gdk_keyval_to_key(GdkKey::KP_1), Key::Char('1'));
     }
 
     #[test]

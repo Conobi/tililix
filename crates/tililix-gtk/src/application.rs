@@ -498,6 +498,9 @@ pub(crate) fn high_contrast_dim(selector: &str, dim_opacity: f64) -> String {
 /// contents` once the theme has set it there, so the background and
 /// foreground are also set as direct properties on `contents` and `arrow`.
 ///
+/// The tab switcher card takes the same palette: it floats over the terminal
+/// like a menu and must be as opaque as one.
+///
 /// Keyed on the window's own class: every popover is parented somewhere inside
 /// its window, so `.<css_class> popover` reaches the same menus a
 /// `window.tililix-window popover` rule did, but only this window's.
@@ -516,7 +519,8 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
     };
     let dim = percent(text.dim_opacity);
     let c = css_class;
-    let high_contrast = high_contrast_dim(&format!(".{c} popover"), text.dim_opacity);
+    let card = crate::switcher_card::SWITCHER_CARD_CLASS;
+    let high_contrast = high_contrast_dim(&format!(".{c} popover, .{c} .{card}"), text.dim_opacity);
     format!(
         ".{c} popover {{ \
              --window-bg-color: {base_bg}; \
@@ -541,7 +545,15 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
              color: {pop_fg}; \
          }} \
          .{c} popover > contents label, \
-         .{c} popover > contents button {{ color: {pop_fg}; }}",
+         .{c} popover > contents button {{ color: {pop_fg}; }} \
+         .{c} .{card} {{ \
+             --popover-bg-color: {pop_bg}; \
+             --popover-fg-color: {pop_fg}; \
+             --dim-opacity: {dim}; \
+             background-color: {pop_bg}; \
+             color: {pop_fg}; \
+         }} \
+         .{c} .{card} label {{ color: {pop_fg}; }}",
     )
 }
 
@@ -1420,6 +1432,21 @@ impl Application {
         self.imp().windows_by_id.borrow().get(&id).cloned()
     }
 
+    /// Cancels the recent-use tab cycle of every window.
+    pub(crate) fn cancel_recent_cycles(&self) {
+        // Cloned out so no registry borrow is held while a window applies.
+        let windows: Vec<crate::window::Window> = self
+            .imp()
+            .windows_by_id
+            .borrow()
+            .values()
+            .cloned()
+            .collect();
+        for window in windows {
+            window.cancel_recent_cycle();
+        }
+    }
+
     /// Snapshots every registered tab widget (clones the handles out) so the
     /// orphan sweep can iterate them without holding the registry borrow across
     /// a `drop_pane` GTK call.
@@ -1677,6 +1704,10 @@ impl Application {
         config: &tililix_core::Config,
         changes: tililix_core::ConfigChange,
     ) {
+        // A reload may rebind or switch off the cycle's key, and a release
+        // matched against the old table could never end it.
+        self.cancel_recent_cycles();
+
         if changes.contains(tililix_core::ConfigChange::KEYBINDINGS) {
             crate::keybinds::reload_keybinds(&config.keybindings);
         }
@@ -2444,6 +2475,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
     let win = crate::window::TILILIX_WINDOW_CLASS;
     let status_css = crate::pane_status::STATUS_CSS;
     let find_css = crate::find_card::FIND_CARD_CSS;
+    let switcher_css = crate::switcher_card::SWITCHER_CARD_CSS;
     let handle = crate::tab::SPLIT_HANDLE;
     format!(
         "window.{win} paned > separator {{ \
@@ -2487,7 +2519,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
                      padding: 2px; \
                      margin: 0; \
                  }} \
-                 {status_css} {find_css}"
+                 {status_css} {find_css} {switcher_css}"
     )
 }
 
@@ -2828,6 +2860,13 @@ mod tests {
             vars.contains("--popover-bg-color: rgb(234,234,234)"),
             "{vars}"
         );
+        // The high-contrast rule names the card too; its own rule follows.
+        let card_rule = ".tililix-w-8 .switcher-card {";
+        let opaque = css.match_indices(card_rule).any(|(at, _)| {
+            rule_body(&css[at..], card_rule)
+                .is_some_and(|b| b.contains("background-color: rgb(234,234,234)"))
+        });
+        assert!(opaque, "the switcher card is as opaque as a popover: {css}");
     }
 
     /// Dialogs presented on a window (preferences, shortcuts, about, alerts)
