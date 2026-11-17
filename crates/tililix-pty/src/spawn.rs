@@ -292,6 +292,15 @@ mod tests {
         crate::ffi::kill(pid, 0).is_ok()
     }
 
+    /// Polls `condition` until it holds; panics naming `what` after 10 s.
+    fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !condition() {
+            assert!(std::time::Instant::now() < deadline, "never {what}");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+
     /// `cwd` follows a `cd` made after spawn (the child starts in `/`).
     #[test]
     fn cwd_follows_the_child_after_cd() {
@@ -346,12 +355,21 @@ mod tests {
     /// force-kill fallback rather than only the fast SIGHUP-exit path.
     #[test]
     fn drop_force_kills_a_child_that_ignores_hup() {
-        // `trap '' HUP` makes the shell ignore the hangup; give it a beat to
-        // install the trap before dropping, so the SIGHUP we send is genuinely
-        // ignored and the fallback (not the fast path) does the reaping.
+        // `trap '' HUP` makes the shell ignore the hangup; wait until the kernel
+        // shows SIGHUP ignored (bit 0 of `SigIgn`) before dropping, so the SIGHUP
+        // we send is genuinely ignored and the fallback (not the fast path) does
+        // the reaping.
         let process = spawn_argv(&["/bin/sh", "-c", "trap '' HUP; sleep 60"]);
         let pid = process.child_pid();
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        wait_until("ignored SIGHUP", || {
+            std::fs::read_to_string(format!("/proc/{pid}/status"))
+                .ok()
+                .and_then(|status| {
+                    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"))?;
+                    u64::from_str_radix(mask.trim(), 16).ok()
+                })
+                .is_some_and(|mask| mask & 1 != 0)
+        });
         assert!(pid_exists(pid), "child should be alive before drop");
 
         drop(process);
@@ -423,7 +441,10 @@ mod tests {
     #[test]
     fn a_child_holding_the_foreground_runs_no_job() {
         let process = spawn_argv(&["/bin/sh", "-c", "exec sleep 30"]);
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let pid = process.child_pid();
+        wait_until("exec'd sleep", || {
+            process_name(pid).as_deref() == Some("sleep")
+        });
         assert_eq!(process.foreground_job(), None);
     }
 

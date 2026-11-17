@@ -16,13 +16,15 @@ pub const WORKER_TURN_BUDGET: Duration = Duration::from_micros(500);
 /// Pause after a turn that ended on a waiting parse thread: under a flood the
 /// worker takes at most one turn per backoff (about 6 % of the output's time).
 pub const FEEDER_BACKOFF: Duration = Duration::from_millis(8);
-/// A scan running longer than this posts what it has found so far.
-pub const PROGRESS_POST: Duration = Duration::from_millis(8);
 /// Most cells per read slice.
 pub const SLICE_CELLS: u64 = 96 * 1024;
 /// Rows of a pane's first read slice; later slices are sized from the
 /// measured cost per row, so a slow terminal never starts with a big slice.
 pub const SLICE_START_ROWS: u64 = 32;
+/// Fewest rows of a read slice (cells allowing). Reads have a fixed cost per
+/// call (a compressed page is decompressed whole), so shorter slices only
+/// multiply it; at this size the per-row cost has begun to dominate.
+pub const SLICE_MIN_ROWS: u64 = 32;
 /// What one read slice aims to take: half a turn budget, so a turn ends
 /// at most about one target past [`WORKER_TURN_BUDGET`].
 pub const SLICE_TARGET: Duration = Duration::from_micros(250);
@@ -32,80 +34,19 @@ pub const SLICE_TARGET: Duration = Duration::from_micros(250);
 /// not in the adaptive slice size: slow reads must not shrink the gap.
 pub const GAP_LIMIT: u64 = 4;
 
-/// A marks pass is due once the search is complete, its marks are not
-/// already for this count, the count has held still for [`MARKS_STABLE`] and
-/// the last pass is at least [`MARKS_INTERVAL`] old.
-pub fn marks_due(
-    complete: bool,
-    up_to_date: bool,
-    stable_for: Duration,
-    since_last_pass: Option<Duration>,
-) -> bool {
-    complete
-        && !up_to_date
-        && stable_for >= MARKS_STABLE
-        && since_last_pass.is_none_or(|since| since >= MARKS_INTERVAL)
-}
-
-/// How long an output-driven post must still wait: zero for the first post
-/// and after a quiet [`REFRESH_PERIOD`], else the rest of the period.
-pub fn post_wait(since_last_post: Option<Duration>) -> Duration {
-    since_last_post.map_or(Duration::ZERO, |since| REFRESH_PERIOD.saturating_sub(since))
-}
+/// Longest a hidden pane's output wake waits between pokes of its
+/// maintainer; a visible pane's wake goes at once.
+pub const HIDDEN_POKE_PERIOD: Duration = Duration::from_millis(250);
+/// Catch-up chains (reading history into the copy) allowed at once, over
+/// all panes of the process.
+pub const CATCH_UP_PERMITS: usize = 2;
+/// How long a pane that found no catch-up permit free waits before asking
+/// again.
+pub const PERMIT_RETRY: Duration = Duration::from_millis(50);
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn posts_are_throttled_to_25ms_with_a_leading_post() {
-        assert_eq!(
-            post_wait(None),
-            Duration::ZERO,
-            "the first post goes at once"
-        );
-        assert_eq!(
-            post_wait(Some(Duration::from_millis(40))),
-            Duration::ZERO,
-            "after a quiet period, at once"
-        );
-        assert_eq!(post_wait(Some(REFRESH_PERIOD)), Duration::ZERO);
-        assert_eq!(
-            post_wait(Some(Duration::from_millis(10))),
-            Duration::from_millis(15)
-        );
-        assert_eq!(post_wait(Some(Duration::ZERO)), REFRESH_PERIOD);
-        assert_eq!(REFRESH_PERIOD, Duration::from_millis(25));
-    }
-
-    #[test]
-    fn marks_wait_for_a_stable_count_at_most_once_a_second() {
-        let stable = MARKS_STABLE;
-        assert!(marks_due(true, false, stable, None));
-        assert!(
-            !marks_due(false, false, stable, None),
-            "not before the search completes"
-        );
-        assert!(
-            !marks_due(true, true, stable, None),
-            "already for this count"
-        );
-        assert!(
-            !marks_due(true, false, stable - Duration::from_millis(1), None),
-            "the count still moves"
-        );
-        assert!(!marks_due(
-            true,
-            false,
-            stable,
-            Some(MARKS_INTERVAL - Duration::from_millis(1))
-        ));
-        assert!(marks_due(true, false, stable, Some(MARKS_INTERVAL)));
-        assert_eq!(
-            (MARKS_STABLE, MARKS_INTERVAL),
-            (Duration::from_millis(250), Duration::from_secs(1))
-        );
-    }
 
     #[test]
     fn the_turn_budget_is_the_draw_lock_budget() {
@@ -119,10 +60,7 @@ mod tests {
             share < 0.07,
             "the worker takes about 6 % of a flood's time: {share}"
         );
-        assert_eq!(
-            (SLICE_CELLS, GAP_LIMIT, PROGRESS_POST),
-            (96 * 1024, 4, Duration::from_millis(8))
-        );
+        assert_eq!((SLICE_CELLS, GAP_LIMIT), (96 * 1024, 4));
         assert_eq!(
             (SLICE_START_ROWS, SLICE_TARGET),
             (32, Duration::from_micros(250))

@@ -1,5 +1,5 @@
 //! Kitty animation wake-path display tests; each runs alone through
-//! scripts/gtk-test.sh. Real glib timers, short gaps; every wait has a deadline.
+//! scripts/gtk-test.sh. Real glib timers, short gaps; every pump has a deadline (none holds the terminal lock while pumping).
 
 use super::pacer_tests::{renders, two_panes};
 use super::visibility_tests::{
@@ -103,7 +103,8 @@ fn animation_plays_without_pty_output() {
 fn animation_idle_pane_arms_no_timer() {
     let (app, _wid, tid) = seeded_app();
     let pane = terminal(&app, tid, focused_pane(&app, tid));
-    pump_for(Duration::from_millis(500));
+    // A frame-count wait: no timer may arm in these frames.
+    wait_frames(&pane, 10);
     assert!(
         !pane.imp().animation_timer_armed(),
         "an image-less pane armed a timer"
@@ -115,11 +116,12 @@ fn animation_idle_pane_arms_no_timer() {
     );
     let settled = pane.imp().animation_ticks();
     pane.process_output(b"plain output\r\n");
-    pump_for(Duration::from_millis(300));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert!(!pane.imp().animation_timer_armed());
     for i in 0..5 {
         pane.process_output(format!("more {i}\r\n").as_bytes());
-        pump_for(Duration::from_millis(50));
+        await_frame(&pane);
     }
     assert_eq!(
         pane.imp().animation_ticks(),
@@ -138,7 +140,8 @@ fn animation_stop_ends_the_timer() {
         "a stopped animation kept its timer"
     );
     let ticks = pane.imp().animation_ticks();
-    pump_for(Duration::from_millis(200));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(
         pane.imp().animation_ticks(),
         ticks,
@@ -157,7 +160,8 @@ fn animation_loop_budget_ends_on_the_last_frame() {
     });
     assert!(done, "the single loop did not end on the blue frame");
     let ticks = pane.imp().animation_ticks();
-    pump_for(Duration::from_millis(200));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(shown_pixel(&pane), Some(BLUE));
     assert_eq!(pane.imp().animation_ticks(), ticks);
 }
@@ -178,7 +182,8 @@ fn animation_hidden_pane_arms_no_timer() {
     pane.imp().fire_animation_timer_for_test();
     assert_eq!(pane.imp().animation_ticks(), frozen);
     assert!(!pane.imp().animation_timer_armed());
-    pump_for(Duration::from_millis(300));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(pane.imp().animation_ticks(), frozen, "a hidden pane ticked");
 
     // Reveal arms a 0 ms timer; the first tick follows.
@@ -202,7 +207,8 @@ fn animation_background_tab_pauses_and_resumes() {
     assert!(!pane.imp().is_visible());
     assert!(!pane.imp().animation_timer_armed());
     let frozen = pane.imp().animation_ticks();
-    pump_for(Duration::from_millis(300));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(pane.imp().animation_ticks(), frozen);
     activate(&app, wid, tid);
     assert!(pump_until(WAIT, || pane.imp().animation_ticks() > frozen
@@ -269,7 +275,8 @@ fn animation_screen_switch_kicks_the_new_screen() {
         "the alternate screen has no animation: its kick must arm nothing"
     );
     let parked = pane.imp().animation_ticks();
-    pump_for(Duration::from_millis(200));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(
         pane.imp().animation_ticks(),
         parked,
@@ -392,7 +399,9 @@ fn animation_disposed_widget_is_not_kept_alive_by_its_timer() {
     assert!(widget.imp().animation_timer_armed());
     let weak = widget.downgrade();
     drop(widget);
-    pump_for(Duration::from_millis(300));
+    wait_for("the timer closure holds the pane alive", || {
+        weak.upgrade().is_none()
+    });
     assert!(
         weak.upgrade().is_none(),
         "the timer closure holds the pane alive"
@@ -405,7 +414,8 @@ fn animation_equal_generation_on_another_screen_kicks() {
     let (app, _wid, tid) = seeded_app();
     let pane = terminal(&app, tid, focused_pane(&app, tid));
     // Settle: the first refresh costs one kick and one tick, then nothing moves.
-    pump_for(Duration::from_millis(400));
+    await_frame(&pane);
+    drain_idle();
     let seen = pane
         .imp()
         .snapshot()
@@ -416,7 +426,8 @@ fn animation_equal_generation_on_another_screen_kicks() {
     // The same generation on the same screen is our own tick's: no kick.
     let kicks = pane.imp().animation_kicks();
     pane.imp().consider_animation_kick(Some(seen));
-    pump_for(Duration::from_millis(150));
+    // A frame-count wait: nothing may happen in these frames.
+    wait_frames(&pane, 6);
     assert_eq!(
         pane.imp().animation_kicks(),
         kicks,

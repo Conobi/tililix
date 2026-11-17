@@ -918,12 +918,27 @@ mod tests {
     };
     use tililix_core::{SplitDirection, TabId};
 
-    fn pump(rounds: usize) {
+    /// Longest a test waits for a condition; only reached when it fails.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Runs what is already pending on the main context, then returns.
+    ///
+    /// Bounded: an animation that keeps the context busy cannot hold it.
+    fn settle() {
         let ctx = glib::MainContext::default();
-        for _ in 0..rounds {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Runs the main loop until `done` holds, failing after [`WAIT`].
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        assert!(
+            crate::presenter::test_support::pump_until(WAIT, done),
+            "timed out waiting for {what}"
+        );
     }
 
     /// `widget`'s computed CSS `color`: 8-bit RGB and alpha.
@@ -965,7 +980,10 @@ mod tests {
         let dialog = adw::Dialog::new();
         dialog.set_child(Some(&content));
         dialog.present(Some(&window));
-        pump(300);
+        wait_for("the dialog to map", || {
+            label.is_mapped() && switch.is_mapped()
+        });
+        settle();
 
         let measured_label = computed_color(&label);
         let measured_switch = computed_color(&switch);
@@ -992,13 +1010,16 @@ mod tests {
         libadwaita::init().expect("adw init");
         let app = Application::default();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
-        force_window_active(Some(true));
         let (wid, tid) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             (ws.windows()[0].id, ws.windows()[0].tabs[0])
         };
+        wait_for("the first window to map", || {
+            app.tab_widget(tid).is_some_and(|tab| tab.is_mapped())
+        });
+        settle();
+        force_window_active(Some(true));
         (app, wid, tid)
     }
 
@@ -1012,14 +1033,18 @@ mod tests {
             .expect("a second tab");
         let bg = created.created_tabs[0];
         crate::reconcile::apply(app, &created);
-        pump(300);
+        wait_for("the second tab to exist", || app.tab_widget(bg).is_some());
+        settle();
         let back = app
             .workspace()
             .borrow_mut()
             .activate_tab(wid, first)
             .expect("the first tab back to the front");
         crate::reconcile::apply(app, &back);
-        pump(300);
+        wait_for("the first tab to come back", || {
+            app.tab_widget(first).is_some_and(|tab| tab.is_mapped())
+        });
+        settle();
         let pane = app
             .workspace()
             .borrow()
@@ -1038,7 +1063,12 @@ mod tests {
             .split_pane(tid, pane, SplitDirection::Horizontal, None, false)
             .expect("a split");
         crate::reconcile::apply(app, &summary);
-        pump(400);
+        wait_for("every pane to have a terminal", || {
+            let leaves = leaves(app, tid);
+            let tab = app.tab_widget(tid);
+            tab.is_some_and(|tab| leaves.iter().all(|&p| tab.terminal_for(p).is_some()))
+        });
+        settle();
     }
 
     /// Runs one workspace operation and reconciles it; a `NoOp` (already
@@ -1059,7 +1089,7 @@ mod tests {
             Err(tililix_core::OpError::NoOp) => {}
             Err(e) => panic!("workspace op refused: {e}"),
         }
-        pump(300);
+        settle();
     }
 
     /// The panes of `tid`, in layout order.
@@ -1283,7 +1313,7 @@ mod tests {
         let (bg, pane) = with_background_tab(&app, wid, first);
 
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         let page = page_of(&app, bg);
         assert!(page.needs_attention());
         assert_eq!(page.indicator_tooltip().as_str(), "1 unread notification");
@@ -1299,7 +1329,7 @@ mod tests {
             .expect("a target");
         assert_eq!(target, app.attention().focus_target(pane));
         focus_pane_from_target(&app, &target);
-        pump(300);
+        settle();
 
         let ws = app.workspace();
         assert_eq!(ws.borrow().window(wid).expect("window").active, bg);
@@ -1315,18 +1345,18 @@ mod tests {
         let tab = app.tab_widget(tid).expect("tab");
         let first = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let hidden = tab.focused_pane();
         assert_ne!(hidden, first);
         tab.toggle_maximize(first);
-        pump(300);
+        settle();
         assert_eq!(
             app.workspace().borrow().tab(tid).expect("tab").maximized,
             Some(first)
         );
 
         on_desktop_notification(&app, hidden, "build", "done");
-        pump(50);
+        settle();
         assert!(
             live_toast(&app, hidden),
             "a pane behind a maximised sibling counts as hidden"
@@ -1334,7 +1364,7 @@ mod tests {
 
         let target = app.attention().focus_target(hidden);
         focus_pane_from_target(&app, &target);
-        pump(300);
+        settle();
         let ws = app.workspace();
         let ws = ws.borrow();
         let model = ws.tab(tid).expect("tab");
@@ -1348,7 +1378,7 @@ mod tests {
         let (app, wid, first) = seeded_app();
         let (bg, pane) = with_background_tab(&app, wid, first);
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
 
         let forged = tililix_core::notify::focus_target("0123456789abcdef", pane);
         assert_ne!(
@@ -1357,7 +1387,7 @@ mod tests {
             "really a different nonce"
         );
         focus_pane_from_target(&app, &forged);
-        pump(300);
+        settle();
         assert_eq!(
             app.workspace().borrow().window(wid).expect("window").active,
             first
@@ -1367,7 +1397,7 @@ mod tests {
 
         // The same pane with our nonce does switch: the no-op above was the nonce.
         focus_pane_from_target(&app, &app.attention().focus_target(pane));
-        pump(300);
+        settle();
         assert_eq!(
             app.workspace().borrow().window(wid).expect("window").active,
             bg
@@ -1392,7 +1422,7 @@ mod tests {
         // Through the action itself: an unregistered application refuses
         // `g_application_activate_action`.
         action.activate(Some(&target.to_variant()));
-        pump(300);
+        settle();
         assert_eq!(
             app.workspace().borrow().window(wid).expect("window").active,
             bg
@@ -1410,7 +1440,7 @@ mod tests {
 
         force_window_active(Some(false));
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         let posted = sink.posted.borrow().clone();
         assert_eq!(posted.len(), 1);
         assert_eq!(posted[0].1, "build", "the title alone: {posted:?}");
@@ -1418,7 +1448,7 @@ mod tests {
 
         force_window_active(Some(true));
         resync(&app);
-        pump(50);
+        settle();
         assert!(!widgets(&app, tid, pane).highlighted());
         assert_eq!(*sink.withdrawn.borrow(), vec![pane]);
         assert_eq!(
@@ -1437,7 +1467,7 @@ mod tests {
         let (app, wid, first) = seeded_app();
         let (bg, pane) = with_background_tab(&app, wid, first);
         on_progress(&app, pane, ProgressState::Set(40));
-        pump(50);
+        settle();
         let page = page_of(&app, bg);
         assert!(page.indicator_icon().is_some());
         assert_eq!(page.indicator_tooltip().as_str(), "40%");
@@ -1448,7 +1478,7 @@ mod tests {
         );
 
         on_progress(&app, pane, ProgressState::Remove);
-        pump(50);
+        settle();
         assert!(page.indicator_icon().is_none());
         assert!(!widgets(&app, bg, pane).corner_shown());
     }
@@ -1479,7 +1509,7 @@ mod tests {
             .and_then(|t| t.terminal_for(pane))
             .expect("the background terminal");
         terminal.process_output(b"\x07");
-        pump(50);
+        settle();
         assert_bell_on_tab(&app, bg);
     }
 
@@ -1494,7 +1524,7 @@ mod tests {
             .and_then(|t| t.terminal_for(pane))
             .expect("the background terminal");
         terminal.process_output(b"\x07");
-        pump(50);
+        settle();
         assert_bell_on_tab(&app, bg);
     }
 
@@ -1522,17 +1552,10 @@ mod tests {
         let window = app.window_widget(wid).expect("the window");
         let flash = window.bar_flash();
         let accent = widgets(&app, tid, pane).attention_color();
-        // Pumps until `ms` after `since`, however slow each round is.
-        let pump_until = |since: std::time::Instant, ms: u64| {
-            let ctx = glib::MainContext::default();
-            while since.elapsed() < std::time::Duration::from_millis(ms) {
-                ctx.iteration(false);
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        };
-        let rang = std::time::Instant::now();
         on_bell(&app, pane);
-        pump_until(rang, 30);
+        wait_for("the flash to start on a laid-out bar", || {
+            flash.tint_now().is_some() && flash.widget().parent().is_some_and(|bar| bar.width() > 0)
+        });
         let (spread, color, alpha) = flash.tint_now().expect("the window bar flashes");
         assert!(spread < 1.0, "it starts as a circle that spreads: {spread}");
         assert_eq!(color, accent, "in the pane's attention colour");
@@ -1558,7 +1581,7 @@ mod tests {
             Some(crate::pane_status::Placement::Corner),
             "a bell shows in the corner, as its own pill"
         );
-        pump_until(rang, 750);
+        wait_for("the flash to end", || !flash.running());
         assert!(!flash.running(), "the flash ends on its own");
         assert!(flash.tint_now().is_none(), "after its fade-out");
         assert!(!flash.ticking(), "and stops redrawing");
@@ -1567,7 +1590,7 @@ mod tests {
             Some(crate::pane_status::Placement::Corner),
             "the bell outlasts the flash"
         );
-        pump_until(rang, 1400);
+        wait_for("the bell to go", || !status.bell_running());
         assert!(!status.bell_running(), "the bell is gone");
         assert_eq!(status.bell_shown(), None);
         assert_eq!(
@@ -1588,11 +1611,11 @@ mod tests {
         let window = app.window_widget(wid).expect("window");
         let (toasts, overview) = window.toast_layer_and_overview();
         overview.set_open(true);
-        pump(100);
+        settle();
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
 
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         assert!(live_toast(&app, pane), "an open overview hides every pane");
         assert!(page_of(&app, tid).needs_attention());
         assert!(
@@ -1611,7 +1634,7 @@ mod tests {
         // An inactive window keeps the moved pane's marks: nothing is focused.
         force_window_active(Some(false));
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         assert!(page_of(&app, bg).needs_attention());
         assert!(!page_of(&app, first).needs_attention());
 
@@ -1628,7 +1651,7 @@ mod tests {
             .move_pane_to_tab(bg, pane, first, target, tililix_core::DragQuadrant::Right)
             .expect("a move");
         crate::reconcile::apply(&app, &moved);
-        pump(300);
+        settle();
         assert!(!page_of(&app, bg).needs_attention(), "the old tab lets go");
         assert!(
             page_of(&app, first).needs_attention(),
@@ -1645,7 +1668,7 @@ mod tests {
         split(&app, bg, pane);
         force_window_active(Some(false));
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         assert!(page_of(&app, bg).needs_attention());
 
         let torn = app
@@ -1654,7 +1677,7 @@ mod tests {
             .tear_off_pane_to_new_window(bg, pane)
             .expect("a tear-off");
         crate::reconcile::apply(&app, &torn);
-        pump(400);
+        settle();
         let (new_wid, new_tab) = app
             .workspace()
             .borrow()
@@ -1675,7 +1698,7 @@ mod tests {
         let (bg, pane) = with_background_tab(&app, wid, first);
         split(&app, bg, pane);
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         assert!(live_toast(&app, pane));
         assert!(page_of(&app, bg).needs_attention());
 
@@ -1685,7 +1708,7 @@ mod tests {
             .close_pane(bg, pane)
             .expect("a close");
         crate::reconcile::apply(&app, &closed);
-        pump(300);
+        settle();
         assert!(
             !live_toast(&app, pane),
             "a closed pane's toast goes with it"
@@ -1701,16 +1724,16 @@ mod tests {
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
         let w = widgets(&app, tid, pane);
         on_progress(&app, pane, ProgressState::Indeterminate);
-        pump(50);
+        settle();
         assert!(w.corner_shown());
         assert!(w.pulsing(), "indeterminate progress pulses");
         assert_eq!(w.corner_text(), None, "without text");
         on_progress(&app, pane, ProgressState::Error(Some(30)));
-        pump(50);
+        settle();
         assert!(!w.pulsing());
         assert_eq!(w.corner_text().as_deref(), Some("Failed"));
         on_progress(&app, pane, ProgressState::Paused(Some(30)));
-        pump(50);
+        settle();
         assert_eq!(w.corner_text().as_deref(), Some("30%"));
     }
 
@@ -1723,7 +1746,7 @@ mod tests {
         force_window_active(Some(false));
         on_progress(&app, pane, ProgressState::Set(40));
         on_bell(&app, pane);
-        pump(100);
+        settle();
         let w = widgets(&app, tid, pane);
         assert!(w.corner_shown());
         assert_eq!(w.corner_text().as_deref(), Some("40%"));
@@ -1754,9 +1777,9 @@ mod tests {
         );
 
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         resync(&app);
-        pump(50);
+        settle();
         let w = widgets(&app, tid, pane);
         assert!(!w.corner_shown(), "a split pane has a header");
         assert_eq!(w.header_text().as_deref(), Some("40%"));
@@ -1774,7 +1797,7 @@ mod tests {
         let tab = app.tab_widget(tid).expect("tab");
         let first = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         assert_ne!(tab.focused_pane(), first);
         assert!(
             !tab.header_revealed(first),
@@ -1782,7 +1805,7 @@ mod tests {
         );
 
         on_desktop_notification(&app, first, "build", "done");
-        pump(50);
+        settle();
         let w = widgets(&app, tid, first);
         assert!(w.header_tinted());
         assert!(w.highlighted());
@@ -1791,7 +1814,7 @@ mod tests {
 
         let out = app.attention().notifier.borrow_mut().on_focused(first);
         dispatch(&app, out);
-        pump(50);
+        settle();
         assert!(!w.header_tinted(), "seeing the pane clears the tint");
         assert!(
             !tab.header_revealed(first),
@@ -1805,7 +1828,7 @@ mod tests {
         let (app, _wid, tid) = seeded_app();
         let pane = app.tab_widget(tid).expect("tab").focused_pane();
         on_progress(&app, pane, ProgressState::Set(40));
-        pump(100);
+        settle();
         let w = widgets(&app, tid, pane);
         let b = w.corner_bounds().expect("the corner is allocated");
         let centre = (
@@ -1837,7 +1860,7 @@ mod tests {
         force_window_active(Some(false));
         on_desktop_notification(&app, pane, "build", "done");
         on_progress(&app, pane, ProgressState::Set(40));
-        pump(50);
+        settle();
         assert_eq!(
             widgets(&app, bg, pane).color(),
             Some(accent(AccentSource::Auto)),
@@ -1848,7 +1871,7 @@ mod tests {
         config.notifications.accent_color = AccentColor::Blue;
         app.set_config_for_test(config);
         resync(&app);
-        pump(50);
+        settle();
         assert_eq!(
             widgets(&app, bg, pane).color(),
             Some(accent(AccentSource::Ansi(4)))
@@ -1868,7 +1891,7 @@ mod tests {
         crate::reconcile::apply(&app, &tagged);
         tab.update_context_visuals();
         resync(&app);
-        pump(50);
+        settle();
         let context = tab.pane_context_rgb(pane).expect("a context colour");
         assert_eq!(
             widgets(&app, bg, pane).color(),
@@ -1890,7 +1913,7 @@ mod tests {
         config.notifications.accent_color = AccentColor::System;
         app.set_config_for_test(config.clone());
         resync(&app);
-        pump(50);
+        settle();
         let system = crate::accent::system_rgb();
         assert_eq!(tab.attention_rgb(pane, &config, &app.themes()), system);
         assert_eq!(widgets(&app, bg, pane).color(), Some(system));
@@ -1924,7 +1947,7 @@ mod tests {
         };
 
         resync(&app);
-        pump(50);
+        settle();
         assert_eq!(
             terminal.selection_color(),
             expect(derive_accent(&scheme, AccentSource::Auto).fill),
@@ -1935,7 +1958,7 @@ mod tests {
         config.notifications.accent_color = AccentColor::Red;
         app.set_config_for_test(config);
         resync(&app);
-        pump(50);
+        settle();
         assert_eq!(
             terminal.selection_color(),
             expect(derive_accent(&scheme, AccentSource::Ansi(1)).fill),
@@ -1980,10 +2003,10 @@ mod tests {
                 .expect("a profile switch");
             crate::reconcile::apply(&app, &summary);
         }
-        pump(300);
+        settle();
 
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         let toast = toast_of(&app, pane);
         assert_ne!(
             toast.colors().background,
@@ -1997,7 +2020,7 @@ mod tests {
             .activate_tab(wid, other)
             .expect("another tab to the front");
         crate::reconcile::apply(&app, &switched);
-        pump(300);
+        settle();
         assert!(live_toast(&app, pane), "the source pane is still hidden");
         assert_eq!(
             toast.colors().background,
@@ -2010,9 +2033,14 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_toast_names_its_origin_with_the_context_dot"]
     fn a_toast_names_its_origin_with_the_context_dot() {
         let (app, wid, first) = seeded_app();
+        // Panes run `cat`: a shell would retitle its pane at an unpredictable moment.
+        let mut config = app.config();
+        let default = config.default_profile.clone();
+        config.profiles.entry(default).or_default().shell = "cat".into();
+        app.set_config_for_test(config);
         let (bg, lone) = with_background_tab(&app, wid, first);
         on_desktop_notification(&app, lone, "build", "done");
-        pump(50);
+        settle();
         let toast = toast_of(&app, lone);
         let header = app.tab_widget(bg).and_then(|t| t.header_title(lone));
         let header = header.expect("the pane has a header");
@@ -2037,7 +2065,7 @@ mod tests {
             .set_pane_context(bg, lone, Some(tag))
             .expect("a context colour");
         crate::reconcile::apply(&app, &tagged);
-        pump(50);
+        settle();
         // A program-set header title reaches the toast sanitised; the
         // signal and the notification run back to back so the shell cannot
         // retitle the pane in between.
@@ -2046,7 +2074,12 @@ mod tests {
             .expect("the pane's terminal")
             .emit_by_name::<()>("title-changed", &[&"vim \u{202e}notes\u{7}".to_owned()]);
         on_desktop_notification(&app, lone, "test", "done");
-        pump(1_300);
+        // The second notification is held back by the one-per-second limit.
+        wait_for("the held-back toast", || {
+            app.attention().toasts.borrow().get(&lone).is_some_and(|t| {
+                t.is_live() && t.texts().get(1).map(String::as_str) == Some("test")
+            })
+        });
         let toast = toast_of(&app, lone);
         assert_eq!(
             toast.texts()[0],
@@ -2062,9 +2095,9 @@ mod tests {
         let (app, wid, first) = seeded_app();
         let (bg, pane) = with_background_tab(&app, wid, first);
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         toast_of(&app, pane).close_button().emit_clicked();
-        pump(50);
+        settle();
         assert!(!live_toast(&app, pane));
         assert!(
             page_of(&app, bg).needs_attention(),
@@ -2082,9 +2115,9 @@ mod tests {
         let (app, wid, first) = seeded_app();
         let (_, pane) = with_background_tab(&app, wid, first);
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         toast_of(&app, pane).close_button().emit_clicked();
-        pump(50);
+        settle();
         assert!(
             !app.attention().toasts.borrow().contains_key(&pane),
             "a closed toast is dropped, not kept until the next one"
@@ -2101,7 +2134,7 @@ mod tests {
         // toast shows: the toast falls back to the pane's own window.
         force_only_active(WindowId(uuid::Uuid::new_v4()));
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         let toast = toast_of(&app, pane);
         assert!(
             toast
@@ -2122,11 +2155,17 @@ mod tests {
         let (app, wid, first) = seeded_app();
         let (_, pane) = with_background_tab(&app, wid, first);
         on_desktop_notification(&app, pane, "build", "a");
-        pump(50);
+        settle();
         let older = toast_of(&app, pane);
         on_desktop_notification(&app, pane, "build", "b");
         // Held back by the one-per-second limit, then flushed by the timer.
-        pump(1_300);
+        wait_for("the newer toast", || {
+            app.attention()
+                .toasts
+                .borrow()
+                .get(&pane)
+                .is_some_and(|t| t.is_live() && t.texts().last().map(String::as_str) == Some("b"))
+        });
         let newer = toast_of(&app, pane);
         assert!(!older.is_live(), "one live toast per pane");
         assert!(newer.is_live());
@@ -2153,7 +2192,7 @@ mod tests {
         on_desktop_notification(&app, low, "build", "done");
         set_position(ToastPosition::TopCenter);
         on_desktop_notification(&app, high, "test", "done");
-        pump(50);
+        settle();
         let (layer, _) = app
             .window_widget(wid)
             .expect("window")
@@ -2182,7 +2221,7 @@ mod tests {
     fn prefer_in_window_toasts_in_the_active_window_and_focus_withdraws_it() {
         let (app, _w1, t1) = seeded_app();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
         let w2 = app.workspace().borrow().windows()[1].id;
         set_routing(&app, Routing::PreferInWindow);
         let sink = Rc::new(RecordingSink::default());
@@ -2193,7 +2232,7 @@ mod tests {
 
         force_only_active(w2);
         on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        settle();
         let toast = toast_of(&app, pane);
         let second = app.window_widget(w2).expect("window 2");
         assert!(
@@ -2217,7 +2256,7 @@ mod tests {
         );
 
         focus_pane_from_target(&app, &app.attention().focus_target(pane));
-        pump(100);
+        settle();
         assert!(
             !toast.is_live(),
             "focusing the pane withdraws its toast in window 2"
@@ -2237,13 +2276,13 @@ mod tests {
 
         sink.available.set(true);
         on_desktop_notification(&app, a, "build", "done");
-        pump(50);
+        settle();
         assert_eq!(sink.posted.borrow().len(), 1, "posted to the desktop");
         assert!(!live_toast(&app, a));
 
         sink.available.set(false);
         on_desktop_notification(&app, b, "build", "done");
-        pump(50);
+        settle();
         assert_eq!(sink.posted.borrow().len(), 1, "nothing more posted");
         assert!(live_toast(&app, b), "no server: a toast");
     }

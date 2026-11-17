@@ -11,8 +11,8 @@ use tililix_core::ShaderAnimation;
 use super::shader_tests::{
     focused, pane, shader_app, shader_config_with_paths, surface, two_shader_panes_on, until_shaded,
 };
-use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
-use super::{presenter_counters, pump_for, pump_until};
+use super::visibility_tests::{focused_pane, seeded_app, terminal};
+use super::{await_frame, drain_idle, presenter_counters, pump_for, pump_until, wait_for, WAIT};
 use crate::application::Application;
 use crate::terminal_widget::TerminalWidget;
 use crate::test_display::{point_at, xdotool};
@@ -41,8 +41,8 @@ fn probe_config(test: &str, pragma: &str, animation: ShaderAnimation) -> tililix
     shader_config_with_paths("fx", &[age_probe(test, pragma)], animation)
 }
 
-/// An unfocused pane under "When focused" with `cell-age 0.5` steps on the slow tick after
-/// new output. It stops once the births are older than 0.5 s (plus one final frame), then
+/// An unfocused pane under "When focused" with `cell-age 2` steps on the slow tick after
+/// new output. It stops once the births are older than 2 s (plus one final frame), then
 /// draws nothing and keeps no timer. `TILILIX_IDLE_COUNT_SECS` (default 3) sets how long the
 /// idle count runs.
 #[test]
@@ -50,7 +50,7 @@ fn probe_config(test: &str, pragma: &str, animation: ShaderAnimation) -> tililix
 fn an_unfocused_pane_with_an_age_shader_stops_drawing_once_ages_settle() {
     let (_app, _window, _a, b) = two_shader_panes_on(probe_config(
         "settle",
-        "cell-age 0.5",
+        "cell-age 2",
         ShaderAnimation::Focused,
     ));
     assert_eq!(
@@ -60,32 +60,28 @@ fn an_unfocused_pane_with_an_age_shader_stops_drawing_once_ages_settle() {
     );
     b.send_bytes(b"settle me\n");
     assert!(
-        pump_until(Duration::from_secs(2), || b
-            .imp()
-            .settle_state()
-            .0
-            .is_some()),
+        pump_until(WAIT, || b.imp().settle_state().0.is_some()),
         "the echo's births armed a deadline"
     );
+    // Sampled on every loop turn: the stepping state only lasts while the births settle.
+    let mut stepped = false;
     assert!(
-        pump_until(Duration::from_secs(1), || b.imp().animation_state()
-            == (false, true)),
-        "settling steps it on the slow tick"
-    );
-    assert!(
-        pump_until(Duration::from_secs(3), || b.imp().settle_state()
-            == (None, false)
-            && b.imp().animation_state() == (false, false)),
+        pump_until(WAIT, || {
+            stepped |= b.imp().animation_state() == (false, true);
+            b.imp().settle_state() == (None, false) && b.imp().animation_state() == (false, false)
+        }),
         "the births settled"
     );
+    assert!(stepped, "settling steps it on the slow tick");
     // The final frame.
-    pump_for(Duration::from_millis(200));
+    await_frame(&b);
     let surface = surface(&b);
     let before = presenter_counters(&surface).renders;
     let idle: u64 = std::env::var("TILILIX_IDLE_COUNT_SECS")
         .ok()
         .and_then(|secs| secs.parse().ok())
         .unwrap_or(3);
+    // A time wait: the claim is that nothing draws over `idle` seconds.
     pump_for(Duration::from_secs(idle));
     assert_eq!(
         presenter_counters(&surface).renders,
@@ -100,10 +96,11 @@ fn an_unfocused_pane_with_an_age_shader_stops_drawing_once_ages_settle() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_final_settle_frame_with_new_births_re_arms_the_deadline"]
 fn a_final_settle_frame_with_new_births_re_arms_the_deadline() {
-    // 1.5 s: room for a slow software-rendered frame before the slow tick starts.
+    // 3 s: room for a slow software-rendered frame on a loaded machine before the slow tick
+    // starts.
     let (_app, _window, _a, b) = two_shader_panes_on(probe_config(
         "rearm",
-        "cell-age 1.5",
+        "cell-age 3",
         ShaderAnimation::Focused,
     ));
     let feed = |bytes: &[u8]| {
@@ -114,7 +111,7 @@ fn a_final_settle_frame_with_new_births_re_arms_the_deadline() {
     feed(b"first\r\n");
     b.wake_shader_frame();
     assert!(
-        pump_until(Duration::from_secs(2), || b.imp().settle_state().1),
+        pump_until(WAIT, || b.imp().settle_state().1),
         "the first births armed the timer"
     );
     let first = b.imp().settle_state().0.expect("a deadline");
@@ -127,32 +124,32 @@ fn a_final_settle_frame_with_new_births_re_arms_the_deadline() {
         "the deadline ended settling"
     );
     assert!(
-        pump_until(Duration::from_secs(2), || b.imp().settle_state().1),
+        pump_until(WAIT, || b.imp().settle_state().1),
         "the final frame's births re-armed the timer"
     );
     let second = b.imp().settle_state().0.expect("a new deadline");
     assert!(second > first, "{second} after {first}");
+    let mut stepped = false;
     assert!(
-        pump_until(Duration::from_secs(1), || b.imp().animation_state()
-            == (false, true)),
-        "settling again"
-    );
-    assert!(
-        pump_until(Duration::from_secs(4), || b.imp().settle_state()
-            == (None, false)),
+        pump_until(WAIT, || {
+            stepped |= b.imp().animation_state() == (false, true);
+            b.imp().settle_state() == (None, false)
+        }),
         "and it settles"
     );
+    assert!(stepped, "settling again");
 }
 
 /// The tab's pane, shaded and focused, with the pointer over it so it gets the keys.
 fn focused_probe_pane(app: &Application, tid: TabId) -> TerminalWidget {
     let term = pane(app, tid, focused(app, tid));
     term.grab_focus();
-    pump_for(Duration::from_millis(100));
-    assert!(term.has_focus(), "precondition: the pane has the keys");
+    wait_for("the pane never got the keys", || term.has_focus());
     assert!(until_shaded(&term), "the probe linked");
     point_at(&term);
-    pump_for(Duration::from_millis(100));
+    wait_for("the pointer never reached the pane", || {
+        term.state_flags().contains(gtk4::StateFlags::PRELIGHT)
+    });
     term
 }
 
@@ -160,7 +157,7 @@ fn focused_probe_pane(app: &Application, tid: TabId) -> TerminalWidget {
 /// meanwhile.
 fn births_until(term: &TerminalWidget, cause: CellCause) -> CauseSet {
     let mut seen = CauseSet::default();
-    pump_until(Duration::from_secs(3), || {
+    pump_until(WAIT, || {
         seen = seen.union(term.imp().take_births_seen());
         seen.contains(cause)
     });
@@ -211,7 +208,7 @@ fn every_paste_path_marks_its_echo_pasted() {
         .expect("a window");
     let pasted = |text: &str, paste: &dyn Fn()| {
         term.clipboard().set_text(text);
-        pump_for(Duration::from_millis(50));
+        drain_idle();
         term.imp().take_births_seen();
         paste();
         births_until(&term, CellCause::Pasted).contains(CellCause::Pasted)
@@ -230,7 +227,7 @@ fn every_paste_path_marks_its_echo_pasted() {
         pasted("sudo true\n", &|| {
             term.imp().paste_from_clipboard(&term, &term.clipboard());
             assert!(
-                pump_until(Duration::from_secs(2), || window.visible_dialog().is_some()),
+                pump_until(WAIT, || window.visible_dialog().is_some()),
                 "a risky paste asks first"
             );
             let dialog = window
@@ -271,7 +268,7 @@ fn wheel_scrolling_bumps_the_viewport_move_counter_and_output_does_not() {
     term.imp()
         .with_terminal(LockSite::Other, |t| t.feed(b"more output\r\n"))
         .expect("the terminal");
-    pump(100);
+    await_frame(&term);
     assert_eq!(
         term.imp().viewport_moves_for_test(),
         before + 1,
@@ -291,6 +288,46 @@ fn wheel_scrolling_bumps_the_viewport_move_counter_and_output_does_not() {
     );
 }
 
+/// A background reflow re-wraps the rows a pane shows: its cells moved, nobody wrote them, so
+/// no frame presents a birth for them.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh reflow_rewrapped_cells_are_not_born"]
+fn reflow_rewrapped_cells_are_not_born() {
+    let (app, tid) = shader_app(probe_config(
+        "relayout",
+        "cell-age 0.5",
+        ShaderAnimation::Focused,
+    ));
+    let term = focused_probe_pane(&app, tid);
+    let history: String = (0..60_000)
+        .map(|n| format!("history {n:06}: the quick brown fox jumps over the lazy dog\r\n"))
+        .collect();
+    let imp = term.imp();
+    imp.with_terminal(LockSite::Other, |t| t.feed(history.as_bytes()))
+        .expect("the terminal");
+    imp.resize_terminal_and_copy(|t| t.resize(24, 40))
+        .expect("the lock")
+        .expect("resize");
+    // Looking at stale rows: the timer reflows them at once, under the viewport.
+    imp.with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(0))
+        .expect("the terminal");
+    let stale = |term: &TerminalWidget| {
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.reflow_state().stale_rows)
+            .expect("the terminal")
+    };
+    assert!(stale(&term) > 0, "the resize reflowed everything");
+    await_frame(&term);
+    imp.take_births_seen();
+    wait_for("the reflow never ended", || stale(&term) == 0);
+    await_frame(&term);
+    let seen = imp.take_births_seen();
+    assert!(
+        !seen.contains(CellCause::Written) && !seen.contains(CellCause::Scrolled),
+        "re-wrapped cells were born: {seen:?}"
+    );
+}
+
 /// A final settle frame drawn before the deadline (a timer firing early, a lagging frame
 /// clock) does not end settling: the pane keeps drawing until a frame at or after the
 /// deadline shows every effect at its end.
@@ -307,7 +344,7 @@ fn an_early_final_frame_keeps_the_pane_settling() {
         .expect("the terminal");
     b.wake_shader_frame();
     assert!(
-        pump_until(Duration::from_secs(2), || b.imp().settle_state().1),
+        pump_until(WAIT, || b.imp().settle_state().1),
         "the births armed the timer"
     );
     let deadline = b.imp().settle_state().0.expect("a deadline");
@@ -319,8 +356,7 @@ fn an_early_final_frame_keeps_the_pane_settling() {
             .map(|shader| shader.now_us)
     };
     assert!(
-        pump_until(Duration::from_secs(3), || b.imp().settle_state()
-            == (None, false)
+        pump_until(WAIT, || b.imp().settle_state() == (None, false)
             && drawn_at() >= Some(deadline)),
         "the last frame, at {:?}, stopped short of the deadline {deadline}",
         drawn_at()

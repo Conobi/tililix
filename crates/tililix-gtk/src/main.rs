@@ -53,6 +53,7 @@ mod priority;
 mod profile_picker;
 mod reconcile;
 mod scoped_css;
+mod search_spinner;
 mod shader_inputs;
 mod shader_library;
 mod shader_loader;

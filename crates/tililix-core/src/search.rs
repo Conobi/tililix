@@ -1,18 +1,26 @@
 //! Pure scrollback-search logic for the find card. No I/O, no time source,
-//! no threads, no FFI; every function is total. `index` holds the copy of
-//! the pane's text, `matcher` finds matches in it, `matches` holds them and
-//! the navigation rules, `sync` plans how the copy follows the terminal,
-//! `schedule` holds the time constants, and `view` the find card's rules
-//! between the worker's posts and the frame.
+//! no threads, no FFI; every function is total. `store` holds the copy of
+//! the pane's text as logical lines, `matcher` finds matches in it, `matches`
+//! holds them and the navigation rules, `sync` plans how the copy follows the
+//! terminal, `progress` and `schedule` hold the build's state and time
+//! constants, and `select` the selected match's rules between the
+//! maintainer's posts and the frame.
 
-pub mod index;
 pub mod matcher;
 pub mod matches;
+pub mod progress;
 pub mod schedule;
+pub mod select;
+pub mod store;
 pub mod sync;
-pub mod view;
+#[cfg(test)]
+mod testing;
 
 use tililix_vt::snapshot::Viewport;
+
+/// Longest needle the scan can be asked for: 256 chars of 4 bytes. Sizes the
+/// seam window kept between chunks.
+pub const MAX_NEEDLE_BYTES: usize = 256 * 4;
 
 /// Longest query searched for, in bytes.
 pub const MAX_QUERY_BYTES: usize = 1024;
@@ -21,9 +29,6 @@ pub const MAX_QUERY_BYTES: usize = 1024;
 /// looking further back and the counter shows "+". Screen matches count on
 /// top.
 pub const HISTORY_CAP: usize = 10_000;
-
-/// Most scrollbar marks drawn; more matches are sampled by index.
-pub const MAX_MARKS: usize = 1024;
 
 /// The query as searched for: its first line, each tab as one space,
 /// every other control character (C0, DEL, C1) removed, cut to
@@ -45,26 +50,115 @@ pub fn normalize_query(raw: &str) -> String {
     out
 }
 
-/// The card's counter and whether the box shows the error style:
-/// `""` for an empty query, `"0/0"` with nothing found (error once the
-/// search is complete), else `"{selected + 1, or 0}/{total}"` with `"+"` when
-/// capped. `selected` counts from the newest (0 = newest). Numbers of five
-/// digits or more are grouped by three with U+202F ("1/10 214+").
-pub fn counter_label(
+/// What the find card shows for a search in a given state.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CardState {
+    /// The counter's text, `""` while nothing is claimed.
+    pub label: String,
+    /// The entry shows its error style: the search finished and found nothing.
+    pub error: bool,
+    /// What screen readers get for the counter.
+    pub words: CounterWords,
+    /// The busy spinner.
+    pub spinner: Spinner,
+}
+
+/// The counter's meaning in words, for the UI to translate.
+#[derive(Debug, PartialEq, Eq)]
+pub enum CounterWords {
+    /// Nothing is said: no query, or a search still building with nothing
+    /// found ("no matches" would claim a history nobody searched yet).
+    Silent,
+    NoMatches,
+    /// "`k` of `n` matches"; `k` is 0 when none is selected, `capped` says
+    /// the search stopped counting at a limit.
+    Of {
+        k: usize,
+        n: usize,
+        capped: bool,
+    },
+}
+
+/// The busy spinner's state.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Spinner {
+    Hidden,
+    /// Building, but not for [`progress::SPINNER_DELAY`] yet: a quick answer
+    /// never flashes it. Shows after this long.
+    After(std::time::Duration),
+    /// Shows, worded with the share of the history searched when known.
+    Shown(Option<u32>),
+}
+
+/// The card's state for a query (`query_empty`, and the `needle_len` it is
+/// searched as: past [`MAX_NEEDLE_BYTES`] nothing is searched, so the card
+/// stays as quiet as for an empty query), the current match (`selected`
+/// counts from 0), the set (`total` matches, `capped`), the search's
+/// `progress` and how long it has been building (`building_for`).
+///
+/// The counter is `""` for an empty query, and while the search is still
+/// building with nothing found (only the spinner shows). `"0/0"` with the
+/// error style only when the search is complete and found nothing. A `"+"`
+/// ends the number only for the cap or when the search cannot complete
+/// (memory ceiling, a given-up chunk, search off); being incomplete never
+/// adds one.
+pub fn card_state(
+    query_empty: bool,
+    needle_len: usize,
+    selected: Option<usize>,
+    total: usize,
+    capped: bool,
+    progress: &progress::Progress,
+    building_for: std::time::Duration,
+) -> CardState {
+    let query_empty = query_empty || needle_len > MAX_NEEDLE_BYTES;
+    let building = matches!(progress, progress::Progress::Building { .. });
+    let (label, error) = progress_counter_label(query_empty, selected, total, progress, capped);
+    let words = match (query_empty, total) {
+        (true, _) => CounterWords::Silent,
+        (false, 0) if building => CounterWords::Silent,
+        (false, 0) => CounterWords::NoMatches,
+        (false, n) => CounterWords::Of {
+            k: selected.map_or(0, |i| i + 1),
+            n,
+            capped,
+        },
+    };
+    let spinner = match (building && !query_empty, building_for) {
+        (false, _) => Spinner::Hidden,
+        (true, waited) if waited < progress::SPINNER_DELAY => {
+            Spinner::After(progress::SPINNER_DELAY - waited)
+        }
+        (true, _) => Spinner::Shown(progress.percent()),
+    };
+    CardState {
+        label,
+        error,
+        words,
+        spinner,
+    }
+}
+
+/// The counter's text and whether the box shows the error style: see
+/// [`card_state`].
+fn progress_counter_label(
     query_empty: bool,
     selected: Option<usize>,
     total: usize,
-    complete: bool,
+    progress: &progress::Progress,
     capped: bool,
 ) -> (String, bool) {
-    if query_empty {
+    use progress::Progress;
+    if query_empty || (total == 0 && matches!(progress, Progress::Building { .. })) {
         return (String::new(), false);
     }
+    let cannot = matches!(progress, Progress::CannotComplete(_));
+    let plus = if capped || cannot { "+" } else { "" };
     if total == 0 {
-        return ("0/0".to_owned(), complete);
+        let error = matches!(progress, Progress::Complete);
+        return (format!("0/0{plus}"), error);
     }
     let k = selected.map_or(0, |i| i.saturating_add(1));
-    let plus = if capped { "+" } else { "" };
     (format!("{}/{}{plus}", grouped(k), grouped(total)), false)
 }
 
@@ -127,19 +221,31 @@ pub fn snap_corner(card_centre: (f64, f64), pane_size: (f64, f64)) -> Corner {
     }
 }
 
-/// Indices of a match list to mark: all of them up to `max`, else `max`
-/// evenly spaced ones including the first and the last. Strictly increasing.
-pub fn mark_picks(total: usize, max: usize) -> Vec<usize> {
-    if total <= max {
-        return (0..total).collect();
+/// What a frame saw of the terminal, which the marks strip follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkView {
+    /// Rows removed from the top for good.
+    pub pruned: u64,
+    /// Rows of the scrollback and the screen.
+    pub total: u64,
+    /// Rows the view shows.
+    pub len: u64,
+    /// The terminal's layout generation: rows move when it changes.
+    pub layout: u64,
+}
+
+/// The screen rows of the marks at absolute rows `abs`, computed for layout
+/// `marks_layout`: less the pruned rows, so a prune shifts them without a
+/// recompute. Marks of another layout than the view's are empty: a resize or
+/// reflow moved their rows.
+pub fn marks_on_screen(abs: &[u64], marks_layout: u64, view: MarkView) -> Vec<usize> {
+    if marks_layout != view.layout {
+        return Vec::new();
     }
-    match max {
-        0 => Vec::new(),
-        1 => vec![0],
-        _ => (0..max)
-            .map(|i| ((i as u128 * (total - 1) as u128) / (max - 1) as u128) as usize)
-            .collect(),
-    }
+    abs.iter()
+        .filter_map(|&row| usize::try_from(row.checked_sub(view.pruned)?).ok())
+        .filter(|&row| (row as u64) < view.total)
+        .collect()
 }
 
 /// Pixel rows of a `track_px` scrollbar track for absolute `rows` of a
@@ -164,6 +270,252 @@ pub fn mark_buckets(rows: &[usize], total_rows: usize, track_px: u32) -> Vec<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use progress::{Progress, Why};
+
+    const BUILDING: Progress = Progress::Building {
+        scanned: 1,
+        backlog: 10,
+    };
+
+    fn card(total: usize, progress: &Progress, building_for_ms: u64) -> CardState {
+        let waited = std::time::Duration::from_millis(building_for_ms);
+        card_state(
+            false,
+            1,
+            (total > 0).then_some(0),
+            total,
+            false,
+            progress,
+            waited,
+        )
+    }
+
+    #[test]
+    fn while_building_with_no_match_only_the_spinner_shows() {
+        let quick = card(0, &BUILDING, 150);
+        assert_eq!((quick.label.as_str(), quick.error), ("", false));
+        assert_eq!(
+            quick.words,
+            CounterWords::Silent,
+            "no claim about unsearched history"
+        );
+        assert_eq!(
+            quick.spinner,
+            Spinner::After(std::time::Duration::from_millis(50)),
+            "not yet: a quick answer never flashes it"
+        );
+        assert_eq!(card(0, &BUILDING, 250).spinner, Spinner::Shown(Some(10)));
+        assert_eq!(
+            card(
+                0,
+                &Progress::Building {
+                    scanned: 0,
+                    backlog: 0
+                },
+                250
+            )
+            .spinner,
+            Spinner::Shown(None),
+            "no numbers yet"
+        );
+        assert_eq!(
+            card(0, &BUILDING, 0).spinner,
+            Spinner::After(progress::SPINNER_DELAY)
+        );
+    }
+
+    #[test]
+    fn matches_found_while_building_show_a_count_and_keep_the_spinner() {
+        let found = card(1, &BUILDING, 250);
+        assert_eq!(
+            found.label, "1/1",
+            "no plus: building is not incomplete for good"
+        );
+        assert_eq!(
+            found.words,
+            CounterWords::Of {
+                k: 1,
+                n: 1,
+                capped: false
+            }
+        );
+        assert_eq!(found.spinner, Spinner::Shown(Some(10)));
+    }
+
+    #[test]
+    fn zero_zero_and_error_only_when_complete() {
+        let done = card(0, &Progress::Complete, 999);
+        assert_eq!((done.label.as_str(), done.error), ("0/0", true));
+        assert_eq!(done.words, CounterWords::NoMatches);
+        assert_eq!(done.spinner, Spinner::Hidden);
+        let waiting = card(0, &BUILDING, 999);
+        assert!(waiting.label.is_empty() && !waiting.error);
+    }
+
+    #[test]
+    fn a_search_that_cannot_complete_drops_the_spinner_and_adds_a_plus() {
+        let state = card(1, &Progress::CannotComplete(Why::CeilingStopped), 999);
+        assert_eq!(state.label, "1/1+");
+        assert_eq!(state.spinner, Spinner::Hidden);
+    }
+
+    #[test]
+    fn an_empty_query_says_and_shows_nothing() {
+        let idle = card_state(true, 0, None, 0, false, &BUILDING, std::time::Duration::MAX);
+        assert_eq!(idle.label, "");
+        assert_eq!(
+            (idle.words, idle.spinner),
+            (CounterWords::Silent, Spinner::Hidden)
+        );
+    }
+
+    #[test]
+    fn a_needle_too_long_to_search_shows_no_counter_and_no_error() {
+        let long = card_state(
+            false,
+            MAX_NEEDLE_BYTES + 1,
+            None,
+            0,
+            false,
+            &Progress::Complete,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!((long.label.as_str(), long.error), ("", false));
+        assert_eq!(
+            (long.words, long.spinner),
+            (CounterWords::Silent, Spinner::Hidden)
+        );
+    }
+
+    #[test]
+    fn the_words_follow_the_cap_and_the_selection() {
+        let capped = card_state(
+            false,
+            1,
+            Some(2),
+            120,
+            true,
+            &Progress::Complete,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(
+            capped.words,
+            CounterWords::Of {
+                k: 3,
+                n: 120,
+                capped: true
+            }
+        );
+        let none = card_state(
+            false,
+            1,
+            None,
+            120,
+            false,
+            &Progress::Complete,
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(
+            none.words,
+            CounterWords::Of {
+                k: 0,
+                n: 120,
+                capped: false
+            }
+        );
+    }
+
+    fn view(pruned: u64, total: u64) -> MarkView {
+        MarkView {
+            pruned,
+            total,
+            len: 24,
+            layout: 7,
+        }
+    }
+
+    #[test]
+    fn marks_sit_on_absolute_rows_so_a_prune_shifts_them() {
+        let abs = [100, 200, 300];
+        assert_eq!(marks_on_screen(&abs, 7, view(0, 1_000)), [100, 200, 300]);
+        assert_eq!(marks_on_screen(&abs, 7, view(40, 960)), [60, 160, 260]);
+        assert_eq!(marks_on_screen(&abs, 7, view(150, 850)), [50, 150]);
+        assert_eq!(
+            marks_on_screen(&abs, 7, view(0, 250)),
+            [100, 200],
+            "past the end"
+        );
+    }
+
+    #[test]
+    fn marks_of_a_replaced_layout_are_hidden() {
+        assert!(marks_on_screen(&[100, 200], 6, view(0, 1_000)).is_empty());
+    }
+
+    #[test]
+    fn counter_label_never_shows_0_0_while_building() {
+        let building = Progress::Building {
+            scanned: 3,
+            backlog: 10,
+        };
+        assert_eq!(
+            progress_counter_label(false, None, 0, &building, false),
+            (String::new(), false),
+            "only the spinner shows"
+        );
+        assert_eq!(
+            progress_counter_label(false, Some(2), 120, &building, false),
+            ("3/120".to_owned(), false),
+            "matches show, with no \"+\" for being incomplete"
+        );
+        assert_eq!(
+            progress_counter_label(false, None, 0, &Progress::Complete, false),
+            ("0/0".to_owned(), true),
+            "0/0 and the error style only once complete"
+        );
+        assert_eq!(
+            progress_counter_label(true, None, 0, &building, false).0,
+            ""
+        );
+    }
+
+    #[test]
+    fn counter_label_plus_only_for_cap_ceiling_cannot_complete() {
+        let building = Progress::Building {
+            scanned: 3,
+            backlog: 10,
+        };
+        assert_eq!(
+            progress_counter_label(false, Some(0), 9_999, &Progress::Complete, true).0,
+            "1/9999+"
+        );
+        assert_eq!(
+            progress_counter_label(false, Some(1), 12, &Progress::Complete, false).0,
+            "2/12"
+        );
+        for why in [
+            Why::CeilingStopped,
+            Why::ChunkGivenUp,
+            Why::LineCut,
+            Why::MaintainerDisabled,
+        ] {
+            let state = Progress::CannotComplete(why);
+            assert_eq!(
+                progress_counter_label(false, Some(1), 12, &state, false).0,
+                "2/12+"
+            );
+            assert_eq!(
+                progress_counter_label(false, None, 0, &state, false),
+                ("0/0+".to_owned(), false),
+                "never the error style when matches may be missing"
+            );
+        }
+        assert_eq!(
+            progress_counter_label(false, Some(1), 12, &building, true).0,
+            "2/12+"
+        );
+    }
     use proptest::prelude::*;
 
     #[test]
@@ -229,42 +581,13 @@ mod tests {
     }
 
     #[test]
-    fn counter_label_states() {
+    fn counts_group_thousands_with_a_narrow_space() {
         assert_eq!(
-            counter_label(true, None, 5, true, false),
-            (String::new(), false)
-        );
-        assert_eq!(
-            counter_label(false, None, 0, false, false),
-            ("0/0".to_owned(), false)
-        );
-        assert_eq!(
-            counter_label(false, None, 0, true, false),
-            ("0/0".to_owned(), true),
-            "red once complete"
-        );
-        assert_eq!(
-            counter_label(false, Some(2), 120, false, false),
-            ("3/120".to_owned(), false)
-        );
-        assert_eq!(
-            counter_label(false, None, 120, true, false),
-            ("0/120".to_owned(), false)
-        );
-        assert_eq!(
-            counter_label(false, Some(0), 9_999, true, true),
-            ("1/9999+".to_owned(), false)
-        );
-    }
-
-    #[test]
-    fn counter_label_groups_thousands_with_a_narrow_space() {
-        assert_eq!(
-            counter_label(false, Some(0), 10_214, true, true).0,
+            progress_counter_label(false, Some(0), 10_214, &Progress::Complete, true).0,
             "1/10\u{202F}214+"
         );
         assert_eq!(
-            counter_label(false, Some(12_344), 1_234_567, false, false).0,
+            progress_counter_label(false, Some(12_344), 1_234_567, &Progress::Complete, false).0,
             "12\u{202F}345/1\u{202F}234\u{202F}567"
         );
     }
@@ -356,7 +679,6 @@ mod tests {
         assert!(mark_buckets(&[1, 2], 0, 10).is_empty());
         assert!(mark_buckets(&[1, 2], 10, 0).is_empty());
         assert_eq!(HISTORY_CAP, 10_000);
-        assert_eq!(MAX_MARKS, 1024);
     }
 
     proptest! {
@@ -375,33 +697,13 @@ mod tests {
             };
             prop_assert_eq!(corner, want);
         }
-
-        #[test]
-        fn mark_picks_keep_ends_and_never_exceed_max(total in 0usize..20_000, max in 0usize..2_000) {
-            let picks = mark_picks(total, max);
-            prop_assert_eq!(picks.len(), total.min(max));
-            prop_assert!(picks.windows(2).all(|w| w[0] < w[1]), "strictly increasing");
-            prop_assert!(picks.iter().all(|&i| i < total));
-            if !picks.is_empty() {
-                prop_assert_eq!(picks[0], 0);
-            }
-            if picks.len() >= 2 {
-                prop_assert_eq!(picks[picks.len() - 1], total - 1);
-            }
-        }
     }
 
     #[test]
-    fn counter_label_groups_six_digit_numbers_without_a_leading_space() {
-        let label = counter_label(false, Some(123_455), 205_000, true, false).0;
+    fn counts_group_six_digit_numbers_without_a_leading_space() {
+        let label =
+            progress_counter_label(false, Some(123_455), 205_000, &Progress::Complete, false).0;
         assert_eq!(label, "123\u{202F}456/205\u{202F}000");
-    }
-
-    // Kills the deleted `0` and `1` arms: fewer than two marks need no spacing.
-    #[test]
-    fn mark_picks_with_room_for_zero_or_one_mark() {
-        assert_eq!(mark_picks(5, 0), Vec::<usize>::new());
-        assert_eq!(mark_picks(5, 1), vec![0]);
     }
 
     // Kills `total_rows - 1` → `+ 1` / `/ 1`: a row past the end marks the last row.

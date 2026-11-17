@@ -885,23 +885,28 @@ impl super::TerminalWidget {
         if let (LockSite::Draw, Some(held)) = (site, held.get()) {
             crate::bench::record_draw_hold(held);
         }
-        // Built from the latest results and this snapshot's own origin, so
-        // they hold for it by construction; a held frame (mode 2026) keeps
-        // those it was built with.
-        if refresh != Refresh::Held {
-            let highlights = self.search_highlights_for(&snap);
-            snap.set_search(highlights);
+        // The primary screen's matches were resolved in the lock hold that
+        // copied the rows; the alternate screen's come off the copied rows. A
+        // held frame (mode 2026) keeps those it was built with.
+        if let Refresh::Copied(fed) = refresh {
+            if let Some(cells) = self.alternate_search_cells(fed, &snap) {
+                snap.set_search_cells(cells);
+            }
+            self.follow_marks();
         }
         let background =
             matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
         let kitty_stamp = matches!(refresh, Refresh::Copied(_))
             .then(|| snap.kitty_stamp())
             .flatten();
+        let compression_token =
+            matches!(refresh, Refresh::Copied(_)).then(|| snap.compression_token());
         drop(snap);
         if let Some(background) = background {
             self.note_terminal_background(background);
         }
         self.consider_animation_kick(kitty_stamp);
+        self.consider_compression_wake(compression_token);
         self.record_lock_use(Some(mode), refresh, site);
         let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
@@ -963,6 +968,11 @@ impl super::TerminalWidget {
             }
         }
         let outcome = t.begin_snapshot(&mut guard, snap);
+        if outcome == BeginOutcome::Updated {
+            // The same hold that copied the rows places the matches on them.
+            let cells = self.primary_search_cells(t, fed, snap).unwrap_or_default();
+            snap.set_search_cells(cells);
+        }
         (guard, fed, outcome)
     }
 
@@ -989,7 +999,7 @@ impl super::TerminalWidget {
         let hold = self.hold_state();
         let shared = self.shared.borrow().clone()?;
         let mut snap = self.frame.snapshot.borrow_mut();
-        let Some((resized, copy)) = shared.with_terminal(LockSite::Other, |t| {
+        let Some((resized, copy, token, reflow)) = shared.with_terminal(LockSite::Other, |t| {
             let resized = resize(t);
             let copy = match (&resized, &render) {
                 (Ok(()), Some(render)) => {
@@ -997,13 +1007,18 @@ impl super::TerminalWidget {
                 }
                 _ => None,
             };
-            (resized, copy)
+            (resized, copy, t.compression_token(), t.reflow_state())
         }) else {
             self.frame.snapshot_usable.set(false);
             #[cfg(test)]
             self.frame.lock_uses.borrow_mut().push("resize-refused");
             return None;
         };
+        // A resize moves the token and may leave old history to reflow later, hidden pane or not.
+        self.consider_compression_wake(Some(token));
+        if resized.is_ok() {
+            self.consider_reflow_wake(reflow);
+        }
         match copy {
             Some((mut guard, _, outcome)) => {
                 guard.finish_snapshot(&mut snap);

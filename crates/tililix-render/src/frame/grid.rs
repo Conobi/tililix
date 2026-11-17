@@ -509,6 +509,7 @@ pub(crate) fn age_clock(now_us: i64, inputs: &AgeInputs) -> AgeClock {
         paste_open: inputs.paste_open,
         viewport_moves: inputs.viewport_moves,
         scroll_delta: inputs.scroll_delta,
+        relayout: inputs.relayout,
     }
 }
 
@@ -1808,6 +1809,7 @@ mod tests {
                     paste_open: *pasted,
                     viewport_moves: moves,
                     scroll_delta: None,
+                    relayout: false,
                 };
                 grid.set_age(Some(age_clock(now_us, &inputs)));
                 grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));

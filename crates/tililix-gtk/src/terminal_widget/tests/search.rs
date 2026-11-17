@@ -1,13 +1,17 @@
 //! Find card display tests; each runs alone through scripts/gtk-test.sh.
 
 use super::visibility_tests::{
-    activate, background_tab, focused_pane, pump, seeded_app, shows, split, terminal,
+    activate, background_tab, focused_pane, seeded_search_app, shows, split, terminal,
 };
 use super::*;
 use crate::application::Application;
 use gtk4::prelude::*;
+use std::sync::Arc;
 use tililix_core::search::matches::{MatchSet, Nav};
+use tililix_core::search::progress::Progress;
 use tililix_core::{PaneId, TabId};
+use tililix_term::maintainer::{Event, MatchesUpdate, ProgressUpdate};
+use tililix_vt::snapshot::ScreenKey;
 
 /// Whether `card`'s entry holds the keyboard focus (its inner `GtkText` does).
 fn entry_has_focus(card: &crate::find_card::FindCard) -> bool {
@@ -16,10 +20,10 @@ fn entry_has_focus(card: &crate::find_card::FindCard) -> bool {
 
 /// A fresh window's focused pane, its card open with the entry focused.
 fn open_card() -> (Application, TabId, TerminalWidget) {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     term.grab_focus();
-    pump(100);
+    wait_for("the pane never got the keys", || term.has_focus());
     term.open_find();
     assert!(
         pump_until(Duration::from_secs(2), || term
@@ -76,7 +80,7 @@ fn search_for(term: &TerminalWidget, query: &str) {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh find_next_falls_through_when_card_closed"]
 fn find_next_falls_through_when_card_closed() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     assert!(!term.try_perform_action("terminal.find-next"), "no card");
     assert!(
@@ -93,11 +97,10 @@ fn find_next_falls_through_when_card_closed() {
         .expect("a card")
         .entry
         .set_text("x");
-    pump(50);
-    assert!(
-        term.try_perform_action("terminal.find-next"),
-        "open with a query"
-    );
+    drain_idle();
+    wait_for("open with a query", || {
+        term.try_perform_action("terminal.find-next")
+    });
     assert!(term.try_perform_action("terminal.find-previous"));
     term.close_find();
     assert!(
@@ -106,23 +109,69 @@ fn find_next_falls_through_when_card_closed() {
     );
 }
 
-/// Closing the card stops and joins the pane's worker and clears its anchor.
+/// Every pane has its maintainer from the start, with no card open.
 #[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_the_card_stops_the_worker"]
-fn closing_the_card_stops_the_worker() {
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh maintainer_exists_without_a_card"]
+fn maintainer_exists_without_a_card() {
+    let (app, _wid, tid) = seeded_search_app();
+    let term = terminal(&app, tid, focused_pane(&app, tid));
+    assert!(!term.search_open_for_test(), "no card");
+    assert!(
+        term.search_maintainer_running_for_test(),
+        "yet a maintainer"
+    );
+    assert_eq!(term.search_counter_for_test(), "");
+}
+
+/// Closing the card keeps the pane's copy; reopening answers the last query
+/// from it, without reading the terminal again.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_the_card_keeps_the_copy_and_reopening_answers_at_once"]
+fn closing_the_card_keeps_the_copy_and_reopening_answers_at_once() {
     let (_app, _tid, term) = open_card();
     print_lines(&term, &numbered(100, 10));
     search_for(&term, "needle");
-    assert!(term.search_worker_running_for_test());
-    let anchored = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.row_anchor().is_some())
-    };
-    assert_eq!(anchored(), Some(true), "the worker tracks a row while open");
+    let counter = term.search_counter_for_test();
+    assert!(counter.ends_with("/10"), "{counter}");
+    wait_for("the copy never settled", || term.search_settled_for_test());
+    let read = term.search_stats_for_test().lines_read;
     term.close_find();
-    assert!(!term.search_worker_running_for_test(), "stopped and joined");
-    assert_eq!(anchored(), Some(false), "no anchor once closed");
-    assert_eq!(term.search_counter_for_test(), "");
+    assert!(term.search_maintainer_running_for_test(), "the copy stays");
+    assert_eq!(term.search_counter_for_test(), "", "no counter closed");
+    term.open_find();
+    wait_for("the card never reopened", || term.search_open_for_test());
+    wait_for("the last query was not answered", || {
+        term.search_counter_for_test() == counter
+    });
+    assert_eq!(
+        term.search_stats_for_test().lines_read,
+        read,
+        "answered from the copy, not from the terminal"
+    );
+}
+
+/// Dropping a pane joins its maintainer: nothing keeps the terminal alive.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh dispose_joins_the_maintainer"]
+fn dispose_joins_the_maintainer() {
+    crate::test_display::init_test_display();
+    TerminalWidget::start_maintainers_for_test();
+    let launch = tililix_pty::Launch::command(&["cat".into()], std::path::Path::new("/"))
+        .expect("cat is on PATH");
+    set_pending_launch(launch, None);
+    let widget = TerminalWidget::new();
+    let shared = widget.imp().shared_for_test().expect("a terminal");
+    wait_for("no maintainer", || {
+        widget.search_maintainer_running_for_test()
+    });
+    assert!(std::sync::Arc::strong_count(&shared) > 1, "threads hold it");
+    drop(widget);
+    drain_idle();
+    assert_eq!(
+        std::sync::Arc::strong_count(&shared),
+        1,
+        "the maintainer's thread was joined"
+    );
 }
 
 /// A post that lands after the card closed (an idle queued before the
@@ -133,11 +182,16 @@ fn posts_after_close_are_dropped() {
     let (_app, _tid, term) = open_card();
     print_lines(&term, &numbered(50, 5));
     search_for(&term, "needle");
-    let applied = term.search_applied_for_test();
+    let generation = term.search_generation_for_test();
     term.close_find();
-    term.inject_search_update_for_test(MatchSet::from_matches(1, vec![], vec![], 0..0, false));
-    pump(100);
-    assert_eq!(term.search_applied_for_test(), applied, "dropped");
+    term.inject_search_event_for_test(Event::Matches(MatchesUpdate {
+        generation,
+        matches: Arc::new(MatchSet::new()),
+        content: 0,
+        screen: ScreenKey::Primary,
+    }));
+    drain_idle();
+    assert!(term.imp().search.latest.borrow().is_none(), "dropped");
     term.imp().refresh_snapshot_blocking();
     assert!(term.imp().snapshot().visible_search().is_empty());
 }
@@ -175,7 +229,7 @@ fn find_while_open_selects_the_query() {
     let (_app, _tid, term) = open_card();
     let card = term.find_card_for_test().expect("card");
     card.entry.set_text("abc");
-    pump(50);
+    drain_idle();
     assert_eq!(card.entry.selection_bounds(), None);
     assert!(term.try_perform_action("terminal.find"));
     assert!(pump_until(Duration::from_secs(2), || card
@@ -193,7 +247,7 @@ fn escape_closes_card_and_refocuses_terminal() {
     let (_app, _tid, term) = open_card();
     let card = term.find_card_for_test().expect("card");
     card.entry.set_text("keep");
-    pump(50);
+    drain_idle();
     let handled = card.nav_keys.emit_by_name::<bool>(
         "key-pressed",
         &[
@@ -233,7 +287,7 @@ fn card_runs_only_allow_listed_actions() {
     assert!(!press(gdk4::Key::period, ctrl), "Ctrl+. goes to the entry");
     assert!(!press(gdk4::Key::C, ctrl_shift), "copy goes to the entry");
     card.entry.set_text("x");
-    pump(50);
+    drain_idle();
     assert!(
         press(gdk4::Key::G, ctrl_shift),
         "Ctrl+Shift+G is Next everywhere"
@@ -256,18 +310,51 @@ fn card_keys_never_reach_the_pty() {
     let card = term.find_card_for_test().expect("card");
     let writes = term.capture_pty_writes();
     point_at(&card.entry);
-    pump(100);
+    wait_for("the entry never got the keys", || entry_has_focus(&card));
     assert!(
         entry_has_focus(&card),
         "precondition: the entry has the keys"
     );
+    // The entry's input method takes keys only after GTK saw the focus arrive, with no signal
+    // to wait on: probe with `a` until one lands, then clear it.
+    let mut last = None::<Instant>;
+    wait_for("the entry never took a key", || {
+        if card.entry.text().is_empty()
+            && last.is_none_or(|at| at.elapsed() > Duration::from_millis(300))
+        {
+            xdotool(&["key", "a"]);
+            last = Some(Instant::now());
+        }
+        !card.entry.text().is_empty()
+    });
+    card.entry.set_text("");
     xdotool(&["key", "a", "b", "c", "ctrl+d", "ctrl+c", "ctrl+period"]);
-    pump(300);
-    xdotool(&["key", "Escape"]); // closes the entry's emoji chooser
-    pump(300);
+    wait_for("the entry never got the letters", || {
+        card.entry.text().starts_with("abc")
+    });
+    // The emoji chooser is a popover child of the entry or of its inner text.
+    let chooser_focused = || {
+        let inner = card.entry.delegate().map(|d| d.upcast::<gtk4::Widget>());
+        std::iter::once(card.entry.clone().upcast::<gtk4::Widget>())
+            .chain(inner)
+            .any(|owner| {
+                std::iter::successors(owner.first_child(), gtk4::Widget::next_sibling).any(
+                    |child| {
+                        child.is::<gtk4::Popover>()
+                            && child.is_mapped()
+                            && child.state_flags().contains(gtk4::StateFlags::FOCUS_WITHIN)
+                    },
+                )
+            })
+    };
+    // Escape goes to the chooser only once it has the focus; sooner it would close the card.
+    wait_for("the emoji chooser never took the focus", chooser_focused);
+    xdotool(&["key", "Escape"]);
+    // A frame-count wait: the keys travel through X into GTK; none may reach the PTY.
+    wait_frames(&term, 8);
     point_at(&card.entry);
     xdotool(&["key", "Return", "Escape"]);
-    pump(300);
+    wait_frames(&term, 8);
     let mut sent = Vec::new();
     while let Ok(bytes) = writes.try_recv() {
         sent.extend(bytes);
@@ -279,52 +366,44 @@ fn card_keys_never_reach_the_pty() {
     );
 }
 
-/// Each copied frame builds its highlights from the latest results and its
-/// own snapshot; closing the card clears them and leaves the view where the
-/// search put it.
+/// One card over 200 lines, through what a long session does to it, one
+/// claim at a time: output while scrolled up, a full-screen program, closing.
 #[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_card_keeps_viewport_and_clears_highlights"]
-fn closing_card_keeps_viewport_and_clears_highlights() {
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_session_keeps_the_view_through_output_the_alternate_screen_and_close"]
+fn a_session_keeps_the_view_through_output_the_alternate_screen_and_close() {
     let (_app, _tid, term) = open_card();
     print_lines(&term, &numbered(200, 10));
     search_for(&term, "needle");
-    for _ in 0..8 {
-        assert!(term.find_nav(Nav::Next));
-        pump(30);
-    }
-    term.imp().refresh_snapshot_blocking();
+    let typed = term.search_counter_for_test();
     assert!(
-        !term.imp().snapshot().visible_search().is_empty(),
-        "highlights drawn"
+        typed.starts_with("1/"),
+        "typing selected the newest primary match: {typed}"
     );
     let offset = || {
         term.imp()
             .with_terminal(LockSite::Other, |t| t.scrollbar_state().1)
     };
-    let before = offset();
-    term.close_find();
-    term.imp().refresh_snapshot_blocking();
-    assert!(
-        term.imp().snapshot().visible_search().is_empty(),
-        "highlights cleared"
-    );
-    assert_eq!(offset(), before, "the view stays");
-}
 
-/// Entering the alternate screen with a search active selects nothing: the
-/// counter shows "0/N" over its highlighted matches until Next selects one;
-/// leaving it brings the primary screen's selection back.
-#[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh alternate_screen_counter_shows_0_of_n_until_next"]
-fn alternate_screen_counter_shows_0_of_n_until_next() {
-    let (_app, _tid, term) = open_card();
-    print_lines(&term, &numbered(30, 10));
-    search_for(&term, "needle");
-    let primary = term.search_counter_for_test();
+    // Output while the view is scrolled up updates the count but never moves
+    // the view. Typing jumped to the newest match, at the bottom; then the
+    // user scrolls up.
+    term.scroll_adjustment().set_value(10.0);
+    drain_idle();
+    let (before, counter) = (offset(), term.search_counter_for_test());
+    // Not `print_lines`: it waits for the text in the view, which stays up.
+    let more: String = (200..260).map(|i| format!("more {i} needle\n")).collect();
+    term.send_bytes(more.as_bytes());
     assert!(
-        primary.starts_with("1/"),
-        "typing selected the newest primary match: {primary}"
+        pump_until(Duration::from_secs(10), || term.search_complete_for_test()
+            && term.search_counter_for_test() != counter),
+        "the output wake poked the worker"
     );
+    assert_eq!(offset(), before, "the view stayed");
+
+    // Entering the alternate screen with a search active selects nothing: the
+    // counter shows "0/N" over its highlighted matches until Next selects
+    // one; leaving it brings the primary screen's selection back.
+    let primary = term.search_counter_for_test();
     // A full-screen program's screen, fed straight into the terminal.
     term.imp().with_terminal(LockSite::Other, |t| {
         t.feed(b"\x1b[?1049h\x1b[Hneedle one\r\nneedle two\r\n")
@@ -342,12 +421,9 @@ fn alternate_screen_counter_shows_0_of_n_until_next() {
         "both matches highlighted"
     );
     assert!(term.find_nav(Nav::Next));
-    pump(50);
-    assert_eq!(
-        term.search_counter_for_test(),
-        "1/2",
-        "Next selects the newest"
-    );
+    wait_for("Next never selected the newest", || {
+        term.search_counter_for_test() == "1/2"
+    });
     term.imp()
         .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1049l"));
     term.imp().search_poke();
@@ -357,77 +433,158 @@ fn alternate_screen_counter_shows_0_of_n_until_next() {
         "the primary selection comes back: {}",
         term.search_counter_for_test()
     );
-}
 
-/// Output while the view is scrolled up updates the count but never moves
-/// the view.
-#[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh new_output_does_not_move_scrolled_view"]
-fn new_output_does_not_move_scrolled_view() {
-    let (_app, _tid, term) = open_card();
-    print_lines(&term, &numbered(200, 10));
-    // Typing jumps to the newest match, at the bottom; then the user scrolls up.
-    search_for(&term, "needle");
-    term.scroll_adjustment().set_value(10.0);
-    pump(50);
-    let offset = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scrollbar_state().1)
-    };
+    // Each copied frame builds its highlights from the latest results and its
+    // own snapshot; closing the card clears them and leaves the view where
+    // the search put it.
+    for _ in 0..8 {
+        assert!(term.find_nav(Nav::Next));
+        drain_idle();
+    }
+    term.imp().refresh_snapshot_blocking();
+    assert!(
+        !term.imp().snapshot().visible_search().is_empty(),
+        "highlights drawn"
+    );
     let before = offset();
-    let counter = term.search_counter_for_test();
-    // Not `print_lines`: it waits for the text in the view, which stays up.
-    let more: String = (200..260).map(|i| format!("more {i} needle\n")).collect();
-    term.send_bytes(more.as_bytes());
+    term.close_find();
+    term.imp().refresh_snapshot_blocking();
     assert!(
-        pump_until(Duration::from_secs(10), || term.search_complete_for_test()
-            && term.search_counter_for_test() != counter),
-        "the output wake poked the worker"
+        term.imp().snapshot().visible_search().is_empty(),
+        "highlights cleared"
     );
-    assert_eq!(offset(), before, "the view stayed");
+    assert_eq!(offset(), before, "closing leaves the view");
 }
 
-/// A resize pokes the worker, which starts a new copy.
+/// The number of matches a counter shows, and whether it carries the plus: "3/120+" is
+/// (120, true).
+fn counted(counter: &str) -> Option<(usize, bool)> {
+    let (_, total) = counter.split_once('/')?;
+    let partial = total.ends_with('+');
+    let digits: String = total.chars().filter(char::is_ascii_digit).collect();
+    Some((digits.parse().ok()?, partial))
+}
+
+/// After a lazy resize the card finds matches in the reflowed rows at once, never shows a
+/// plus for the rows still waiting for their reflow, and ends exact; the highlights of the
+/// view still sit on the cells that spell the needle, stale rows or not.
 #[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_resize_pokes_the_search"]
-fn a_resize_pokes_the_search() {
-    let (app, _tid, term) = open_card();
-    print_lines(&term, &numbered(50, 5));
-    search_for(&term, "needle");
-    let epoch = term.search_epoch_for_test();
-    let window = app
-        .window_widget(app.workspace().borrow().windows()[0].id)
-        .expect("window");
-    window.set_default_size(700, 500);
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh reflow_the_card_follows_the_reflow"]
+fn reflow_the_card_follows_the_reflow() {
+    let (_app, _tid, term) = open_card();
+    let text: String = (0..30_000)
+        .map(|i| {
+            if i % 30 == 0 {
+                format!("line {i} needle\r\n")
+            } else {
+                format!("line {i}\r\n")
+            }
+        })
+        .collect();
+    term.imp()
+        .with_terminal(LockSite::Other, |t| t.feed(text.as_bytes()))
+        .expect("the terminal");
+    term.imp()
+        .resize_terminal_and_copy(|t| t.resize(24, 10))
+        .expect("the lock")
+        .expect("resize");
+    term.imp().search_poke();
+    let stale = |term: &TerminalWidget| {
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.reflow_state().stale_rows)
+            .expect("the terminal")
+    };
+    assert!(stale(&term) > 1_000, "the resize reflowed everything");
+    term.find_card_for_test()
+        .expect("a card")
+        .entry
+        .set_text("needle");
+    // Rows still waiting for their reflow are searched as they are: the count is
+    // exact at the end, and never carries a plus for being incomplete.
     assert!(
-        pump_until(Duration::from_secs(5), || term.search_complete_for_test()
-            && term.search_epoch_for_test() != epoch),
-        "the resize restarted the copy"
+        pump_until(WAIT, || {
+            let counter = term.search_counter_for_test();
+            assert!(!counter.ends_with('+'), "{counter}");
+            term.search_complete_for_test()
+        }),
+        "the search never completed"
+    );
+    let total = counted(&term.search_counter_for_test()).map(|(n, _)| n);
+    assert_eq!(total, Some(1_000), "an exact count at the end");
+    // The top of the history has not been reflowed to the new width yet.
+    term.imp()
+        .with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(0))
+        .expect("the terminal");
+    let layout = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.reflow_state())
+        .expect("the terminal");
+    assert!(layout.viewport_stale, "the top is not stale yet");
+    term.imp().refresh_snapshot_blocking();
+    {
+        // Dropped before the main loop runs: a draw borrows the snapshot.
+        let snap = term.imp().snapshot();
+        let runs = snap.visible_search();
+        assert!(!runs.is_empty(), "the view's matches are highlighted");
+        // A match may wrap over two rows, or run past the view: a run spells part of it.
+        for run in runs {
+            let text = run_text(&snap, &run).to_lowercase();
+            assert!(
+                "needle".contains(&text),
+                "a highlight off its match: {text:?}"
+            );
+        }
+    }
+    wait_for("the reflow never ended", || stale(&term) == 0);
+    wait_for("the search never settled", || {
+        term.search_settled_for_test()
+    });
+    assert_eq!(
+        counted(&term.search_counter_for_test()).map(|(n, _)| n),
+        Some(1_000),
+        "the count survived the reflow"
     );
 }
 
-/// A pane in a background tab sends no output pokes; revealing it sends one.
+/// The text under a highlighted run.
+fn run_text(
+    snap: &tililix_vt::snapshot::Snapshot,
+    run: &tililix_vt::snapshot::SearchRun,
+) -> String {
+    snap.screen().row(run.row)[run.first..=run.last]
+        .iter()
+        .map(|c| c.c)
+        .collect()
+}
+
+/// A pane in a background tab tells its maintainer it is hidden, which then
+/// spaces the pane's pokes out itself; revealing it tells the maintainer
+/// again and pokes it once.
 #[test]
-#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hidden_pane_sends_no_output_to_its_worker"]
-fn a_hidden_pane_sends_no_output_to_its_worker() {
-    let (app, wid, tid) = seeded_app();
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hidden_pane_tells_its_maintainer"]
+fn a_hidden_pane_tells_its_maintainer() {
+    let (app, wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     term.grab_focus();
-    term.open_find();
-    assert!(pump_until(Duration::from_secs(2), || term.search_open_for_test()));
-    search_for(&term, "absent");
+    wait_for("the pane never showed", || {
+        term.search_told_visible_for_test() == Some(true)
+    });
     let other = background_tab(&app, wid, tid);
     activate(&app, wid, other);
-    let pokes = term.search_pokes_for_test();
-    term.send_bytes(b"hidden output\n");
-    pump(500);
-    assert_eq!(term.search_pokes_for_test(), pokes, "no poke while hidden");
+    wait_for("the maintainer was not told it is hidden", || {
+        term.search_told_visible_for_test() == Some(false)
+    });
+    wait_for("the maintainer never settled", || {
+        term.search_settled_for_test()
+    });
+    let turns = term.search_stats_for_test().turns;
     activate(&app, wid, tid);
-    assert!(
-        pump_until(Duration::from_secs(2), || term.search_pokes_for_test()
-            == pokes + 1),
-        "one poke on reveal"
-    );
+    wait_for("the maintainer was not told it is shown", || {
+        term.search_told_visible_for_test() == Some(true)
+    });
+    wait_for("a reveal never poked the maintainer", || {
+        term.search_stats_for_test().turns > turns
+    });
 }
 
 /// With the keys in the card the pane looks focused, its cursor is hollow,
@@ -437,7 +594,7 @@ fn a_hidden_pane_sends_no_output_to_its_worker() {
 fn card_focus_keeps_pane_unfaded_with_hollow_cursor() {
     let (app, _tid, term) = open_card();
     term.imp().queue_draw();
-    pump(100);
+    await_frame(&term);
     let params = term.last_frame_params().expect("a frame");
     assert!(params.focused);
     assert_eq!(params.unfocused.transparency, 0.0);
@@ -460,7 +617,7 @@ fn card_focus_keeps_pane_unfaded_with_hollow_cursor() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh user_scroll_bumps_the_epoch_and_programmatic_sync_does_not"]
 fn user_scroll_bumps_the_epoch_and_programmatic_sync_does_not() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     print_lines(&term, &numbered(200, 1000));
     let epoch = || term.user_scroll_epoch_for_test();
@@ -480,9 +637,8 @@ fn user_scroll_bumps_the_epoch_and_programmatic_sync_does_not() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh opening_card_does_not_resize_the_grid"]
 fn opening_card_does_not_resize_the_grid() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
-    pump(200);
     let grid = || {
         term.imp()
             .with_terminal(LockSite::Other, |t| (t.rows(), t.cols()))
@@ -494,10 +650,11 @@ fn opening_card_does_not_resize_the_grid() {
         .expect("card")
         .entry
         .set_text("abc");
-    pump(300);
+    // A frame-count wait: the grid must not change in these frames.
+    wait_frames(&term, 6);
     assert_eq!(grid(), before);
     term.close_find();
-    pump(200);
+    wait_frames(&term, 6);
     assert_eq!(grid(), before);
 }
 
@@ -513,7 +670,7 @@ fn card_margins_clear_the_header_and_scrollbar() {
         "one pane, no scrollback"
     );
     print_lines(&term, &numbered(200, 1000));
-    pump(200);
+    wait_for("no scrollbar showed", || card.root.margin_end() > 0);
     assert!(card.root.margin_end() > 0, "a scrollbar shows");
     let _second = split(&app, tid, focused_pane(&app, tid));
     let card = term.find_card_for_test().expect("card");
@@ -537,27 +694,37 @@ fn card_drag_snaps_to_nearest_corner() {
         pump_until(Duration::from_secs(5), || card.counter.is_visible()),
         "the counter shows"
     );
-    pump(50);
+    wait_for("the counter was never allocated", || {
+        card.counter.width() > 0
+    });
     point_at_xy(
         &card.counter,
         f64::from(card.counter.width()) / 2.0,
         f64::from(card.counter.height()) / 2.0,
     );
-    pump(50);
     xdotool(&["mousedown", "1"]);
-    pump(50);
     let mut xs = Vec::new();
     for _ in 0..12 {
         xdotool(&["mousemove_relative", "--", "-25", "0"]);
-        pump(40);
+        let prev = xs.last().copied();
+        wait_for("the card never followed the pointer", || {
+            card.child_position(overlay, card.root.upcast_ref())
+                .is_some_and(|at| prev.is_none_or(|p| at.x() < p))
+        });
         let at = card
             .child_position(overlay, card.root.upcast_ref())
             .expect("follows the pointer");
         xs.push(at.x());
     }
     let down = wrapper.height() * 3 / 4;
+    let y0 = card
+        .child_position(overlay, card.root.upcast_ref())
+        .map(|at| at.y());
     xdotool(&["mousemove_relative", "--", "0", &down.to_string()]);
-    pump(40);
+    wait_for("the card never followed the pointer down", || {
+        card.child_position(overlay, card.root.upcast_ref())
+            .is_some_and(|at| y0.is_none_or(|y| at.y() > y))
+    });
     let low = card
         .child_position(overlay, card.root.upcast_ref())
         .expect("still dragging");
@@ -566,7 +733,9 @@ fn card_drag_snaps_to_nearest_corner() {
         "kept inside the pane"
     );
     xdotool(&["mouseup", "1"]);
-    pump(100);
+    wait_for("the card never snapped to a corner", || {
+        (card.root.halign(), card.root.valign()) == (gtk4::Align::Start, gtk4::Align::End)
+    });
     assert!(
         xs.windows(2).all(|w| w[1] < w[0]),
         "each pointer step moves the card left, never back: {xs:?}"
@@ -609,7 +778,7 @@ fn corner_survives_close_reopen_and_pane_move() {
     let moved = split(&app, tid, focused_pane(&app, tid));
     let term = terminal(&app, tid, moved);
     term.grab_focus();
-    pump(100);
+    wait_for("the pane never got the keys", || term.has_focus());
     term.open_find();
     assert!(pump_until(Duration::from_secs(2), || term.search_open_for_test()));
     term.find_card_for_test()
@@ -633,7 +802,7 @@ fn corner_survives_close_reopen_and_pane_move() {
         .tear_off_pane_to_new_window(tid, moved)
         .expect("tear-off");
     crate::reconcile::apply(&app, &torn);
-    pump(400);
+    await_moved_pane(&app, moved, tid);
     let (_, new_tid) = app
         .workspace()
         .borrow()
@@ -653,12 +822,12 @@ fn corner_survives_close_reopen_and_pane_move() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_moved_pane_keeps_its_worker_and_results"]
 fn a_moved_pane_keeps_its_worker_and_results() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let moved = focused_pane(&app, tid);
     let term = terminal(&app, tid, moved);
     let _other = split(&app, tid, moved);
     term.grab_focus();
-    pump(100);
+    wait_for("the pane never got the keys", || term.has_focus());
     term.open_find();
     assert!(pump_until(Duration::from_secs(2), || term.search_open_for_test()));
     print_lines(&term, &numbered(40, 4));
@@ -680,14 +849,14 @@ fn a_moved_pane_keeps_its_worker_and_results() {
         before,
         "the rebuilt card shows the kept results"
     );
-    pump(400);
+    await_moved_pane(&app, moved, tid);
     let (_, new_tid) = app
         .workspace()
         .borrow()
         .locate_pane(moved)
         .expect("lives on");
     let term = terminal(&app, new_tid, moved);
-    assert!(term.search_worker_running_for_test(), "the same worker");
+    assert!(term.search_maintainer_running_for_test(), "the same worker");
     assert!(
         pump_until(Duration::from_secs(5), || term.search_complete_for_test()
             && total(&term) == before),
@@ -734,7 +903,7 @@ fn quiet_split(app: &Application, tid: TabId, pane: PaneId) -> PaneId {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh two_panes_search_independently"]
 fn two_panes_search_independently() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let first = focused_pane(&app, tid);
     let second = quiet_split(&app, tid, first);
     let panes = [terminal(&app, tid, first), terminal(&app, tid, second)];
@@ -756,7 +925,7 @@ fn two_panes_search_independently() {
     assert!(counts[1].ends_with("/715"), "{counts:?}");
     panes[0].close_find();
     assert!(
-        panes[1].search_worker_running_for_test(),
+        panes[1].search_maintainer_running_for_test(),
         "the other pane's worker runs on"
     );
     feed_lines(&panes[1], &["late needle".to_string()]);
@@ -797,7 +966,7 @@ fn scrollbar_marks_follow_matches() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh search_leaves_selection_and_primary_untouched"]
 fn search_leaves_selection_and_primary_untouched() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     print_lines(&term, &numbered(100, 7));
     term.imp().set_selection((0, 0), (0, 4));
@@ -814,13 +983,16 @@ fn search_leaves_selection_and_primary_untouched() {
     search_for(&term, "needle");
     for _ in 0..3 {
         term.find_nav(Nav::Next);
-        pump(100);
+        drain_idle();
     }
     term.close_find();
     term.open_find();
-    pump(300);
+    wait_for("the card never opened", || term.search_open_for_test());
+    wait_for("the fill never ended", || {
+        term.search_maintainer_running_for_test() && term.search_settled_for_test()
+    });
     term.close_find();
-    pump(100);
+    drain_idle();
     // The view may have moved to a match, so compare the text, not viewport rows.
     assert_eq!(term.imp().selection_text(), selected, "selection kept");
     assert_eq!(changes.get(), 0, "PRIMARY untouched");
@@ -860,12 +1032,14 @@ fn the_card_follows_its_pane_s_scheme() {
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh closing_a_sibling_pane_keeps_the_keys_in_the_card"]
 fn closing_a_sibling_pane_keeps_the_keys_in_the_card() {
-    let (app, _wid, tid) = seeded_app();
+    let (app, _wid, tid) = seeded_search_app();
     let first = focused_pane(&app, tid);
     let second = split(&app, tid, first);
     let tab = app.tab_widget(tid).expect("tab widget");
     tab.request_focus(first);
-    pump(200);
+    wait_for("the pane never got the keys", || {
+        terminal(&app, tid, first).has_focus()
+    });
     let term = terminal(&app, tid, first);
     term.open_find();
     assert!(
@@ -875,7 +1049,12 @@ fn closing_a_sibling_pane_keeps_the_keys_in_the_card() {
         "the card opens with the keys"
     );
     tab.close_pane(second);
-    pump(400);
+    wait_for("the sibling never closed", || {
+        app.workspace()
+            .borrow()
+            .tab(tid)
+            .is_some_and(|t| t.layout.leaves().len() == 1)
+    });
     let card = term.find_card_for_test().expect("card");
     assert!(
         pump_until(Duration::from_secs(2), || entry_has_focus(&card)),
@@ -893,12 +1072,25 @@ fn find_from_the_menu_never_selects_the_query() {
     let (_app, _tid, term) = open_card();
     let card = term.find_card_for_test().expect("card");
     card.entry.set_text("abc");
-    pump(50);
+    drain_idle();
     term.activate_action("terminal.find", None)
         .expect("the tab's terminal.find");
-    pump(200);
+    wait_for("the entry never got the keys", || entry_has_focus(&card));
+    // A frame-count wait: the action must select nothing in these frames.
+    wait_frames(&term, 3);
     assert!(entry_has_focus(&card), "the entry has the keys");
     assert_eq!(card.entry.selection_bounds(), None, "nothing selected");
+}
+
+/// Width of `term`'s scrollbar while it shows, else 0.
+fn scrollbar_px(term: &TerminalWidget) -> f32 {
+    term.imp()
+        .scrollbar_widget
+        .borrow()
+        .as_ref()
+        .and_then(glib::WeakRef::upgrade)
+        .filter(|s| s.get_visible())
+        .map_or(0.0, |s| s.width() as f32)
 }
 
 /// At each corner the card's border box rests exactly one gap from the
@@ -912,14 +1104,7 @@ fn the_card_rests_one_gap_from_the_usable_area() {
         let card = term.find_card_for_test().expect("card");
         let wrapper = term.parent().expect("wrapper");
         let (w, h) = (wrapper.width() as f32, wrapper.height() as f32);
-        let scrollbar = term
-            .imp()
-            .scrollbar_widget
-            .borrow()
-            .as_ref()
-            .and_then(glib::WeakRef::upgrade)
-            .filter(|s| s.get_visible())
-            .map_or(0.0, |s| s.width() as f32);
+        let scrollbar = scrollbar_px(&term);
         assert_eq!(
             scrollbar > 0.0,
             scrollbar_shown,
@@ -937,7 +1122,26 @@ fn the_card_rests_one_gap_from_the_usable_area() {
                     centre: (f64::from(w * fx), f64::from(h * fy)),
                     pane: (f64::from(w), f64::from(h)),
                 });
-            pump(100);
+            let rests = || {
+                let Some(b) = card.root.compute_bounds(&wrapper) else {
+                    return false;
+                };
+                let x_ok = if fx < 0.5 {
+                    b.x() == gap
+                } else {
+                    w - scrollbar - (b.x() + b.width()) == gap
+                };
+                let y_ok = if fy < 0.5 {
+                    b.y() - top == gap
+                } else {
+                    h - (b.y() + b.height()) == gap
+                };
+                x_ok && y_ok
+            };
+            wait_for(
+                &format!("{name}: the card never rested in its corner"),
+                rests,
+            );
             let b = card.root.compute_bounds(&wrapper).expect("card bounds");
             if fx < 0.5 {
                 assert_eq!(b.x(), gap, "{name}: start");
@@ -953,25 +1157,32 @@ fn the_card_rests_one_gap_from_the_usable_area() {
     };
     check(false);
     print_lines(&term, &numbered(200, 1000));
-    pump(200);
+    wait_for("no scrollbar showed", || scrollbar_px(&term) > 0.0);
     check(true);
 }
 
 /// In a pane narrower than the card's natural width the card shrinks to fit
 /// inside its margins, its entry never under 8 characters; in a wide pane it
-/// keeps one width as the count changes.
+/// is as wide as its count text, so a shorter count gives a narrower card.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_fits_a_narrow_pane"]
 fn the_card_fits_a_narrow_pane() {
     let (app, tid, term) = open_card();
+    // No real search: its results would replace the counts set below.
+    if let Some(maintainer) = term.imp().maintainer_for_dispose() {
+        maintainer.stop();
+    }
     let card = term.find_card_for_test().expect("card");
-    card.entry.set_text("zzz");
-    pump(100);
-    card.set_counter("999/9999", false, "");
-    pump(100);
+    let bare = card.root.width();
+    card.entry.set_text("a");
+    card.set_counter("999/9999", false, "", false);
+    // The card relays out over the count.
+    wait_for("the card never grew for its count", || {
+        card.root.width() > bare
+    });
     let wide = card.root.width();
     let gap = crate::find_card::CARD_GAP;
-    let smallest = wide - card.entry.width() + card.entry_floor();
+    let smallest = wide - card.entry_room() + card.entry_floor();
     // A split, then a window sized so this pane is narrower than the card's
     // full width but wide enough for its 8-character minimum.
     let pane = focused_pane(&app, tid);
@@ -992,7 +1203,19 @@ fn the_card_fits_a_narrow_pane() {
         "the pane is narrower than the card's margin box: {} for {wide} (smallest {smallest})",
         wrapper_width()
     );
-    pump(200);
+    let inside = || {
+        let Some(b) = term
+            .parent()
+            .and_then(|wrapper| card.root.compute_bounds(&wrapper))
+        else {
+            return false;
+        };
+        let w = wrapper_width() as f32;
+        b.x() >= gap as f32
+            && b.x() + b.width() <= w - gap as f32
+            && card.entry_room() >= card.entry_floor()
+    };
+    wait_for("the card never fit its narrow pane", inside);
     let wrapper = term.parent().expect("wrapper");
     let w = wrapper.width() as f32;
     let gap = gap as f32;
@@ -1003,37 +1226,421 @@ fn the_card_fits_a_narrow_pane() {
         "inside the end margin: {b:?} in {w}"
     );
     assert!(
-        card.entry.width() >= card.entry_floor(),
+        card.entry_room() >= card.entry_floor(),
         "at least 8 characters"
     );
     let tab = app.tab_widget(tid).expect("tab");
     for other in others {
         tab.close_pane(other);
-        pump(300);
+        wait_for("the pane never closed", || {
+            app.tab_widget(tid)
+                .is_some_and(|t| t.terminal_for(other).is_none())
+        });
     }
     window.set_default_size(1200, 600);
     assert!(
         pump_until(Duration::from_secs(3), || wrapper_width() > wide),
         "the pane is wide again"
     );
-    pump(200);
+    wait_for("the card never regained its width", || {
+        card.root.width() == wide
+    });
     let mut widths = Vec::new();
     for label in ["1/10", "999/9999"] {
-        card.set_counter(label, false, "");
-        pump(100);
-        let entry = card.entry.compute_bounds(&card.root).expect("entry bounds");
-        let counter = card
-            .counter
-            .compute_bounds(&card.root)
-            .expect("counter bounds");
-        assert_eq!(
-            counter.x(),
-            entry.x()
-                + entry.width()
-                + (crate::find_card::CARD_SPACING + crate::find_card::COUNTER_MARGIN) as f32
-        );
+        card.set_counter(label, false, "", false);
+        // No spinner shows, so its slot takes no room between them.
+        let gap = crate::find_card::CARD_SPACING as f32;
+        let ordered = || {
+            let (Some(entry), Some(counter)) = (
+                card.entry.compute_bounds(&card.root),
+                card.counter.compute_bounds(&card.root),
+            ) else {
+                return false;
+            };
+            entry.x() == counter.x() + counter.width() + gap
+        };
+        // Frames first: a stale layout already satisfies the check below.
+        wait_frames(&term, 4);
+        wait_for("the entry never followed the counter", ordered);
         widths.push(card.root.width());
     }
-    assert_eq!(widths[0], widths[1], "one width in a wide pane");
-    assert_eq!(widths[0], wide, "the full width again");
+    assert!(
+        widths[0] < widths[1],
+        "the card follows its count: {widths:?}"
+    );
+    assert_eq!(widths[1], wide, "the full width again");
+}
+
+/// The highlighted runs of a fresh copy of the pane's frame: each run's row
+/// text and its columns.
+fn highlighted(term: &TerminalWidget) -> Vec<(String, usize, usize)> {
+    term.imp().refresh_snapshot_blocking();
+    let snap = term.imp().snapshot();
+    // The current match is drawn twice (plain, then over it): once here.
+    let mut runs: Vec<_> = snap
+        .visible_search()
+        .iter()
+        .map(|run| (run.row, run.first, run.last, run_text(&snap, run)))
+        .collect();
+    runs.sort();
+    runs.dedup();
+    runs.into_iter()
+        .map(|(_, first, last, text)| (text, first, last))
+        .collect()
+}
+
+/// Types `query`, then waits until the answer is complete, the copy settled
+/// and the frame shows highlights built from that very state.
+fn search_and_settle(term: &TerminalWidget, query: &str) {
+    search_for(term, query);
+    wait_for("the copy never settled", || term.search_settled_for_test());
+}
+
+/// Matches in view are drawn on the cells that spell them, none elsewhere.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh visible_matches_highlight_the_right_cells"]
+fn visible_matches_highlight_the_right_cells() {
+    let (_app, _tid, term) = open_card();
+    print_lines(&term, &numbered(40, 4));
+    search_and_settle(&term, "needle");
+    let runs = highlighted(&term);
+    assert!(!runs.is_empty(), "matches in view are highlighted");
+    for (text, first, last) in &runs {
+        assert_eq!(text.to_lowercase(), "needle");
+        assert_eq!((*first, *last), (*first, *first + 5), "six cells wide");
+    }
+    // The view shows the last 24 lines: every fourth holds a match.
+    assert_eq!(runs.len(), 5, "one run per visible match");
+    let selected = term.imp().snapshot().search_cells().selected;
+    assert!(selected.is_some(), "typing selected the newest match");
+}
+
+/// Past the per-frame cap, matches get whole-row highlights instead of exact cells.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh highlight_cap_falls_back_to_whole_rows"]
+fn highlight_cap_falls_back_to_whole_rows() {
+    let (_app, _tid, term) = open_card();
+    let filler = "a".repeat(78);
+    let lines: Vec<String> = (0..30).map(|_| filler.clone()).collect();
+    print_lines(&term, &lines);
+    search_and_settle(&term, "a");
+    let runs = highlighted(&term);
+    let cols = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.cols())
+        .expect("the terminal");
+    let exact = runs.iter().filter(|(_, first, last)| first == last).count();
+    let whole = runs
+        .iter()
+        .filter(|(_, first, last)| (*first, *last) == (0, cols - 1))
+        .count();
+    assert!(exact <= 256, "{exact} exact matches in a frame");
+    assert!(whole > 0, "the rest fell back to whole rows: {runs:?}");
+}
+
+/// Wide characters and tabs before a match do not shift its highlight.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh wide_and_tab_lines_highlight_correctly"]
+fn wide_and_tab_lines_highlight_correctly() {
+    let (_app, _tid, term) = open_card();
+    print_lines(
+        &term,
+        &[
+            "中文 needle after wide".to_string(),
+            "a\tb\tneedle after tabs".to_string(),
+            "é à ü needle after accents".to_string(),
+        ],
+    );
+    search_and_settle(&term, "needle");
+    let runs = highlighted(&term);
+    assert_eq!(runs.len(), 3, "{runs:?}");
+    for (text, _, _) in &runs {
+        assert_eq!(text.to_lowercase(), "needle", "{runs:?}");
+    }
+    assert_eq!(runs[0].1, 5, "after two wide characters and a blank");
+}
+
+/// Next goes to an older match in the history and scrolls it into view.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh next_match_scrolls_to_a_history_match"]
+fn next_match_scrolls_to_a_history_match() {
+    let (_app, _tid, term) = open_card();
+    print_lines(&term, &numbered(300, 30));
+    search_and_settle(&term, "needle");
+    let offset = || {
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scrollbar_state().1)
+            .expect("the terminal")
+    };
+    let before = offset();
+    for _ in 0..3 {
+        assert!(term.find_nav(Nav::Next));
+        drain_idle();
+    }
+    assert!(offset() < before, "the view followed the match up");
+    term.imp().refresh_snapshot_blocking();
+    let selected = term.imp().snapshot().search_cells().selected;
+    let (start, end) = selected.expect("the current match is in view");
+    let snap = term.imp().snapshot();
+    let rows: String = (start.0..=end.0)
+        .map(|r| {
+            let r = r - usize::try_from(snap.viewport().offset).expect("offset");
+            let row: String = snap.screen().row(r).iter().map(|c| c.c).collect();
+            row
+        })
+        .collect();
+    assert!(rows.contains("needle"), "{rows:?}");
+    assert!(term.search_counter_for_test().starts_with("4/"));
+}
+
+/// A match far into one very long line takes several lock turns to place;
+/// the view gets there, and the card never blocks meanwhile.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_match_deep_in_a_huge_line_places_over_several_turns"]
+fn a_match_deep_in_a_huge_line_places_over_several_turns() {
+    let (_app, _tid, term) = open_card();
+    let mut line = "x".repeat(80 * 1_800);
+    line.push_str("needle");
+    feed_lines(&term, &[line]);
+    let mut rest: Vec<String> = (0..300).map(|i| format!("filler {i}")).collect();
+    rest.push("the newest needle".into());
+    feed_lines(&term, &rest);
+    search_for(&term, "needle");
+    // The newest match is on the last line; the next older one is the deep one,
+    // on the row its byte falls on.
+    let cols = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.cols())
+        .expect("the terminal");
+    let match_row = (80 * 1_800 / cols) as u64;
+    let on_deep_match = || {
+        let (_, offset, len) = term
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.scrollbar_state())
+            .expect("the terminal");
+        (offset..offset + len).contains(&match_row)
+    };
+    assert!(!on_deep_match());
+    assert!(term.find_nav(Nav::Next));
+    assert!(
+        !on_deep_match(),
+        "the first lock turn formats a bounded number of rows, not the whole line"
+    );
+    wait_for("the view never reached the deep match", on_deep_match);
+    // Too deep for a frame's own locate: the cells navigation found are drawn.
+    wait_for("the deep match is not highlighted", || {
+        term.imp().refresh_snapshot_blocking();
+        term.imp().snapshot().search_cells().selected.is_some()
+    });
+}
+
+/// A match that starts on the view's last row and wraps onto the next one is
+/// scrolled in whole.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_match_wrapping_below_the_view_is_scrolled_whole"]
+fn a_match_wrapping_below_the_view_is_scrolled_whole() {
+    let (_app, _tid, term) = open_card();
+    let cols = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.cols())
+        .expect("the terminal");
+    let mut lines: Vec<String> = (0..100).map(|i| format!("before {i}")).collect();
+    // "needle" starts three columns before the row's end.
+    lines.push(format!("{}needle", "x".repeat(cols - 3)));
+    lines.extend((0..100).map(|i| format!("after {i}")));
+    feed_lines(&term, &lines);
+    search_for(&term, "needle");
+    let key = term
+        .imp()
+        .search
+        .selected(ScreenKey::Primary)
+        .expect("typing selected the only match");
+    let (start_row, end_row) = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| {
+            let mut start = [0u64];
+            t.lines_rows(&[key.line], &mut start).expect("rows");
+            (start[0], start[0] + 1)
+        })
+        .expect("the terminal");
+    // The view ends on the match's first row: its last three letters are below.
+    let scroll_to = |row: u64| {
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(row))
+            .expect("the terminal");
+        term.imp().sync_adjustment_from_terminal();
+    };
+    let view = || {
+        term.imp()
+            .with_terminal(LockSite::Other, |t| t.scrollbar_state())
+            .expect("the terminal")
+    };
+    let (_, _, len) = view();
+    scroll_to(start_row + 1 - len);
+    let (_, offset, _) = view();
+    assert_eq!(
+        offset + len - 1,
+        start_row,
+        "the match starts on the last row"
+    );
+    assert!(term.find_nav(Nav::Next));
+    let (_, offset, len) = view();
+    assert!(
+        offset <= start_row && end_row < offset + len,
+        "the whole match is in view: rows {start_row}..={end_row} in {offset}+{len}"
+    );
+}
+
+/// A match whose rows were pruned is dropped when the user navigates to it.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_match_on_pruned_bytes_is_dropped_when_resolved"]
+fn a_match_on_pruned_bytes_is_dropped_when_resolved() {
+    let (app, _wid, tid) = seeded_search_app();
+    // A pane with a short scrollback, running `cat`.
+    let mut config = app.config();
+    let profile = config.default_profile.clone();
+    let settings = config.profiles.entry(profile).or_default();
+    settings.shell = "cat".into();
+    settings.scrollback_lines = 200;
+    app.set_config_for_test(config);
+    let pane = split(&app, tid, focused_pane(&app, tid));
+    let term = terminal(&app, tid, pane);
+    term.grab_focus();
+    term.open_find();
+    wait_for("the card never opened", || term.search_open_for_test());
+    feed_lines(&term, &numbered(20, 5));
+    let old = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| {
+            t.row_line(t.line_state().expect("state").rows_pruned)
+                .expect("row_line")
+        })
+        .flatten()
+        .expect("the first line");
+    let flood: Vec<String> = (0..3_000).map(|i| format!("filler {i}")).collect();
+    feed_lines(&term, &flood);
+    let first = term
+        .imp()
+        .with_terminal(LockSite::Other, |t| {
+            t.line_state().expect("state").first_line
+        })
+        .expect("the terminal");
+    assert!(first > old, "the first line was pruned");
+    term.inject_search_event_for_test(Event::Matches(MatchesUpdate {
+        generation: term.search_generation_for_test(),
+        matches: Arc::new(MatchSet::from_keys(
+            &[tililix_core::search::matcher::Key { line: old, byte: 0 }],
+            &[],
+            false,
+        )),
+        content: 0,
+        screen: ScreenKey::Primary,
+    }));
+    // A needle is needed for the card to navigate: the copy is not asked.
+    term.imp().search.query.replace("needle".into());
+    assert!(term.find_nav(Nav::Next));
+    drain_idle();
+    assert_eq!(
+        term.search_counter_for_test(),
+        "0/1",
+        "dropped: nothing selected, the count stays"
+    );
+}
+
+/// A card with no maintainer behind it: the tests say what the search is
+/// doing. Opened, its query typed, its generation 0.
+fn quiet_card() -> (Application, TerminalWidget) {
+    let (app, _tid, term) = open_card();
+    if let Some(maintainer) = term.imp().maintainer_for_dispose() {
+        maintainer.stop();
+    }
+    term.imp().search.open.set(true);
+    term.imp().set_query("needle");
+    (app, term)
+}
+
+fn progress(state: Progress) -> Event {
+    Event::Progress(ProgressUpdate {
+        generation: 0,
+        state,
+    })
+}
+
+fn matches_of(keys: &[tililix_core::search::matcher::Key]) -> Event {
+    Event::Matches(MatchesUpdate {
+        generation: 0,
+        matches: Arc::new(MatchSet::from_keys(&[], keys, false)),
+        content: 0,
+        screen: ScreenKey::Primary,
+    })
+}
+
+const BUILDING: Progress = Progress::Building {
+    scanned: 1,
+    backlog: 10,
+};
+
+/// While building with nothing found, only the spinner shows: no counter.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh counter_blank_and_spinner_shown_while_building_with_no_match"]
+fn counter_blank_and_spinner_shown_while_building_with_no_match() {
+    let (_app, term) = quiet_card();
+    let card = term.find_card_for_test().expect("a card");
+    term.inject_search_event_for_test(progress(BUILDING));
+    term.age_search_building_for_test(Duration::from_millis(250));
+    assert!(card.spinner_shown(), "the spinner shows");
+    assert_eq!(
+        card.spinner.tooltip_text().as_deref(),
+        Some("Searching, 10 % of the history")
+    );
+    assert!(card.counter.text().is_empty(), "no 0/0 while searching");
+    assert!(!card.entry.has_css_class("error"));
+    // Matches found while still building: the counter shows, the spinner stays.
+    term.inject_search_event_for_test(matches_of(&[tililix_core::search::matcher::Key {
+        line: 5,
+        byte: 0,
+    }]));
+    assert!(!card.counter.text().is_empty() && card.counter.get_visible());
+    assert!(!card.counter.text().ends_with('+'), "building adds no plus");
+    // A new epoch starts the wait again, and its timer shows the spinner by itself.
+    term.imp().search.building_since.set(None);
+    term.inject_search_event_for_test(progress(BUILDING));
+    assert!(!card.spinner_shown(), "the wait started again");
+    assert!(
+        pump_until(Duration::from_secs(2), || card.spinner_shown()),
+        "the delay timer never showed the spinner"
+    );
+}
+
+/// Opening the card on a pane whose copy holds a very long line answers the
+/// first query from the copy: the terminal is not read again.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh card_opened_on_a_5m_line_copy_answers_from_the_copy"]
+fn card_opened_on_a_5m_line_copy_answers_from_the_copy() {
+    let (app, _wid, tid) = seeded_search_app();
+    let term = terminal(&app, tid, focused_pane(&app, tid));
+    let mut line = "x".repeat(1_000_000);
+    line.push_str(" needle");
+    feed_lines(&term, &[line]);
+    // Lines past the active area, so the long one is history: the copy has it.
+    feed_lines(&term, &numbered(60, 1000));
+    wait_for("the copy never caught up", || {
+        term.search_settled_for_test()
+    });
+    let read = term.search_stats_for_test().lines_read;
+    term.grab_focus();
+    term.open_find();
+    wait_for("the card never opened", || term.search_open_for_test());
+    term.find_card_for_test()
+        .expect("a card")
+        .entry
+        .set_text("needle");
+    wait_for("no answer from the kept copy", || {
+        term.search_counter_for_test().ends_with("/2")
+    });
+    assert_eq!(
+        term.search_stats_for_test().lines_read,
+        read,
+        "answered from the copy, not from the terminal"
+    );
 }

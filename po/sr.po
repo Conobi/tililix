@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-16 11:27+0100\n"
-"PO-Revision-Date: 2026-11-16 10:28+0000\n"
+"POT-Creation-Date: 2026-11-18 00:26+0100\n"
+"PO-Revision-Date: 2026-11-16 21:23+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: sr\n"
@@ -605,13 +605,13 @@ msgid "{cols} × {rows}"
 msgstr "{cols} × {rows}"
 
 #. Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
-#: crates/tililix-gtk/src/application.rs:988
+#: crates/tililix-gtk/src/application.rs:994
 msgid "translator-credits"
 msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-07 src=97d4db009b2b9813 note=cb81f911eec997a6
 #. Translators: [about] About dialog › Details. One-line description of the application.
-#: crates/tililix-gtk/src/application.rs:990
+#: crates/tililix-gtk/src/application.rs:996
 msgid "A tiling terminal emulator for Linux"
 msgstr "Емулатор терминала са плочицама за Линукс"
 
@@ -866,68 +866,68 @@ msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=1dc0755d64f8c05c note=a93c4daa6aa8b295
 #. Translators: [placeholder] Terminal pane › Find bar › Search field. Shown in the empty field where the search text is typed. Max 15 chars.
-#: crates/tililix-gtk/src/find_card.rs:144
+#: crates/tililix-gtk/src/find_card.rs:150
 msgctxt "find-bar"
 msgid "Find…"
 msgstr "Пронађи…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=244e65fefb496c64 note=996531e70dc2b271
 #. Translators: [a11y-name] Terminal pane › Find bar › Search field. Read by screen readers: the field searches the pane's text and scrollback. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:153
+#: crates/tililix-gtk/src/find_card.rs:159
 msgid "Find in terminal"
 msgstr "Пронађи у терминалу"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=5f7da4a2fbef612e note=8c0794a2d6f27356
 #. Translators: [a11y-name] Terminal pane › Find bar › Up arrow button. Read by screen readers: selects the next match. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:182
+#: crates/tililix-gtk/src/find_card.rs:191
 msgctxt "find-bar"
 msgid "Find Next"
 msgstr "Пронађи следећи"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=8aadc3e8b25aa04c note=ae2eb21edd9533b0
 #. Translators: [tooltip] Terminal pane › Find bar › Up arrow button. Selects the next match. {keys}: the key that does the same, in GTK's key names, e.g. `Return`. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:185
+#: crates/tililix-gtk/src/find_card.rs:194
 #, rust-format
 msgid "Find Next ({keys})"
 msgstr "Пронађи следећи ({keys})"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=813baed33f66eb53 note=c3bb9ad72edbbac1
 #. Translators: [a11y-name] Terminal pane › Find bar › Down arrow button. Read by screen readers: selects the previous match. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:195
+#: crates/tililix-gtk/src/find_card.rs:204
 msgctxt "find-bar"
 msgid "Find Previous"
 msgstr "Пронађи претходни"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=0f9b9aa849809a88 note=cb6f0c46edb19e20
 #. Translators: [tooltip] Terminal pane › Find bar › Down arrow button. Selects the previous match. {keys}: the keys that do the same, in GTK's key names, e.g. `Shift+Return`. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:198
+#: crates/tililix-gtk/src/find_card.rs:207
 #, rust-format
 msgid "Find Previous ({keys})"
 msgstr "Пронађи претходни ({keys})"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=30bb1e5657893cf6 note=d7ac5648cd4fb3fe
 #. Translators: [a11y-name] Terminal pane › Find bar › Close button. Read by screen readers: hides the find bar. Max 20 chars.
-#: crates/tililix-gtk/src/find_card.rs:208
+#: crates/tililix-gtk/src/find_card.rs:217
 msgctxt "find-bar"
 msgid "Close"
 msgstr "Затвори"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=204b9373d88520ad note=b02a8377cb15b236
 #. Translators: [tooltip] Terminal pane › Find bar › Close button. Hides the find bar. {keys}: the key that does the same, in GTK's key names, e.g. `Escape`. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:211
+#: crates/tililix-gtk/src/find_card.rs:220
 #, rust-format
 msgid "Close ({keys})"
 msgstr "Затвори ({keys})"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=508c891466ec25ad note=df09f76f2ec4b041
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search text is nowhere in the pane. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:657
+#: crates/tililix-gtk/src/find_card.rs:725
 msgid "No matches"
 msgstr "Нема поклапања"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=7effffaa98237ff0 note=9aeb2d72d87ec72a
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search stopped counting at a limit. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: the limit, e.g. `10000`. Max 60 chars.
-#: crates/tililix-gtk/src/find_card.rs:664
+#: crates/tililix-gtk/src/find_card.rs:731
 #, rust-format
 msgid "{k} of more than {n} match"
 msgid_plural "{k} of more than {n} matches"
@@ -937,7 +937,7 @@ msgstr[2] "{k} од више од {n} поклапања"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=1d381a0532ea5eda note=b521864f26fe082d
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: how many matches there are, e.g. `120`. Max 60 chars.
-#: crates/tililix-gtk/src/find_card.rs:672
+#: crates/tililix-gtk/src/find_card.rs:739
 #, rust-format
 msgid "{k} of {n} match"
 msgid_plural "{k} of {n} matches"
@@ -2866,6 +2866,19 @@ msgstr "Користи се када ништа не изаберете"
 msgctxt "profile-picker"
 msgid "Default profile"
 msgstr "Подразумевани профил"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=e7731dbfb0883ab1 note=b8b9e2aa285787b2
+#. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip while the search copy is still being built. {percent}: whole percent done, e.g. `40`. Max 50 chars.
+#: crates/tililix-gtk/src/search_spinner.rs:43
+#, rust-format
+msgid "Searching, {percent} % of the history"
+msgstr "Претраживање, {percent}% историје"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-16 src=1df7866f17ccf944 note=56c506596ba52b79
+#. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip before the first progress numbers arrive. Max 40 chars.
+#: crates/tililix-gtk/src/search_spinner.rs:47
+msgid "Searching the history…"
+msgstr "Претраживање историје…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=384dce1c26ec7a6a note=dd562f51a5edc726
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.

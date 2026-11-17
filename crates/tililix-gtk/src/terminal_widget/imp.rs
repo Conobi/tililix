@@ -4,6 +4,7 @@
 mod age_inputs;
 mod animation;
 mod clipboard;
+mod compression;
 mod controllers;
 mod draw;
 mod focus;
@@ -15,6 +16,7 @@ mod pointer;
 mod pty_io;
 mod scroll;
 mod search;
+mod search_cells;
 mod selection;
 mod visibility;
 
@@ -23,6 +25,7 @@ pub(super) use links::WALK_CAP;
 pub(crate) use search::SearchUi;
 
 use animation::AnimationState;
+use compression::CompressionState;
 use draw::FrameState;
 use focus::FocusState;
 use pty_io::PaneIo;
@@ -93,13 +96,15 @@ pub struct TerminalWidget {
     pub(super) vis: VisibilityState,
     /// The Kitty animation timer and the clock it ticks on.
     pub(super) anim: AnimationState,
+    /// The idle scrollback compression timer and its gate.
+    pub(super) comp: CompressionState,
     /// The input method, its preedit and the text it commits.
     pub(super) ime: ime::ImState,
     /// Programs' clipboard requests: the terminal's switches and the dialogs.
     pub(super) clip: clipboard::ClipboardState,
     /// Cell-age inputs: the last typed key, the paste window, viewport moves.
     pub(super) age: age_inputs::AgeInputState,
-    /// The find card's state and the pane's search worker.
+    /// The find card's state and the pane's search maintainer handle.
     pub(super) search: search::SearchState,
     /// Input encoder for translating GDK key/mouse events to VT sequences.
     input: RefCell<Option<GhosttyInput>>,
@@ -179,6 +184,7 @@ impl Default for TerminalWidget {
             focus: FocusState::default(),
             vis: VisibilityState::default(),
             anim: AnimationState::default(),
+            comp: CompressionState::default(),
             ime: ime::ImState::default(),
             clip: clipboard::ClipboardState::default(),
             age: age_inputs::AgeInputState::default(),
@@ -334,6 +340,7 @@ impl ObjectImpl for TerminalWidget {
 
         // The terminal is shared first: the PTY side's parse thread holds it.
         *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
+        self.spawn_maintainer();
         self.start_pty_io();
         self.install_surface();
         if !profile_follows {
@@ -364,16 +371,14 @@ impl ObjectImpl for TerminalWidget {
         // A closing pane's dialogs go with it, before anything they could act on.
         self.close_clipboard_dialogs();
         self.stop_animation_timer();
+        self.stop_compression_timer();
         self.stop_cursor_blink();
         self.forget_shader();
 
-        // The worker clears its anchor under the terminal lock, so it stops
-        // while the terminal is still there, and outside any borrow.
-        if let Some(Err(e)) = self
-            .worker_for_dispose()
-            .map(tililix_term::search::Worker::stop)
-        {
-            log::error!("{e}");
+        // The maintainer reads the terminal under its lock, so it stops (and
+        // is joined) while the terminal is still there, and outside any borrow.
+        if let Some(maintainer) = self.maintainer_for_dispose() {
+            maintainer.stop();
         }
         self.stop_pty_io();
 
@@ -427,6 +432,12 @@ impl TerminalWidget {
     ) -> Option<T> {
         let shared = self.shared.borrow().clone()?;
         shared.with_terminal(site, f)
+    }
+
+    /// The pane's shared terminal, for tests that hold its lock from another thread.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn shared_for_test(&self) -> Option<Arc<TerminalShared>> {
+        self.shared.borrow().clone()
     }
 
     /// Drops the pane's terminal as closing the pane does: `with_terminal` returns `None` from now.

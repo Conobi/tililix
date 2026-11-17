@@ -12,12 +12,18 @@ tililix-pty = { path = "../tililix-pty" }
 tililix-core = { path = "../tililix-core" }
 parking_lot = { workspace = true }
 log = { workspace = true }
+zstd = { workspace = true }
+memchr = "2.8"
 
 [features]
 # Times UI-thread lock waits for the bench kit. Off by default: a default
 # build takes no timestamp.
 bench = []
+# Lets tests reach into the search maintainer's thread (corrupt a chunk, dump the copy, panic it).
+test-hooks = ["tililix-core/test-hooks"]
 
 [dev-dependencies]
+tililix-term = { path = ".", features = ["test-hooks"] }
+tililix-core = { path = "../tililix-core", features = ["test-hooks"] }
 png = { workspace = true }
 proptest = "1"

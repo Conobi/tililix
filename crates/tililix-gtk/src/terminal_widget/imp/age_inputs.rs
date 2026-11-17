@@ -7,7 +7,7 @@ use std::cell::Cell;
 use tililix_render::types::AgeInputs;
 use tililix_vt::Terminal;
 
-use crate::shaders::{PasteState, ViewportMoves};
+use crate::shaders::{PasteState, RelayoutMarks, ViewportMoves};
 
 /// The pane's cell-age input state between frames.
 #[derive(Debug, Default)]
@@ -19,6 +19,8 @@ pub(in crate::terminal_widget) struct AgeInputState {
     paste: Cell<PasteState>,
     /// Tililix viewport scrolls that moved the view.
     viewport: Cell<ViewportMoves>,
+    /// Reflow steps that re-laid shown rows, until a frame reports them.
+    relayout: Cell<RelayoutMarks>,
 }
 
 /// Runs `scroll` on `t` and returns how far it moved the viewport, in rows: new viewport
@@ -59,9 +61,19 @@ impl super::TerminalWidget {
         self.age.viewport.set(moves);
     }
 
+    /// A background reflow step replaced rows the viewport shows; the next snapshot copy
+    /// shows them re-laid, and that frame's changed cells are not writes.
+    pub(super) fn note_relayout(&self) {
+        let generation = self.snapshot().generation();
+        let mut marks = self.age.relayout.get();
+        marks.note(generation);
+        self.age.relayout.set(marks);
+    }
+
     /// The cell-age inputs of the shaded frame drawn at `now_us` from the snapshot of
     /// `generation`. They are the last typed key, whether the paste window is open (advanced
-    /// to this frame), and the viewport moves that snapshot shows. The writer's queue is read
+    /// to this frame), the viewport moves that snapshot shows and whether it shows a background
+    /// reflow's re-laid rows. The writer's queue is read
     /// only while a paste may be in flight.
     pub(super) fn frame_age_inputs(&self, now_us: i64, generation: u64) -> AgeInputs {
         let paste = self.age.paste.get();
@@ -79,11 +91,15 @@ impl super::TerminalWidget {
         let mut moves = self.age.viewport.get();
         let (viewport_moves, scroll_delta) = moves.for_frame(generation);
         self.age.viewport.set(moves);
+        let mut marks = self.age.relayout.get();
+        let relayout = marks.for_frame(generation);
+        self.age.relayout.set(marks);
         AgeInputs {
             typed_key_us: self.age.typed_key_us.get(),
             paste_open,
             viewport_moves,
             scroll_delta,
+            relayout,
         }
     }
 }

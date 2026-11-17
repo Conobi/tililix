@@ -307,7 +307,7 @@ mod tests {
 
     use super::super::testing::scheme;
     use super::*;
-    use crate::presenter::test_support::{pump_for, pump_until};
+    use crate::presenter::test_support::pump_until;
     use tililix_render::types::{CellMetrics, FeatureSetId};
 
     /// Fira Code-like request for `family`: 12 pt, 400/700, no feature switch.
@@ -398,7 +398,13 @@ mod tests {
         assert_eq!(preview.applies(), 1, "one idle for twenty requests");
         assert_eq!(preview.applied_family().as_deref(), Some("Fira Mono"));
         preview.set_request(request("Fira Mono"));
-        pump_for(Duration::from_millis(100));
+        // Any idle the unchanged request queued is already due: one drain runs it.
+        let ctx = glib::MainContext::default();
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                break;
+            }
+        }
         assert_eq!(preview.applies(), 1, "an unchanged request loads nothing");
     }
 

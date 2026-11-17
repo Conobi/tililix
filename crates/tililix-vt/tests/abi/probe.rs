@@ -104,7 +104,9 @@ fn header_macros_and_static_inlines_match_c() {
         let got: i128 = got.parse().expect("number");
         seen += 1;
         if let Some(p) = classified.probed.iter().find(|p| p.rust == name) {
-            if p.value != got {
+            // The probe prints through `long long`: a `UINT64_MAX` macro shows as -1.
+            let wrapped = got < 0 && p.value == got + (1i128 << 64);
+            if p.value != got && !wrapped {
                 problems.push(format!("{name}: Rust {}, C {got} ({})", p.value, p.c));
             }
         } else if let Some(args) = name

@@ -549,14 +549,36 @@ mod tests {
         assert_eq!(column_split(&[]), 0);
     }
 
-    /// Runs the default main context for about `ms` milliseconds.
-    fn pump(ms: u64) {
-        let ctx = glib::MainContext::default();
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
+    use crate::presenter::test_support::pump_until;
+
+    /// Safety net for condition waits; only reached when a test fails.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// The two-column container (the box with a 24 px start margin), once built.
+    fn columns_box(dialog: &adw::Dialog) -> Option<gtk4::Box> {
+        descendants(dialog.upcast_ref())
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk4::Box>().ok())
+            .find(|b| b.margin_start() == 24)
+    }
+
+    /// Waits until the columns box lays out as `orientation`.
+    fn wait_for_layout(dialog: &adw::Dialog, orientation: gtk4::Orientation) {
+        assert!(
+            pump_until(WAIT, || {
+                columns_box(dialog).is_some_and(|b| b.orientation() == orientation)
+            }),
+            "the columns never laid out as {orientation:?}"
+        );
+    }
+
+    /// Waits until the visible rows are exactly `expected`.
+    fn wait_for_rows(dialog: &adw::Dialog, expected: &[&str]) {
+        assert!(
+            pump_until(WAIT, || shown_rows(dialog) == expected),
+            "rows never became {expected:?}, last {:?}",
+            shown_rows(dialog)
+        );
     }
 
     /// `root` and everything under it, depth-first.
@@ -596,7 +618,7 @@ mod tests {
         window.present();
         let dialog = build_shortcuts_dialog();
         dialog.present(Some(&window));
-        pump(400);
+        wait_for_layout(&dialog, gtk4::Orientation::Horizontal);
         let all = descendants(dialog.upcast_ref());
         let columns = all
             .iter()
@@ -626,20 +648,29 @@ mod tests {
         assert_eq!(range.as_deref(), Some("1\u{2013}9"));
 
         search.set_text("find");
-        pump(400);
+        wait_for_rows(&dialog, &["Find", "Find Next", "Find Previous"]);
         assert_eq!(
             shown_rows(&dialog),
             ["Find", "Find Next", "Find Previous"],
             "by name"
         );
         search.set_text("ctrl shift f");
-        pump(400);
+        wait_for_rows(&dialog, &["Find"]);
         assert_eq!(shown_rows(&dialog), ["Find"], "by keys");
         search.set_text("zzzz");
-        pump(400);
+        assert!(
+            pump_until(WAIT, || stack.visible_child_name().as_deref()
+                == Some("empty")),
+            "the empty page never showed"
+        );
         assert_eq!(stack.visible_child_name().as_deref(), Some("empty"));
         search.set_text("");
-        pump(400);
+        assert!(
+            pump_until(WAIT, || stack.visible_child_name().as_deref()
+                == Some("list")
+                && shown_rows(&dialog).len() > 20),
+            "the list never came back"
+        );
         assert_eq!(stack.visible_child_name().as_deref(), Some("list"));
         assert!(shown_rows(&dialog).len() > 20, "every row back");
 
@@ -652,15 +683,14 @@ mod tests {
         narrow.present();
         let dialog = build_shortcuts_dialog();
         dialog.present(Some(&narrow));
-        pump(400);
-        let columns = descendants(dialog.upcast_ref())
-            .into_iter()
-            .filter_map(|w| w.downcast::<gtk4::Box>().ok())
-            .find(|b| b.margin_start() == 24)
-            .expect("the columns box");
+        wait_for_layout(&dialog, gtk4::Orientation::Vertical);
+        let columns = columns_box(&dialog).expect("the columns box");
         assert_eq!(columns.orientation(), gtk4::Orientation::Vertical, "narrow");
         dialog.force_close();
         narrow.close();
-        pump(200);
+        assert!(
+            pump_until(WAIT, || !narrow.is_visible()),
+            "the window never closed"
+        );
     }
 }

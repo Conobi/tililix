@@ -101,6 +101,13 @@ glib::wrapper! {
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Whether new panes start a search maintainer; see
+    /// [`TerminalWidget::start_maintainers_for_test`].
+    static MAINTAINERS_FOR_TEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl TerminalWidget {
     /// Creates a new terminal widget with a PTY-backed terminal surface.
     pub fn new() -> Self {
@@ -398,7 +405,9 @@ impl TerminalWidget {
         self.imp().search.open.get()
     }
 
-    /// The latest post answers the newest needle and is complete.
+    /// The latest post answers the newest needle, is complete, and the
+    /// search has nothing more to say: no pick waits and the progress is not
+    /// building.
     #[cfg(test)]
     pub(crate) fn search_complete_for_test(&self) -> bool {
         let s = &self.imp().search;
@@ -416,47 +425,75 @@ impl TerminalWidget {
             .unwrap_or_default()
     }
 
+    /// Makes the panes this thread creates from now on start a search
+    /// maintainer; none do otherwise, so a display test that never searches
+    /// has no second thread taking its terminal lock.
     #[cfg(test)]
-    pub(crate) fn search_worker_running_for_test(&self) -> bool {
-        self.imp().search.worker.borrow().is_some()
+    pub(crate) fn start_maintainers_for_test() {
+        MAINTAINERS_FOR_TEST.set(true);
     }
 
     #[cfg(test)]
-    pub(crate) fn search_applied_for_test(&self) -> u64 {
-        self.imp().search.applied.get()
+    pub(crate) fn search_maintainer_running_for_test(&self) -> bool {
+        self.imp().search.maintainer.borrow().is_some()
     }
 
+    /// The maintainer's counters.
     #[cfg(test)]
-    pub(crate) fn search_pokes_for_test(&self) -> u64 {
-        self.imp().search.pokes.get()
-    }
-
-    /// The epoch of the latest post's copy.
-    #[cfg(test)]
-    pub(crate) fn search_epoch_for_test(&self) -> Option<u32> {
+    pub(crate) fn search_stats_for_test(&self) -> tililix_term::maintainer::Stats {
         self.imp()
             .search
-            .latest
+            .maintainer
             .borrow()
             .as_ref()
-            .map(|u| u.matches.epoch())
+            .map(tililix_term::maintainer::Maintainer::stats)
+            .unwrap_or_default()
     }
 
-    /// Puts `set` in the slot as the worker would, then applies it.
+    /// The maintainer has nothing left to do: its copy is current.
     #[cfg(test)]
-    pub(crate) fn inject_search_update_for_test(
-        &self,
-        set: tililix_core::search::matches::MatchSet,
-    ) {
+    pub(crate) fn search_settled_for_test(&self) -> bool {
+        self.imp()
+            .search
+            .maintainer
+            .borrow()
+            .as_ref()
+            .is_some_and(tililix_term::maintainer::Maintainer::settled)
+    }
+
+    /// What the maintainer was last told about this pane's visibility.
+    #[cfg(test)]
+    pub(crate) fn search_told_visible_for_test(&self) -> Option<bool> {
+        let maintainer = self.imp().search.maintainer.borrow();
+        maintainer
+            .as_ref()
+            .map(tililix_term::maintainer::Maintainer::is_visible)
+    }
+
+    /// Lets `event` through the inbox as the maintainer's post would, then
+    /// applies it.
+    #[cfg(test)]
+    pub(crate) fn inject_search_event_for_test(&self, event: tililix_term::maintainer::Event) {
         let s = &self.imp().search;
-        let _ = s.slot.put(tililix_term::search::SearchUpdate {
-            generation: s.generation.get(),
-            matches: std::sync::Arc::new(set),
-            screen: tililix_vt::snapshot::ScreenKey::Primary,
-            restarted: None,
-            stats: tililix_term::search::WorkerStats::default(),
-        });
-        self.imp().apply_search_update();
+        let _ = s.inbox.put(event);
+        self.imp().apply_search_events();
+    }
+
+    /// The newest needle's generation.
+    #[cfg(test)]
+    pub(crate) fn search_generation_for_test(&self) -> u64 {
+        self.imp().search.generation.get()
+    }
+
+    /// Pretends the search has been building for `by` longer.
+    #[cfg(test)]
+    pub(crate) fn age_search_building_for_test(&self, by: std::time::Duration) {
+        let s = &self.imp().search;
+        if let Some(since) = s.building_since.get() {
+            s.building_since
+                .set(Some(since.checked_sub(by).unwrap_or(since)));
+        }
+        self.imp().update_card();
     }
 }
 

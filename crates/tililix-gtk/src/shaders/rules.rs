@@ -639,6 +639,37 @@ impl ViewportMoves {
     }
 }
 
+/// Background reflow steps that re-laid rows the viewport shows, between frames.
+///
+/// A frame whose snapshot was copied after such a step shows cells that moved without
+/// being written, so the cell-age pass must not call them births. A step noted at snapshot
+/// generation `g` shows in the first frame drawing a snapshot newer than `g`, once.
+///
+/// The mark covers the whole frame, not the moved cells: a real write that lands in the same
+/// frame as a step is not animated either. The age pass cannot tell the two apart, and a
+/// missed birth animation on one frame is the cheaper error than a screenful of false ones.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RelayoutMarks {
+    /// The snapshot generation when the earliest step not yet shown was noted.
+    noted_at: Option<u64>,
+}
+
+impl RelayoutMarks {
+    /// A reflow step replaced rows the viewport shows while the pane's snapshot was of `generation`.
+    pub(crate) fn note(&mut self, generation: u64) {
+        self.noted_at.get_or_insert(generation);
+    }
+
+    /// Whether a frame drawing a snapshot of `generation` shows a noted step; reported once.
+    pub(crate) fn for_frame(&mut self, generation: u64) -> bool {
+        if self.noted_at.is_some_and(|noted| generation > noted) {
+            self.noted_at = None;
+            return true;
+        }
+        false
+    }
+}
+
 /// A notice's identity: the profile and the read at fault (`None`: the list's unresolvable
 /// entries).
 pub(crate) type NoticeKey = (String, Option<LoadTicket>);
@@ -1546,5 +1577,30 @@ mod tests {
         moves.note(-4, 7);
         assert_eq!(moves.for_frame(7), (3, Some(-2)), "the copied moves only");
         assert_eq!(moves.for_frame(8), (4, Some(-4)), "then the last one");
+    }
+
+    #[test]
+    fn a_relayout_reaches_the_next_copied_frame_once() {
+        let mut marks = RelayoutMarks::default();
+        assert!(!marks.for_frame(1), "never noted");
+        marks.note(2);
+        marks.note(2);
+        assert!(
+            !marks.for_frame(2),
+            "a frame that did not copy shows the old rows"
+        );
+        assert!(marks.for_frame(3));
+        assert!(!marks.for_frame(4), "reported once");
+    }
+
+    #[test]
+    fn a_relayout_noted_after_a_copy_waits_for_the_next_one() {
+        let mut marks = RelayoutMarks::default();
+        marks.note(7);
+        assert!(!marks.for_frame(7));
+        marks.note(7);
+        assert!(marks.for_frame(8));
+        marks.note(8);
+        assert!(!marks.for_frame(8));
     }
 }

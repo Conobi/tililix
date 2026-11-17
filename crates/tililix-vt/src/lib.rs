@@ -33,13 +33,16 @@ pub mod ffi;
 pub mod callbacks;
 pub mod cell;
 pub mod clipboard;
+pub mod compression;
 pub mod hold;
 pub mod input;
 pub mod kitty_graphics;
 pub mod kitty_list;
+pub mod lines;
 pub mod log_bridge;
 pub mod paste;
 pub mod reader;
+pub mod reflow;
 pub mod screen;
 pub mod selection;
 #[cfg(test)]
@@ -48,6 +51,7 @@ pub mod snapshot;
 pub mod terminal;
 
 pub use cell::{Cell, CellAttributes, CellFlags, Color, Underline};
+pub use compression::{CompressionStep, MemoryUsage};
 pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseEncoder,
@@ -57,6 +61,8 @@ pub use kitty_list::{
     draw_order, kitty_changed, ImageEntry, KittyKey, PlacementKind, PlacementLayer,
     MAX_DRAWN_ENTRIES, MAX_READ_ENTRIES,
 };
+pub use lines::{LineCell, LineEdit, LineRead, LineResume, LineState, LocateResume, Located};
+pub use reflow::{ReflowState, ReflowStep};
 pub use screen::Screen;
 pub use terminal::{ProgressState, ReportedColors, Terminal, TerminalEvent};
 
@@ -79,7 +85,11 @@ pub enum VtError {
     #[error("rows {start}..{end} are outside the screen's {total} rows")]
     RowsOutOfRange { start: u64, end: u64, total: u64 },
 
-    /// A libghostty-vt read (formatter, grid ref, tracked row) failed.
+    /// A lazy reflow step failed (invalid limits or out of memory) and changed nothing.
+    #[error("reflow step failed with code {0}")]
+    ReflowFailed(i32),
+
+    /// A libghostty-vt read (formatter, grid ref, line index) failed.
     #[error("{0} failed with code {1}")]
     ReadFailed(&'static str, i32),
 

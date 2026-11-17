@@ -392,6 +392,9 @@ pub struct AgeInputs {
     /// The last move's shift when known: new viewport offset − old offset (negative = toward
     /// history), so new row r shows what old row r + delta showed.
     pub scroll_delta: Option<i32>,
+    /// A background reflow re-laid rows this frame shows: changed cells moved, nothing was
+    /// written.
+    pub relayout: bool,
 }
 
 /// The shader half of a frame's params.
@@ -1031,6 +1034,7 @@ mod tests {
                 paste_open: true,
                 viewport_moves: 9,
                 scroll_delta: Some(-2),
+                relayout: true,
             };
         }
         assert_eq!(

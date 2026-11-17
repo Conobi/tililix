@@ -92,7 +92,7 @@ impl super::TerminalWidget {
             ];
             *self.vis.toplevel.borrow_mut() = Some((window.downgrade(), ids));
         }
-        // A moved pane's worker may have missed output while the pane was
+        // A moved pane's maintainer may have missed output while the pane was
         // between windows.
         self.search_poke();
         self.refresh_visibility();
@@ -113,7 +113,7 @@ impl super::TerminalWidget {
 
     /// Resamples, then acts on the edges: hide → free the snapshot and the
     /// surface's GL targets, stop the animation timer, leave the window's pacer;
-    /// reveal → arm a 0 ms animation timer, render visible again, draw (a full copy, a full rebuild) and poke the search worker;
+    /// reveal → arm a 0 ms animation timer, render visible again, draw (a full copy, a full rebuild) and poke the search maintainer;
     /// focus gain → leave the
     /// pacer and draw now; focus loss → end its echo wait; either focus edge
     /// → tell the program (DECSET 1004); blink edges → start/stop the timer.
@@ -121,6 +121,9 @@ impl super::TerminalWidget {
         let next = self.sample_visibility();
         let prev = self.vis.state.replace(next);
         let change = transition(prev, next);
+        if next.visible() != prev.visible() {
+            self.search_set_visible(next.visible());
+        }
         if change.hidden {
             self.stop_animation_timer();
             self.release_snapshot();
@@ -132,7 +135,7 @@ impl super::TerminalWidget {
             self.arm_animation_timer(std::time::Duration::ZERO);
             self.set_surface_visible(true);
             self.queue_draw();
-            // A hidden pane's worker missed its output pokes.
+            // A hidden pane's maintainer spaced its pokes out: catch up.
             self.search_poke();
         }
         if next.focused() && !prev.focused() {

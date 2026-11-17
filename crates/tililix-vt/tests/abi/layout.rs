@@ -64,6 +64,72 @@ fn rows() -> Vec<Row> {
             cursor_has_value,
             palette
         }),
+        row!(GhosttyTerminalMemoryUsage {
+            size,
+            compression_supported,
+            primary_pages,
+            primary_virtual_bytes,
+            primary_resident_bytes,
+            primary_compressed_pages,
+            primary_compressed_bytes,
+            primary_image_bytes,
+            alternate_pages,
+            alternate_virtual_bytes,
+            alternate_resident_bytes,
+            alternate_compressed_pages,
+            alternate_compressed_bytes,
+            alternate_image_bytes
+        }),
+        row!(GhosttyTerminalReflowResult {
+            size,
+            state,
+            rows_reflowed,
+            rows_delta,
+            viewport_changed
+        }),
+        row!(GhosttyTerminalReflowState {
+            size,
+            stale_rows,
+            resize_generation,
+            layout_generation,
+            viewport_stale
+        }),
+        row!(GhosttyLineEdit {
+            seq,
+            first_line,
+            lines
+        }),
+        row!(GhosttyTerminalLineState {
+            size,
+            first_line,
+            end_line,
+            rows_pruned,
+            history_rows,
+            edit_seq,
+            edits_overflowed,
+            index_ready
+        }),
+        row!(GhosttyLineResume { row, blanks, skip }),
+        row!(GhosttyLineRead {
+            lines,
+            bytes,
+            next_line,
+            rows_formatted,
+            next,
+            reached_end,
+            page_boundary
+        }),
+        row!(GhosttyLineCell { screen_row, col }),
+        row!(GhosttyLocateResume {
+            row,
+            byte_base,
+            blanks
+        }),
+        row!(GhosttyLocateResult {
+            located,
+            complete,
+            next
+        }),
         row!(GhosttyDeviceAttributesPrimary {
             conformance_level,
             features,

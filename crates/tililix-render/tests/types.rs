@@ -154,7 +154,7 @@ mod frame_types {
         AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, FrameParams,
         FrameStats, GridId, SearchColors, SrgbAlpha, UnfocusedEffects,
     };
-    use tililix_vt::snapshot::{SearchHighlights, Snapshot, SpanBasis};
+    use tililix_vt::snapshot::{SearchCells, Snapshot};
     use tililix_vt::Terminal;
 
     fn metrics() -> CellMetrics {
@@ -466,35 +466,21 @@ mod frame_types {
         let p = params();
         let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
         let none = key(&snap);
-        let basis = SpanBasis {
-            total: snap.viewport().total,
-            origin: snap.origin(),
-            screen: snap.screen_key(),
-        };
         let matches = vec![((0, 0), (0, 2)), ((0, 8), (0, 10))];
-        snap.set_search(SearchHighlights {
-            matches: matches.clone(),
+        snap.set_search_cells(SearchCells {
+            spans: matches.clone(),
             selected: None,
-            basis,
         });
         let two = key(&snap);
         assert_eq!(two.generation, none.generation);
         assert_ne!(two.search, none.search);
         assert_ne!(two, none);
-        snap.set_search(SearchHighlights {
-            matches: matches.clone(),
+        snap.set_search_cells(SearchCells {
+            spans: matches,
             selected: Some(((0, 8), (0, 10))),
-            basis,
         });
         assert_ne!(key(&snap), two, "selecting a match");
-        snap.set_search(SearchHighlights {
-            matches,
-            selected: None,
-            basis: SpanBasis {
-                total: basis.total + 1,
-                ..basis
-            },
-        });
-        assert_eq!(key(&snap), none, "a stale basis draws nothing");
+        snap.set_search_cells(SearchCells::default());
+        assert_eq!(key(&snap), none, "no cells draw nothing");
     }
 }

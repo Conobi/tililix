@@ -11,9 +11,17 @@
 # invocation, by exact name. Names are discovered from the binaries rather than
 # hardcoded, so a new #[ignore]d test is picked up automatically.
 #
+# Every test runs under a time limit (120 s by default). A test that exceeds it
+# gets TERM, then KILL after a grace period, for its whole process group, and is
+# reported as a failure naming it (a test killed by someone else is a plain failure),
+# so a hung test can no longer stall the run or outlive it. Ctrl-C or SIGTERM
+# kills the running test's process tree and the Xvfb too.
+#
 # Usage:
-#   scripts/gtk-test.sh            # every display-gated test
-#   scripts/gtk-test.sh <filter>   # only tests whose name contains <filter>
+#   scripts/gtk-test.sh                         # every display-gated test
+#   scripts/gtk-test.sh <filter>                # only tests whose name contains <filter>
+#   scripts/gtk-test.sh --timeout 300 <filter>  # per-test limit in seconds
+#   GTK_TEST_TIMEOUT=300 scripts/gtk-test.sh    # same, from the environment
 set -euo pipefail
 
 # Pinned to English: the developer's locale must change neither Tililix's
@@ -22,6 +30,17 @@ export LC_ALL=C.UTF-8
 unset LANGUAGE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_TIMEOUT="${GTK_TEST_TIMEOUT:-120}"
+# The limit is the script's own setting: the tests it starts never see it.
+unset GTK_TEST_TIMEOUT
+if [ "${1:-}" = "--timeout" ]; then
+  TEST_TIMEOUT="${2:-}"
+  shift 2 || true
+fi
+[[ "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || {
+  echo "gtk-test: the time limit must be a whole number of seconds." >&2
+  exit 2
+}
 FILTER="${1:-}"
 
 # Zig 0.17.x; libghostty-vt's build.zig.zon requires 0.17.0.
@@ -49,11 +68,62 @@ DISPLAY_FILE="$(mktemp)"
 XVFB_LOG="$(mktemp)"
 Xvfb -displayfd 3 -screen 0 1280x800x24 -nolisten tcp 3>"$DISPLAY_FILE" >"$XVFB_LOG" 2>&1 &
 XVFB_PID=$!
+# The test being run, as the leader of its own process group (`timeout` makes
+# itself one), or empty between tests.
+CURRENT_PID=""
+
+# Seconds a process group gets to leave on TERM before it is killed.
+GRACE=5
+
+# Kills the running test's whole group, then every descendant still alive
+# (a test child that left the group through setsid). TERM first, KILL after GRACE.
+kill_current() {
+  [ -n "$CURRENT_PID" ] || return 0
+  local pids
+  pids="$CURRENT_PID $(pgrep -P "$CURRENT_PID" 2>/dev/null | tr '\n' ' ')"
+  kill -TERM -- "-$CURRENT_PID" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  kill -TERM $pids 2>/dev/null || true
+  # Returns as soon as the leader is gone, at the latest after GRACE seconds.
+  timeout "$GRACE" tail --pid="$CURRENT_PID" -f /dev/null 2>/dev/null || true
+  # SIGKILL cannot be handled, so a test that ignores TERM still goes.
+  kill -KILL -- "-$CURRENT_PID" 2>/dev/null || true
+  # shellcheck disable=SC2086
+  kill -KILL $pids 2>/dev/null || true
+  wait "$CURRENT_PID" 2>/dev/null || true
+  CURRENT_PID=""
+}
+
 cleanup() {
+  kill_current
   kill "$XVFB_PID" 2>/dev/null || true
   rm -f "$DISPLAY_FILE" "$XVFB_LOG"
 }
 trap cleanup EXIT
+trap 'echo "gtk-test: interrupted." >&2; exit 130' INT
+trap 'echo "gtk-test: terminated." >&2; exit 143' TERM
+
+# run_limited <log> <command...>: runs the command under the time limit with
+# its output in <log>; returns its status, or 124 when the limit killed it.
+# `timeout` itself answers 124 when TERM was enough and 137 when it had to KILL
+# after the grace period; a 137 before the limit passed is someone else's kill
+# (the OOM killer, a stray `kill -9`) and stays 137.
+# It runs in the background and is waited for, because bash defers traps
+# while a foreground command runs; the traps above must act at once.
+run_limited() {
+  local log="$1"
+  shift
+  local rc=0
+  local began=$SECONDS
+  timeout --kill-after="$GRACE" "$TEST_TIMEOUT" "$@" >"$log" 2>&1 &
+  CURRENT_PID=$!
+  wait "$CURRENT_PID" || rc=$?
+  CURRENT_PID=""
+  if [ "$rc" -eq 137 ] && [ $((SECONDS - began)) -ge "$TEST_TIMEOUT" ]; then
+    rc=124
+  fi
+  return "$rc"
+}
 
 # Prints whether Xvfb is gone and the end of its log; called on failure.
 xvfb_report() {
@@ -91,9 +161,15 @@ cargo test -p tililix-gtk --lib --bins --no-run --quiet
 # Tililix refuses to start without OpenGL, so every display test needs GL on
 # this Xvfb. Check it once, before any test runs.
 GL_LOG="$(mktemp)"
-if ! cargo test -p tililix-gtk --bins --quiet -- --ignored --exact --test-threads=1 \
-  gl_context::tests::xvfb_has_gl >"$GL_LOG" 2>&1; then
-  echo "gtk-test: no OpenGL 3.3 / GLES 3.0 on the private Xvfb (install mesa)" >&2
+gl_rc=0
+run_limited "$GL_LOG" cargo test -p tililix-gtk --bins --quiet -- --ignored --exact \
+  --test-threads=1 gl_context::tests::xvfb_has_gl || gl_rc=$?
+if [ "$gl_rc" -ne 0 ]; then
+  if [ "$gl_rc" -eq 124 ]; then
+    echo "gtk-test: the OpenGL check exceeded ${TEST_TIMEOUT}s and was killed" >&2
+  else
+    echo "gtk-test: no OpenGL 3.3 / GLES 3.0 on the private Xvfb (install mesa), or the check failed (status $gl_rc)" >&2
+  fi
   sed -n '1,30p' "$GL_LOG" | sed 's/^/      /' >&2
   rm -f "$GL_LOG"
   exit 2
@@ -136,11 +212,21 @@ for i in $(seq 0 $((total - 1))); do
   name="${RUN_NAME[$i]}"
   log="$LOG_DIR/$i.log"
   printf '  [%d/%d] %s %s ... ' "$((i + 1))" "$total" "$target" "$name"
-  if cargo test -p tililix-gtk "$target" --quiet -- \
-    --ignored --exact --test-threads=1 "$name" >"$log" 2>&1; then
-    echo ok
+  rc=0
+  started=$(date +%s.%N)
+  run_limited "$log" cargo test -p tililix-gtk "$target" --quiet -- \
+    --ignored --exact --test-threads=1 "$name" || rc=$?
+  took=$(awk -v a="$started" -v b="$(date +%s.%N)" 'BEGIN { printf "%.1fs", b - a }')
+  if [ "$rc" -eq 0 ]; then
+    echo "ok ($took)"
   else
-    echo FAILED
+    if [ "$rc" -eq 124 ]; then
+      echo "TIMED OUT after ${TEST_TIMEOUT}s"
+    elif [ "$rc" -eq 137 ]; then
+      echo "FAILED (killed by SIGKILL before the limit; not a timeout)"
+    else
+      echo FAILED
+    fi
     sed -n '1,40p' "$log" | sed 's/^/      /'
     kill -0 "$XVFB_PID" 2>/dev/null || echo "      (Xvfb is no longer running)"
     failed+=("cargo test -p tililix-gtk $target -- --ignored --exact $name")

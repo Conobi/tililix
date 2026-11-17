@@ -971,6 +971,7 @@ fn age_signatures() {
         paste_open: false,
         viewport_moves: 0,
         scroll_delta: None,
+        relayout: false,
     };
     let _ = AgeCursor {
         row: 0,

@@ -45,6 +45,8 @@ clap_complete = { version = "=4.6.11", features = ["unstable-dynamic"] }
 clap_mangen = "0.3"
 notify = "7"
 log = "0.4"
+# Bundled static libzstd (zstd-sys default build), so the binary needs no system libzstd.
+zstd = { version = "0.14", default-features = false }
 env_filter = { version = "2", default-features = false, features = ["std", "regex"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4", "serde"] }

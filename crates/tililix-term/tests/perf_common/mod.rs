@@ -5,6 +5,56 @@
 
 #![allow(dead_code)]
 
+use tililix_vt::{CompressionStep, Terminal};
+
+/// A `/proc/self/status` field in kB (`VmSize`, `VmRSS`, `VmHWM`).
+pub fn status_kib(key: &str) -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").expect("/proc/self/status");
+    status
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix(key)?
+                .strip_prefix(':')?
+                .trim()
+                .strip_suffix("kB")?
+                .trim()
+                .parse()
+                .ok()
+        })
+        .unwrap_or(0)
+}
+
+/// KiB as MiB.
+pub fn mib(kib: u64) -> f64 {
+    kib as f64 / 1024.0
+}
+
+/// Runs compression steps until the pass is complete; fails after `limit`
+/// steps, and returns how many it took.
+pub fn drain_compression(term: &mut Terminal, limit: u32) -> u32 {
+    for steps in 1..=limit {
+        match term.compress_step() {
+            CompressionStep::Pending => {}
+            CompressionStep::Complete => return steps,
+            CompressionStep::Unsupported => panic!("compression is unsupported on this target"),
+        }
+    }
+    panic!("no COMPLETE within {limit} steps");
+}
+
+/// Feeds `lines` (each with its own line end) in chunks of about 1 MiB.
+pub fn feed_chunked(term: &mut Terminal, lines: impl Iterator<Item = String>) {
+    let mut chunk = String::with_capacity(1 << 20);
+    for line in lines {
+        chunk.push_str(&line);
+        if chunk.len() > (1 << 20) - 128 {
+            term.feed(chunk.as_bytes());
+            chunk.clear();
+        }
+    }
+    term.feed(chunk.as_bytes());
+}
+
 /// Bytes per workload: large enough that start-up costs vanish.
 pub const PAYLOAD_BYTES: usize = 64 << 20;
 

@@ -1,11 +1,10 @@
 //! Reader cost in CPU time (ignored; run with `--release --ignored --nocapture`).
-//! Records the numbers the search's turn budget and the draw's anchor read
-//! rely on; asserts the draw-side bound and that a worker turn at the newest
-//! end of a 500k-row history can still read a useful slice.
+//! Records the numbers the search's turn budget relies on; asserts that a
+//! turn at the newest end of a 500k-row history can still read a useful slice.
 
 use std::time::Duration;
 
-use tililix_vt::reader::{AnchorMark, RowText};
+use tililix_vt::reader::RowText;
 use tililix_vt::Terminal;
 
 /// On-CPU time of the calling thread, from `/proc/thread-self/schedstat`.
@@ -146,32 +145,4 @@ fn wrap_cost_on_500k_wrapped_rows() {
         per_ms(wrapped),
         per_ms(narrow),
     );
-}
-
-#[test]
-#[ignore = "measurement: cargo test --release -p tililix-vt --test reader_speed -- --ignored --nocapture"]
-fn row_anchor_read_cost_at_100k_and_500k_lines() {
-    for lines in [100_000, 500_000] {
-        let mut t = filled(lines);
-        let newest = t.scrollback_rows() - 1;
-        t.set_row_anchor(
-            newest,
-            AnchorMark {
-                abs: newest,
-                epoch: 1,
-            },
-        )
-        .expect("anchor");
-        let reads = 10_000u32;
-        let start = thread_cpu();
-        for _ in 0..reads {
-            assert!(t.row_anchor().is_some());
-        }
-        let each = (thread_cpu() - start) / reads;
-        println!("{lines} lines: row_anchor() {each:?} CPU each");
-        assert!(
-            each <= Duration::from_micros(10),
-            "the draw's anchor read stays ≤ 10 µs: {each:?}"
-        );
-    }
 }

@@ -596,7 +596,7 @@ mod tests {
     /// paintable shows the widget's last drawn node, which `queue_draw` drops: the main loop
     /// runs first so a queued draw has happened.
     fn paint(surface: &PaneSurface) -> Option<gtk4::gsk::RenderNode> {
-        pump_for(Duration::from_millis(100));
+        pump_frames(surface, 2);
         let paintable = gtk4::WidgetPaintable::new(Some(surface));
         let snapshot = gtk4::Snapshot::new();
         paintable.snapshot(
@@ -727,7 +727,11 @@ mod tests {
         window.set_resizable(false);
         window.set_child(Some(&surface));
         window.present();
-        pump_for(Duration::from_millis(300));
+        assert!(
+            pump_until(Duration::from_secs(10), || surface.is_mapped()
+                && surface.width() > 0),
+            "the surface never mapped"
+        );
         surface.queue_draw();
         let mut nodes = Vec::new();
         flatten(&paint(&surface).expect("a node"), &mut nodes);
@@ -786,7 +790,13 @@ mod tests {
             Some(&g),
             "the geometry func saw the new size"
         );
-        pump_for(Duration::from_millis(200));
+        assert!(
+            pump_until(Duration::from_secs(10), || {
+                let bound = 4 * u64::from(g.size_px.0) * u64::from(g.size_px.1) * 4;
+                counters(&surface).memory.texture_bytes <= bound
+            }),
+            "the old textures never went back"
+        );
         let memory = counters(&surface).memory;
         let bound = 4 * u64::from(g.size_px.0) * u64::from(g.size_px.1) * 4;
         assert!(memory.texture_bytes <= bound, "{memory:?} over {bound}");
@@ -840,7 +850,8 @@ mod tests {
                 >= want));
         }
         // Old textures come back once GSK lets go of them.
-        pump_for(Duration::from_millis(300));
+        // A frame count: GSK lets go of a texture a frame after its replacement.
+        pump_frames(&surface, 3);
         let renders = counters(&surface).renders;
 
         surface.set_render_visible(false);
@@ -862,7 +873,8 @@ mod tests {
 
         *snap.borrow_mut() = keyed(4);
         surface.queue_draw();
-        pump_for(Duration::from_millis(200));
+        // A frame count: a hidden pane must render nothing in these frames.
+        pump_frames(&surface, 5);
         surface.queue_draw();
         let painted = painted_textures(&surface);
         assert_eq!(
@@ -971,9 +983,8 @@ mod tests {
         });
         let renders = total(|c| c.renders);
         let reused = total(|c| c.reused);
-        pump_for(Duration::from_secs(2));
         assert!(
-            ticks.get() >= 30,
+            pump_until(Duration::from_secs(10), || ticks.get() >= 30),
             "frame clock stalled: {} ticks",
             ticks.get()
         );
@@ -1014,7 +1025,8 @@ mod tests {
         assert!(pump_until(Duration::from_secs(5), || surfaces
             .iter()
             .all(|s| counters(s).renders == 1)));
-        pump_for(Duration::from_millis(200));
+        // A frame count: unchanged keys must render nothing in these frames.
+        pump_frames(&surfaces[0], 5);
         assert!(
             surfaces.iter().all(|s| counters(s).renders == 1),
             "unchanged keys rendered"
@@ -1069,7 +1081,7 @@ mod tests {
         assert!(pump_until(Duration::from_secs(5), || surfaces
             .iter()
             .all(|s| counters(s).renders == 1)));
-        pump_for(Duration::from_millis(200));
+        pump_frames(&surfaces[0], 3);
 
         // The middle pane meets the loss inside its own snapshot, drawn after its left sibling.
         fail_next_render(RenderError::Gl(GlError::ContextLost));
@@ -1118,7 +1130,8 @@ mod tests {
             pump_until(Duration::from_secs(5), || counters(&surface).skipped >= 1),
             "the frame was not skipped"
         );
-        pump_for(Duration::from_millis(200));
+        // A frame count: the skipped frame must not render in these frames.
+        pump_frames(&surface, 5);
         assert_eq!(
             counters(&surface).renders,
             renders,

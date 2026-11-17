@@ -168,6 +168,7 @@ impl Terminal {
         for y in first..=last {
             let start = row_at(y)?;
             for x in 0..cols {
+                // A stale row can be narrower than the terminal; its missing cells read as blank.
                 let (codepoint, wide) = ffi::grid_ref_cell(&start.at_col(x).raw);
                 if wide == ffi::GHOSTTY_CELL_WIDE_SPACER_HEAD {
                     heads.push(chars.len());
@@ -466,6 +467,50 @@ mod tests {
             0,
             "clearing nothing writes nothing"
         );
+    }
+
+    /// A lazily widened terminal whose oldest rows are still stale: every row
+    /// is a full-width link, so a read past a stale page's width would land on
+    /// a later row's linked cells. The viewport is scrolled to the top.
+    fn stale_linked_history() -> Terminal {
+        let mut t = Terminal::new(10, 40, 0).expect("terminal");
+        let mut bytes = Vec::new();
+        for _ in 0..20_000 {
+            bytes.extend(crate::osc8("https://a.example/", &"x".repeat(40)));
+            bytes.extend(b"\r\n");
+        }
+        t.feed(&bytes);
+        t.resize(10, 100).expect("wider");
+        assert!(
+            t.reflow_state().stale_rows > 0,
+            "the resize reflowed everything"
+        );
+        t.scroll_viewport_delta(-1_000_000);
+        t
+    }
+
+    #[test]
+    fn a_stale_rows_padding_has_no_link() {
+        let t = stale_linked_history();
+        let mut buf = Vec::new();
+        assert!(t.hyperlink_at(0, 39, &mut buf), "the last cell of the page");
+        for col in [40, 41, 90, 99] {
+            assert!(!t.hyperlink_at(0, col, &mut buf), "column {col} is padding");
+            assert!(buf.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_stale_rows_padding_reads_as_blank_cells() {
+        let t = stale_linked_history();
+        let edge = t.grid_ref(0, 39).expect("the last cell of the page");
+        assert_eq!(edge.char(), 'x');
+        for col in [40, 90, 99] {
+            // libghostty refuses a point past the page, so step along the row instead.
+            let cell = edge.at_col(col);
+            assert_eq!(cell.char(), '\0', "column {col} is padding");
+            assert_eq!(cell.wide(), ffi::GHOSTTY_CELL_WIDE_NARROW);
+        }
     }
 
     #[test]

@@ -85,6 +85,15 @@ impl super::TerminalWidget {
         }
     }
 
+    /// Whether the pane's scrollbar is visible (history exists).
+    pub(in crate::terminal_widget) fn scrollbar_is_shown(&self) -> bool {
+        self.scrollbar_widget
+            .borrow()
+            .as_ref()
+            .and_then(|weak| weak.upgrade())
+            .is_some_and(|scrollbar| scrollbar.get_visible())
+    }
+
     /// Configures the adjustment with `is_programmatic_scroll` set, so its
     /// `value-changed` handler does not scroll the terminal back.
     fn apply_scrollbar(&self, total: u64, offset: u64, visible_len: u64) {

@@ -46,6 +46,8 @@ mod ffi;
 mod launch;
 mod spawn;
 
+pub use ffi::trim_heap;
+
 pub mod eventfd;
 pub mod lock_flag;
 pub mod reader;

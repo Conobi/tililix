@@ -1613,13 +1613,42 @@ mod tests {
         Err(io::ErrorKind::NotFound.into())
     }
 
-    fn pump(ms: u64) {
+    /// Runs what is already pending on the main context, then returns (bounded).
+    fn settle() {
         let ctx = glib::MainContext::default();
-        let end = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Longest a test waits for a condition; only reached when it fails.
+    const WAIT_MS: u64 = 10_000;
+
+    /// Runs the main loop until `done` holds, failing after [`WAIT_MS`].
+    fn wait_for(what: &str, done: impl Fn() -> bool) {
+        assert!(pump_until(WAIT_MS, done), "timed out waiting for {what}");
+    }
+
+    /// Waits out the config write's 500 ms delay, to show that none was scheduled.
+    fn wait_no_write() {
+        crate::presenter::test_support::pump_for(Duration::from_millis(600));
+    }
+
+    /// Presents the setup and waits until it is on screen and laid out.
+    fn open_setup(app: &Application, window: &Window) {
+        present(app, window);
+        wait_for("the setup to show", || {
+            setup_dialog(window).is_some_and(|d| d.is_mapped() && stepper(&d).height() > 0)
+        });
+        settle();
+    }
+
+    /// Waits for the carousel to rest on `index`.
+    fn wait_step(carousel: &adw::Carousel, index: u32) {
+        wait_for("the step to arrive", || on_step(carousel, index));
+        settle();
     }
 
     fn pump_until(limit_ms: u64, done: impl Fn() -> bool) -> bool {
@@ -1668,8 +1697,10 @@ mod tests {
                 .cloned(),
         ));
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("the window", || !app.known_windows().is_empty());
         let window = app.known_windows().into_iter().next().expect("the window");
+        wait_for("the window to map", || window.is_mapped());
+        settle();
         (app, window, home.join("tililix"))
     }
 
@@ -1685,11 +1716,11 @@ mod tests {
         let (app, window, _) = open_app("first-window");
         app.set_first_run_read_for_test(missing());
         on_first_window(&app, LaunchKind::Command);
-        pump(100);
+        settle();
         assert!(window.visible_dialog().is_none(), "not for -e");
         app.set_first_run_read_for_test(missing());
         on_first_window(&app, LaunchKind::Plain);
-        pump(300);
+        wait_for("the setup", || setup_dialog(&window).is_some());
         let dialog = setup_dialog(&window).expect("the setup over the first window");
         assert!(
             shows_text(&dialog, "Welcome to Tililix"),
@@ -1698,9 +1729,10 @@ mod tests {
         assert!(pump_until(1000, || on_step(&stepper(&dialog), 0)));
         assert!(!dialog.can_close(), "a close asks first");
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("a second window", || app.known_windows().len() == 2);
+        settle();
         on_first_window(&app, LaunchKind::Plain);
-        pump(300);
+        settle();
         let second = app
             .known_windows()
             .into_iter()
@@ -1821,14 +1853,15 @@ mod tests {
 
         // Before Done: the file appears while page 1 is open. A save asked for meanwhile (a
         // close confirmation's "Don't ask again") is held, and must never rewrite that file.
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         app.schedule_config_write();
         std::fs::write(&file, OTHER).expect("another instance's file");
         let inode = file.metadata().expect("the file").ino();
         app.reload_config();
-        pump(1000);
+        wait_for("the setup to close on the toast", || {
+            setup_dialog(&window).is_none() && shows_text(&window, KEPT)
+        });
         assert!(setup_dialog(&window).is_none(), "closed");
         assert!(shows_text(&window, KEPT), "the toast");
         assert_eq!(app.config().default_profile, "Other", "that file is loaded");
@@ -1845,14 +1878,13 @@ mod tests {
 
         // At Done: the file appeared after page 1 opened, but no reload came yet.
         std::fs::remove_file(&file).expect("remove the file");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         app.schedule_config_write();
         std::fs::write(&file, OTHER).expect("another instance's file");
         let inode = file.metadata().expect("the file").ino();
         let dialog = setup_dialog(&window).expect("the setup");
         finish(&dialog);
-        pump(1000);
+        wait_no_write();
         assert_eq!(
             std::fs::read_to_string(&file).expect("the file"),
             OTHER,
@@ -1878,15 +1910,18 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_close_asks_and_skip_writes_the_comment"]
     fn first_run_close_asks_and_skip_writes_the_comment() {
         let (app, window, config_dir) = open_app("skip");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let term = first_terminal(&app);
         let before = background(&term);
         pick_theme("solarized-light");
         let dialog = setup_dialog(&window).expect("the setup");
 
         assert!(!dialog.close(), "a close only asks");
-        pump(200);
+        wait_for("the question", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| d.is::<adw::AlertDialog>())
+        });
         let alert = window
             .visible_dialog()
             .and_downcast::<adw::AlertDialog>()
@@ -1896,12 +1931,11 @@ mod tests {
         assert_eq!(alert.close_response(), CONTINUE);
         alert.emit_by_name::<()>("response", &[&CONTINUE]);
         alert.force_close();
-        pump(200);
+        wait_for("the setup back on top", || setup_dialog(&window).is_some());
         assert!(setup_dialog(&window).is_some(), "Continue Setup keeps it");
         assert!(!config_dir.join("config.toml").exists());
 
         skip_setup(&window, &dialog);
-        pump(300);
         assert_eq!(
             std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
             SKIP_TOML
@@ -1918,8 +1952,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_closing_the_window_writes_nothing"]
     fn first_run_closing_the_window_writes_nothing() {
         let (app, window, config_dir) = open_app("quit");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         // Quitting on the last step writes nothing either.
         to_last_step(&setup_dialog(&window).expect("the setup"));
@@ -1928,7 +1961,10 @@ mod tests {
         // A close request goes to the dialog (libadwaita asks it first), so the window
         // goes away only when it is destroyed, as quitting does.
         window.destroy();
-        pump(1000);
+        wait_for("the setup to end", || {
+            OPEN.with(|open| open.borrow().is_none())
+        });
+        wait_no_write();
         assert!(!config_dir.join("config.toml").exists(), "nothing written");
         assert!(
             OPEN.with(|open| open.borrow().is_none()),
@@ -1941,16 +1977,18 @@ mod tests {
     fn first_run_quitting_with_another_window_writes_nothing() {
         let (app, window, config_dir) = open_app("quit-two");
         crate::cli_ops::open_window(&app, None);
-        pump(300);
-        assert_eq!(app.known_windows().len(), 2);
-        present(&app, &window);
-        pump(300);
+        wait_for("a second window", || app.known_windows().len() == 2);
+        settle();
+        open_setup(&app, &window);
         pick_theme("dracula");
         // A save asked for in the other window's Preferences while the setup is open.
         app.schedule_config_write();
         app.emit_by_name::<()>("shutdown", &[]);
         window.destroy();
-        pump(1000);
+        wait_for("the setup to end", || {
+            OPEN.with(|open| open.borrow().is_none())
+        });
+        wait_no_write();
         assert!(!config_dir.join("config.toml").exists(), "nothing written");
         assert!(
             OPEN.with(|open| open.borrow().is_none()),
@@ -1962,11 +2000,12 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_closed_alone_restores_the_default"]
     fn first_run_dialog_closed_alone_restores_the_default() {
         let (app, window, config_dir) = open_app("closed-alone");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         setup_dialog(&window).expect("the setup").force_close();
-        pump(200);
+        wait_for("the draft to revert", || {
+            draft_of(&app) == Profile::default()
+        });
         assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
         app.schedule_config_write();
         assert!(
@@ -1983,11 +2022,10 @@ mod tests {
 
         // The config folder's path is a file.
         std::fs::write(&config_dir, "not a folder").expect("a file at the folder's path");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         finish(&setup_dialog(&window).expect("the setup"));
-        pump(300);
+        wait_for("the failure toast", || failed(&window));
         assert!(setup_dialog(&window).is_none(), "closed");
         assert!(failed(&window), "the save-failure toast");
         assert!(
@@ -2003,13 +2041,11 @@ mod tests {
         // A dangling symlink takes the config file's name after page 1 opened.
         std::fs::remove_file(&config_dir).expect("remove the file");
         std::fs::create_dir_all(&config_dir).expect("the config folder");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         let link = config_dir.join("config.toml");
         std::os::unix::fs::symlink(config_dir.join("nowhere.toml"), &link).expect("the link");
         skip_setup(&window, &setup_dialog(&window).expect("the setup"));
-        pump(300);
         assert!(setup_dialog(&window).is_none(), "closed");
         assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
         assert!(
@@ -2031,7 +2067,7 @@ mod tests {
             .with(|open| open.borrow().clone())
             .expect("an open setup");
         session.edit(|p| p.color_scheme = slug.to_owned());
-        pump(300);
+        settle();
     }
 
     fn stepper(dialog: &adw::Dialog) -> adw::Carousel {
@@ -2069,15 +2105,17 @@ mod tests {
 
     /// Customize quickly, then Next until the last step, where Next hides.
     fn to_last_step(dialog: &adw::Dialog) {
+        let carousel = stepper(dialog);
         button_labelled(dialog, "Customize quickly").emit_clicked();
-        pump(300);
+        wait_step(&carousel, 1);
         for _ in 0..6 {
             let forward = forward_button(dialog);
             if !forward.is_visible() {
                 return;
             }
+            let next = carousel.position().round() as u32 + 1;
             forward.emit_clicked();
-            pump(400);
+            wait_step(&carousel, next);
         }
         panic!("Next never hid");
     }
@@ -2088,7 +2126,8 @@ mod tests {
         let carousel = stepper(dialog);
         let ready = carousel.nth_page(carousel.n_pages() - 1);
         button_labelled(&ready, "Start Using Tililix").emit_clicked();
-        pump(400);
+        wait_for("the setup to close", || !dialog.is_mapped());
+        settle();
     }
 
     #[test]
@@ -2105,9 +2144,14 @@ mod tests {
             )
             .expect("a shader");
         }
-        present(&app, &window);
-        pump(500);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
+        wait_for("the shader rows", || {
+            shows_text(
+                &stepper(&dialog).nth_page(4),
+                "A long description of an effect",
+            )
+        });
         assert_eq!(
             (dialog.content_width(), dialog.content_height()),
             DIALOG_SIZE
@@ -2142,8 +2186,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_navigate_with_back_next_and_dots"]
     fn first_run_steps_navigate_with_back_next_and_dots() {
         let (app, window, _) = open_app("navigate");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
         assert!(!carousel.is_interactive(), "no swiping");
@@ -2202,8 +2245,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_step_shows_shortcuts_and_closes"]
     fn first_run_ready_step_shows_shortcuts_and_closes() {
         let (app, window, config_dir) = open_app("ready");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         pick_theme("dracula");
         let dialog = setup_dialog(&window).expect("the setup");
         to_last_step(&dialog);
@@ -2267,7 +2309,7 @@ mod tests {
         );
         // Escape or ✕ on the last step: Done, as Start Using Tililix.
         assert!(!dialog.close(), "a close attempt");
-        pump(400);
+        wait_for("the setup to close", || setup_dialog(&window).is_none());
         assert!(setup_dialog(&window).is_none(), "closed without asking");
         let expected = Profile {
             color_scheme: "dracula".into(),
@@ -2284,8 +2326,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_back_and_forth_writes_once_at_the_end"]
     fn first_run_back_and_forth_writes_once_at_the_end() {
         let (app, window, config_dir) = open_app("once");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let file = config_dir.join("config.toml");
         let carousel = stepper(&dialog);
@@ -2306,10 +2347,10 @@ mod tests {
         assert!(!file.exists(), "arriving writes nothing");
         let ready = carousel.nth_page(last);
         button_labelled(&ready, "Start Using Tililix").emit_clicked();
-        pump(400);
+        wait_for("the setup to close", || setup_dialog(&window).is_none());
         let text = std::fs::read_to_string(&file).expect("written at the end");
-        assert!(setup_dialog(&window).is_none(), "closed");
-        pump(800);
+        // A second write would come after the config write's 500 ms delay.
+        wait_no_write();
         assert_eq!(
             std::fs::read_to_string(&file).expect("the file"),
             text,
@@ -2369,8 +2410,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_card_recolours_the_pane_and_the_chrome"]
     fn first_run_theme_card_recolours_the_pane_and_the_chrome() {
         let (app, window, config_dir) = open_app("theme-card");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let cards = shown_cards(&dialog);
         assert_eq!(cards.len(), 9, "a 3×3 grid");
@@ -2414,14 +2454,16 @@ mod tests {
             .display_name
             .clone();
         card_titled(&dialog, &dark).set_active(true);
-        pump(300);
+        wait_for("the draft to take the theme", || {
+            draft_of(&app).color_scheme == "dracula"
+        });
         assert_eq!(draft_of(&app).color_scheme, "dracula");
         assert!(
             pump_until(2000, || background(&term) != before),
             "the pane follows"
         );
         assert_eq!(chrome(), adw::ColorScheme::ForceDark);
-        pump(800);
+        wait_no_write();
         assert!(
             !config_dir.join("config.toml").exists(),
             "a draft is never written"
@@ -2438,19 +2480,21 @@ mod tests {
             .collect();
         themes.push(scheme("odd", "<b>Odd</b> & Co"));
         app.set_themes_for_test(ThemeLibrary::from_schemes(themes));
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         descendants::<adw::ActionRow>(&stepper(&dialog).nth_page(1))
             .into_iter()
             .find(|r| r.title() == "More themes")
             .expect("the More themes row")
             .emit_by_name::<()>("activated", &[]);
-        pump(300);
         let nav = descendants::<adw::NavigationView>(dialog.upcast_ref())
             .into_iter()
             .next()
             .expect("nav");
+        wait_for("the theme list page", || {
+            nav.visible_page().and_then(|p| p.tag()).as_deref() == Some(MORE_THEMES_TAG)
+        });
+        settle();
         let page = nav.visible_page().expect("a page");
         assert_eq!(page.tag().as_deref(), Some(MORE_THEMES_TAG));
         // Preferences' own theme list: its model lists every theme by display name.
@@ -2488,7 +2532,10 @@ mod tests {
             .position(|n| n == "<b>Odd</b> & Co")
             .expect("the odd theme");
         list.emit_by_name::<()>("activate", &[&(odd as u32)]);
-        pump(500);
+        wait_for("the grid again", || {
+            nav.visible_page().and_then(|p| p.tag()).as_deref() == Some(STEPS_TAG)
+        });
+        settle();
         assert_eq!(draft_of(&app).color_scheme, "odd");
         assert_eq!(
             nav.visible_page().and_then(|p| p.tag()).as_deref(),
@@ -2515,8 +2562,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_font_step_builds_the_picker_in"]
     fn first_run_font_step_builds_the_picker_in() {
         let (app, window, _) = open_app("font");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let font = stepper(&dialog).nth_page(2);
         let search = descendants::<gtk4::SearchEntry>(&font)
@@ -2564,7 +2610,6 @@ mod tests {
         );
 
         search.set_text("Fira Mono");
-        pump(300);
         // The draft's own row stays listed beside the match; a click picks the match.
         let list = descendants::<gtk4::ListView>(&font)
             .into_iter()
@@ -2574,6 +2619,7 @@ mod tests {
             .model()
             .and_downcast::<gtk4::SingleSelection>()
             .expect("a single selection");
+        wait_for("the search to filter the list", || selection.n_items() == 2);
         assert_eq!(selection.n_items(), 2, "the match and the draft's own row");
         selection.set_selected(1 - selection.selected().min(1));
         assert!(
@@ -2589,7 +2635,7 @@ mod tests {
             "the Size row Preferences shows"
         );
         size.set_value(100.0);
-        pump(200);
+        wait_for("the size to clamp", || draft_of(&app).font_size == 72.0);
         assert_eq!(draft_of(&app).font_size, 72.0, "clamped");
     }
 
@@ -2603,8 +2649,7 @@ mod tests {
         std::fs::create_dir_all(&shaders).expect("the shaders folder");
         std::fs::write(shaders.join("Alpha.glsl"), "// Soft glow\n").expect("a shader");
         std::fs::write(shaders.join("beta.glsl"), format!("// <b>{long}</b>\n")).expect("a shader");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
         assert_eq!(carousel.n_pages(), 6, "six dots");
@@ -2638,7 +2683,9 @@ mod tests {
             pump_until(3000, || switches[1].is_active()),
             "activating the row toggles its switch"
         );
-        pump(200);
+        wait_for("the draft to take the shader", || {
+            draft_of(&app).custom_shaders == vec![ShaderPath::parse("beta").unwrap()]
+        });
         assert_eq!(
             draft_of(&app).custom_shaders,
             vec![ShaderPath::parse("beta").unwrap()]
@@ -2662,8 +2709,7 @@ mod tests {
         std::fs::create_dir_all(&shaders).expect("the shaders folder");
         std::fs::write(shaders.join("Alpha.glsl"), "// Soft glow\n").expect("a shader");
         crate::shaders::registry().set_disabled(true);
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         assert_eq!(stepper(&dialog).n_pages(), 5, "five dots");
         assert!(
@@ -2672,12 +2718,13 @@ mod tests {
                 .any(|i| i.icon_name().as_deref() == Some(SHADER_ICON)),
             "no shader rows"
         );
+        let carousel = stepper(&dialog);
         button_labelled(&dialog, "Customize quickly").emit_clicked();
-        pump(200);
+        wait_step(&carousel, 1);
         forward_button(&dialog).emit_clicked();
-        pump(200);
+        wait_step(&carousel, 2);
         forward_button(&dialog).emit_clicked();
-        pump(300);
+        wait_step(&carousel, 3);
         assert_eq!(
             label_of(&forward_button(&dialog)).as_deref(),
             Some("Next"),
@@ -2688,22 +2735,26 @@ mod tests {
     /// Skip setup in the header, then Skip in the question it asks.
     fn skip_setup(window: &Window, dialog: &adw::Dialog) {
         header_skip(dialog).emit_clicked();
-        pump(200);
+        wait_for("the question", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| d.is::<adw::AlertDialog>())
+        });
         let alert = window
             .visible_dialog()
             .and_downcast::<adw::AlertDialog>()
             .expect("Skip setup asks");
         alert.emit_by_name::<()>("response", &[&SKIP]);
         alert.force_close();
-        pump(300);
+        wait_for("the setup to close", || setup_dialog(window).is_none());
+        settle();
     }
 
     #[test]
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_skip_asks_first_and_sits_by_next"]
     fn first_run_skip_asks_first_and_sits_by_next() {
         let (app, window, config_dir) = open_app("skip-asks");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let header = descendants::<adw::HeaderBar>(dialog.upcast_ref())
             .into_iter()
@@ -2715,7 +2766,11 @@ mod tests {
         );
         let welcome = stepper(&dialog).nth_page(0);
         button_labelled(&welcome, "Skip setup").emit_clicked();
-        pump(200);
+        wait_for("the question", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| d.is::<adw::AlertDialog>())
+        });
         let alert = window
             .visible_dialog()
             .and_downcast::<adw::AlertDialog>()
@@ -2723,11 +2778,11 @@ mod tests {
         assert_eq!(alert.heading().as_deref(), Some("Skip setup?"));
         alert.emit_by_name::<()>("response", &[&CONTINUE]);
         alert.force_close();
-        pump(200);
+        wait_for("the setup back on top", || setup_dialog(&window).is_some());
         assert!(setup_dialog(&window).is_some() && !config_dir.join("config.toml").exists());
 
         button_labelled(&dialog, "Customize quickly").emit_clicked();
-        pump(500);
+        wait_step(&stepper(&dialog), 1);
         assert!(
             header.has_css_class("flat"),
             "every step's header wears the body colour"
@@ -2805,10 +2860,14 @@ mod tests {
              // and lily pads float along its edges.\n",
         )
         .expect("a shader");
-        present(&app, &window);
-        pump(800);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
+        wait_for("the shader row", || {
+            descendants::<gtk4::Label>(&carousel.nth_page(4))
+                .iter()
+                .any(|l| l.label().starts_with("Koi pond"))
+        });
         let room = carousel.width() - 2 * SIDE_MARGIN;
         for index in 1..carousel.n_pages() {
             let page = carousel.nth_page(index);
@@ -2842,9 +2901,8 @@ mod tests {
     fn first_run_theme_sides_follow_the_desktop_style() {
         let (app, window, _) = open_app("sides");
         adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-        pump(100);
-        present(&app, &window);
-        pump(300);
+        settle();
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let page = stepper(&dialog).nth_page(1);
         let side = |label: &str| {
@@ -2870,12 +2928,12 @@ mod tests {
             .map(|s| s.display_name.clone())
             .collect();
         assert_eq!(names(shown_cards(&dialog)), light, "only light themes");
-        side("Dark").set_active(true);
-        pump(100);
         let dark: Vec<String> = dark_themes(&themes)
             .iter()
             .map(|s| s.display_name.clone())
             .collect();
+        side("Dark").set_active(true);
+        wait_for("the dark cards", || names(shown_cards(&dialog)) == dark);
         assert_eq!(names(shown_cards(&dialog)), dark);
     }
 
@@ -2883,8 +2941,7 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_look_step_edits_live_and_finish_writes_it"]
     fn first_run_look_step_edits_live_and_finish_writes_it() {
         let (app, window, config_dir) = open_app("look");
-        present(&app, &window);
-        pump(300);
+        open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
         let look = stepper(&dialog).nth_page(3);
         assert!(shows_text(&look, "Look & Notifications"));
@@ -2912,7 +2969,9 @@ mod tests {
             "steps of 10 %, so every stored value is reachable"
         );
         scale.set_value(0.8);
-        pump(100);
+        wait_for("the opacity to go live", || {
+            app.config().appearance.background_opacity == 0.8
+        });
         assert_eq!(app.config().appearance.background_opacity, 0.8, "live");
         let chips: Vec<gtk4::ToggleButton> = descendants::<gtk4::ToggleButton>(&look)
             .into_iter()
@@ -2930,7 +2989,9 @@ mod tests {
             .find(|c| c.tooltip_text().as_deref() == Some("Red"))
             .expect("the red chip")
             .set_active(true);
-        pump(100);
+        wait_for("the accent to go live", || {
+            app.config().notifications.accent_color == AccentColor::Red
+        });
         assert_eq!(
             app.config().notifications.accent_color,
             AccentColor::Red,
@@ -2938,7 +2999,7 @@ mod tests {
         );
         let flash = descendants::<adw::SwitchRow>(&look)[0].clone();
         flash.set_active(!flash.is_active());
-        pump(100);
+        settle();
 
         finish(&dialog);
         let mut expected = Profile::default();

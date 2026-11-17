@@ -99,9 +99,6 @@ pub struct Terminal {
     /// A Rust-side change libghostty's dirty tracking does not see (resize,
     /// reset, viewport scroll); the next snapshot copies every row.
     pub(crate) force_full: bool,
-    /// The search's tracked row, owned here so it is freed exactly once
-    /// (cleared, or dropped with the terminal).
-    pub(crate) anchor: Option<crate::reader::Anchor>,
     /// Userdata of `handle`. Fields drop after `Drop::drop` runs, so this is
     /// freed only once the handle that points at it is gone.
     pub(crate) callback_state: ffi::CallbackUserdata,
@@ -127,14 +124,36 @@ impl Terminal {
     /// At least `max_scrollback` lines of history are kept, at any width and
     /// with any content; up to one page more may be (see
     /// [`scrollback_page_margin`]). Zero means unlimited lines, capped at
-    /// [`UNLIMITED_HISTORY_BYTES`] per terminal (the oldest pages are pruned
-    /// past it), not none.
+    /// [`UNLIMITED_HISTORY_BYTES`] per terminal counted in stored bytes
+    /// (compressed history counts at its compressed size, so the cap holds many
+    /// times more lines), with new history compressing past
+    /// [`RESIDENT_BUDGET_BYTES`] resident; the oldest pages are pruned past the
+    /// cap. Not none.
     pub fn new(rows: usize, cols: usize, max_scrollback: usize) -> Result<Self, VtError> {
         let (rows16, cols16) = grid_size(rows, cols)?;
         let render = RenderHandle::new()?;
         let (max_bytes, max_lines) = scrollback_limits(max_scrollback, cols);
         let handle = ffi::terminal_new(cols16, rows16, max_bytes, max_lines)
             .map_err(|(step, rc)| VtError::InitFailed(step, rc))?;
+        if max_scrollback == 0 {
+            let stored = ffi::terminal_set_scrollback_bytes_mode(
+                handle,
+                ffi::GHOSTTY_TERMINAL_SCROLLBACK_BYTES_MODE_STORED,
+            )
+            .and_then(|()| {
+                ffi::terminal_set_scrollback_resident_budget(handle, Some(RESIDENT_BUDGET_BYTES))
+            });
+            if let Err((step, rc)) = stored {
+                ffi::terminal_free(handle);
+                return Err(VtError::InitFailed(step, rc));
+            }
+        }
+
+        let rc = ffi::terminal_opt_lazy_reflow(handle, Some(&true));
+        if rc != ffi::GHOSTTY_SUCCESS {
+            // Not fatal: a resize then reflows everything at once, as upstream does.
+            log::warn!("libghostty-vt refused lazy reflow: code {rc}");
+        }
 
         let callback_state = ffi::CallbackUserdata::new(CallbackState {
             events: Cell::default(),
@@ -165,7 +184,6 @@ impl Terminal {
             handle,
             render,
             force_full: false,
-            anchor: None,
             callback_state,
             rows,
             cols,
@@ -202,7 +220,7 @@ impl Terminal {
     /// reflow, but it re-sends an in-band size report when mode 2048 is on.
     fn ghostty_resize(&mut self, cols: u16, rows: u16) {
         ffi::terminal_resize(
-            self.handle,
+            self.raw_handle_mut(),
             cols,
             rows,
             self.callback_state.cell_width.get(),
@@ -216,7 +234,7 @@ impl Terminal {
             return;
         }
         let was_reporting = self.is_focus_reporting();
-        ffi::terminal_vt_write(self.handle, bytes);
+        ffi::terminal_vt_write(self.raw_handle_mut(), bytes);
         // Ghostty answers DECSET 1004 with the current focus; libghostty-vt
         // leaves that to the embedder. Only an off→on edge per feed is seen.
         if !was_reporting && self.is_focus_reporting() {
@@ -292,7 +310,7 @@ impl Terminal {
         }
         let max_lines = self.scrollback_lines.saturating_add(margin);
         if let Err((step, rc)) =
-            ffi::terminal_set_scrollback_limits(self.handle, None, Some(max_lines))
+            ffi::terminal_set_scrollback_limits(self.raw_handle_mut(), None, Some(max_lines))
         {
             log::warn!("{step} failed with code {rc} for a {max_lines}-line limit");
         }
@@ -321,7 +339,7 @@ impl Terminal {
 
     /// Perform a full terminal reset (RIS).
     pub fn reset(&mut self) {
-        ffi::terminal_reset(self.handle);
+        ffi::terminal_reset(self.raw_handle_mut());
         self.force_full = true;
     }
 
@@ -367,7 +385,7 @@ impl Terminal {
     /// images until the rest fits; 0 deletes every image and placement and refuses new
     /// transmissions.
     pub fn set_kitty_image_storage_limit(&mut self, bytes: u64) -> Result<(), VtError> {
-        let rc = ffi::terminal_opt_kitty_image_storage_limit(self.handle, &bytes);
+        let rc = ffi::terminal_opt_kitty_image_storage_limit(self.raw_handle_mut(), &bytes);
         if rc == ffi::GHOSTTY_SUCCESS {
             Ok(())
         } else {
@@ -399,7 +417,7 @@ impl Terminal {
         palette: &[(u8, u8, u8)],
     ) {
         let rgb = |(r, g, b): (u8, u8, u8)| ffi::GhosttyColorRgb { r, g, b };
-        let handle = self.handle;
+        let handle = self.raw_handle_mut();
         let mut ok = [
             (ffi::GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, Some(fg)),
             (ffi::GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, Some(bg)),
@@ -446,7 +464,7 @@ impl Terminal {
             tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA,
             value: ffi::GhosttyTerminalScrollViewportValue { delta },
         };
-        ffi::terminal_scroll_viewport(self.handle, sv);
+        ffi::terminal_scroll_viewport(self.raw_handle_mut(), sv);
         self.force_full = true;
     }
 
@@ -456,7 +474,7 @@ impl Terminal {
             tag: ffi::GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM,
             value: ffi::GhosttyTerminalScrollViewportValue { _padding: [0; 2] },
         };
-        ffi::terminal_scroll_viewport(self.handle, sv);
+        ffi::terminal_scroll_viewport(self.raw_handle_mut(), sv);
         self.force_full = true;
     }
 
@@ -471,7 +489,7 @@ impl Terminal {
                 row: usize::try_from(row).unwrap_or(usize::MAX),
             },
         };
-        ffi::terminal_scroll_viewport(self.handle, sv);
+        ffi::terminal_scroll_viewport(self.raw_handle_mut(), sv);
         self.force_full = true;
     }
 
@@ -524,6 +542,19 @@ impl Terminal {
     /// Scrollback rows the active screen stores (SCREEN rows `0..n` are history).
     pub fn scrollback_rows(&self) -> u64 {
         ffi::terminal_scrollback_rows(self.handle) as u64
+    }
+
+    /// The stored-bytes cap that history is sized against: [`UNLIMITED_HISTORY_BYTES`]
+    /// for every pane. A pane with a finite line limit has no byte cap of its own, so
+    /// this is the reference figure (the search copy's ceiling is a quarter of it).
+    pub fn history_bytes_cap(&self) -> usize {
+        UNLIMITED_HISTORY_BYTES
+    }
+
+    /// Bytes the primary screen's history counts against a stored cap; O(1),
+    /// unlike [`Terminal::memory_usage`].
+    pub fn history_stored_bytes(&self) -> usize {
+        ffi::terminal_scrollback_stored_bytes(self.handle)
     }
 
     /// Check if focus reporting mode (DECSET 1004) is active.
@@ -635,10 +666,13 @@ pub(crate) fn scrollback_page_margin(cols: usize) -> usize {
 
 /// Byte cap on the history of a terminal whose scrollback limit is zero.
 ///
-/// libghostty-vt counts the uncompressed page size against this cap and prunes
-/// the oldest pages past it, so it is the real bound on memory when the line
-/// limit is unlimited.
+/// Counted in stored bytes (see [`Terminal::new`]): the oldest pages are pruned
+/// past it, so it bounds the memory history takes when the line limit is unlimited.
 pub(crate) const UNLIMITED_HISTORY_BYTES: usize = 1 << 30;
+
+/// Resident bytes above which a zero-scrollback terminal compresses one old
+/// page per new page, so a feed never holds much more than this uncompressed.
+pub(crate) const RESIDENT_BUDGET_BYTES: usize = 64 << 20;
 
 /// libghostty-vt `(max_bytes, max_lines)` limits that keep at least `lines`.
 ///
@@ -670,6 +704,14 @@ mod tests {
     use super::*;
     use crate::osc8;
 
+    #[test]
+    fn every_pane_reports_the_one_gigabyte_history_reference() {
+        for lines in [0, 5_000] {
+            let term = Terminal::new(5, 40, lines).expect("terminal");
+            assert_eq!(term.history_bytes_cap(), 1 << 30);
+        }
+    }
+
     /// The byte cap is lifted, not left at libghostty's 10 000-byte default:
     /// a history far larger than that is kept.
     #[test]
@@ -700,7 +742,9 @@ mod tests {
         };
         assert_eq!(limits(&term), (capped, unlimited));
         let lines: String = (0..3_000).map(|n| format!("line {n}\r\n")).collect();
+        let empty = ffi::terminal_scrollback_stored_bytes(term.handle);
         term.feed(lines.as_bytes());
+        assert!(ffi::terminal_scrollback_stored_bytes(term.handle) > empty);
         assert_eq!(term.scrollback_rows(), 3_000 - 5 + 1);
         term.resize(5, 7).expect("resize");
         term.resize(9, 200).expect("resize");
@@ -711,6 +755,18 @@ mod tests {
             "{}",
             term.scrollback_rows()
         );
+    }
+
+    /// A finite scrollback keeps the logical cap: without compression the stored
+    /// bytes are the page bytes.
+    #[test]
+    fn a_finite_scrollback_counts_page_bytes_in_stored_bytes() {
+        let mut term = Terminal::new(5, 40, 5_000).expect("terminal");
+        let lines: String = (0..3_000).map(|n| format!("line {n}\r\n")).collect();
+        term.feed(lines.as_bytes());
+        let usage = term.memory_usage();
+        assert_eq!(usage.compressed_pages, 0);
+        assert_eq!(usage.stored_bytes, usage.resident_bytes);
     }
 
     #[test]

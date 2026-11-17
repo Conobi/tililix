@@ -3036,8 +3036,7 @@ mod tests {
         let window = crate::window::Window::new_empty(&app);
         window.present();
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
-        pump(300);
+        let dialog = open_preferences(&window, &draft, Some("work"));
         let page = find_nav(dialog.upcast_ref())
             .and_then(|nav| nav.visible_page())
             .expect("the editor page");
@@ -3500,8 +3499,7 @@ mod tests {
         let window = crate::window::Window::new_empty(&app);
         window.present();
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
-        pump(300);
+        let dialog = open_preferences(&window, &draft, Some("work"));
         let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
         let page = nav.visible_page().expect("the editor page");
         let row = row_titled::<adw::EntryRow>(&page, "Name");
@@ -3533,18 +3531,20 @@ mod tests {
 
         let taken = "Another profile is already called “home”.";
         row.set_text("home");
-        pump(200);
+        wait_for("the refusal", || row.has_css_class("error") && drawn(taken));
         assert!(row.has_css_class("error"));
         assert!(drawn(taken), "the reason is drawn above the row");
         row.set_text("  ");
-        pump(200);
+        wait_for("the empty-name reason", || drawn("A profile needs a name."));
         assert!(drawn("A profile needs a name."));
         assert!(!drawn(taken), "only the current reason shows");
         assert!(draft.config.borrow().profiles.contains_key("work"));
         assert!(!draft.dirty.get(), "a refused name renames nothing");
 
         row.set_text("night");
-        pump(200);
+        wait_for("the error to clear", || {
+            !row.has_css_class("error") && !drawn("A profile needs a name.")
+        });
         assert!(!row.has_css_class("error"), "a valid name clears the error");
         assert!(!drawn("A profile needs a name."));
         assert!(draft.config.borrow().profiles.contains_key("night"));
@@ -3572,7 +3572,7 @@ mod tests {
         };
         assert!(apply.is_sensitive(), "a valid rename can be applied");
         row.set_text("home");
-        pump(200);
+        wait_for("Apply to go off", || !apply.is_sensitive());
         assert!(!apply.is_sensitive(), "no Apply while the name is refused");
         apply.emit_clicked();
         assert!(
@@ -3580,7 +3580,7 @@ mod tests {
             "a forced click (Ctrl+S) commits nothing"
         );
         row.set_text("night");
-        pump(200);
+        wait_for("Apply to come back", || apply.is_sensitive());
         assert!(apply.is_sensitive(), "a valid name brings Apply back");
 
         dialog.force_close();
@@ -3627,8 +3627,7 @@ mod tests {
         };
         let open = || {
             let draft = DraftState::new(app.config());
-            let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
-            pump(300);
+            let dialog = open_preferences(&window, &draft, Some("work"));
             let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
             let page = nav.visible_page().expect("the editor page");
             (draft, dialog, nav, page)
@@ -3636,33 +3635,29 @@ mod tests {
 
         let (_, dialog, nav, page) = open();
         back(&page).emit_clicked();
-        pump(300);
+        wait_for("the list", || nav.visible_page().as_ref() != Some(&page));
+        settle();
         assert!(alert().is_none(), "nothing to apply, nothing asked");
         assert_ne!(nav.visible_page().as_ref(), Some(&page), "back on the list");
         dialog.force_close();
-        pump(300);
+        settle();
 
         let (draft, dialog, nav, page) = open();
         row_titled::<adw::EntryRow>(&page, "Name").set_text("night");
-        pump(200);
+        settle();
         back(&page).emit_clicked();
-        pump(300);
+        wait_for("the question", || alert().is_some());
         let question = alert().expect("the question");
         assert!(question.is_response_enabled("apply"));
         // Escape or the close button answer with the close response, Cancel.
         question.close();
-        pump(300);
+        wait_for("the alert to go away", || alert().is_none());
         assert_eq!(nav.visible_page().as_ref(), Some(&page), "Cancel stays");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        while alert().is_some() {
-            assert!(std::time::Instant::now() < deadline, "the alert goes away");
-            pump(50);
-        }
 
         row_titled::<adw::EntryRow>(&page, "Name").set_text("home");
-        pump(200);
+        settle();
         back(&page).emit_clicked();
-        pump(300);
+        wait_for("the question again", || alert().is_some());
         let question = alert().expect("the question again");
         assert!(
             !question.is_response_enabled("apply"),
@@ -3671,7 +3666,7 @@ mod tests {
         // A button click: the response, then the alert closes.
         question.emit_by_name::<()>("response", &[&"discard"]);
         question.force_close();
-        pump(300);
+        wait_for("the editor to be replaced", || dialog.parent().is_none());
         assert!(dialog.parent().is_none(), "replaced by a fresh list");
         assert!(!draft.dirty.get(), "the draft is reverted");
         assert!(draft.config.borrow().profiles.contains_key("work"));
@@ -3793,14 +3788,48 @@ mod tests {
         None
     }
 
-    /// Runs the default main context for about `ms` milliseconds.
-    fn pump(ms: u64) {
+    /// Runs what is already pending on the main context, then returns (bounded).
+    fn settle() {
         let ctx = glib::MainContext::default();
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Longest a test waits for a condition; only reached when it fails.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Runs the main loop until `done` holds, failing after [`WAIT`].
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        assert!(
+            crate::presenter::test_support::pump_until(WAIT, done),
+            "timed out waiting for {what}"
+        );
+    }
+
+    /// Waits out the config write's 500 ms delay, to show that none came.
+    fn wait_no_write() {
+        crate::presenter::test_support::pump_for(std::time::Duration::from_millis(600));
+    }
+
+    /// Shows Preferences and waits until it is on screen.
+    fn open_preferences(
+        window: &crate::window::Window,
+        draft: &Rc<DraftState>,
+        profile: Option<&str>,
+    ) -> adw::Dialog {
+        let dialog = show_preferences_from_draft(window, draft, profile);
+        wait_for("Preferences to show", || dialog.is_mapped());
+        settle();
+        dialog
+    }
+
+    /// Waits for `window` to be on screen.
+    fn wait_mapped(window: &impl IsA<gtk4::Widget>) {
+        wait_for("the window to map", || window.is_mapped());
+        settle();
     }
 
     /// The Shaders section is the last titled section of the profile page; only the
@@ -3821,8 +3850,7 @@ mod tests {
         let window = crate::window::Window::new_empty(&app);
         window.present();
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
-        pump(300);
+        let dialog = open_preferences(&window, &draft, Some("work"));
         let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
         let page = nav.visible_page().expect("the editor page");
         let mut titles = Vec::new();
@@ -3877,8 +3905,7 @@ mod tests {
         window.present();
 
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, Some("work"));
-        pump(300);
+        let dialog = open_preferences(&window, &draft, Some("work"));
         draft
             .config
             .borrow_mut()
@@ -3891,7 +3918,7 @@ mod tests {
         assert!(apply.grab_focus(), "precondition: Apply takes the focus");
 
         apply.emit_clicked();
-        pump(100);
+        settle();
 
         assert!(!apply.is_sensitive(), "nothing left to apply");
         let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
@@ -3965,7 +3992,17 @@ mod tests {
         );
 
         // The write is debounced by 500 ms.
-        pump(800);
+        wait_for("the deletion on disk", || {
+            std::fs::read_to_string(&config_file)
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .is_some_and(|saved| {
+                    saved
+                        .get("profiles")
+                        .and_then(|p| p.as_table())
+                        .is_some_and(|p| !p.contains_key("work"))
+                })
+        });
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let saved: toml::Table = saved.parse().expect("valid TOML");
         let profiles = saved["profiles"].as_table().expect("profiles table");
@@ -4088,7 +4125,10 @@ mod tests {
         );
 
         // The write is debounced by 500 ms.
-        pump(800);
+        wait_for("the settings on disk", || {
+            std::fs::read_to_string(&config_file)
+                .is_ok_and(|text| tililix_core::Config::from_toml(&text).0.notifications == want)
+        });
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, warnings) = tililix_core::Config::from_toml(&saved);
         assert!(warnings.is_empty(), "{warnings:?}\n{saved}");
@@ -4102,7 +4142,12 @@ mod tests {
         position.set_selected(2);
         routing.set_selected(0);
         chips[0].set_active(true);
-        pump(800);
+        wait_for("the defaults on disk", || {
+            std::fs::read_to_string(&config_file).is_ok_and(|text| {
+                tililix_core::Config::from_toml(&text).0.notifications
+                    == GlobalNotificationSettings::default()
+            })
+        });
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
         assert_eq!(
@@ -4153,7 +4198,12 @@ mod tests {
         assert!(blur.is_sensitive());
 
         // The write is debounced by 500 ms.
-        pump(800);
+        wait_for("the appearance on disk", || {
+            std::fs::read_to_string(&config_file).is_ok_and(|text| {
+                let a = tililix_core::Config::from_toml(&text).0.appearance;
+                !a.context_border && !a.size_hint && !a.copy_toast && !a.background_blur
+            })
+        });
         let saved = std::fs::read_to_string(&config_file).expect("config written");
         let (parsed, _) = tililix_core::Config::from_toml(&saved);
         assert!(!parsed.appearance.context_border, "saved: {saved}");
@@ -4206,13 +4256,12 @@ mod tests {
         let window = crate::window::Window::new_empty(&app);
         window.present();
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, None);
-        pump(200);
+        let dialog = open_preferences(&window, &draft, None);
         let banner = find_banner(dialog.upcast_ref()).expect("the save banner");
         assert!(!banner.is_revealed(), "nothing failed yet");
 
         row_titled::<adw::SwitchRow>(&dialog, "Inner Border").set_active(false);
-        pump(800);
+        wait_for("the failure banner", || banner.is_revealed());
         assert!(banner.is_revealed(), "the failure is shown");
         assert!(!banner.uses_markup(), "the key path is shown as plain text");
         assert_eq!(
@@ -4228,7 +4277,7 @@ mod tests {
 
         std::fs::write(&config_file, "").expect("repair config");
         row_titled::<adw::SwitchRow>(&dialog, "Inner Border").set_active(true);
-        pump(800);
+        wait_for("the banner to clear", || !banner.is_revealed());
         assert!(!banner.is_revealed(), "a successful save clears it");
 
         dialog.force_close();
@@ -4255,7 +4304,7 @@ mod tests {
         let window = crate::window::Window::new_empty(&app);
         app.register_window(tililix_core::WindowId(uuid::Uuid::new_v4()), &window);
         window.present();
-        pump(100);
+        wait_mapped(&window);
         let (layer, _) = window.toast_layer_and_overview();
         let position = app.notifications_global().toast_position;
         let shown = || {
@@ -4275,7 +4324,13 @@ mod tests {
             let mut config = app.config();
             config.appearance.context_border = border;
             app.apply_and_persist_config(config);
-            pump(800);
+            if border {
+                // Time wait: the second save must not add a toast, and it fails after
+                // the 500 ms write delay.
+                wait_no_write();
+            } else {
+                wait_for("the failure toast", || shown() == 1);
+            }
         }
         assert_eq!(shown(), 1, "one toast for the failure, not one per save");
         assert_eq!(
@@ -4658,10 +4713,10 @@ mod tests {
             let window = gtk4::Window::new();
             window.set_child(Some(&group));
             window.present();
-            pump(50);
+            wait_mapped(&window);
             let expander = row_titled::<adw::ExpanderRow>(&group, "Font Features");
             expander.set_expanded(true);
-            pump(50);
+            settle();
             let rows = feature_rows_of(&expander);
             let titles: Vec<String> = rows.iter().map(|r| r.title().to_string()).collect();
             assert_eq!(titles, expected, "{family}");
@@ -4672,7 +4727,7 @@ mod tests {
                     let mut seen: Vec<Vec<u32>> = Vec::new();
                     for n in 0..model.n_items() {
                         combo.set_selected(n);
-                        pump(20);
+                        settle();
                         let (_, _, label) = preview_of(combo);
                         let (glyphs, _, families) = shaped_halves(&label);
                         assert_eq!(label.text(), combo.title(), "{family} {tip:?}");
@@ -4843,7 +4898,8 @@ mod tests {
         );
         app.set_config_for_test(config);
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("the window", || !app.known_windows().is_empty());
+        settle();
         let (wid, tid, pane) = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -4856,14 +4912,13 @@ mod tests {
             .expect("tab widget")
             .terminal_for(pane)
             .expect("terminal");
-        pump(200);
+        wait_for("a first frame", || term.last_frame_params().is_some());
         let before = term.last_frame_params().expect("a frame");
         assert!(before.ligatures, "ligatures are on by default");
 
         let window = app.window_widget(wid).expect("the window");
         let draft = DraftState::new(app.config());
-        let dialog = show_preferences_from_draft(&window, &draft, Some(&name));
-        pump(300);
+        let dialog = open_preferences(&window, &draft, Some(&name));
         let nav = find_nav(dialog.upcast_ref()).expect("the navigation view");
         let page = nav.visible_page().expect("the editor page");
         let root: &gtk4::Widget = page.upcast_ref();
@@ -4907,10 +4962,16 @@ mod tests {
         let apply = draft.apply_buttons.borrow()[0].clone();
         assert!(apply.is_sensitive(), "the edits are pending");
         apply.emit_clicked();
-        pump(300);
 
         // The write is debounced by 500 ms.
-        pump(500);
+        wait_for("the font features on disk", || {
+            std::fs::read_to_string(crate::config_watcher::config_path())
+                .is_ok_and(|text| text.contains("zero = true"))
+        });
+        wait_for("the new frame", || {
+            term.last_frame_params()
+                .is_some_and(|f| !f.ligatures && f.feature_set != before.feature_set)
+        });
         let saved = std::fs::read_to_string(crate::config_watcher::config_path())
             .expect("the saved config");
         assert!(saved.contains("zero = true"), "{saved}");
@@ -5379,7 +5440,7 @@ mod tests {
             no_chooser(),
         )));
         window.present();
-        pump(50);
+        wait_mapped(&window);
         assert!(
             Rc::strong_count(&draft) > before,
             "the group holds the draft"
@@ -5387,7 +5448,9 @@ mod tests {
 
         window.destroy();
         drop(window);
-        pump(50);
+        wait_for("the draft to be released", || {
+            Rc::strong_count(&draft) == before
+        });
         assert_eq!(
             Rc::strong_count(&draft),
             before,
@@ -5428,11 +5491,11 @@ mod tests {
         let window = gtk4::Window::new();
         window.set_child(Some(&group));
         window.present();
-        pump(50);
+        wait_mapped(&window);
         let size = row_titled::<adw::SpinRow>(&group, "Size");
         // What GTK does when the field loses focus: re-read the shown text.
         size.update();
-        pump(50);
+        settle();
         assert_eq!(size.value(), 10.25, "shown unrounded");
         assert!(!draft.dirty.get(), "no edit, no Apply");
         assert_eq!(draft.config.borrow().profiles["work"].font_size, 10.25);
@@ -5587,14 +5650,7 @@ mod tests {
     /// Pumps the main context until `ready` holds; fails after ten seconds (a toast waits in
     /// the overlay's queue until the one before it times out, about five seconds).
     fn files_pump_until(what: &str, ready: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while !ready() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "timed out waiting for {what}"
-            );
-            pump(20);
-        }
+        wait_for(what, ready);
     }
 
     /// Whether a label under `root` reads exactly `text`.

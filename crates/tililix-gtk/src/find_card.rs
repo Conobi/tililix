@@ -1,5 +1,5 @@
-//! The pane's find card: a search entry, a k/N counter, next/previous and
-//! close buttons, floating in a corner of the pane wrapper's overlay.
+//! The pane's find card: a k/N counter, a busy spinner, a search entry,
+//! next/previous and close buttons, in that order, sized to what they show, floating in a corner of the pane wrapper's overlay.
 //!
 //! The card is the terminal's sibling in the overlay, never its descendant:
 //! a key or click on the card can never bubble into the terminal's
@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use tililix_core::search::Corner;
+use tililix_core::search::{Corner, CounterWords};
 use tililix_i18n::{gettext, gettext_f, ngettext_f, pgettext};
 
 /// Gap in logical px between the card's border and the usable terminal area
@@ -21,12 +21,9 @@ pub(crate) const CARD_GAP: i32 = 8;
 /// Spacing in logical px between the card's children.
 pub(crate) const CARD_SPACING: i32 = 6;
 
-/// Room in logical px on each side of the counter, on top of the spacing.
-pub(crate) const COUNTER_MARGIN: i32 = 6;
-
-/// The widest count the card keeps room for: its width is constant up to
-/// it. Wider counts (huge ones, or past the cap) widen the card a little.
-const WIDEST_COUNT: &str = "999/9999";
+/// The entry's least width in characters, and in a pane too narrow for that.
+const ENTRY_CHARS: i32 = 8;
+const NARROW_ENTRY_CHARS: i32 = 2;
 
 /// The card's stylesheet, loaded with the pane chrome (Ghostty's
 /// `.search-overlay`).
@@ -93,6 +90,15 @@ pub(crate) struct FindCard {
     pub(crate) root: gtk4::Box,
     pub(crate) entry: gtk4::SearchEntry,
     pub(crate) counter: gtk4::Label,
+    /// Shown, between the counter and the entry, while a search is still building.
+    pub(crate) spinner: crate::search_spinner::SearchSpinner,
+    /// What `set_spinner` was last asked for: `Some(share)` when it shows.
+    spinner_wanted: Rc<Cell<Option<Option<u32>>>>,
+    /// What a narrow pane left: 0 everything, 1 no counter, 2 no spinner
+    /// either, 3 also no gap at the sides.
+    narrow_level: Rc<Cell<u8>>,
+    /// Pixels the scrollbar takes at the end, kept for the side margins.
+    end_inset: Rc<Cell<i32>>,
     // The buttons are wired in `new` and kept for the tests that click them.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) next: gtk4::Button,
@@ -146,7 +152,7 @@ impl FindCard {
             .hexpand(true)
             .build();
         // At least 8 characters in a narrow pane, 12 when there is room.
-        entry.set_width_chars(8);
+        entry.set_width_chars(ENTRY_CHARS);
         entry.set_max_width_chars(12);
         entry.update_property(&[gtk4::accessible::Property::Label(&gettext(
             // Translators: [a11y-name] Terminal pane › Find bar › Search field. Read by screen readers: the field searches the pane's text and scrollback. Max 40 chars.
@@ -165,8 +171,11 @@ impl FindCard {
         let digits = gtk4::pango::AttrList::new();
         digits.insert(gtk4::pango::AttrFontFeatures::new("tnum"));
         counter.set_attributes(Some(&digits));
-        counter.set_margin_start(COUNTER_MARGIN);
-        counter.set_margin_end(COUNTER_MARGIN);
+        counter.set_xalign(1.0);
+
+        // Counter and spinner take room only while they show.
+        let spinner = crate::search_spinner::SearchSpinner::new();
+        spinner.set_visible(false);
         counter.set_visible(false);
 
         let button = |icon: &str, name: &str, tip: &str| {
@@ -220,8 +229,9 @@ impl FindCard {
         arrows.append(&next);
         arrows.append(&previous);
 
-        root.append(&entry);
         root.append(&counter);
+        root.append(&*spinner);
+        root.append(&entry);
         root.append(&arrows);
         root.append(&close);
 
@@ -294,6 +304,10 @@ impl FindCard {
             root,
             entry,
             counter,
+            spinner,
+            spinner_wanted: Rc::new(Cell::new(None)),
+            narrow_level: Rc::new(Cell::new(0)),
+            end_inset: Rc::new(Cell::new(0)),
             next,
             previous,
             close,
@@ -311,11 +325,18 @@ impl FindCard {
         card
     }
 
-    /// Shows `label` ("3/120", hidden when empty) with its words for screen
-    /// readers; `error` turns the entry red and marks it invalid.
-    pub(crate) fn set_counter(&self, label: &str, error: bool, description: &str) {
-        self.counter.set_text(label);
-        self.counter.set_visible(!label.is_empty());
+    /// Shows `label` ("3/120") with its words for screen readers; `error`
+    /// turns the entry red and marks it invalid. The counter is as wide as
+    /// its text. A blank `label` for a query still being typed keeps the
+    /// previous count, dimmed, until the new result arrives; `idle` (no
+    /// query, or a closed card) clears it.
+    pub(crate) fn set_counter(&self, label: &str, error: bool, description: &str, idle: bool) {
+        if label.is_empty() && !idle && !self.counter.text().is_empty() {
+            self.counter.set_opacity(0.5);
+        } else {
+            self.counter.set_opacity(1.0);
+            self.counter.set_text(label);
+        }
         self.fit_entry();
         self.counter
             .update_property(&[gtk4::accessible::Property::Description(description)]);
@@ -337,6 +358,32 @@ impl FindCard {
         }
     }
 
+    /// Shows the busy spinner, worded with the percent of the history searched
+    /// (plain words for `None`), or hides it for `None`. It takes room only
+    /// while it shows.
+    pub(crate) fn set_spinner(&self, wanted: Option<Option<u32>>) {
+        if let Some(share) = wanted {
+            self.spinner.describe(share);
+        }
+        self.spinner_wanted.set(wanted);
+        self.fit_entry();
+    }
+
+    /// Whether the spinner is shown.
+    #[cfg(test)]
+    pub(crate) fn spinner_shown(&self) -> bool {
+        self.spinner.is_visible()
+    }
+
+    /// Shows or hides the spinner for what was asked and what room is left.
+    fn place_spinner(&self) {
+        let show = self.spinner_wanted.get().is_some() && self.narrow_level.get() < 2;
+        self.spinner.set_visible(show);
+        self.spinner
+            .upcast_ref::<gtk4::Widget>()
+            .update_state(&[gtk4::accessible::State::Hidden(!show)]);
+    }
+
     /// Puts the card in `corner`. The overlay places its children only when
     /// it is allocated itself, so it is asked to: a new align alone would
     /// leave the card where it was until the pane next resized.
@@ -355,50 +402,79 @@ impl FindCard {
     /// clamps and the corners place the card by its margin box, so it rests
     /// at the same spot either way.
     pub(crate) fn set_insets(&self, top: i32, end: i32) {
+        self.end_inset.set(end);
         self.root.set_margin_top(top + CARD_GAP);
-        self.root.set_margin_end(end + CARD_GAP);
         self.root.set_margin_bottom(CARD_GAP);
-        self.root.set_margin_start(CARD_GAP);
+        self.set_side_margins(false);
         self.fit_entry();
     }
 
-    /// Keeps the card one width whatever the count: the entry's minimum is
-    /// its natural width plus what the counter leaves of the widest count
-    /// ("999/9999", margins included), and of the spacing too while the
-    /// counter is hidden. So the card's pinned edge never moves as the count
-    /// changes.
-    /// In a pane too narrow for that, the entry gets only the room inside the
-    /// card's margins (never under its 8-character minimum), so the card
-    /// shrinks instead of being clipped. Runs on each counter update, margin
-    /// change and pane width change.
+    /// The start and end margins: the gap, or none (`tight`) in a pane so
+    /// narrow that the card's gaps would push its buttons out.
+    fn set_side_margins(&self, tight: bool) {
+        let gap = if tight { 0 } else { CARD_GAP };
+        self.root.set_margin_start(gap);
+        self.root.set_margin_end(self.end_inset.get() + gap);
+    }
+
+    /// Sizes the card to its content: the entry's natural width, plus the
+    /// counter and spinner when they show. In a pane too narrow for that,
+    /// the card gives up, in turn, the count, the spinner, the gaps at its
+    /// sides, and last room in the entry (never under 2 characters), so the
+    /// card shrinks instead of being clipped. Runs on each counter update,
+    /// margin change and pane width change.
     fn fit_entry(&self) {
-        let laid_out = |text: &str| {
-            let layout = self.counter.create_pango_layout(Some(text));
-            layout.set_attributes(self.counter.attributes().as_ref());
-            let (width, _) = layout.size();
-            (width + gtk4::pango::SCALE - 1) / gtk4::pango::SCALE
-        };
-        // With its margins, as `measure` counts the shown counter.
-        let widest = laid_out(WIDEST_COUNT) + 2 * COUNTER_MARGIN;
-        let used = if self.counter.get_visible() {
-            self.counter.measure(gtk4::Orientation::Horizontal, -1).1
-        } else {
-            -CARD_SPACING
-        };
         self.entry.set_width_request(-1);
-        let (floor, natural, _, _) = self.entry.measure(gtk4::Orientation::Horizontal, -1);
-        let mut wanted = natural + (widest - used).max(0);
+        self.entry.set_width_chars(ENTRY_CHARS);
+        let (mut floor, natural, _, _) = self.entry.measure(gtk4::Orientation::Horizontal, -1);
         let pane = self.pane_width.get();
+        let mut wanted = natural;
         if pane > 0 && self.root.get_visible() {
-            // The room for the entry: the pane inside the card's margins,
-            // less the card's other children, spacing, padding and border.
-            let margins = self.root.margin_start() + self.root.margin_end();
-            let card = self.root.measure(gtk4::Orientation::Horizontal, -1).1 - margins;
-            let room = pane - margins - (card - natural);
-            wanted = wanted.min(room);
+            // The card's least width (margins included) with the entry at
+            // `floor`, in the state just applied.
+            let needed = |floor: i32| {
+                self.entry.set_width_request(floor);
+                self.root.measure(gtk4::Orientation::Horizontal, -1).0
+            };
+            let mut found = false;
+            for lvl in 0..=3 {
+                self.apply_level(lvl);
+                if needed(floor) <= pane {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                // Too narrow even for the minimum: fewer characters.
+                self.entry.set_width_request(-1);
+                self.entry.set_width_chars(NARROW_ENTRY_CHARS);
+                floor = self.entry.measure(gtk4::Orientation::Horizontal, -1).0;
+            }
+            wanted = wanted.min(pane - (needed(floor) - floor));
+        } else {
+            self.apply_level(0);
         }
-        // Never below the entry's own minimum (8 characters).
+        // Never below the entry's own minimum.
         self.entry.set_width_request(wanted.max(floor));
+    }
+
+    /// Lays the card out at `level`: everything in use (0), no counter (1),
+    /// no spinner either (2), also no gap at the sides (3).
+    fn apply_level(&self, level: u8) {
+        self.narrow_level.set(level);
+        self.counter
+            .set_visible(level == 0 && !self.counter.text().is_empty());
+        self.place_spinner();
+        self.set_side_margins(level >= 3);
+    }
+
+    /// The entry's allocated width with its CSS padding, comparable with
+    /// [`Self::entry_floor`] (`Widget::width` is the content width alone).
+    #[cfg(test)]
+    pub(crate) fn entry_room(&self) -> i32 {
+        self.entry
+            .compute_bounds(&self.root)
+            .map_or(0, |b| b.width().round() as i32)
     }
 
     /// The entry's own minimum width, without the width request
@@ -640,40 +716,33 @@ pub(crate) fn aligns(corner: Corner) -> (gtk4::Align, gtk4::Align) {
     }
 }
 
-/// The counter's accessible description, the words for what
-/// `counter_label` shows: "3 of 120 matches", in the session language.
-/// `selected` counts from 0.
-pub(crate) fn counter_description(
-    query_empty: bool,
-    selected: Option<usize>,
-    total: usize,
-    capped: bool,
-) -> String {
-    if query_empty {
-        return String::new();
-    }
-    if total == 0 {
+/// The counter's accessible description: "3 of 120 matches", in the session
+/// language.
+pub(crate) fn counter_description(words: &CounterWords) -> String {
+    match *words {
+        CounterWords::Silent => String::new(),
         // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search text is nowhere in the pane. Max 40 chars.
-        return gettext("No matches");
-    }
-    let k = selected.map_or(0, |i| i + 1);
-    let n: u32 = total.try_into().unwrap_or(u32::MAX);
-    if capped {
-        ngettext_f(
-            // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search stopped counting at a limit. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: the limit, e.g. `10000`. Max 60 chars.
-            "{k} of more than {n} match",
-            "{k} of more than {n} matches",
-            n,
-            &[("k", &k), ("n", &n)],
-        )
-    } else {
-        ngettext_f(
-            // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: how many matches there are, e.g. `120`. Max 60 chars.
-            "{k} of {n} match",
-            "{k} of {n} matches",
-            n,
-            &[("k", &k), ("n", &n)],
-        )
+        CounterWords::NoMatches => gettext("No matches"),
+        CounterWords::Of { k, n, capped } => {
+            let n: u32 = n.try_into().unwrap_or(u32::MAX);
+            if capped {
+                ngettext_f(
+                    // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search stopped counting at a limit. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: the limit, e.g. `10000`. Max 60 chars.
+                    "{k} of more than {n} match",
+                    "{k} of more than {n} matches",
+                    n,
+                    &[("k", &k), ("n", &n)],
+                )
+            } else {
+                ngettext_f(
+                    // Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: how many matches there are, e.g. `120`. Max 60 chars.
+                    "{k} of {n} match",
+                    "{k} of {n} matches",
+                    n,
+                    &[("k", &k), ("n", &n)],
+                )
+            }
+        }
     }
 }
 
@@ -760,20 +829,12 @@ mod tests {
 
     #[test]
     fn the_counter_is_described_in_words() {
-        assert_eq!(counter_description(true, None, 0, false), "");
-        assert_eq!(counter_description(false, None, 0, false), "No matches");
-        assert_eq!(
-            counter_description(false, Some(2), 120, false),
-            "3 of 120 matches"
-        );
-        assert_eq!(
-            counter_description(false, None, 120, false),
-            "0 of 120 matches"
-        );
-        assert_eq!(
-            counter_description(false, Some(0), 10_214, true),
-            "1 of more than 10214 matches"
-        );
+        let of = |k, n, capped| counter_description(&CounterWords::Of { k, n, capped });
+        assert_eq!(counter_description(&CounterWords::Silent), "");
+        assert_eq!(counter_description(&CounterWords::NoMatches), "No matches");
+        assert_eq!(of(3, 120, false), "3 of 120 matches");
+        assert_eq!(of(0, 120, false), "0 of 120 matches");
+        assert_eq!(of(1, 10_214, true), "1 of more than 10214 matches");
     }
 
     /// Return and Escape reach the entry (and its input method) before the
@@ -816,12 +877,186 @@ mod tests {
         );
     }
 
-    /// The counter follows the entry at the box's spacing, whatever its
-    /// text, and the card keeps one width: the entry takes up the slack, so
-    /// the card's pinned edge never moves as the count changes.
+    /// A card in a 900 px window, shown, with its first layout done.
+    #[cfg(test)]
+    fn shown_card() -> (FindCard, gtk4::Window) {
+        let card = FindCard::new(|_| {});
+        card.root.set_visible(true);
+        let window = gtk4::Window::new();
+        window.set_default_size(900, 200);
+        window.set_child(Some(&card.root));
+        window.present();
+        crate::presenter::test_support::pump_frames(&window, 8);
+        (card, window)
+    }
+
+    /// The card's natural width, px.
+    #[cfg(test)]
+    fn natural_width(card: &FindCard) -> i32 {
+        card.root.measure(gtk4::Orientation::Horizontal, -1).1
+    }
+
+    /// An empty query gives a card of entry, arrows and close alone: the
+    /// counter and spinner take no room. A count takes the width of its text.
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_counter_follows_the_entry_and_the_card_keeps_its_width"]
-    fn the_counter_follows_the_entry_and_the_card_keeps_its_width() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_empty_query_gives_a_compact_card"]
+    fn an_empty_query_gives_a_compact_card() {
+        crate::test_display::init_test_display();
+        use crate::presenter::test_support::pump_frames;
+        let (card, window) = shown_card();
+        let compact = natural_width(&card);
+        assert!(!card.counter.is_visible() && !card.spinner.is_visible());
+        assert_eq!(card.counter.width() + card.spinner.width(), 0);
+        card.entry.set_text("a");
+        card.set_counter("3/15", false, "", false);
+        pump_frames(&window, 3);
+        let short = natural_width(&card);
+        card.set_counter("120/4500", false, "", false);
+        pump_frames(&window, 3);
+        let long = natural_width(&card);
+        assert!(compact < short && short < long, "{compact} {short} {long}");
+        // The counter follows its text down as well as up.
+        card.set_counter("0/0", false, "", false);
+        pump_frames(&window, 3);
+        let zero = natural_width(&card);
+        assert!(compact < zero && zero < short, "{compact} {zero} {short}");
+        // Clearing the query gives the room back.
+        card.entry.set_text("");
+        card.set_counter("", false, "", true);
+        pump_frames(&window, 3);
+        assert_eq!(natural_width(&card), compact);
+        window.destroy();
+    }
+
+    /// The spinner takes room, its width and a gap, only while it shows.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_spinner_takes_room_only_while_in_use"]
+    fn the_spinner_takes_room_only_while_in_use() {
+        crate::test_display::init_test_display();
+        use crate::presenter::test_support::pump_frames;
+        let (card, window) = shown_card();
+        let compact = natural_width(&card);
+        card.set_spinner(Some(Some(40)));
+        pump_frames(&window, 3);
+        assert!(card.spinner_shown());
+        assert_eq!(
+            natural_width(&card),
+            compact + crate::search_spinner::SIZE + CARD_SPACING
+        );
+        card.set_spinner(None);
+        pump_frames(&window, 3);
+        assert!(!card.spinner_shown());
+        assert_eq!(natural_width(&card), compact);
+        window.destroy();
+    }
+
+    /// A search starts at every key: a blank result, then a count, then
+    /// another. A blank keeps the previous count (dimmed), so nothing flashes
+    /// between keys, and the card is always as wide as the count it shows,
+    /// in both directions.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_width_follows_the_count_while_typing"]
+    fn the_card_width_follows_the_count_while_typing() {
+        crate::test_display::init_test_display();
+        use crate::presenter::test_support::pump_frames;
+        let (card, window) = shown_card();
+        card.entry.set_text("a");
+        let mut width_of = std::collections::HashMap::new();
+        let mut last = String::new();
+        for label in ["120/4500", "", "0/0", "", "3/15", "120/4500", "", "0/0"] {
+            card.set_counter(label, false, "", false);
+            pump_frames(&window, 2);
+            if !label.is_empty() {
+                last = label.to_string();
+            }
+            assert_eq!(card.counter.text(), last, "{label:?} keeps the last count");
+            let width = natural_width(&card);
+            let seen = *width_of.entry(last.clone()).or_insert(width);
+            assert_eq!(width, seen, "one width per count text ({last})");
+        }
+        assert!(width_of["0/0"] < width_of["3/15"] && width_of["3/15"] < width_of["120/4500"]);
+        window.destroy();
+    }
+
+    /// The card inside an overlay `width` px wide (as the pane's, which its
+    /// children do not stretch), with a count and the spinner on: the card's
+    /// bounds there, whether everything fits, and what the card kept.
+    #[cfg(test)]
+    fn laid_in(width: i32) -> (bool, bool, bool) {
+        let card = FindCard::new(|_| {});
+        card.root.set_visible(true);
+        // The card's padding and border come from the app's stylesheet.
+        let css = gtk4::CssProvider::new();
+        css.load_from_string(FIND_CARD_CSS);
+        if let Some(display) = gdk4::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+        let overlay = gtk4::Overlay::new();
+        overlay.set_size_request(width, 200);
+        overlay.set_child(Some(&gtk4::Box::new(gtk4::Orientation::Vertical, 0)));
+        overlay.add_overlay(&card.root);
+        overlay.set_measure_overlay(&card.root, false);
+        let again = card.clone();
+        overlay.connect_get_child_position(move |o, child| again.child_position(o, child));
+        let window = gtk4::Window::new();
+        window.set_default_size(width, 200);
+        window.set_child(Some(&overlay));
+        window.present();
+        card.entry.set_text("a");
+        card.set_counter("1/15", false, "", false);
+        card.set_spinner(Some(Some(30)));
+        // The pane's width reaches the card in one frame and refits it in the
+        // next idle; the relayout after that needs frames of its own.
+        crate::presenter::test_support::pump_frames(&window, 24);
+        let inside = |w: &gtk4::Widget, parent: &gtk4::Widget| {
+            w.compute_bounds(parent).is_some_and(|b| {
+                b.x() >= -0.5 && b.y() >= -0.5 && b.x() + b.width() <= parent.width() as f32 + 0.5
+            })
+        };
+        let root: &gtk4::Widget = card.root.upcast_ref();
+        let fits = inside(root, overlay.upcast_ref())
+            && [&card.next, &card.previous, &card.close]
+                .iter()
+                .all(|b| inside(b.upcast_ref(), root))
+            && card.entry_room() >= card.entry_floor();
+        let counter = card.counter.is_mapped() && card.counter.width() > 0;
+        let spinner = card.spinner_shown();
+        window.destroy();
+        (fits, counter, spinner)
+    }
+
+    /// Narrow panes: nothing is clipped, the entry stays usable, and the
+    /// card gives up the count, then the spinner, instead. Below about
+    /// 236 px the buttons and a two-character entry no longer fit at all.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_card_fits_small_panes"]
+    fn the_card_fits_small_panes() {
+        crate::test_display::init_test_display();
+        let mut seen = Vec::new();
+        for width in [200, 240, 320, 380, 400, 500] {
+            let (fits, counter, spinner) = laid_in(width);
+            if width >= 240 {
+                assert!(fits, "clipped at {width} px");
+            }
+            assert!(!counter || spinner, "count without spinner at {width} px");
+            seen.push((width, counter, spinner));
+        }
+        // Wider never shows less.
+        for pair in seen.windows(2) {
+            assert!(pair[1].1 >= pair[0].1 && pair[1].2 >= pair[0].2, "{pair:?}");
+        }
+        assert!(seen.last().is_some_and(|s| s.1 && s.2), "never everything");
+    }
+
+    /// The children run counter, spinner, entry, arrows, close, left to
+    /// right, none overlapping, whatever the count.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_children_run_counter_spinner_entry_arrows_close"]
+    fn the_children_run_counter_spinner_entry_arrows_close() {
         crate::test_display::init_test_display();
         let card = FindCard::new(|_| {});
         card.root.set_visible(true);
@@ -829,37 +1064,34 @@ mod tests {
         window.set_default_size(900, 200);
         window.set_child(Some(&card.root));
         window.present();
-        let pump = || {
-            let ctx = glib::MainContext::default();
-            for _ in 0..100 {
-                ctx.iteration(false);
-                std::thread::sleep(std::time::Duration::from_millis(1));
+        use crate::presenter::test_support::pump_frames;
+        card.entry.set_text("a");
+        card.set_counter("1/10", false, "", false);
+        card.set_spinner(Some(None));
+        let arrows = card.next.parent().expect("arrows box");
+        let slots = [
+            card.counter.clone().upcast::<gtk4::Widget>(),
+            (*card.spinner).clone().upcast(),
+            card.entry.clone().upcast(),
+            arrows,
+            card.close.clone().upcast(),
+        ];
+        for label in ["1/10", "999/9999", "0/0"] {
+            card.set_counter(label, false, "", false);
+            pump_frames(&window, 4);
+            let rects: Vec<_> = slots
+                .iter()
+                .map(|w| w.compute_bounds(&card.root).expect("bounds"))
+                .collect();
+            for (i, pair) in rects.windows(2).enumerate() {
+                assert!(
+                    pair[0].x() + pair[0].width() <= pair[1].x() + 0.5,
+                    "{label:?}: children {i} and {} overlap: {pair:?}",
+                    i + 1
+                );
             }
-        };
-        let mut widths = Vec::new();
-        for label in ["1/10", "999/9999"] {
-            card.set_counter(label, false, "");
-            pump();
-            let entry = card.entry.compute_bounds(&card.root).expect("entry bounds");
-            let counter = card
-                .counter
-                .compute_bounds(&card.root)
-                .expect("counter bounds");
-            assert_eq!(
-                counter.x(),
-                entry.x() + entry.width() + (CARD_SPACING + COUNTER_MARGIN) as f32,
-                "{label}: right after the entry"
-            );
-            widths.push(card.root.width());
+            assert!(card.spinner_shown() && card.spinner.width() > 0);
         }
-        card.set_counter("", false, "");
-        pump();
-        widths.push(card.root.width());
-        assert!(
-            widths.iter().all(|w| *w == widths[0]),
-            "one width: {widths:?}"
-        );
-        eprintln!("card width: {} px", widths[0]);
         window.destroy();
     }
 
@@ -971,11 +1203,11 @@ mod tests {
             [CardEvent::Next, CardEvent::Previous, CardEvent::Close]
         );
 
-        card.set_counter("3/120", false, "3 of 120 matches");
+        card.set_counter("3/120", false, "3 of 120 matches", false);
         assert!(card.counter.get_visible() && card.counter.text() == "3/120");
-        card.set_counter("0/0", true, "No matches");
+        card.set_counter("0/0", true, "No matches", false);
         assert!(card.entry.has_css_class("error"));
-        card.set_counter("", false, "");
-        assert!(!card.counter.get_visible() && !card.entry.has_css_class("error"));
+        card.set_counter("", false, "", true);
+        assert!(card.counter.text().is_empty() && !card.entry.has_css_class("error"));
     }
 }

@@ -361,8 +361,14 @@ impl super::TerminalWidget {
     /// The selection's text as copy formats it, read under the lock; `None` without a selection
     /// or when it is only blanks.
     pub(in crate::terminal_widget) fn selection_text(&self) -> Option<String> {
-        self.with_terminal(LockSite::Selection, |t| t.selection_text())
-            .flatten()
+        let text = self
+            .with_terminal(LockSite::Selection, |t| t.selection_text())
+            .flatten();
+        if text.is_some() {
+            // Reading history rows decompresses their pages without moving the token.
+            self.note_compression_restore();
+        }
+        text
     }
 
     /// Copies the terminal's selection, history included; the clipboard is set after the lock is

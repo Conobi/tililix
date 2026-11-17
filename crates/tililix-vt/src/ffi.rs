@@ -333,6 +333,22 @@ pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 14;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 15;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 29;
+/// `GhosttyTerminalScrollbackBytesMode`: the byte cap bounds the uncompressed size.
+pub const GHOSTTY_TERMINAL_SCROLLBACK_BYTES_MODE_LOGICAL: i32 = 0;
+/// `GhosttyTerminalScrollbackBytesMode`: the byte cap bounds what pages really take.
+pub const GHOSTTY_TERMINAL_SCROLLBACK_BYTES_MODE_STORED: i32 = 1;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_BYTES_MODE: i32 = 49;
+pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_RESIDENT_BUDGET: i32 = 50;
+/// Reflow only the newest pages on a column resize (`bool*`; NULL restores off).
+pub const GHOSTTY_TERMINAL_OPT_LAZY_REFLOW: i32 = 51;
+/// `GhosttyTerminalData`: the lazy reflow state (`GhosttyTerminalReflowState`, sized).
+pub const GHOSTTY_TERMINAL_DATA_REFLOW_STATE: i32 = 44;
+/// `GhosttyTerminalReflowStepState`: stale history remains.
+pub const GHOSTTY_TERMINAL_REFLOW_STEP_STATE_PENDING: i32 = 0;
+/// `GhosttyTerminalReflowStepState`: no stale history remains.
+pub const GHOSTTY_TERMINAL_REFLOW_STEP_STATE_IDLE: i32 = 1;
+/// Bytes the primary screen's pages count against a stored cap (`size_t`).
+pub const GHOSTTY_TERMINAL_DATA_SCROLLBACK_STORED_BYTES: i32 = 43;
 pub const GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION: i32 = 30;
 pub const GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT: i32 = 31;
 /// Clipboard write callback (`GhosttyTerminalClipboardWriteFn`).
@@ -341,6 +357,19 @@ pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE: i32 = 27;
 pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
 /// Reads the OSC 5522 write cap (`size_t`).
 pub const GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES: i32 = 40;
+/// `GhosttyTerminalData`: the memory the terminal holds (`GhosttyTerminalMemoryUsage`, sized).
+pub const GHOSTTY_TERMINAL_DATA_MEMORY_USAGE: i32 = 42;
+
+/// `GhosttyTerminalCompressionMode`: one bounded step for idle scheduling.
+pub const GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL: i32 = 0;
+/// `GhosttyTerminalCompressionMode`: one synchronous scan; can stall on large history.
+pub const GHOSTTY_TERMINAL_COMPRESSION_MODE_FULL: i32 = 1;
+/// `GhosttyTerminalCompressionResult`: this target cannot reclaim memory.
+pub const GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED: i32 = 0;
+/// `GhosttyTerminalCompressionResult`: more incremental work remains.
+pub const GHOSTTY_TERMINAL_COMPRESSION_RESULT_PENDING: i32 = 1;
+/// `GhosttyTerminalCompressionResult`: no continuation until the activity token changes.
+pub const GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE: i32 = 2;
 /// Clipboard read callback (`GhosttyTerminalClipboardReadFn`); installing it
 /// also makes DECRQM `?5522` report the mode.
 pub const GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ: i32 = 39;
@@ -544,6 +573,175 @@ impl GhosttyRenderStateColors {
         s.size = std::mem::size_of::<Self>();
         s
     }
+}
+
+/// Memory held by a terminal (sized struct, `GHOSTTY_TERMINAL_DATA_MEMORY_USAGE`).
+///
+/// Each screen has its own `primary_` and `alternate_` set; `resident_bytes`
+/// is physical memory and already counts a compressed page's compressed size.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalMemoryUsage {
+    pub size: usize,
+    pub compression_supported: bool,
+    pub primary_pages: u64,
+    pub primary_virtual_bytes: u64,
+    pub primary_resident_bytes: u64,
+    pub primary_compressed_pages: u64,
+    pub primary_compressed_bytes: u64,
+    pub primary_image_bytes: u64,
+    pub alternate_pages: u64,
+    pub alternate_virtual_bytes: u64,
+    pub alternate_resident_bytes: u64,
+    pub alternate_compressed_pages: u64,
+    pub alternate_compressed_bytes: u64,
+    pub alternate_image_bytes: u64,
+}
+
+impl GhosttyTerminalMemoryUsage {
+    /// A zeroed struct with `size` set, as the library requires before a read.
+    pub fn init_sized() -> Self {
+        // SAFETY: integers and `bool` are valid all-zero.
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+/// What one reflow step did (sized struct, filled by `ghostty_terminal_reflow_step`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalReflowResult {
+    pub size: usize,
+    /// A `GHOSTTY_TERMINAL_REFLOW_STEP_STATE_*` value.
+    pub state: i32,
+    pub rows_reflowed: u64,
+    pub rows_delta: i64,
+    pub viewport_changed: bool,
+}
+
+impl GhosttyTerminalReflowResult {
+    /// A zeroed struct with `size` set, as the library requires before a step.
+    pub fn init_sized() -> Self {
+        // SAFETY: integers and `bool` are valid all-zero.
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+/// The lazy reflow state of the primary screen (sized struct,
+/// `GHOSTTY_TERMINAL_DATA_REFLOW_STATE`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalReflowState {
+    pub size: usize,
+    pub stale_rows: u64,
+    pub resize_generation: u64,
+    pub layout_generation: u64,
+    pub viewport_stale: bool,
+}
+
+impl GhosttyTerminalReflowState {
+    /// A zeroed struct with `size` set, as the library requires before a read.
+    pub fn init_sized() -> Self {
+        // SAFETY: integers and `bool` are valid all-zero.
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+/// `GhosttyTerminalData`: the line counters (`GhosttyTerminalLineState`, sized).
+pub const GHOSTTY_TERMINAL_DATA_LINE_STATE: i32 = 45;
+/// The `screen_row` of a cell whose row was pruned, and the start row of a line
+/// that cannot be located.
+pub const GHOSTTY_ROW_PRUNED: u64 = 0xFFFF_FFFF_FFFF_FFFF;
+
+/// One change to the lines of the history (`ghostty_terminal_line_edits`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyLineEdit {
+    pub seq: u64,
+    pub first_line: u64,
+    /// Lines rewritten from `first_line`; zero with `first_line == 0` marks
+    /// lost edits.
+    pub lines: u64,
+}
+
+/// The line counters of the primary screen (sized struct,
+/// `GHOSTTY_TERMINAL_DATA_LINE_STATE`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyTerminalLineState {
+    pub size: usize,
+    pub first_line: u64,
+    pub end_line: u64,
+    pub rows_pruned: u64,
+    pub history_rows: u64,
+    pub edit_seq: u64,
+    pub edits_overflowed: bool,
+    pub index_ready: bool,
+}
+
+impl GhosttyTerminalLineState {
+    /// A zeroed struct with `size` set, as the library requires before a read.
+    pub fn init_sized() -> Self {
+        // SAFETY: integers and `bool` are valid all-zero.
+        let mut s: Self = unsafe { std::mem::zeroed() };
+        s.size = std::mem::size_of::<Self>();
+        s
+    }
+}
+
+/// Where `ghostty_terminal_read_lines` goes on inside an unfinished line; all
+/// zero starts a line at its beginning.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct GhosttyLineResume {
+    pub row: u64,
+    pub blanks: usize,
+    pub skip: u64,
+}
+
+/// What `ghostty_terminal_read_lines` did.
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
+pub struct GhosttyLineRead {
+    pub lines: u64,
+    pub bytes: u64,
+    pub next_line: u64,
+    pub rows_formatted: u64,
+    pub next: GhosttyLineResume,
+    pub reached_end: bool,
+    pub page_boundary: bool,
+}
+
+/// Where a byte of a line's text is on screen (`ghostty_terminal_locate_bytes`).
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct GhosttyLineCell {
+    pub screen_row: u64,
+    pub col: u32,
+}
+
+/// Where `ghostty_terminal_locate_bytes` goes on after stopping short; all zero
+/// starts at the line's beginning.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct GhosttyLocateResume {
+    pub row: u64,
+    pub byte_base: u64,
+    pub blanks: usize,
+}
+
+/// What `ghostty_terminal_locate_bytes` achieved.
+#[repr(C)]
+#[derive(Debug, Copy, Clone, Default)]
+pub struct GhosttyLocateResult {
+    pub located: usize,
+    pub complete: bool,
+    pub next: GhosttyLocateResume,
 }
 
 // ---------------------------------------------------------------------------
@@ -1397,7 +1595,80 @@ extern "C" {
         behavior: GhosttyTerminalScrollViewport,
     ) -> GhosttyResult;
 
+    pub(crate) fn ghostty_terminal_compression_activity(
+        terminal: GhosttyTerminal,
+        out_activity: *mut u64,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_compress(
+        terminal: GhosttyTerminal,
+        mode: i32,
+        out_result: *mut i32,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_reflow_step(
+        terminal: GhosttyTerminal,
+        max_rows: usize,
+        max_pages: usize,
+        out_result: *mut GhosttyTerminalReflowResult,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_line_edits(
+        terminal: GhosttyTerminal,
+        since_seq: u64,
+        out: *mut GhosttyLineEdit,
+        cap: usize,
+        out_n: *mut usize,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_row_line(
+        terminal: GhosttyTerminal,
+        row: u64,
+        out: *mut u64,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_lines_rows(
+        terminal: GhosttyTerminal,
+        lines: *const u64,
+        n: usize,
+        out_start_rows: *mut u64,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_read_lines(
+        terminal: GhosttyTerminal,
+        first_line: u64,
+        resume: *const GhosttyLineResume,
+        max_lines: usize,
+        max_bytes: usize,
+        writer: GhosttyWriter,
+        out_read: *mut GhosttyLineRead,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_locate_bytes(
+        terminal: GhosttyTerminal,
+        line: u64,
+        byte_offsets: *const u64,
+        n: usize,
+        resume: *const GhosttyLocateResume,
+        max_rows: usize,
+        out_cells: *mut GhosttyLineCell,
+        out_result: *mut GhosttyLocateResult,
+    ) -> GhosttyResult;
+
+    pub(crate) fn ghostty_terminal_grid_ref_rows_wrapped_preserving(
+        terminal: GhosttyTerminal,
+        start: *const GhosttyGridRef,
+        count: usize,
+        out_wrapped: *mut u8,
+    ) -> GhosttyResult;
+
     // Grid reference
+    pub(crate) fn ghostty_grid_ref_down(
+        ref_: *const GhosttyGridRef,
+        rows: usize,
+        out_ref: *mut GhosttyGridRef,
+    ) -> GhosttyResult;
+
     pub(crate) fn ghostty_grid_ref_cell(
         grid_ref: *const GhosttyGridRef,
         out_cell: *mut GhosttyCell,
@@ -1438,20 +1709,6 @@ extern "C" {
     pub(crate) fn ghostty_tracked_grid_ref_snapshot(
         tracked: GhosttyTrackedGridRef,
         out_ref: *mut GhosttyGridRef,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_tracked_grid_ref_has_value(tracked: GhosttyTrackedGridRef) -> bool;
-
-    pub(crate) fn ghostty_tracked_grid_ref_point(
-        tracked: GhosttyTrackedGridRef,
-        tag: i32,
-        out_point: *mut GhosttyPointCoordinate,
-    ) -> GhosttyResult;
-
-    pub(crate) fn ghostty_tracked_grid_ref_set(
-        tracked: GhosttyTrackedGridRef,
-        terminal: GhosttyTerminal,
-        point: GhosttyPoint,
     ) -> GhosttyResult;
 
     pub(crate) fn ghostty_formatter_terminal_new(
@@ -1892,6 +2149,9 @@ typed_get!(
     fn terminal_data_mode(GhosttyTerminal, seed: GhosttyTerminalModeConfig) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_MODE
 );
 typed_get!(fn terminal_data_scrollbar(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBAR -> GhosttyTerminalScrollbar);
+typed_get!(fn terminal_data_memory_usage(GhosttyTerminal, seed: GhosttyTerminalMemoryUsage) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_MEMORY_USAGE);
+typed_get!(fn terminal_data_line_state(GhosttyTerminal, seed: GhosttyTerminalLineState) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_LINE_STATE);
+typed_get!(fn terminal_data_reflow_state(GhosttyTerminal, seed: GhosttyTerminalReflowState) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_REFLOW_STATE);
 typed_get!(fn terminal_data_cursor_pending_wrap(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP -> bool);
 typed_get!(fn terminal_data_width_px(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_WIDTH_PX -> u32);
 typed_get!(fn terminal_data_height_px(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_HEIGHT_PX -> u32);
@@ -1911,6 +2171,7 @@ typed_get!(#[cfg(test)] fn terminal_data_color_background_default(GhosttyTermina
 typed_get!(#[cfg(test)] fn terminal_data_cols(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLS -> u16);
 typed_get!(#[cfg(test)] fn terminal_data_rows(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_ROWS -> u16);
 typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_lines(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_LINES -> usize);
+typed_get!(fn terminal_data_scrollback_stored_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_STORED_BYTES -> usize);
 typed_get!(#[cfg(test)] fn terminal_data_scrollback_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SCROLLBACK_MAX_BYTES -> usize);
 typed_get!(#[cfg(test)] fn terminal_data_clipboard_write_max_bytes(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_CLIPBOARD_WRITE_MAX_BYTES -> usize);
 typed_get!(fn terminal_data_kitty_image_storage_limit(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_IMAGE_STORAGE_LIMIT -> u64);
@@ -1933,6 +2194,9 @@ typed_set!(fn terminal_opt_render_hold(GhosttyTerminal, ptr GhosttyTerminalRende
 typed_set!(fn terminal_opt_clipboard_write(GhosttyTerminal, ptr GhosttyTerminalClipboardWriteFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE);
 typed_set!(fn terminal_opt_clipboard_read(GhosttyTerminal, ptr GhosttyTerminalClipboardReadFn) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ);
 typed_set!(fn terminal_opt_scrollback_max_bytes(GhosttyTerminal, Option<&usize>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES);
+typed_set!(fn terminal_opt_scrollback_bytes_mode(GhosttyTerminal, Option<&i32>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_BYTES_MODE);
+typed_set!(fn terminal_opt_scrollback_resident_budget(GhosttyTerminal, Option<&usize>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_RESIDENT_BUDGET);
+typed_set!(fn terminal_opt_lazy_reflow(GhosttyTerminal, Option<&bool>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_LAZY_REFLOW);
 typed_set!(fn terminal_opt_scrollback_max_lines(GhosttyTerminal, Option<&usize>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES);
 typed_set!(fn terminal_opt_clipboard_write_max_bytes(GhosttyTerminal, &usize) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE_MAX_BYTES);
 typed_set!(fn terminal_opt_color_foreground(GhosttyTerminal, Option<&GhosttyColorRgb>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND);
@@ -2102,6 +2366,37 @@ pub(crate) fn terminal_set_scrollback_limits(
         return Err(("scrollback_max_lines", rc));
     }
     Ok(())
+}
+
+/// Sets the primary screen's byte-cap mode (`GHOSTTY_TERMINAL_SCROLLBACK_BYTES_MODE_*`).
+///
+/// `terminal` must be live. The cap is the one set by [`terminal_set_scrollback_limits`].
+pub(crate) fn terminal_set_scrollback_bytes_mode(
+    terminal: GhosttyTerminal,
+    mode: i32,
+) -> Result<(), (&'static str, GhosttyResult)> {
+    match terminal_opt_scrollback_bytes_mode(terminal, Some(&mode)) {
+        GHOSTTY_SUCCESS => Ok(()),
+        rc => Err(("scrollback_bytes_mode", rc)),
+    }
+}
+
+/// Sets the resident bytes above which a new history page compresses an old one;
+/// `None` turns it off. `terminal` must be live.
+pub(crate) fn terminal_set_scrollback_resident_budget(
+    terminal: GhosttyTerminal,
+    budget: Option<usize>,
+) -> Result<(), (&'static str, GhosttyResult)> {
+    match terminal_opt_scrollback_resident_budget(terminal, budget.as_ref()) {
+        GHOSTTY_SUCCESS => Ok(()),
+        rc => Err(("scrollback_resident_budget", rc)),
+    }
+}
+
+/// Bytes the primary screen's pages count against a `stored` cap; O(1).
+/// `terminal` must be live.
+pub(crate) fn terminal_scrollback_stored_bytes(terminal: GhosttyTerminal) -> usize {
+    terminal_data_scrollback_stored_bytes(terminal).unwrap_or(0)
 }
 
 /// Caps OSC 5522 write transactions at `bytes` decoded bytes; false when
@@ -3315,9 +3610,191 @@ pub(crate) fn terminal_scroll_viewport(
     }
 }
 
+/// A live `terminal`'s compression activity token; `None` when the library refuses.
+pub(crate) fn terminal_compression_activity(terminal: GhosttyTerminal) -> Option<u64> {
+    let mut token: u64 = 0;
+    // SAFETY: `terminal` is live (caller contract); `token` is a valid out pointer,
+    // written only on GHOSTTY_SUCCESS.
+    let rc = unsafe { ghostty_terminal_compression_activity(terminal, &mut token) };
+    (rc == GHOSTTY_SUCCESS).then_some(token)
+}
+
+/// Runs one compression step of `mode` on a live `terminal` the caller holds
+/// exclusively (the library is not thread-safe here); the raw
+/// `GHOSTTY_TERMINAL_COMPRESSION_RESULT_*` value, `None` when the library refuses.
+pub(crate) fn terminal_compress(terminal: GhosttyTerminal, mode: i32) -> Option<i32> {
+    let mut result: i32 = GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+    // SAFETY: `terminal` is live and exclusively held (caller contract); `result` is a
+    // valid out pointer, written only on GHOSTTY_SUCCESS; `mode` is passed by value.
+    let rc = unsafe { ghostty_terminal_compress(terminal, mode, &mut result) };
+    if rc == GHOSTTY_SUCCESS {
+        Some(result)
+    } else {
+        log::warn!("ghostty_terminal_compress failed with code {rc}");
+        None
+    }
+}
+
+/// Runs one lazy reflow step of at most `max_rows` rows and `max_pages` pages on a live
+/// `terminal` the caller holds exclusively (the library is not thread-safe here).
+pub(crate) fn terminal_reflow_step(
+    terminal: GhosttyTerminal,
+    max_rows: usize,
+    max_pages: usize,
+) -> Result<GhosttyTerminalReflowResult, GhosttyResult> {
+    let mut result = GhosttyTerminalReflowResult::init_sized();
+    // SAFETY: `terminal` is live and exclusively held (caller contract); `result` is a
+    // sized struct the library fills only on GHOSTTY_SUCCESS.
+    let rc = unsafe { ghostty_terminal_reflow_step(terminal, max_rows, max_pages, &mut result) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(result)
+    } else {
+        Err(rc)
+    }
+}
+
+/// Copies the edits newer than `since_seq` into `out` (oldest first) and returns
+/// how many. `terminal` must be live (caller contract).
+pub(crate) fn terminal_line_edits(
+    terminal: GhosttyTerminal,
+    since_seq: u64,
+    out: &mut [GhosttyLineEdit],
+) -> Result<usize, GhosttyResult> {
+    let mut n = 0usize;
+    // SAFETY: `out` is valid for `out.len()` elements (a dangling non-null
+    // pointer with cap 0 is accepted); `n` is a writable out value.
+    let rc = unsafe {
+        ghostty_terminal_line_edits(terminal, since_seq, out.as_mut_ptr(), out.len(), &mut n)
+    };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(n.min(out.len()))
+    } else {
+        Err(rc)
+    }
+}
+
+/// The line holding absolute `row`; `Ok(None)` when pruned, past the end, or
+/// not indexed yet.
+pub(crate) fn terminal_row_line(
+    terminal: GhosttyTerminal,
+    row: u64,
+) -> Result<Option<u64>, GhosttyResult> {
+    let mut out = 0u64;
+    // SAFETY: `terminal` is live (caller contract); `out` is a writable out value.
+    match unsafe { ghostty_terminal_row_line(terminal, row, &mut out) } {
+        GHOSTTY_SUCCESS => Ok(Some(out)),
+        GHOSTTY_NO_VALUE => Ok(None),
+        rc => Err(rc),
+    }
+}
+
+/// Writes the first absolute row of each of `lines` into `out` (one entry per
+/// line, `GHOSTTY_ROW_PRUNED` for a line that cannot be located).
+/// The caller guarantees `out.len() == lines.len()`.
+pub(crate) fn terminal_lines_rows(
+    terminal: GhosttyTerminal,
+    lines: &[u64],
+    out: &mut [u64],
+) -> Result<(), GhosttyResult> {
+    debug_assert_eq!(lines.len(), out.len());
+    // SAFETY: both arrays are valid for `lines.len()` elements (the caller
+    // guarantees equal lengths) and do not overlap.
+    let rc = unsafe {
+        ghostty_terminal_lines_rows(terminal, lines.as_ptr(), lines.len(), out.as_mut_ptr())
+    };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(())
+    } else {
+        Err(rc)
+    }
+}
+
+/// Appends lines from `first_line` as plain text to `out`, within the budgets.
+/// On error `out` is cut back to its length on entry.
+pub(crate) fn terminal_read_lines(
+    terminal: GhosttyTerminal,
+    first_line: u64,
+    resume: Option<&GhosttyLineResume>,
+    max_lines: usize,
+    max_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Result<GhosttyLineRead, GhosttyResult> {
+    let before = out.len();
+    let mut read = GhosttyLineRead {
+        lines: 0,
+        bytes: 0,
+        next_line: 0,
+        rows_formatted: 0,
+        next: GhosttyLineResume::default(),
+        reached_end: false,
+        page_boundary: false,
+    };
+    let writer = GhosttyWriter {
+        write: append_to_vec,
+        userdata: out as *mut Vec<u8> as *mut c_void,
+    };
+    // SAFETY: `terminal` is live (caller contract); `resume` is null or a valid
+    // reference; the writer's userdata is `out`, exclusively borrowed for this
+    // call, and `append_to_vec` calls no libghostty function; `read` is a
+    // writable out value.
+    let rc = unsafe {
+        ghostty_terminal_read_lines(
+            terminal,
+            first_line,
+            resume.map_or(std::ptr::null(), std::ptr::from_ref),
+            max_lines,
+            max_bytes,
+            writer,
+            &mut read,
+        )
+    };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(read)
+    } else {
+        out.truncate(before);
+        Err(rc)
+    }
+}
+
+/// Finds the cells of ascending `offsets` in the text of `line`, filling the
+/// first `located` entries of `cells` (`cells.len() >= offsets.len()`).
+/// `Ok(None)` when the line does not exist or is not indexed yet.
+pub(crate) fn terminal_locate_bytes(
+    terminal: GhosttyTerminal,
+    line: u64,
+    offsets: &[u64],
+    resume: Option<&GhosttyLocateResume>,
+    max_rows: usize,
+    cells: &mut [GhosttyLineCell],
+) -> Result<Option<GhosttyLocateResult>, GhosttyResult> {
+    debug_assert!(cells.len() >= offsets.len());
+    let mut result = GhosttyLocateResult::default();
+    // SAFETY: `terminal` is live (caller contract); `offsets` and `cells` are
+    // valid for `offsets.len()` elements; `resume` is null or a valid
+    // reference; `result` is a writable out value.
+    let rc = unsafe {
+        ghostty_terminal_locate_bytes(
+            terminal,
+            line,
+            offsets.as_ptr(),
+            offsets.len(),
+            resume.map_or(std::ptr::null(), std::ptr::from_ref),
+            max_rows,
+            cells.as_mut_ptr(),
+            &mut result,
+        )
+    };
+    match rc {
+        GHOSTTY_SUCCESS => Ok(Some(result)),
+        GHOSTTY_NO_VALUE => Ok(None),
+        rc => Err(rc),
+    }
+}
+
 /// Writes the OSC 8 URI of viewport cell `(x, y)` of a live `terminal` into
 /// `buf` (cleared first, its allocation reused) and returns true; false for no
-/// link, a point off the viewport, an error, or a URI over `max` bytes. The
+/// link, a point off the viewport or past a stale page's width, an error, or a
+/// URI over `max` bytes. The
 /// grid ref is resolved and read in this one call, so it never outlives a
 /// terminal change.
 pub(crate) fn terminal_cell_hyperlink(
@@ -3339,6 +3816,9 @@ pub(crate) fn terminal_cell_hyperlink(
     // SAFETY: `terminal` is live (caller contract); `grid_ref` is a sized
     // struct the library writes on success only.
     if unsafe { ghostty_terminal_grid_ref(terminal, point, &mut grid_ref) } != GHOSTTY_SUCCESS {
+        return false;
+    }
+    if !grid_ref_in_page(&grid_ref) {
         return false;
     }
     buf.reserve(max);
@@ -3773,9 +4253,13 @@ pub(crate) fn terminal_selection(terminal: GhosttyTerminal) -> Option<GhosttySel
 }
 
 /// The base codepoint (0 when empty or a wide character's second half) and the
-/// `GHOSTTY_CELL_WIDE_*` kind of the cell `grid_ref` names; `(0, NARROW)` on error.
+/// `GHOSTTY_CELL_WIDE_*` kind of the cell `grid_ref` names; `(0, NARROW)` on error
+/// and for a column past a stale page's width (see [`grid_ref_in_page`]).
 /// `grid_ref` must be valid: its terminal unchanged since it was made.
 pub(crate) fn grid_ref_cell(grid_ref: &GhosttyGridRef) -> (u32, i32) {
+    if !grid_ref_in_page(grid_ref) {
+        return (0, GHOSTTY_CELL_WIDE_NARROW);
+    }
     let mut cell: GhosttyCell = 0;
     // SAFETY: `grid_ref` is valid (caller contract); `cell` is a writable out value.
     if unsafe { ghostty_grid_ref_cell(grid_ref, &mut cell) } != GHOSTTY_SUCCESS {
@@ -4030,17 +4514,40 @@ pub(crate) struct RowLayout {
     pub trim: bool,
 }
 
+/// Whether column `grid_ref.x` exists in its row's page: a stale page of a lazy reflow can be
+/// narrower than the terminal, and a cell read past its width reads the next row's cells.
+pub(crate) fn grid_ref_in_page(grid_ref: &GhosttyGridRef) -> bool {
+    // Moving by zero rows clamps the column to the page's last one.
+    grid_ref_down(grid_ref, 0).is_ok_and(|clamped| clamped.x == grid_ref.x)
+}
+
+/// `grid_ref` moved `rows` rows down, its column clamped to the page it lands
+/// on; `Err` past the last row of the screen. Costs `rows`, not the position.
+fn grid_ref_down(grid_ref: &GhosttyGridRef, rows: usize) -> Result<GhosttyGridRef, GhosttyResult> {
+    let mut moved = GhosttyGridRef::empty();
+    // SAFETY: `grid_ref` is a live ref of an unchanged terminal (caller
+    // contract); `moved` is a sized, writable out value.
+    let rc = unsafe { ghostty_grid_ref_down(grid_ref, rows, &mut moved) };
+    if rc == GHOSTTY_SUCCESS {
+        Ok(moved)
+    } else {
+        Err(rc)
+    }
+}
+
 /// SCREEN rows `y0..=y1` (full width) of a `Terminal`'s active screen,
 /// ready to format several times with the same two grid refs. The refs stay
 /// valid while the borrow lasts, because every call that changes the
-/// terminal takes it by `&mut`; they never leave this value.
+/// terminal takes it by `&mut`.
 pub(crate) struct ScreenRows<'t> {
     terminal: &'t crate::Terminal,
     selection: GhosttySelection,
 }
 
 impl<'t> ScreenRows<'t> {
-    /// Resolves the two endpoints: two SCREEN lookups, each a page-list walk.
+    /// Resolves the two endpoints. The start is one SCREEN lookup, a
+    /// page-list walk; the end is the start moved down, which costs the rows
+    /// between them.
     pub(crate) fn new(
         terminal: &'t crate::Terminal,
         y0: u32,
@@ -4049,8 +4556,12 @@ impl<'t> ScreenRows<'t> {
         let handle = terminal.raw_handle();
         let cols = u16::try_from(terminal.cols()).unwrap_or(u16::MAX);
         let start = screen_grid_ref(handle, 0, y0).map_err(|rc| ("grid_ref(start)", rc))?;
-        let end = screen_grid_ref(handle, cols.saturating_sub(1), y1)
-            .map_err(|rc| ("grid_ref(end)", rc))?;
+        let below = usize::try_from(y1 - y0).unwrap_or(usize::MAX);
+        let last_column = GhosttyGridRef {
+            x: cols.saturating_sub(1),
+            ..start
+        };
+        let end = grid_ref_down(&last_column, below).map_err(|rc| ("grid_ref_down(end)", rc))?;
         Ok(Self {
             terminal,
             selection: GhosttySelection {
@@ -4059,6 +4570,27 @@ impl<'t> ScreenRows<'t> {
                 rectangle: false,
             },
         })
+    }
+
+    /// Fills `out` with the rows' wrap flags: one call that never restores a
+    /// compressed page, starting at the start ref, so it walks nothing.
+    pub(crate) fn wrapped(&self, out: &mut [bool]) -> Result<(), (&'static str, GhosttyResult)> {
+        // SAFETY: the terminal is live and unchanged since the start ref was
+        // made (`self` borrows it); the library writes at most `out.len`
+        // bytes, each 0 or 1 (valid `bool`s), to `out`.
+        let rc = unsafe {
+            ghostty_terminal_grid_ref_rows_wrapped_preserving(
+                self.terminal.raw_handle(),
+                &self.selection.start,
+                out.len(),
+                out.as_mut_ptr().cast::<u8>(),
+            )
+        };
+        if rc == GHOSTTY_SUCCESS {
+            Ok(())
+        } else {
+            Err(("grid_ref_rows_wrapped_preserving", rc))
+        }
     }
 
     /// Appends the rows to `out` as plain text (every extra off, `layout` as
@@ -4092,13 +4624,13 @@ impl<'t> ScreenRows<'t> {
 
 /// Whether SCREEN row `y` of a live `terminal` continues on the next row
 /// (`GHOSTTY_ROW_DATA_WRAP`), read through an untracked grid ref that lives
-/// only inside this call.
+/// only inside this call. Restores a compressed page: the test oracle for
+/// [`ScreenRows::wrapped`].
+#[cfg(test)]
 pub(crate) fn screen_row_wrapped(
     terminal: GhosttyTerminal,
     y: u32,
 ) -> Result<bool, (&'static str, GhosttyResult)> {
-    #[cfg(test)]
-    WRAP_READS.with(|n| n.set(n.get() + 1));
     let grid_ref = screen_grid_ref(terminal, 0, y).map_err(|rc| ("grid_ref(row)", rc))?;
     let mut row: GhosttyRow = 0;
     // SAFETY: `grid_ref` was resolved just above and the terminal has not
@@ -4115,67 +4647,6 @@ pub(crate) fn terminal_total_rows(terminal: GhosttyTerminal) -> usize {
     terminal_data_total_rows(terminal).unwrap_or(0)
 }
 
-/// A new tracked ref on SCREEN row `y` (column 0) of a live `terminal`'s
-/// active screen. The caller owns it and frees it with [`tracked_ref_free`].
-pub(crate) fn tracked_ref_new(
-    terminal: GhosttyTerminal,
-    y: u32,
-) -> Result<GhosttyTrackedGridRef, GhosttyResult> {
-    let mut tracked: GhosttyTrackedGridRef = std::ptr::null_mut();
-    // SAFETY: `terminal` is live (caller contract); `tracked` is a writable
-    // out pointer the library sets to NULL on failure.
-    let rc = unsafe { ghostty_terminal_grid_ref_track(terminal, screen_point(0, y), &mut tracked) };
-    if rc == GHOSTTY_SUCCESS && !tracked.is_null() {
-        Ok(tracked)
-    } else {
-        Err(rc)
-    }
-}
-
-/// Moves `tracked` (live, made for this live `terminal`) to SCREEN row `y`
-/// of the active screen; on failure it keeps its old position.
-pub(crate) fn tracked_ref_set(
-    tracked: GhosttyTrackedGridRef,
-    terminal: GhosttyTerminal,
-    y: u32,
-) -> GhosttyResult {
-    // SAFETY: both handles are live and belong together (caller contract).
-    unsafe { ghostty_tracked_grid_ref_set(tracked, terminal, screen_point(0, y)) }
-}
-
-/// The SCREEN row a live `tracked` ref names now, resolved against the
-/// screen that owns it; `None` when its row was discarded.
-pub(crate) fn tracked_ref_screen_y(tracked: GhosttyTrackedGridRef) -> Option<u32> {
-    let mut at = GhosttyPointCoordinate { x: 0, y: 0 };
-    // SAFETY: `tracked` is live (caller contract); `at` is a writable out value.
-    let rc = unsafe { ghostty_tracked_grid_ref_point(tracked, GHOSTTY_POINT_TAG_SCREEN, &mut at) };
-    (rc == GHOSTTY_SUCCESS).then_some(at.y)
-}
-
-/// Whether a live `tracked` ref still has a meaningful value.
-pub(crate) fn tracked_ref_has_value(tracked: GhosttyTrackedGridRef) -> bool {
-    // SAFETY: `tracked` is live (caller contract).
-    unsafe { ghostty_tracked_grid_ref_has_value(tracked) }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// Frees on this thread, so tests can prove a tracked ref is freed once.
-    pub(crate) static TRACKED_FREES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    /// `WRAP` bits read through a grid ref on this thread.
-    pub(crate) static WRAP_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-/// Frees a tracked ref made by [`tracked_ref_new`]; call exactly once per ref.
-/// Allowed before or after its terminal is freed.
-pub(crate) fn tracked_ref_free(tracked: GhosttyTrackedGridRef) {
-    #[cfg(test)]
-    TRACKED_FREES.with(|n| n.set(n.get() + 1));
-    // SAFETY: `tracked` came from `tracked_ref_new` and is freed once
-    // (caller contract); libghostty allows this after the terminal is gone.
-    unsafe { ghostty_tracked_grid_ref_free(tracked) }
-}
-
 /// SCREEN point `(x, y)`.
 fn screen_point(x: u16, y: u32) -> GhosttyPoint {
     GhosttyPoint {
@@ -4189,7 +4660,7 @@ fn screen_point(x: u16, y: u32) -> GhosttyPoint {
 // == thread safety ==
 
 // SAFETY: a `Terminal` exclusively owns its libghostty handles, its callback
-// userdata, its anchor tracked refs and its tracked row, so moving it to another
+// userdata and its selection anchor tracked refs, so moving it to another
 // thread moves all access with it. It stays `!Sync`: libghostty-vt calls on one
 // handle (the tracked refs included) must not overlap, which the terminal lock ensures.
 unsafe impl Send for crate::Terminal {}

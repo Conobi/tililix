@@ -679,12 +679,40 @@ mod display_tests {
     use super::*;
     use tililix_core::{PaneId, SplitDirection, TabId};
 
-    fn pump(rounds: usize) {
+    /// Runs what is already pending on the main context, then returns (bounded).
+    fn settle() {
         let ctx = glib::MainContext::default();
-        for _ in 0..rounds {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Runs the main loop until `done` holds, failing after 20 s (only reached on failure).
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        assert!(
+            crate::presenter::test_support::pump_until(std::time::Duration::from_secs(20), done),
+            "timed out waiting for {what}"
+        );
+    }
+
+    /// Waits until `tab` shows exactly `count` laid-out panes.
+    fn wait_panes(
+        app: &crate::application::Application,
+        tid: TabId,
+        tab: &TabWidget,
+        count: usize,
+    ) {
+        wait_for("the panes to be laid out", || {
+            let panes = leaves(app, tid);
+            panes.len() == count
+                && panes.iter().all(|&pane| {
+                    tab.terminal_for(pane)
+                        .is_some_and(|t| t.is_mapped() && t.width() > 0)
+                })
+        });
+        settle();
     }
 
     fn now() -> i64 {
@@ -702,7 +730,10 @@ mod display_tests {
         window.set_default_size(600, 400);
         window.set_child(Some(&pane));
         window.present();
-        pump(200);
+        wait_for("the pane's first frame", || {
+            pane.last_frame_params().is_some()
+        });
+        settle();
         (window, pane)
     }
 
@@ -712,9 +743,10 @@ mod display_tests {
         libadwaita::init().expect("adw init");
         let app = crate::application::Application::default();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let tab = app.tab_widget(tid).expect("seed tab widget");
+        wait_for("the tab to map", || tab.is_mapped());
+        settle();
         (app, tid, tab)
     }
 
@@ -746,9 +778,9 @@ mod display_tests {
         app.set_config_for_test(config.clone());
         crate::shaders::registry().on_config_replaced(None, &config);
         crate::cli_ops::open_window(&app, None);
-        pump(300);
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let tab = app.tab_widget(tid).expect("seed tab widget");
+        wait_for("the tab to map", || tab.is_mapped());
         until_running(&app, tid, &tab);
         (app, tid, tab)
     }
@@ -761,12 +793,8 @@ mod display_tests {
                 .into_iter()
                 .all(|pane| registry.pane_running(&terminal(tab, pane)))
         };
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !running() && std::time::Instant::now() < deadline {
-            pump(10);
-        }
-        assert!(running(), "the shaders run");
-        pump(200);
+        wait_for("the shaders to run", running);
+        settle();
     }
 
     fn leaves(app: &crate::application::Application, tid: TabId) -> Vec<PaneId> {
@@ -790,7 +818,7 @@ mod display_tests {
         pane.process_output(
             b"\x1b]2;vim\x07\x1b]7;file://elsewhere/home/user\x07\x07\x1b]9;build done\x07",
         );
-        pump(20);
+        settle();
         let inputs = pane.pane_inputs(now());
         assert_eq!(inputs.title.hash, 0xD503_D7BF);
         assert!(inputs.title.changed_us.is_some_and(|at| at >= before));
@@ -810,7 +838,7 @@ mod display_tests {
         );
         let wakes = pane.shader_wakes_for_test();
         pane.process_output(b"\x1b]2;vim\x07");
-        pump(20);
+        settle();
         assert_eq!(
             pane.pane_inputs(now()).title,
             inputs.title,
@@ -824,7 +852,9 @@ mod display_tests {
     fn shader_inputs_a_press_on_the_header_strip_is_not_counted() {
         let (_window, pane) = quiet_pane_in_window();
         pane.set_top_inset(30);
-        pump(100);
+        wait_for("the inset to lay out", || {
+            pane.surface_geometry().is_some_and(|g| g.top_inset_px > 0)
+        });
         let geometry = pane.surface_geometry().expect("a surface");
         assert!(geometry.top_inset_px > 0, "{geometry:?}");
         let inset = f64::from(geometry.top_inset_px) / geometry.scale;
@@ -860,15 +890,17 @@ mod display_tests {
             .flat_map(|n| format!("line {n}\r\n").into_bytes())
             .collect();
         pane.process_output(&lines);
-        pump(100);
         let adjustment = pane.scroll_adjustment();
+        wait_for("the history to grow", || {
+            adjustment.upper() > adjustment.page_size()
+        });
         assert!(
             adjustment.upper() > adjustment.page_size(),
             "precondition: there is history"
         );
         let before = pane.shader_wakes_for_test();
         adjustment.set_value(adjustment.value() - 10.0);
-        pump(20);
+        settle();
         assert_eq!(pane.shader_wakes_for_test(), before + 1);
     }
 
@@ -877,7 +909,7 @@ mod display_tests {
     fn shader_inputs_two_panes_of_a_tab_read_one_tab_origin() {
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        wait_panes(&app, tid, &tab, 2);
         let at = now();
         let origins: Vec<i64> = leaves(&app, tid)
             .into_iter()
@@ -901,10 +933,10 @@ mod display_tests {
             .expect("a second tab");
         let second = created.created_tabs[0];
         crate::reconcile::apply(&app, &created);
-        pump(300);
+        wait_for("the second tab", || app.tab_widget(second).is_some());
         let second_tab = app.tab_widget(second).expect("the second tab's widget");
         second_tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        wait_panes(&app, second, &second_tab, 2);
         assert_ne!(
             app.tab_origin_us(first),
             app.tab_origin_us(second),
@@ -935,7 +967,10 @@ mod display_tests {
             )
             .expect("a move");
         crate::reconcile::apply(&app, &moved);
-        pump(400);
+        wait_for("the pane to arrive", || {
+            first_tab.terminal_for(pane).is_some()
+        });
+        settle();
         let arrived = terminal(&first_tab, pane);
         assert_eq!(arrived, moving, "the pane kept its widget");
         assert_eq!(
@@ -955,9 +990,14 @@ mod display_tests {
             .new_tab_in_window(source, 1, None)
             .expect("a second tab keeps the source window open");
         crate::reconcile::apply(&app, &created);
-        pump(300);
+        wait_for("the second tab", || {
+            app.tab_widget(created.created_tabs[0]).is_some()
+        });
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("the second window", || {
+            app.workspace().borrow().windows().len() == 2
+        });
+        settle();
         let dest = app
             .workspace()
             .borrow()
@@ -974,7 +1014,12 @@ mod display_tests {
             .move_tab_to_window(tid, dest, 1)
             .expect("a cross-window move");
         crate::reconcile::apply(&app, &moved);
-        pump(400);
+        wait_for("the tab to arrive", || {
+            app.tab_widget(tid)
+                .and_then(|t| t.terminal_for(pane))
+                .is_some_and(|t| t.pane_inputs(now()).tab_origin_us == origin)
+        });
+        settle();
         let holder = app.tab_widget(tid).expect("the tab is still registered");
         assert_eq!(app.tab_origin_us(tid), origin);
         assert_eq!(
@@ -988,10 +1033,14 @@ mod display_tests {
     fn shader_inputs_tab_name_reaches_every_pane() {
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(600);
+        wait_panes(&app, tid, &tab, 2);
         let before = now();
         terminal(&tab, tab.focused_pane()).process_output(b"\x1b]2;vim\x07");
-        pump(50);
+        wait_for("the tab name on every pane", || {
+            leaves(&app, tid)
+                .into_iter()
+                .all(|pane| terminal(&tab, pane).pane_inputs(now()).tab_name.hash == 0xD503_D7BF)
+        });
         for pane in leaves(&app, tid) {
             let name = terminal(&tab, pane).pane_inputs(now()).tab_name;
             assert_eq!(name.hash, 0xD503_D7BF);
@@ -1004,7 +1053,7 @@ mod display_tests {
     fn shader_inputs_layout_numbers_the_panes() {
         let (app, tid, tab) = shaded_seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(600);
+        wait_panes(&app, tid, &tab, 2);
         until_running(&app, tid, &tab);
         let panes = leaves(&app, tid);
         let at = now();
@@ -1027,7 +1076,14 @@ mod display_tests {
         );
         assert!(left.tab_size_px[0] > 0.0 && left.tab_size_px == right.tab_size_px);
         tab.toggle_maximize(panes[0]);
-        pump(600);
+        wait_for("the pane to be alone", || {
+            terminal(&tab, panes[0])
+                .pane_inputs(now())
+                .layout
+                .pane_count
+                == 1
+        });
+        settle();
         let alone = terminal(&tab, panes[0]).pane_inputs(now()).layout;
         assert_eq!(
             (
@@ -1049,7 +1105,7 @@ mod display_tests {
         };
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        wait_panes(&app, tid, &tab, 2);
         let panes = leaves(&app, tid);
         let plain = terminal(&tab, panes[0]).pane_inputs(now());
         assert_eq!(
@@ -1062,7 +1118,10 @@ mod display_tests {
             .set_tab_context(tid, Some(tag(25.0)))
             .expect("a tab colour");
         crate::reconcile::apply(&app, &summary);
-        pump(100);
+        wait_for("the tab colour on the panes", || {
+            terminal(&tab, panes[0]).pane_inputs(now()).tab_context[3] == 1.0
+        });
+        settle();
         let [first, second] = [panes[0], panes[1]].map(|p| terminal(&tab, p).pane_inputs(now()));
         assert_eq!(first.tab_context[3], 1.0, "the tab's colour");
         for inputs in [&first, &second] {
@@ -1080,7 +1139,11 @@ mod display_tests {
             .set_pane_context(tid, panes[0], Some(tag(200.0)))
             .expect("a pane colour");
         crate::reconcile::apply(&app, &summary);
-        pump(100);
+        wait_for("the pane's own colour", || {
+            terminal(&tab, panes[0]).pane_inputs(now()).pane_context[3] == 1.0
+                && terminal(&tab, panes[0]).pane_inputs(now()).tab_context == [0.0; 4]
+        });
+        settle();
         let own = terminal(&tab, panes[0]).pane_inputs(now());
         let kept = terminal(&tab, panes[1]).pane_inputs(now());
         assert_eq!((own.pane_context[3], own.tab_context), (1.0, [0.0; 4]));
@@ -1119,7 +1182,7 @@ mod display_tests {
     fn shader_inputs_wake_scopes() {
         let (app, tid, tab) = shaded_seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(600);
+        wait_panes(&app, tid, &tab, 2);
         until_running(&app, tid, &tab);
         let focused_id = tab.focused_pane();
         let focused = terminal(&tab, focused_id);
@@ -1132,7 +1195,7 @@ mod display_tests {
         for pane in [&focused, &other] {
             pane.process_output(b"\x1b]2;same\x07");
         }
-        pump(50);
+        settle();
         let wakes = || {
             (
                 focused.shader_wakes_for_test(),
@@ -1142,7 +1205,12 @@ mod display_tests {
         let step = |act: &dyn Fn(), what: &str, focused_wakes: bool, other_wakes: bool| {
             let before = wakes();
             act();
-            pump(100);
+            // A wake that must come is waited for; one that must not is checked after a drain.
+            wait_for(what, || {
+                let now = wakes();
+                (!focused_wakes || now.0 > before.0) && (!other_wakes || now.1 > before.1)
+            });
+            settle();
             let after = wakes();
             assert_eq!(
                 after.0 > before.0,
@@ -1193,7 +1261,6 @@ mod display_tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_cancelled_press_holds_no_button"]
     fn shader_inputs_a_cancelled_press_holds_no_button() {
         let (_window, pane) = quiet_pane_in_window();
-        pump(100);
         pane.note_pointer_press(1, 50.0, 50.0);
         assert_eq!(
             pane.pane_inputs(now()).mouse.buttons,
@@ -1229,11 +1296,10 @@ mod display_tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_shaderless_pane_draws_nothing_for_events"]
     fn shader_inputs_a_shaderless_pane_draws_nothing_for_events() {
         let (_window, pane) = quiet_pane_in_window();
-        pump(100);
         let seq = pane.anim_seq_for_test();
         pane.note_shader_event(ShaderEvent::KeyPress);
         pane.process_output(b"\x1b]2;vim\x07");
-        pump(50);
+        settle();
         assert!(
             pane.shader_wakes_for_test() >= 2,
             "the events were recorded"
@@ -1271,9 +1337,9 @@ mod display_tests {
         app.set_config_for_test(config.clone());
         crate::shaders::registry().on_config_replaced(None, &config);
         crate::cli_ops::open_window(&app, None);
-        pump(300);
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let tab = app.tab_widget(tid).expect("seed tab widget");
+        wait_for("the tab to map", || tab.is_mapped());
         let pane = terminal(&tab, tab.focused_pane());
         let drawn_seq = || {
             pane.last_frame_params()
@@ -1281,15 +1347,11 @@ mod display_tests {
                 .map(|s| s.anim_seq)
         };
         let until = |done: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !done() && std::time::Instant::now() < deadline {
-                pump(10);
-            }
-            done()
+            crate::presenter::test_support::pump_until(std::time::Duration::from_secs(20), done)
         };
         assert!(until(&|| drawn_seq().is_some()), "the chain linked");
         // The shader's start measured the layout, a change that woke the pane once.
-        pump(200);
+        settle();
         let (seq, draws) = (pane.anim_seq_for_test(), pane.shader_wake_draws_for_test());
         pane.note_shader_event(ShaderEvent::KeyPress);
         assert_eq!(pane.anim_seq_for_test(), seq + 1);

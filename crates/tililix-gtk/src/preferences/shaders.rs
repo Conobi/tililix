@@ -1497,14 +1497,28 @@ mod tests {
             .collect()
     }
 
-    /// Runs the default main context for about `ms` milliseconds.
-    fn pump(ms: u64) {
+    /// Runs what is already pending on the main context, then returns (bounded).
+    fn settle() {
         let ctx = glib::MainContext::default();
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Runs the main loop until `done` holds, failing after 10 s (only reached on failure).
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        assert!(
+            crate::presenter::test_support::pump_until(std::time::Duration::from_secs(10), done),
+            "timed out waiting for {what}"
+        );
+    }
+
+    /// Waits for `window` to be on screen.
+    fn wait_mapped(window: &gtk4::Window) {
+        wait_for("the window to map", || window.is_mapped());
+        settle();
     }
 
     /// A library the test drives: names, a scripted import answer, recorded calls.
@@ -1816,7 +1830,8 @@ mod tests {
         let window = gtk4::Window::new();
         window.set_child(Some(&group));
         window.present();
-        pump(100);
+        wait_mapped(&window);
+        wait_for("the library to be read", || library.listings.get() >= 1);
         assert!(!draft.dirty.get(), "building the group edits nothing");
         assert!(
             library.listings.get() >= 1,
@@ -2090,7 +2105,17 @@ mod tests {
 
         draft.commit(&app);
         // The write is debounced by 500 ms.
-        pump(800);
+        wait_for("the shaders on disk", || {
+            std::fs::read_to_string(&config_file)
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .is_some_and(|saved| {
+                    saved["profiles"]
+                        .get("work")
+                        .and_then(|w| w.get("custom_shaders"))
+                        == Some(&toml::Value::Array(vec!["vhs".into(), "new".into()]))
+                })
+        });
         let saved: toml::Table = std::fs::read_to_string(&config_file)
             .expect("config written")
             .parse()
@@ -2220,7 +2245,7 @@ mod tests {
         let full_window = gtk4::Window::new();
         full_window.set_child(Some(&full_group));
         full_window.present();
-        pump(50);
+        wait_mapped(&full_window);
         assert!(
             !check_of(&list_row(&full_group, "Zz"))
                 .expect("a check box")
@@ -2269,7 +2294,7 @@ mod tests {
         let tricky_window = gtk4::Window::new();
         tricky_window.set_child(Some(&tricky_group));
         tricky_window.present();
-        pump(100);
+        wait_mapped(&tricky_window);
         assert_eq!(
             row_titled::<adw::ExpanderRow>(&tricky_group, "Shaders list")
                 .property::<String>("subtitle"),
@@ -2301,7 +2326,7 @@ mod tests {
         let empty_window = gtk4::Window::new();
         empty_window.set_child(Some(&empty_group));
         empty_window.present();
-        pump(50);
+        wait_mapped(&empty_window);
         assert_eq!(
             row_titled::<adw::ExpanderRow>(&empty_group, "Shaders list")
                 .property::<String>("subtitle"),
@@ -2369,10 +2394,9 @@ mod tests {
         let window = gtk4::Window::new();
         window.set_child(Some(&group));
         window.present();
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while description_of(&group, "Cursor tail").is_empty() && std::time::Instant::now() < end {
-            pump(20);
-        }
+        wait_for("the descriptions", || {
+            !description_of(&group, "Cursor tail").is_empty()
+        });
         assert_eq!(
             description_of(&group, "Cursor tail"),
             "A comet tail behind the cursor"

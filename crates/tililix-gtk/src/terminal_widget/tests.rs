@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 
 mod animation;
+mod compression;
 mod search;
 
 /// A widget running `cat`, which prints nothing that could disturb the
@@ -417,6 +418,117 @@ fn pump_for(span: Duration) {
     pump_until(span, || false);
 }
 
+/// Safety-net deadline of a condition wait; only a failing test ever reaches it.
+const WAIT: Duration = Duration::from_secs(10);
+
+/// Runs the main loop until `done` holds; panics with `what` after [`WAIT`].
+fn wait_for(what: &str, done: impl FnMut() -> bool) {
+    assert!(pump_until(WAIT, done), "{what}");
+}
+
+/// Dispatches what is pending on the main context, at most 1000 sources, and returns.
+fn drain_idle() {
+    let ctx = glib::MainContext::default();
+    for _ in 0..1000 {
+        if !ctx.iteration(false) {
+            break;
+        }
+    }
+}
+
+/// `cat` with the terminal's echo off: prints nothing by itself, unlike the user's shell.
+fn quiet_launch() -> tililix_pty::Launch {
+    let argv = ["sh", "-c", "stty -echo; exec cat"].map(std::ffi::OsString::from);
+    tililix_pty::Launch::command(&argv, std::path::Path::new("/")).expect("sh is on PATH")
+}
+
+/// Waits for `n` frame-clock ticks of `widget`'s window: a frame count, not a duration.
+fn wait_frames(widget: &impl glib::prelude::IsA<gtk4::Widget>, n: u32) {
+    use gtk4::prelude::*;
+    let root = widget.root().expect("a window").upcast::<gtk4::Widget>();
+    let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+    let counter = std::rc::Rc::clone(&seen);
+    let id = root.add_tick_callback(move |_, _| {
+        counter.set(counter.get() + 1);
+        glib::ControlFlow::Continue
+    });
+    let done = pump_until(WAIT, || seen.get() >= n);
+    id.remove();
+    assert!(done, "only {} of {n} frame-clock ticks", seen.get());
+}
+
+/// Queues a draw of `term` and waits until it ran, so its snapshot holds what was fed before.
+fn await_frame(term: &TerminalWidget) {
+    let before = term.imp().refresh_count();
+    term.imp().queue_draw_for_test();
+    wait_for("no frame was drawn", || term.imp().refresh_count() > before);
+}
+
+/// The terminal of `tid`'s focused pane, once its widget exists.
+fn tab_terminal(
+    app: &crate::application::Application,
+    tid: tililix_core::TabId,
+) -> Option<TerminalWidget> {
+    let pane = app.workspace().borrow().tab(tid)?.layout.focused();
+    app.tab_widget(tid)?.terminal_for(pane)
+}
+
+/// Waits for a pane of `tid` outside `known` to draw its first frame; returns it.
+fn await_new_pane(
+    app: &crate::application::Application,
+    tid: tililix_core::TabId,
+    known: &[tililix_core::PaneId],
+) -> tililix_core::PaneId {
+    let fresh = || {
+        let ws = app.workspace();
+        let ws = ws.borrow();
+        ws.tab(tid)
+            .expect("tab")
+            .layout
+            .leaves()
+            .into_iter()
+            .find(|p| !known.contains(p))
+    };
+    wait_for("the new pane never drew its first frame", || {
+        fresh()
+            .and_then(|p| app.tab_widget(tid)?.terminal_for(p))
+            .is_some_and(|t| t.imp().frame.first_params.borrow().is_some())
+    });
+    fresh().expect("a new pane")
+}
+
+/// Waits for `moved`, torn off `old_tid`, to show in its new window; returns its new tab.
+fn await_moved_pane(
+    app: &crate::application::Application,
+    moved: tililix_core::PaneId,
+    old_tid: tililix_core::TabId,
+) -> tililix_core::TabId {
+    use gtk4::prelude::*;
+    let settled = || {
+        let (new_wid, new_tid) = app.workspace().borrow().locate_pane(moved)?;
+        let window = app.window_widget(new_wid)?;
+        let term = app.tab_widget(new_tid)?.terminal_for(moved)?;
+        let wired = term.imp().wired_toplevel() == Some(window.upcast::<gtk4::Window>());
+        (new_tid != old_tid && wired && term.imp().is_visible()).then_some(new_tid)
+    };
+    wait_for("the torn-off pane never settled in its window", || {
+        settled().is_some()
+    });
+    settled().expect("settled")
+}
+
+/// Whether the first window's first tab has a focused pane that drew its first frame.
+fn first_pane_drawn(app: &crate::application::Application) -> bool {
+    let tid = app
+        .workspace()
+        .borrow()
+        .windows()
+        .first()
+        .map(|w| w.tabs[0]);
+    tid.and_then(|tid| tab_terminal(app, tid))
+        .is_some_and(|t| t.imp().frame.first_params.borrow().is_some())
+}
+
 /// The shell's last title reaches the widget before `shell-exited`, which fires once.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh shell_exited_follows_the_last_title"]
@@ -450,6 +562,7 @@ fn shell_exited_follows_the_last_title() {
         "shell-exited never came: {:?}",
         seen.borrow()
     );
+    // A time wait: it asserts that no second event follows `shell-exited`.
     pump_for(Duration::from_millis(100));
     assert_eq!(*seen.borrow(), ["title:bye", "exited"]);
 }
@@ -471,13 +584,22 @@ fn closing_a_flooding_pane_returns_promptly() {
         counter.set(counter.get() + 1);
         None
     });
-    pump_for(Duration::from_millis(300));
+    wait_for("the child never flooded", || {
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| {
+                let (total, _, len) = t.scrollbar_state();
+                total > len
+            })
+            .unwrap_or(false)
+    });
     // The last reference: dropping it runs dispose (`run_dispose` is unsafe).
     assert_eq!(widget.ref_count(), 1, "something else holds the widget");
     let start = Instant::now();
     drop(widget);
     let took = start.elapsed();
-    pump_for(Duration::from_millis(300));
+    // Wakes posted before the dispose run now; none may emit.
+    drain_idle();
     assert!(took < Duration::from_millis(300), "dispose took {took:?}");
     assert_eq!(exits.get(), 0, "a disposed pane emitted shell-exited");
 }
@@ -489,15 +611,6 @@ mod visibility_tests {
     use crate::application::Application;
     use gtk4::prelude::*;
     use tililix_core::{PaneId, SplitDirection, TabId, WindowId};
-
-    /// Pumps the main loop for about `rounds` ms.
-    pub(super) fn pump(rounds: usize) {
-        let ctx = glib::MainContext::default();
-        for _ in 0..rounds {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
 
     /// One window, one tab, one pane. The pane runs `cat` with the terminal's echo off, not
     /// the user's shell: a shell's start-up output (a prompt that clears its line, a banner)
@@ -518,13 +631,23 @@ mod visibility_tests {
                 launch,
             }),
         );
-        pump(300);
+        wait_for("the first pane never drew", || first_pane_drawn(&app));
         let (wid, tid) = {
             let ws = app.workspace();
             let ws = ws.borrow();
             (ws.windows()[0].id, ws.windows()[0].tabs[0])
         };
+        // A click on an unfocused pane only focuses it, so tests need the keys settled first.
+        wait_for("the first pane never got the keys", || {
+            tab_terminal(&app, tid).is_some_and(|t| t.has_focus())
+        });
         (app, wid, tid)
+    }
+
+    /// [`seeded_app`] whose panes also run a search maintainer.
+    pub(super) fn seeded_search_app() -> (Application, WindowId, TabId) {
+        TerminalWidget::start_maintainers_for_test();
+        seeded_app()
     }
 
     pub(super) fn focused_pane(app: &Application, tid: TabId) -> PaneId {
@@ -551,20 +674,48 @@ mod visibility_tests {
             .new_tab_in_window(wid, 1, None)
             .expect("a second tab");
         let bg = created.created_tabs[0];
+        // `cat`, not the user's shell: its start-up output would land over what a test feeds.
+        let pane = app
+            .workspace()
+            .borrow()
+            .tab(bg)
+            .expect("the new tab")
+            .layout
+            .focused();
+        app.stash_launch(pane, quiet_launch());
         crate::reconcile::apply(app, &created);
-        pump(300);
+        wait_for("the second tab never appeared", || {
+            tab_terminal(app, bg).is_some()
+        });
         activate(app, wid, first);
         bg
     }
 
     pub(super) fn activate(app: &Application, wid: WindowId, tid: TabId) {
+        let target = tab_terminal(app, tid);
+        let was_visible = target.as_ref().is_some_and(|t| t.imp().is_visible());
+        let refreshes = target.as_ref().map_or(0, |t| t.imp().refresh_count());
         let summary = app
             .workspace()
             .borrow_mut()
             .activate_tab(wid, tid)
             .expect("activate");
         crate::reconcile::apply(app, &summary);
-        pump(300);
+        let others: Vec<TabId> = app
+            .workspace()
+            .borrow()
+            .windows()
+            .iter()
+            .find(|w| w.id == wid)
+            .map(|w| w.tabs.iter().copied().filter(|t| *t != tid).collect())
+            .unwrap_or_default();
+        wait_for("the tab never became the only visible one", || {
+            tab_terminal(app, tid).is_some_and(|t| {
+                t.imp().is_visible() && (was_visible || t.imp().refresh_count() > refreshes)
+            }) && others
+                .iter()
+                .all(|o| tab_terminal(app, *o).is_none_or(|t| !t.imp().is_visible()))
+        });
     }
 
     /// Splits `pane`; returns the new pane.
@@ -576,24 +727,18 @@ mod visibility_tests {
             .expect("tab")
             .layout
             .leaves();
+        let grid_before = terminal(app, tid, pane).imp().frame.grid.get();
         let summary = app
             .workspace()
             .borrow_mut()
             .split_pane(tid, pane, SplitDirection::Horizontal, None, false)
             .expect("a split");
         crate::reconcile::apply(app, &summary);
-        pump(400);
-        let after = app
-            .workspace()
-            .borrow()
-            .tab(tid)
-            .expect("tab")
-            .layout
-            .leaves();
-        after
-            .into_iter()
-            .find(|p| !before.contains(p))
-            .expect("a new pane")
+        let new_pane = await_new_pane(app, tid, &before);
+        wait_for("the split never resized the pane", || {
+            terminal(app, tid, pane).imp().frame.grid.get() != grid_before
+        });
+        new_pane
     }
 
     /// Whether any snapshot row contains `needle`.
@@ -630,7 +775,10 @@ mod visibility_tests {
             .toggle_maximize(tid, first)
             .expect("maximize");
         crate::reconcile::apply(&app, &summary);
-        pump(300);
+        wait_for("the zoom never hid the sibling", || {
+            terminal(&app, tid, first).imp().is_visible()
+                && !terminal(&app, tid, second).imp().is_visible()
+        });
         assert!(terminal(&app, tid, first).imp().is_visible());
         assert!(
             !terminal(&app, tid, second).imp().is_visible(),
@@ -642,7 +790,9 @@ mod visibility_tests {
             .toggle_maximize(tid, first)
             .expect("restore");
         crate::reconcile::apply(&app, &summary);
-        pump(300);
+        wait_for("the restore never showed the sibling", || {
+            terminal(&app, tid, second).imp().is_visible()
+        });
         assert!(terminal(&app, tid, second).imp().is_visible());
     }
 
@@ -682,7 +832,7 @@ mod visibility_tests {
             .tear_off_pane_to_new_window(tid, moved)
             .expect("a tear-off");
         crate::reconcile::apply(&app, &torn);
-        pump(400);
+        await_moved_pane(&app, moved, tid);
         let (new_wid, new_tid) = app
             .workspace()
             .borrow()
@@ -748,7 +898,7 @@ mod visibility_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.process_output(b"\r\nvisible-text\r\n");
-        pump(200);
+        await_frame(&term);
         assert!(shows(&term, "visible-text"));
 
         term.imp().force_toplevel_for_test(None, Some(true));
@@ -760,7 +910,8 @@ mod visibility_tests {
         let painted = term.imp().frame.painted_fed.get();
         term.process_output(b"while-hidden\r\n");
         term.imp().queue_draw_for_test();
-        pump(200);
+        // A frame-count wait: a hidden pane must draw nothing in these frames.
+        wait_frames(&term, 5);
         assert_eq!(
             term.imp().refresh_count(),
             refreshes,
@@ -773,7 +924,11 @@ mod visibility_tests {
         );
 
         term.imp().force_toplevel_for_test(None, None);
-        pump(200);
+        wait_for("the reveal never drew the whole output", || {
+            term.imp().refresh_count() > refreshes
+                && shows(&term, "while-hidden")
+                && term.imp().frame.painted_fed.get() > painted
+        });
         assert!(term.imp().refresh_count() > refreshes, "reveal draws");
         assert!(shows(&term, "while-hidden"), "the reveal copy is whole");
         assert!(shows(&term, "visible-text"));
@@ -791,15 +946,18 @@ mod visibility_tests {
         let refreshes = back.imp().refresh_count();
         let flood: String = (0..2000).map(|i| format!("line {i}\r\n")).collect();
         back.process_output(flood.as_bytes());
-        pump(200);
+        // A frame-count wait: a background tab must copy nothing in these frames.
+        wait_frames(&back, 5);
         assert_eq!(
             back.imp().refresh_count(),
             refreshes,
             "a background tab copied its snapshot"
         );
         activate(&app, wid, bg);
+        wait_for("the reveal never drew the end of the flood", || {
+            shows(&back, "line 1999")
+        });
         assert!(back.imp().refresh_count() > refreshes);
-        assert!(shows(&back, "line 1999"));
     }
 
     /// An idle program that set mode 2026 and never reset it: the frame
@@ -809,13 +967,13 @@ mod visibility_tests {
     fn a_stuck_hold_ends_after_a_second() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"\x1b[?2026h\r\nheld-back-text");
-        term.imp().queue_draw_for_test();
-        pump(100);
+        await_frame(&term);
         assert!(term.imp().hold_active_for_test());
         assert!(!shows(&term, "held-back-text"), "drawn during the hold");
-        pump(1300);
+        wait_for("the hold never ended", || {
+            !term.imp().hold_active_for_test() && shows(&term, "held-back-text")
+        });
         assert!(
             !term.imp().hold_active_for_test(),
             "the hold outlived its second"
@@ -830,16 +988,13 @@ mod visibility_tests {
     fn a_held_draw_leaves_the_output_unpainted() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"\x1b[?2026h");
-        term.imp().queue_draw_for_test();
-        pump(100);
+        await_frame(&term);
         assert!(term.imp().hold_active_for_test());
         let painted = term.imp().frame.painted_fed.get();
         let refreshes = term.imp().refresh_count();
         term.process_output(b"\r\nheld-output");
-        term.imp().queue_draw_for_test();
-        pump(100);
+        await_frame(&term);
         assert!(
             term.imp().refresh_count() > refreshes,
             "no draw ran during the hold"
@@ -851,7 +1006,9 @@ mod visibility_tests {
             "a held draw counted output it did not copy"
         );
         term.process_output(b"\x1b[?2026l");
-        pump(100);
+        wait_for("the hold's end never drew the output", || {
+            !term.imp().hold_active_for_test() && shows(&term, "held-output")
+        });
         assert!(!term.imp().hold_active_for_test());
         assert!(
             shows(&term, "held-output"),
@@ -865,17 +1022,17 @@ mod visibility_tests {
     fn starting_a_selection_ends_the_hold() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"\x1b[?2026h\r\nlive-text");
-        term.imp().queue_draw_for_test();
-        pump(100);
+        await_frame(&term);
         assert!(term.imp().hold_active_for_test());
         term.imp().begin_selection((0, 0), 1, false);
         assert!(
             !term.imp().hold_active_for_test(),
             "the user is looking at a frozen frame"
         );
-        pump(100);
+        wait_for("the selection never drew the live text", || {
+            shows(&term, "live-text")
+        });
         assert!(
             shows(&term, "live-text"),
             "{:?}",
@@ -890,11 +1047,12 @@ mod visibility_tests {
     fn drawn_output_updates_the_scrollbar_and_pointer() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let lines: String = (0..200).map(|i| format!("\r\nline {i}")).collect();
         term.process_output(lines.as_bytes());
-        pump(100);
         let adj = &term.imp().scroll_adjustment;
+        wait_for("the scrollbar missed the scrollback", || {
+            adj.upper() >= 200.0 && adj.value() + adj.page_size() == adj.upper()
+        });
         assert!(adj.upper() >= 200.0, "the scrollbar missed the scrollback");
         assert_eq!(
             adj.value() + adj.page_size(),
@@ -907,10 +1065,14 @@ mod visibility_tests {
         };
         assert_eq!(cursor(&da).as_deref(), Some("text"));
         term.process_output(b"\x1b[?1000h");
-        pump(100);
+        wait_for("mouse tracking never changed the pointer", || {
+            cursor(&da).as_deref() == Some("default")
+        });
         assert_eq!(cursor(&da).as_deref(), Some("default"), "mouse tracking on");
         term.process_output(b"\x1b[?1000l");
-        pump(100);
+        wait_for("mouse tracking off never changed the pointer", || {
+            cursor(&da).as_deref() == Some("text")
+        });
         assert_eq!(cursor(&da).as_deref(), Some("text"), "mouse tracking off");
     }
 
@@ -920,13 +1082,11 @@ mod visibility_tests {
     fn dragging_the_scrollbar_ends_the_hold() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let lines: String = (0..200).map(|i| format!("\r\nline {i}")).collect();
         term.process_output(lines.as_bytes());
-        pump(100);
+        await_frame(&term);
         term.process_output(b"\x1b[?2026h\r\nlive-text");
-        term.imp().queue_draw_for_test();
-        pump(100);
+        await_frame(&term);
         assert!(term.imp().hold_active_for_test());
         let adj = &term.imp().scroll_adjustment;
         assert!(
@@ -949,10 +1109,8 @@ mod visibility_tests {
         let (app, _wid, tid) = seeded_app();
         let first = focused_pane(&app, tid);
         let term = terminal(&app, tid, first);
-        pump(200);
         let before = term.imp().frame.grid.get().expect("a sized grid");
         split(&app, tid, first);
-        pump(200);
 
         let geometry = term
             .imp()
@@ -1014,7 +1172,7 @@ mod visibility_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.process_output(b"see https://example.com now");
-        pump(300);
+        await_frame(&term);
         let g = term.imp().hit_geometry().expect("a font and a size");
         let (cw, ch) = (f64::from(g.cell_px.0), f64::from(g.cell_px.1));
         let (x, y) = (
@@ -1029,7 +1187,7 @@ mod visibility_tests {
         );
         // Concealed in place; the pointer does not move.
         term.process_output(b"\r\x1b[8msee https://example.com now\x1b[28m");
-        pump(300);
+        await_frame(&term);
         assert_eq!(
             term.imp().link_at_press(x, y).map(|l| l.url),
             None,
@@ -1046,7 +1204,6 @@ mod visibility_tests {
         let first = focused_pane(&app, tid);
         split(&app, tid, first);
         let term = terminal(&app, tid, first);
-        pump(200);
         let geometry = term.imp().hit_geometry().expect("a font and a size");
         assert!(geometry.top_inset_px > 0, "a split reserves the header");
         let (top, _) = geometry.grid_span_logical();
@@ -1078,10 +1235,9 @@ mod visibility_tests {
         );
         app.set_config_for_test(config);
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("the first pane never drew", || first_pane_drawn(&app));
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(100);
         let config = app.config();
         let (profile, _) =
             tililix_core::resolve_profile(None, &config.default_profile, &config.profiles);
@@ -1144,7 +1300,6 @@ mod visibility_tests {
     fn terminal_hidden_pane_memory() {
         let (app, wid, first) = seeded_app();
         let term = terminal(&app, first, focused_pane(&app, first));
-        pump(200);
         let surface = term.imp().surface.borrow().clone().expect("a pane surface");
         let other = background_tab(&app, wid, first);
         activate(&app, wid, other);
@@ -1163,7 +1318,11 @@ mod visibility_tests {
             (0, 0, 0)
         );
 
+        let renders = surface.with_presenter(|p| p.counters()).renders;
         activate(&app, wid, first);
+        wait_for("the reveal never rendered", || {
+            surface.with_presenter(|p| p.counters()).renders > renders
+        });
         let shown = surface.with_presenter(|p| p.counters());
         let rows = term.imp().snapshot().rows() as u32;
         assert_eq!(
@@ -1203,16 +1362,17 @@ mod visibility_tests {
         let app = Application::default();
         app.set_config_for_test(write(true, None));
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        wait_for("the first pane never drew", || first_pane_drawn(&app));
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let before = term.last_frame_params().expect("a frame");
         assert!(before.ligatures);
 
         write(false, Some(true));
         app.reload_config();
-        pump(300);
+        wait_for("the reload never reached a frame", || {
+            term.last_frame_params().is_some_and(|p| !p.ligatures)
+        });
         let after = term.last_frame_params().expect("a frame");
         let _ = std::fs::remove_dir_all(&home);
 
@@ -1233,7 +1393,6 @@ mod visibility_tests {
         let first = focused_pane(&app, tid);
         split(&app, tid, first);
         let term = terminal(&app, tid, first);
-        pump(200);
         term.imp()
             .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1000h"));
         let geometry = term.imp().hit_geometry().expect("a font and a size");
@@ -1320,7 +1479,15 @@ fn a_terminal_renders_through_the_gl_presenter() {
     window.set_default_size(400, 200);
     window.set_child(Some(&widget));
     window.present();
-    pump_for(Duration::from_millis(500));
+    wait_for("the pane never rendered", || {
+        let rendered = widget
+            .imp()
+            .surface
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.with_presenter(|p| p.counters().renders) >= 1);
+        rendered && widget.last_frame_params().is_some()
+    });
 
     let surface = widget
         .imp()
@@ -1392,7 +1559,9 @@ fn presented_quiet_panes(
     window.set_default_size(1200, 800);
     window.set_child(Some(&grid));
     window.present();
-    pump_for(Duration::from_millis(500));
+    wait_for("the panes never drew", || {
+        widgets.iter().all(|w| w.last_frame_params().is_some())
+    });
     // Without a window manager GTK treats the presented window as active and
     // focuses its first pane, whose cursor would blink. A second window takes
     // the focus, so the panes' window stays inactive; the process exit
@@ -1400,7 +1569,9 @@ fn presented_quiet_panes(
     let other = gtk4::Window::new();
     other.set_default_size(10, 10);
     other.present();
-    pump_for(Duration::from_millis(300));
+    wait_for("the other window never took the focus", || {
+        other.is_active() && !window.is_active()
+    });
     let surfaces = widgets
         .iter()
         .map(|w| w.imp().surface.borrow().clone().expect("a pane surface"))
@@ -1514,7 +1685,9 @@ fn a_scheme_cursor_colour_reaches_the_frame() {
     window.set_default_size(400, 200);
     window.set_child(Some(&widget));
     window.present();
-    pump_for(Duration::from_millis(500));
+    wait_for("no frame was drawn", || {
+        widget.last_frame_params().is_some()
+    });
     let cursor = widget.imp().snapshot().colors().cursor;
     let drawn = widget.last_frame_params().is_some();
     window.close();
@@ -1667,7 +1840,7 @@ fn a_font_refused_at_a_new_scale_still_resizes_the_grid() {
 
 /// Per-pane font zoom in a real window.
 mod zoom_tests {
-    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, split, terminal};
     use super::*;
     use gtk4::prelude::*;
 
@@ -1689,7 +1862,15 @@ mod zoom_tests {
         // The tab's action zooms its focused pane.
         term.activate_action("terminal.zoom-in", None)
             .expect("the zoom-in action");
-        pump(200);
+        wait_for("the zoom never reached the grid", || {
+            term.imp()
+                .frame
+                .grid
+                .get()
+                .is_some_and(|g| g.cols < before.cols)
+                && term.cell_height().is_some_and(|h| h > height)
+                && status.corner_zoom_reset().is_some()
+        });
         assert_eq!(term.font_zoom().percent(), 110);
         let zoomed = grid();
         assert!(
@@ -1701,7 +1882,12 @@ mod zoom_tests {
         assert_eq!(text, "110%");
 
         button.emit_clicked();
-        pump(200);
+        wait_for("the reset never restored the grid", || {
+            term.font_zoom() == tililix_core::FontZoom::DEFAULT
+                && grid() == before
+                && term.cell_height() == Some(height)
+                && status.corner_zoom_reset().is_none()
+        });
         assert_eq!(term.font_zoom(), tililix_core::FontZoom::DEFAULT);
         assert_eq!(grid(), before);
         assert_eq!(term.cell_height(), Some(height));
@@ -1750,8 +1936,13 @@ mod zoom_tests {
             })
         };
         assert_eq!(status.size_hint_shown(), None, "the first size showed");
-        // Past the settling after the pane was mapped.
-        pump(400);
+        // The pane's first sizes are silent while it settles after the map; end that window
+        // instead of waiting it out.
+        term.imp().size_hint.borrow_mut().on_mapped(
+            Instant::now()
+                .checked_sub(Duration::from_secs(60))
+                .expect("an instant a minute ago"),
+        );
 
         term.set_size_request(term.width() + 160, term.height() + 80);
         assert!(hint_shows(None), "resize: {:?}", status.size_hint_shown());
@@ -1806,7 +1997,9 @@ mod zoom_tests {
         );
         let before = term.imp().frame.grid.get();
         term.zoom_out();
-        pump(200);
+        wait_for("the zoom never changed the grid", || {
+            term.imp().frame.grid.get() != before
+        });
         assert_ne!(
             term.imp().frame.grid.get(),
             before,
@@ -1834,7 +2027,9 @@ mod zoom_tests {
         app.set_config_for_test(config);
         crate::notifications::force_only_active(tililix_core::WindowId(uuid::Uuid::new_v4()));
         crate::notifications::on_desktop_notification(&app, pane, "build", "done");
-        pump(50);
+        wait_for("the notification never toasted", || {
+            !titled("build").is_empty()
+        });
         let pending = titled("build").pop().expect("the notification toast");
         let copy = || {
             term.imp().set_selection((0, 0), (0, 4));
@@ -1854,7 +2049,10 @@ mod zoom_tests {
         assert_eq!(texts.len(), 1, "the title alone: {texts:?}");
         assert!(first.origin_label().is_none(), "no origin line");
         copy();
-        pump(50);
+        wait_for("the second copy never replaced the toast", || {
+            let shown = copy_toasts();
+            shown.len() == 1 && !shown[0].is(&first) && !first.is_live()
+        });
         let shown = copy_toasts();
         assert_eq!(shown.len(), 1, "two copies, one toast");
         assert!(!shown[0].is(&first) && !first.is_live(), "popped again");
@@ -1865,7 +2063,7 @@ mod zoom_tests {
 
 /// The bounded draw lock in a real window.
 mod draw_lock_tests {
-    use super::visibility_tests::{focused_pane, pump, seeded_app, shows, split, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, shows, split, terminal};
     use super::*;
     use tililix_term::hold::HOLD_TIMEOUT;
     use tililix_term::shared::{LockMode, DRAW_LOCK_BUDGET};
@@ -1883,7 +2081,7 @@ mod draw_lock_tests {
         let imp = term.imp();
         // Inactive window: no cursor blink, so only the draws this test causes run.
         imp.force_toplevel_for_test(Some(false), None);
-        pump(200);
+        await_frame(&term);
         let surface = imp.surface.borrow().clone().expect("a pane surface");
 
         term.process_output(b"\x1b[?2026h\r\nheld-text");
@@ -1985,7 +2183,7 @@ mod draw_lock_tests {
         let term = terminal(&app, tid, first);
         let imp = term.imp();
         imp.force_toplevel_for_test(Some(false), None);
-        pump(200);
+        await_frame(&term);
         let uses = imp.frame.lock_uses.borrow().clone();
         let first_copy = uses
             .iter()
@@ -2067,7 +2265,7 @@ mod draw_lock_tests {
         let term = terminal(&app, tid, focused_pane(&app, tid));
         let imp = term.imp();
         imp.force_toplevel_for_test(Some(false), None);
-        pump(200);
+        await_frame(&term);
         let before = imp.frame.grid.get().expect("a sized grid");
 
         imp.force_toplevel_for_test(Some(false), Some(true));
@@ -2078,7 +2276,12 @@ mod draw_lock_tests {
             imp.apply_font_request(bigger),
             "the bigger font was refused"
         );
-        pump(100);
+        wait_for("the font change never resized the grid", || {
+            imp.frame
+                .grid
+                .get()
+                .is_some_and(|g| (g.rows, g.cols) != (before.rows, before.cols))
+        });
         let after = imp.frame.grid.get().expect("a sized grid");
         assert_ne!(
             (after.rows, after.cols),
@@ -2122,15 +2325,6 @@ mod pacer_tests {
     use std::rc::Rc;
     use tililix_core::SplitDirection;
 
-    /// Pumps the main loop for about `ms` ms.
-    fn pump(ms: usize) {
-        let ctx = glib::MainContext::default();
-        for _ in 0..ms {
-            ctx.iteration(false);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-
     /// What every test pane runs: `cat` with the terminal's echo off, so typed
     /// bytes and mouse reports reach no user shell and print nothing; each
     /// test feeds the output (and the echo) it needs itself.
@@ -2161,7 +2355,7 @@ mod pacer_tests {
                 launch: neutral_launch(),
             }),
         );
-        pump(300);
+        wait_for("the first pane never drew", || first_pane_drawn(&app));
         let (wid, tid) = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -2176,7 +2370,7 @@ mod pacer_tests {
         // `create_terminal` takes the stashed launch instead of the profile's shell.
         app.stash_launch(second, neutral_launch());
         crate::reconcile::apply(&app, &summary);
-        pump(400);
+        await_new_pane(&app, tid, &[first]);
         let leaves = app
             .workspace()
             .borrow()
@@ -2188,7 +2382,7 @@ mod pacer_tests {
         let focused = tab.terminal_for(leaves[0]).expect("first terminal");
         let unfocused = tab.terminal_for(leaves[1]).expect("second terminal");
         let _ = focused.grab_focus();
-        pump(100);
+        drain_idle();
         for pane in [&focused, &unfocused] {
             pane.imp().force_toplevel_for_test(Some(true), None);
         }
@@ -2196,7 +2390,8 @@ mod pacer_tests {
         focused.imp().on_focus_change(true);
         assert!(focused.is_focused_pane() && !unfocused.is_focused_pane());
         let window = app.window_widget(wid).expect("the window");
-        pump(300);
+        await_frame(&focused);
+        await_frame(&unfocused);
         (app, window, focused, unfocused)
     }
 
@@ -2311,7 +2506,9 @@ mod pacer_tests {
         on_ticks(&unfocused, 30, move |k| {
             u.process_output(format!("burst {k}\r\n").as_bytes());
         });
-        pump(300);
+        wait_for("the flood's last output never drew", || {
+            shows(&unfocused, "burst 29") && !window.pacer_tick_installed()
+        });
         assert!(
             window.pacer_tick_counts().0 > 0,
             "the flood was never paced"
@@ -2325,7 +2522,8 @@ mod pacer_tests {
             "the slow tick outlived the flood"
         );
         let (ticks, _) = window.pacer_tick_counts();
-        pump(200);
+        // A frame-count wait: no slow tick may run in these frames.
+        wait_frames(&unfocused, 6);
         assert_eq!(
             window.pacer_tick_counts().0,
             ticks,
@@ -2351,7 +2549,9 @@ mod pacer_tests {
             "{draws} draws over {ticks} ticks, cap {cap} ({elapsed:?})"
         );
         window.pacer_set_animating(&unfocused, false);
-        pump(100);
+        wait_for("the slow tick never went", || {
+            !window.pacer_tick_installed()
+        });
         assert!(!window.pacer_tick_installed());
     }
 
@@ -2370,7 +2570,9 @@ mod pacer_tests {
         let (_, fires) = window.pacer_tick_counts();
         focused.imp().on_focus_change(false);
         unfocused.imp().on_focus_change(true);
-        pump(150);
+        wait_for("the deferred line never drew", || {
+            shows(&unfocused, "deferred-line") && !window.pacer_tick_installed()
+        });
         assert!(shows(&unfocused, "deferred-line"));
         assert_eq!(
             window.pacer_tick_counts().1,
@@ -2447,7 +2649,7 @@ mod pacer_tests {
     fn pacing_unfocused_mouse_report() {
         let (_app, window, _focused, unfocused) = two_panes();
         unfocused.process_output(b"\x1b[?1003h\x1b[?1006h");
-        pump(100);
+        await_frame(&unfocused);
         let before = renders(&unfocused);
         let (_, fires_before) = window.pacer_tick_counts();
         let waited = Rc::new(Cell::new(false));
@@ -2489,7 +2691,11 @@ mod pacer_tests {
         for i in 0..20 {
             unfocused.process_output(format!("held {i}\r\n").as_bytes());
         }
-        pump(200);
+        wait_for("no deadline timer while held", || {
+            unfocused.imp().frame.hold_deadline.borrow().is_some()
+        });
+        // A frame-count wait: no wake may ask for a draw in these frames.
+        wait_frames(&unfocused, 5);
         assert_eq!(
             unfocused.imp().frame.wake_draws.get(),
             asked,
@@ -2499,7 +2705,9 @@ mod pacer_tests {
             unfocused.imp().frame.hold_deadline.borrow().is_some(),
             "no deadline timer while held"
         );
-        pump(1100);
+        wait_for("the deadline never ended the hold", || {
+            !unfocused.imp().hold_active_for_test() && shows(&unfocused, "held 19")
+        });
         assert!(
             !unfocused.imp().hold_active_for_test(),
             "the deadline ended the hold"
@@ -2564,7 +2772,7 @@ mod shader_tests {
         app.set_config_for_test(config.clone());
         crate::shaders::registry().on_config_replaced(None, &config);
         crate::cli_ops::open_window(&app, None);
-        pump_for(Duration::from_millis(300));
+        wait_for("the first pane never drew", || first_pane_drawn(&app));
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         (app, tid)
     }
@@ -2623,7 +2831,7 @@ mod shader_tests {
             )
             .expect("a split");
         crate::reconcile::apply(app, &summary);
-        pump_for(Duration::from_millis(400));
+        await_new_pane(app, tid, &[first]);
         let leaves = app
             .workspace()
             .borrow()
@@ -2679,7 +2887,6 @@ mod shader_tests {
         let id = focused(&app, tid);
         let term = pane(&app, tid, id);
         let tab = app.tab_widget(tid).expect("tab widget");
-        pump_for(Duration::from_millis(300));
         assert!(!shaded(&term), "plain has no shaders");
 
         tab.switch_pane_profile(id, "fx");
@@ -2701,7 +2908,7 @@ mod shader_tests {
             "the plain list frees the slot"
         );
 
-        pump_for(Duration::from_millis(300));
+        await_frame(&term);
         tab.switch_pane_profile(id, "fx");
         assert!(until_shaded(&term), "requested again from the kept read");
         let later = term
@@ -2836,7 +3043,7 @@ mod shader_tests {
             pump_until(Duration::from_secs(5), || !shaded(&other)),
             "plain draws unshaded"
         );
-        pump_for(Duration::from_millis(300));
+        await_frame(&other);
 
         tab.switch_pane_profile(second, "fx");
         assert!(
@@ -2909,7 +3116,7 @@ mod shader_tests {
 
         term.imp().force_toplevel_for_test(Some(false), Some(false));
         assert_eq!(term.imp().animation_state(), (false, false), "backdrop");
-        pump_for(Duration::from_millis(100));
+        await_frame(&term);
         let before = presenter_counters(&surface).renders;
         count_ticks(&surface, 120);
         assert_eq!(
@@ -2969,7 +3176,7 @@ mod shader_tests {
             )
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
-        pump_for(Duration::from_millis(400));
+        await_new_pane(&app, tid, &[first]);
         let leaves = app
             .workspace()
             .borrow()
@@ -3195,7 +3402,11 @@ mod shader_tests {
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
         crate::cli_ops::open_window(&app, None);
-        pump_for(Duration::from_millis(400));
+        wait_for("the second window never opened", || {
+            let ws = app.workspace();
+            let ws = ws.borrow();
+            ws.windows().len() == 2 && app.window_widget(ws.windows()[1].id).is_some()
+        });
         let wid_b = app.workspace().borrow().windows()[1].id;
         let a = app.window_widget(wid_a).expect("window A");
         let b = app.window_widget(wid_b).expect("window B");
@@ -3220,7 +3431,8 @@ mod shader_tests {
         let mut edited = app.config();
         edited.profiles.get_mut("plain").expect("plain").font_size = 13.0;
         app.apply_and_persist_config(edited);
-        pump_for(Duration::from_secs(1));
+        // A frame-count wait: no further notice may come after the edit.
+        wait_frames(&a, 30);
         assert_eq!(
             (notices(&a).len(), notices(&b).len()),
             (1, 1),
@@ -3278,7 +3490,7 @@ mod shader_tests {
             )
             .expect("a split");
         crate::reconcile::apply(&app, &summary);
-        pump_for(Duration::from_millis(400));
+        await_new_pane(&app, tid, &[first]);
         let leaves = app
             .workspace()
             .borrow()
@@ -3306,8 +3518,7 @@ mod shader_tests {
         std::fs::copy(corpus_path("uniform_probe.glsl"), &file).expect("fixed shader");
         registry.reload("a");
         assert!(until_shaded(&a), "the reloaded profile's pane is shaded");
-        b.imp().queue_draw_for_test();
-        pump_for(Duration::from_millis(300));
+        await_frame(&b);
         assert!(failed("b"), "the other profile is not reloaded");
         assert!(!shaded(&b), "its pane stays unshaded");
         let _ = std::fs::remove_dir_all(&dir);
@@ -3410,7 +3621,8 @@ mod shader_tests {
             "{texts:?}"
         );
         registry.slot_failed_in_frame(slot, "GL error 0x0505".into());
-        pump_for(Duration::from_millis(300));
+        // A frame-count wait: the repeated failure may post no second notice in these frames.
+        wait_frames(&window, 10);
         assert_eq!(notices(&window).len(), 1, "one notice");
         a.imp().queue_draw_for_test();
         assert!(pump_until(Duration::from_secs(5), || !shaded(&a)));
@@ -3460,7 +3672,8 @@ mod shader_tests {
             matches!(&files[1], FileStatus::Failed { first, .. } if first.starts_with("error_at_line_12.glsl:12:")),
             "{files:?}"
         );
-        pump_for(Duration::from_millis(500));
+        // A frame-count wait: no second notice may come in these frames.
+        wait_frames(&window, 10);
         assert_eq!(notices(&window).len(), 1, "one notice per window");
     }
 
@@ -3559,15 +3772,13 @@ mod shader_tests {
             ShaderAnimation::Always,
         ));
         let term = pane(&app, tid, focused(&app, tid));
-        pump_for(Duration::from_secs(1));
-        term.imp().queue_draw_for_test();
-        pump_for(Duration::from_millis(300));
+        await_frame(&term);
         assert!(term.last_frame_params().is_some(), "the pane draws");
         assert!(!shaded(&term), "no shader runs");
         assert!(registry.slots_for_test(&term).is_empty());
         assert!(registry.files("fx").is_empty(), "nothing is read");
         registry.reload("fx");
-        pump_for(Duration::from_millis(300));
+        await_frame(&term);
         assert!(!shaded(&term));
         assert_eq!(term.imp().animation_state(), (false, false));
     }
@@ -3589,7 +3800,7 @@ mod shader_tests {
         ));
         let term = pane(&app, tid, focused(&app, tid));
         assert!(until_shaded(&term));
-        pump_for(Duration::from_millis(100));
+        wait_for("no frame ran a shader", crate::gl_context::shaders_ran);
         assert!(
             alert().ends_with("\n\nA custom shader may have caused this. To start Tililix without shaders, run: tililix --no-shaders"),
             "{}",
@@ -3633,7 +3844,7 @@ mod shader_tests {
             tab.pane_status_widgets(id)
                 .is_some_and(|widgets| widgets.shader_icon_shown())
         };
-        pump_for(Duration::from_millis(300));
+        await_frame(&term);
         assert!(!icon(), "no shader, no icon");
         let mut ticked = app.config();
         ticked.profiles.get_mut("fx").expect("fx").custom_shaders = vec![ShaderPath {
@@ -3646,7 +3857,8 @@ mod shader_tests {
             pump_until(Duration::from_secs(5), icon),
             "the icon shows while the window is inactive"
         );
-        pump_for(Duration::from_millis(500));
+        // A frame-count wait: the icon must not go in these frames.
+        wait_frames(&term, 30);
         assert!(icon(), "and stays");
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -3677,8 +3889,7 @@ mod shader_tests {
         renamed.default_profile = "night".into();
         app.apply_and_persist_config(renamed);
         for _ in 0..10 {
-            term.imp().queue_draw_for_test();
-            pump_for(Duration::from_millis(50));
+            await_frame(&term);
         }
         assert_eq!(stack(&term), before, "the same slot and program");
         assert_eq!(unshaded(), plain_before, "no unshaded frame");
@@ -3712,8 +3923,7 @@ mod shader_tests {
         app.apply_and_persist_config(deleted);
         assert_eq!(stack(&term), before, "no empty stack in between");
         for _ in 0..10 {
-            term.imp().queue_draw_for_test();
-            pump_for(Duration::from_millis(50));
+            await_frame(&term);
         }
         assert_eq!(stack(&term), before, "the same slot and program");
         let _ = std::fs::remove_dir_all(&home);
@@ -3808,7 +4018,7 @@ mod shader_tests {
         ));
         let term = pane(&app, tid, focused(&app, tid));
         assert!(until_shaded(&term));
-        pump_for(Duration::from_millis(200));
+        await_frame(&term);
         let before = term.shader_wake_draws_for_test();
         term.set_shader_context(Some((200, 30, 40)), None);
         assert_eq!(term.shader_wake_draws_for_test(), before + 1, "one frame");
@@ -3843,7 +4053,7 @@ mod shader_tests {
                 .focus_pane(tid, id)
                 .expect("focus");
             crate::reconcile::apply(&app, &summary);
-            pump_for(Duration::from_millis(200));
+            await_frame(&pane(&app, tid, id));
         };
         // The split focused the new pane.
         for id in [first, second] {
@@ -3879,7 +4089,7 @@ mod cell_age;
 /// passes no key through mid-sequence (Ctrl/Alt presses and modifier keys are
 /// swallowed), so the shortcut-reset case is covered by the focus-loss test.
 mod ime_tests {
-    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, terminal};
     use super::*;
     use crate::test_display::{map_spare_keysym, point_at, xdotool};
     use glib::subclass::prelude::ObjectSubclassIsExt;
@@ -3897,12 +4107,22 @@ mod ime_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.grab_focus();
-        pump(100);
+        wait_for("the pane never got the keyboard", || term.has_focus());
         assert!(term.has_focus(), "precondition: the pane has the keys");
         let writes = term.capture_pty_writes();
         point_at(&term);
-        pump(100);
+        wait_for("the pointer never reached the pane", || {
+            term.state_flags().contains(gtk4::StateFlags::PRELIGHT)
+        });
         (app, term, writes)
+    }
+
+    /// Waits until GTK's keymap types `dead_acute`: XKB's change notice reached it.
+    fn await_dead_acute() {
+        let display = gdk4::Display::default().expect("a display");
+        wait_for("GTK never saw the keymap change", || {
+            display.map_keyval(gdk4::Key::dead_acute).is_some()
+        });
     }
 
     /// Everything written so far.
@@ -3957,7 +4177,8 @@ mod ime_tests {
                 .any(|(range, flags)| *range == (0..3) && flags.underline_single),
             "the simple context underlines the whole preedit"
         );
-        pump_for(Duration::from_millis(100));
+        // A frame-count wait: nothing may be sent in these frames.
+        wait_frames(&term, 5);
         assert!(drain(&writes).is_empty(), "nothing is sent while composing");
 
         xdotool(&["key", "space"]);
@@ -3975,14 +4196,15 @@ mod ime_tests {
     fn ime_dead_key_commits_with_the_next_key() {
         let (_app, term, writes) = simple_im_pane();
         map_spare_keysym("dead_acute");
-        pump(100);
+        await_dead_acute();
         xdotool(&["key", "dead_acute"]);
         assert!(
             wait_for_preedit(&term, true),
             "the dead key shows a preedit"
         );
         assert!(!term.imp().preedit().expect("a preedit").text.is_empty());
-        pump_for(Duration::from_millis(100));
+        // A frame-count wait: nothing may be sent in these frames.
+        wait_frames(&term, 5);
         assert!(drain(&writes).is_empty(), "nothing is sent while composing");
 
         xdotool(&["key", "e"]);
@@ -4000,7 +4222,7 @@ mod ime_tests {
     fn ime_focus_loss_clears_the_preedit() {
         let (_app, term, writes) = simple_im_pane();
         map_spare_keysym("dead_acute");
-        pump(100);
+        await_dead_acute();
         xdotool(&["key", "dead_acute"]);
         assert!(
             wait_for_preedit(&term, true),
@@ -4015,7 +4237,7 @@ mod ime_tests {
         );
 
         term.grab_focus();
-        pump(100);
+        wait_for("the pane never got the keyboard", || term.has_focus());
         xdotool(&["key", "e"]);
         assert_eq!(
             written(&writes, b"e"),
@@ -4027,7 +4249,7 @@ mod ime_tests {
 
 /// OSC 8 and regex links under the pointer, in a real window.
 mod link_tests {
-    use super::visibility_tests::{focused_pane, pump, seeded_app, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, terminal};
     use super::*;
 
     /// `text` printed as an OSC 8 link to `uri`.
@@ -4061,7 +4283,7 @@ mod link_tests {
         let term = terminal(&app, tid, focused_pane(&app, tid));
         let cols = term.imp().snapshot().cols();
         term.process_output(&osc8("https://wrap.example/", &"w".repeat(cols + 10)));
-        pump(300);
+        await_frame(&term);
         let want = Some((
             "https://wrap.example/".to_owned(),
             true,
@@ -4091,7 +4313,7 @@ mod link_tests {
             Some("pointer")
         );
         term.process_output(b"\x1b[?1000h");
-        pump(100);
+        await_frame(&term);
         term.imp().on_leave();
         assert_eq!(term.imp().hovered_link_for_test(), None, "the pointer left");
         hover(&term, 1, 3);
@@ -4109,7 +4331,7 @@ mod link_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.process_output(&osc8("https://first.example/", "link text"));
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 2);
         let target = || term.imp().hovered_link_for_test().map(|h| h.0);
         assert_eq!(target().as_deref(), Some("https://first.example/"));
@@ -4138,7 +4360,7 @@ mod link_tests {
             .expect("status widgets");
         term.process_output(b"\x1b[?1049h\x1b[?1003h\x1b[?1006h");
         term.process_output(&osc8("https://held.example/", "held link"));
-        pump(300);
+        await_frame(&term);
         term.process_output(b"\x1b[?2026h\r");
         term.process_output(&osc8("https://held.example/", "held link"));
         hover(&term, 0, 2);
@@ -4175,7 +4397,10 @@ mod link_tests {
                 break;
             }
             term.zoom_out();
-            pump(200);
+            wait_for("the zoom never changed the grid", || {
+                term.imp().queue_draw_for_test();
+                grid(&term) != (rows, cols)
+            });
         }
         let (rows, cols) = grid(&term);
         assert!(
@@ -4183,7 +4408,7 @@ mod link_tests {
             "precondition: {rows}x{cols} holds more than {cap} cells"
         );
         term.process_output(&osc8("https://wide.example/", &"x".repeat(rows * cols)));
-        pump(300);
+        await_frame(&term);
         hover(&term, rows / 2, cols / 2);
         let (url, from_osc8, spans) = term.imp().hovered_link_for_test().expect("a link");
         assert_eq!((url.as_str(), from_osc8), ("https://wide.example/", true));
@@ -4207,7 +4432,7 @@ mod link_tests {
         let mut bytes = b"https://good.example/".to_vec();
         bytes.extend(osc8("https://evil.example/", "../evil"));
         term.process_output(&bytes);
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 3);
         assert_eq!(
             term.imp().hovered_link_for_test(),
@@ -4246,7 +4471,7 @@ mod link_tests {
         term.process_output(&osc8("https://top.example/", "top link"));
         term.process_output(b"\r\n\r\n\r\n");
         term.process_output(&osc8("https://evil.example/path", "https://good.example/"));
-        pump(300);
+        await_frame(&term);
         hover(&term, 3, 5);
         assert_eq!(
             term.imp().hovered_link_for_test(),
@@ -4272,7 +4497,11 @@ mod link_tests {
             Some(("https://evil.example".to_owned(), "/path".to_owned()))
         );
         assert!(!status.link_can_target(), "the pill takes the pointer");
-        pump(100);
+        wait_for("the pill never got its bounds", || {
+            status
+                .link_bounds()
+                .is_some_and(|b| b.height() > 0.0 && b.y() >= 0.0)
+        });
         let (top, _) = row_edges(&term, 3);
         let (_, link_top) = status.wrapper_point(&term, (0.0, top)).expect("same tree");
         let bounds = status.link_bounds().expect("pill bounds");
@@ -4293,7 +4522,11 @@ mod link_tests {
             Some(("https://top.example".to_owned(), "/".to_owned())),
             "shown at once right after another pill"
         );
-        pump(100);
+        wait_for("the pill never got its bounds", || {
+            status
+                .link_bounds()
+                .is_some_and(|b| b.height() > 0.0 && b.y() >= 0.0)
+        });
         let (_, bottom) = row_edges(&term, 0);
         let (_, link_bottom) = status
             .wrapper_point(&term, (0.0, bottom))
@@ -4304,14 +4537,16 @@ mod link_tests {
             "the pill ({bounds:?}) starts below the link's bottom {link_bottom}"
         );
         term.imp().on_leave();
-        pump(700);
+        // A time wait: the pill's browse window (500 ms) has no test clock.
+        pump_for(Duration::from_millis(600));
 
         // Ctrl, held at the hover or pressed during it, skips the delay.
         let (x, y) = cell_point(&term, 3, 5);
         term.imp().on_motion(x, y, gdk4::ModifierType::CONTROL_MASK);
         assert!(status.link_shown().is_some(), "Ctrl shows the pill at once");
         term.imp().on_leave();
-        pump(700);
+        // A time wait: the pill's browse window (500 ms) has no test clock.
+        pump_for(Duration::from_millis(600));
         hover(&term, 3, 5);
         assert_eq!(status.link_shown(), None, "the delay is back");
         term.imp().on_ctrl_press();
@@ -4340,13 +4575,23 @@ mod link_tests {
 /// `link_open`, never started.
 mod link_open_tests {
     use super::link_tests::{cell_point, osc8};
-    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, split, terminal};
     use super::*;
     use crate::link_open::{take_launched, Launched};
     use gtk4::prelude::*;
 
     const CTRL: gdk4::ModifierType = gdk4::ModifierType::CONTROL_MASK;
     const NONE: gdk4::ModifierType = gdk4::ModifierType::empty();
+
+    /// What `link_open` recorded, once it recorded anything.
+    fn launched_soon() -> Vec<Launched> {
+        let mut seen = Vec::new();
+        wait_for("nothing was launched", || {
+            seen.extend(take_launched());
+            !seen.is_empty()
+        });
+        seen
+    }
 
     /// Press and release of `button` at viewport cell `(row, col)`.
     fn click(
@@ -4441,11 +4686,11 @@ mod link_open_tests {
         let first = focused_pane(&app, tid);
         split(&app, tid, first);
         let term = terminal(&app, tid, first);
-        pump(200);
+        wait_for("the split never took the focus", || !term.is_focus());
         assert!(!term.is_focus(), "precondition: the split took the focus");
         term.process_output(b"\x1b[?1000h");
         term.process_output(&osc8("https://example.com/", "link"));
-        pump(300);
+        await_frame(&term);
         let recorder = Arc::new(ThreadRecorder(Mutex::new(Vec::new())));
         term.pty_writer().set_observer(Some(recorder.clone()));
         let written = || recorder.0.lock().expect("recorder").len();
@@ -4499,7 +4744,7 @@ mod link_open_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.process_output(&osc8("https://shown.example/", "link"));
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 1);
         // Rewritten in place, before any frame could refresh the hover.
         term.process_output(b"\r");
@@ -4576,8 +4821,7 @@ mod link_open_tests {
     ) -> String {
         take_launched();
         crate::link_open::open(term, target);
-        pump(200);
-        let launched_now = take_launched();
+        let launched_now = launched_soon();
         let [Launched::Dialog {
             target: shown,
             open_enabled,
@@ -4608,18 +4852,17 @@ mod link_open_tests {
         let dir = local_files("desktop");
         let desktop = dir.join("x.desktop");
         term.process_output(&osc8(&file_uri(&desktop), "launcher"));
-        pump(300);
+        await_frame(&term);
         take_launched();
         click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
-        pump(200);
+        drain_idle();
         assert!(
             take_launched().is_empty(),
             "nothing was hovered before the press"
         );
         click(&term, gdk4::BUTTON_PRIMARY, 0, 2, CTRL);
-        pump(200);
         assert_eq!(
-            take_launched(),
+            launched_soon(),
             [Launched::Dialog {
                 target: desktop.to_string_lossy().into_owned(),
                 open_enabled: has_app(&desktop),
@@ -4641,9 +4884,8 @@ mod link_open_tests {
         for name in ["run.sh", "notes.txt", "folder", "missing", "a b"] {
             let path = dir.join(name);
             crate::link_open::open(&term, &file_uri(&path));
-            pump(200);
             assert_eq!(
-                take_launched(),
+                launched_soon(),
                 [Launched::Dialog {
                     target: path.to_string_lossy().into_owned(),
                     open_enabled: has_app(&path),
@@ -4701,7 +4943,7 @@ mod link_open_tests {
         let dir = local_files("regex");
         let script = dir.join("run.sh");
         term.process_output(format!("{} ", file_uri(&script)).as_bytes());
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 3);
         assert_eq!(
             term.imp().hovered_link_for_test().map(|h| (h.0, h.1)),
@@ -4710,9 +4952,8 @@ mod link_open_tests {
         );
         take_launched();
         click(&term, gdk4::BUTTON_PRIMARY, 0, 3, CTRL);
-        pump(200);
         assert_eq!(
-            take_launched(),
+            launched_soon(),
             [Launched::Dialog {
                 target: script.to_string_lossy().into_owned(),
                 open_enabled: has_app(&script),
@@ -4735,7 +4976,7 @@ mod link_open_tests {
             .expect("status widgets");
         let spoof = "https:/good.example@evil.example/login";
         term.process_output(&osc8(spoof, "https://good.example/login"));
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 3);
         assert!(
             super::pump_until(Duration::from_secs(3), || status.link_shown().is_some()),
@@ -4764,7 +5005,7 @@ mod link_open_tests {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
         term.process_output(b"see www.A.example now");
-        pump(300);
+        await_frame(&term);
         hover(&term, 0, 6);
         click(&term, gdk4::BUTTON_SECONDARY, 0, 6, NONE);
         assert!(term.has_context_link(), "the menu gets the link items");
@@ -4793,7 +5034,7 @@ mod link_open_tests {
 
 mod selection_tests {
     use super::link_tests::cell_point;
-    use super::visibility_tests::{focused_pane, pump, seeded_app, split, terminal};
+    use super::visibility_tests::{focused_pane, seeded_app, split, terminal};
     use super::*;
     use gtk4::prelude::*;
 
@@ -4830,7 +5071,7 @@ mod selection_tests {
     fn a_drag_from_history_to_the_screen_copies_every_row() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
+        wait_for("the pane never got the keyboard", || term.has_focus());
         assert!(term.has_focus(), "precondition: the pane has the keyboard");
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
@@ -4867,7 +5108,6 @@ mod selection_tests {
     fn a_jitter_inside_the_press_cell_selects_nothing() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"jitter here");
         term.primary_clipboard().set_text("before");
         let g = term.imp().hit_geometry().expect("geometry");
@@ -4886,7 +5126,6 @@ mod selection_tests {
     fn release_after_a_drag_or_a_double_click_sets_primary() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"jitter here");
         let g = term.imp().hit_geometry().expect("geometry");
         let cell_width = f64::from(g.cell_px.0) / g.scale;
@@ -4915,7 +5154,7 @@ mod selection_tests {
     fn a_middle_click_pastes_primary_unless_primary_paste_is_off() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
+        wait_for("the pane never got the keyboard", || term.has_focus());
         assert!(term.has_focus(), "precondition: the pane has the keyboard");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
@@ -4949,7 +5188,7 @@ mod selection_tests {
         let first = focused_pane(&app, tid);
         split(&app, tid, first);
         let term = terminal(&app, tid, first);
-        pump(200);
+        wait_for("the split took no focus", || !term.has_focus());
         assert!(!term.has_focus(), "precondition: the split took the focus");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
@@ -4978,7 +5217,6 @@ mod selection_tests {
     fn a_middle_click_pastes_primary_bracketed_when_asked() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"\x1b[?2004h");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
@@ -4997,7 +5235,6 @@ mod selection_tests {
         use libadwaita::prelude::{AdwApplicationWindowExt, AdwDialogExt};
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let window = term
             .root()
             .and_downcast::<crate::window::Window>()
@@ -5030,7 +5267,6 @@ mod selection_tests {
     fn a_middle_click_during_a_drag_is_ignored() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"dragged text");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
@@ -5054,7 +5290,6 @@ mod selection_tests {
     fn a_cancelled_drag_ends_the_selection_gesture() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"one two three");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
@@ -5084,7 +5319,6 @@ mod selection_tests {
     fn a_cancelled_drag_stops_the_auto_scroll() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
         term.imp()
@@ -5110,7 +5344,6 @@ mod selection_tests {
     fn a_motion_without_the_button_ends_a_drag() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         term.process_output(b"one two three");
         let (x, y) = cell_point(&term, 0, 0);
         let (x2, y2) = cell_point(&term, 0, 2);
@@ -5131,7 +5364,6 @@ mod selection_tests {
     fn losing_the_terminal_mid_auto_scroll_stops_it_cleanly() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        pump(200);
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
         term.imp()

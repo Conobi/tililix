@@ -272,7 +272,7 @@ impl super::TerminalWidget {
     /// hold's deadline timer instead. Takes no terminal lock
     /// (under a flood each take waits behind a parse slice, and re-posted wakes
     /// would starve the paint); the draw's snapshot moves the scrollbar and
-    /// pointer shape. Pokes an open search's worker. `shell-exited` comes
+    /// pointer shape. Pokes the search maintainer. `shell-exited` comes
     /// after this wake's other events, and nothing runs after it (its
     /// handler may close the pane).
     /// Does nothing once `dispose` has stopped the parse thread.
@@ -301,6 +301,7 @@ impl super::TerminalWidget {
         }
         let obj = self.obj();
         obj.note_output(shared.bytes_fed());
+        self.note_compression_output(shared.bytes_fed());
         for event in batch.into_ordered() {
             match event {
                 // pwd and the shaders' copy of its path are stored on the parse thread.
@@ -331,7 +332,7 @@ impl super::TerminalWidget {
                 }
             }
         }
-        // The worker reads the new rows (visible panes only; a reveal pokes).
+        // The maintainer reads the new rows (a hidden pane's pokes are spaced out by it).
         self.search_poke();
         // A frame already in flight usually copied this output: draw only for newer feeds.
         if !self.is_visible() || !shared.has_unpainted_output(self.frame.painted_fed.get()) {

@@ -440,11 +440,24 @@ mod tests {
                 called_after(&|| std::fs::create_dir(&themes).expect("again")),
                 "coming back"
             );
+            let id = watcher.id;
             drop(watcher);
+            // `post` runs a callback only while its id is registered, so a forgotten id
+            // cannot be called, however late an event arrives.
             assert!(
-                !called_after(&|| std::fs::write(themes.join("x.toml"), NORD).expect("write")),
-                "nothing after the drop"
+                CALLBACKS.with(|callbacks| !callbacks.borrow().contains_key(&id)),
+                "the dropped watcher's callback is forgotten"
             );
+            // And the events that follow still reach nothing: a window of four debounce
+            // periods instead of the 5 s the positive steps above are allowed.
+            let seen = calls.get();
+            std::fs::write(themes.join("x.toml"), NORD).expect("write");
+            let end = Instant::now() + DEBOUNCE * 4;
+            while Instant::now() < end {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(calls.get(), seen, "nothing after the drop");
         })
         .expect("a thread-default context");
         let _ = std::fs::remove_dir_all(&config);

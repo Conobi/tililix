@@ -121,31 +121,15 @@ pub enum ScreenKey {
 /// rows (the `Viewport::offset` space).
 pub type AbsSpan = SelectionSpan;
 
-/// What a copy's row numbers mean in one snapshot: `abs = base + screen row`,
-/// for the copy of epoch `epoch`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct RowOrigin {
-    pub base: u64,
-    pub epoch: u32,
-}
-
-/// What highlights were built for. They hold for a snapshot of the same
-/// screen and origin with at least `total` rows (rows only appended since).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct SpanBasis {
-    /// `Viewport::total` of the snapshot they were built from.
-    pub total: u64,
-    pub origin: Option<RowOrigin>,
-    pub screen: ScreenKey,
-}
-
-/// Search highlights in SCREEN-row spans, as the draw receives them.
+/// Search matches resolved to cells by the lock hold that copied this frame, so
+/// they hold for it by construction (no basis to check). Spans are in SCREEN
+/// rows, as [`AbsSpan`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
-pub struct SearchHighlights {
+pub struct SearchCells {
     /// Matches touching the viewport; may extend past it.
-    pub matches: Vec<AbsSpan>,
+    pub spans: Vec<AbsSpan>,
+    /// The current match.
     pub selected: Option<AbsSpan>,
-    pub basis: SpanBasis,
 }
 
 /// One highlighted run of cells on a viewport row, columns `first..=last`.
@@ -223,6 +207,8 @@ pub struct Snapshot {
     kitty_key: Option<(u64, KittyKey)>,
     /// Storage generation of the last begin; not a change key.
     kitty_stamp: Option<StorageStamp>,
+    /// Compression token of the last begin; not a change key.
+    compression_token: u64,
     generation: u64,
     /// Per viewport row, the `generation` value that last rewrote it.
     row_generations: Vec<u64>,
@@ -230,12 +216,10 @@ pub struct Snapshot {
     row_ids: Vec<[u64; 2]>,
     /// The visible selection, read from the render state by each copy.
     selection: Option<SelectionSpan>,
-    /// The row numbering at begin time (from the terminal's tracked row).
-    origin: Option<RowOrigin>,
     /// The active screen at begin time.
     screen_key: ScreenKey,
-    /// Set by the widget after each copied refresh; never touched by a copy.
-    search: SearchHighlights,
+    /// Set by the widget in the lock hold of a copy; never touched by one.
+    cells: SearchCells,
     /// Phase 2 recorded a change (viewport, modes, Kitty) the row copy cannot see.
     begin_changed: bool,
     /// Set by phase 2 for changes libghostty does not track; the next copy is full.
@@ -264,13 +248,13 @@ impl Snapshot {
             kitty: KittyFrame::default(),
             kitty_key: None,
             kitty_stamp: None,
+            compression_token: 0,
             generation: 0,
             row_generations: Vec::new(),
             row_ids: Vec::new(),
             selection: None,
-            origin: None,
             screen_key: ScreenKey::Primary,
-            search: SearchHighlights::default(),
+            cells: SearchCells::default(),
             begin_changed: false,
             needs_full_copy: true,
             consumer: next_consumer_id(),
@@ -325,6 +309,12 @@ impl Snapshot {
         self.kitty_stamp
     }
 
+    /// The compression activity token read in the same terminal-lock hold as the last
+    /// copy. Deliberately outside the change detection that bumps [`Self::generation`].
+    pub fn compression_token(&self) -> u64 {
+        self.compression_token
+    }
+
     /// Bumped by each copy that changed something, and by `release_memory`; never decreases.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -372,56 +362,64 @@ impl Snapshot {
         self.selection
     }
 
-    /// The row numbering at begin time; `None` without a search anchor.
-    pub fn origin(&self) -> Option<RowOrigin> {
-        self.origin
-    }
-
     /// The active screen at begin time.
     pub fn screen_key(&self) -> ScreenKey {
         self.screen_key
     }
 
-    /// Sets the search highlights, scrollback-absolute with the basis they were
-    /// computed for. Main thread, after a refresh; does not bump the generation.
-    pub fn set_search(&mut self, search: SearchHighlights) {
-        self.search = search;
+    /// Sets the matches resolved for this frame: from the lock hold that copied
+    /// it (primary screen) or from its rows (alternate screen). Does not bump
+    /// the generation.
+    pub fn set_search_cells(&mut self, cells: SearchCells) {
+        self.cells = cells;
     }
 
-    /// The highlights as set, unclipped.
-    pub fn search(&self) -> &SearchHighlights {
-        &self.search
+    /// The resolved matches as set, unclipped.
+    pub fn search_cells(&self) -> &SearchCells {
+        &self.cells
+    }
+
+    /// Where byte `byte` of the logical line starting on viewport row
+    /// `first_row` is: the line's soft-wrapped rows are joined as `read_rows`
+    /// writes them. `None` past the line's end or the grid.
+    pub fn locate_joined_byte(&self, first_row: usize, byte: usize) -> Option<(usize, usize)> {
+        let mut map = Vec::new();
+        let (mut row, mut left) = (first_row, byte);
+        while row < self.rows() {
+            let mapped = self.row_byte_columns(row, &mut map);
+            // A wrapped row keeps its trailing blanks: it is as wide as the grid.
+            let len = if mapped { map.len() } else { self.cols() };
+            if left < len {
+                let col = if mapped { usize::from(map[left]) } else { left };
+                return Some((row, col));
+            }
+            if !self.screen.is_row_wrapped(row) {
+                return None;
+            }
+            left -= len;
+            row += 1;
+        }
+        None
     }
 
     /// The highlights as viewport runs: the selected match first, so the run
-    /// limit never drops it, then the plain matches. Empty when they were built for another screen or numbering, or
-    /// for more rows than this frame holds. Wide spacers join their char,
+    /// limit never drops it, then the plain matches. Wide spacers join their char,
     /// concealed cells are left out, at most rows × cols runs.
     pub fn visible_search(&self) -> Vec<SearchRun> {
         let mut runs = Vec::new();
-        if self.rows() == 0 || self.cols() == 0 || !self.search_basis_holds() {
+        if self.rows() == 0 || self.cols() == 0 {
             return runs;
         }
         let limit = self.rows().saturating_mul(self.cols());
-        let plain = self.search.matches.iter().map(|&span| (span, false));
-        let current = self.search.selected.map(|span| (span, true));
-        for (span, selected) in current.into_iter().chain(plain) {
+        let selected = self.cells.selected.into_iter().map(|span| (span, true));
+        let plain = self.cells.spans.iter().map(|&span| (span, false));
+        for (span, selected) in selected.chain(plain) {
             if runs.len() >= limit {
                 break;
             }
             self.push_search_runs(span, selected, limit, &mut runs);
         }
         runs
-    }
-
-    /// Highlights hold for this frame when built for its screen and its
-    /// origin with no more rows than it has; another screen, another
-    /// numbering or fewer rows do not.
-    fn search_basis_holds(&self) -> bool {
-        let basis = self.search.basis;
-        basis.screen == self.screen_key
-            && basis.origin == self.origin
-            && self.viewport.total >= basis.total
     }
 
     /// Appends `span`'s runs on the visible rows: columns clamped, a run ending
@@ -613,13 +611,13 @@ impl Clone for Snapshot {
             kitty: self.kitty.clone(),
             kitty_key: self.kitty_key,
             kitty_stamp: self.kitty_stamp,
+            compression_token: self.compression_token,
             generation: self.generation,
             row_generations: self.row_generations.clone(),
             row_ids: self.row_ids.clone(),
             selection: self.selection,
-            origin: self.origin,
             screen_key: self.screen_key,
-            search: self.search.clone(),
+            cells: self.cells.clone(),
             begin_changed: self.begin_changed,
             needs_full_copy: true,
             consumer: next_consumer_id(),
@@ -740,14 +738,8 @@ impl Terminal {
         });
         self.collect_kitty(render, snap);
         snap.kitty_stamp = self.kitty_stamp();
+        snap.compression_token = self.compression_token();
         snap.screen_key = self.active_screen();
-        // One SCREEN conversion, only while the search keeps an anchor.
-        snap.origin = self.row_anchor().and_then(|at| {
-            at.mark.abs.checked_sub(at.y).map(|base| RowOrigin {
-                base,
-                epoch: at.mark.epoch,
-            })
-        });
         BeginOutcome::Updated
     }
 
@@ -1254,6 +1246,27 @@ mod tests {
         let mut term = Terminal::new(24, 80, 100).expect("terminal");
         term.feed(bytes);
         term.snapshot()
+    }
+
+    #[test]
+    fn a_joined_byte_is_found_across_soft_wrapped_rows() {
+        let mut term = Terminal::new(4, 10, 100).expect("terminal");
+        term.feed("abcdefghijk中lmn\r\nnext".as_bytes());
+        let snap = term.snapshot();
+        assert_eq!(snap.locate_joined_byte(0, 0), Some((0, 0)));
+        assert_eq!(snap.locate_joined_byte(0, 9), Some((0, 9)));
+        assert_eq!(
+            snap.locate_joined_byte(0, 10),
+            Some((1, 0)),
+            "k, on the wrapped row"
+        );
+        // The wide char starts at column 1 of row 1: its three bytes share it.
+        assert_eq!(snap.locate_joined_byte(0, 11), Some((1, 1)));
+        assert_eq!(snap.locate_joined_byte(0, 13), Some((1, 1)));
+        assert_eq!(snap.locate_joined_byte(0, 14), Some((1, 3)), "l");
+        assert_eq!(snap.locate_joined_byte(0, 40), None, "past the line");
+        assert_eq!(snap.locate_joined_byte(2, 0), Some((2, 0)), "another line");
+        assert_eq!(snap.locate_joined_byte(9, 0), None, "outside the grid");
     }
 
     fn row_text(snap: &Snapshot, row: usize, cols: usize) -> String {
@@ -2584,51 +2597,20 @@ mod tests {
         assert_eq!(snap.screen().cell(0, 0).c, '3');
     }
 
-    #[test]
-    fn snapshot_copies_the_origin_and_screen_at_begin() {
-        use crate::reader::AnchorMark;
-        let (mut term, render, mut snap) = live(4, 20);
-        assert_eq!(snap.origin(), None, "no anchor");
-        assert_eq!(snap.screen_key(), ScreenKey::Primary);
-        for i in 0..20 {
-            term.feed(format!("line {i}\r\n").as_bytes());
-        }
-        term.set_row_anchor(5, AnchorMark { abs: 105, epoch: 7 })
-            .expect("anchor");
-        refresh(&mut term, &render, &mut snap);
-        assert_eq!(
-            snap.origin(),
-            Some(RowOrigin {
-                base: 100,
-                epoch: 7
-            })
-        );
-        term.set_row_anchor(5, AnchorMark { abs: 3, epoch: 7 })
-            .expect("anchor");
-        refresh(&mut term, &render, &mut snap);
-        assert_eq!(snap.origin(), None, "abs < y names no base");
-        term.clear_row_anchor();
-        term.feed(b"\x1b[?1049h");
-        refresh(&mut term, &render, &mut snap);
-        assert_eq!(snap.screen_key(), ScreenKey::Alternate);
-        assert_eq!(snap.origin(), None);
-    }
-
-    /// Like the selection, the highlights belong to the widget: a refresh and a
+    /// Like the selection, the search cells belong to the widget: a refresh and a
     /// clone keep them.
     #[test]
-    fn search_highlights_survive_refreshes_and_clones() {
+    fn search_cells_survive_refreshes_and_clones() {
         let (mut term, render, mut snap) = live(4, 20);
-        let highlights = SearchHighlights {
-            matches: vec![((0, 0), (0, 2))],
+        let cells = SearchCells {
+            spans: vec![((0, 0), (0, 2))],
             selected: Some(((0, 0), (0, 2))),
-            basis: SpanBasis::default(),
         };
-        snap.set_search(highlights.clone());
+        snap.set_search_cells(cells.clone());
         term.feed(b"x");
         refresh(&mut term, &render, &mut snap);
-        assert_eq!(snap.search(), &highlights);
-        assert_eq!(snap.clone().search(), &highlights);
+        assert_eq!(snap.search_cells(), &cells);
+        assert_eq!(snap.clone().search_cells(), &cells);
     }
 
     /// A 3×10 snapshot of blank cells whose view is absolute rows 5..=7 of 8.
@@ -2643,12 +2625,8 @@ mod tests {
         snap
     }
 
-    fn highlights(matches: Vec<AbsSpan>, selected: Option<AbsSpan>) -> SearchHighlights {
-        SearchHighlights {
-            matches,
-            selected,
-            basis: SpanBasis::default(),
-        }
+    fn highlights(spans: Vec<AbsSpan>, selected: Option<AbsSpan>) -> SearchCells {
+        SearchCells { spans, selected }
     }
 
     fn run(row: usize, first: usize, last: usize, selected: bool) -> SearchRun {
@@ -2663,7 +2641,7 @@ mod tests {
     #[test]
     fn visible_search_clips_to_the_viewport() {
         let mut snap = search_snap();
-        snap.set_search(highlights(
+        snap.set_search_cells(highlights(
             vec![
                 ((1, 0), (2, 3)),
                 ((4, 8), (6, 2)),
@@ -2684,54 +2662,9 @@ mod tests {
     }
 
     #[test]
-    fn visible_search_is_empty_on_a_basis_mismatch() {
-        let mut snap = search_snap();
-        let base = highlights(vec![((5, 0), (5, 2))], Some(((6, 0), (6, 1))));
-        snap.set_search(base.clone());
-        assert_eq!(
-            snap.visible_search().len(),
-            2,
-            "precondition: the basis holds"
-        );
-        let mismatched = [
-            SpanBasis {
-                screen: ScreenKey::Alternate,
-                ..base.basis
-            },
-            SpanBasis {
-                origin: Some(RowOrigin { base: 1, epoch: 9 }),
-                ..base.basis
-            },
-            SpanBasis {
-                total: 9,
-                ..base.basis
-            },
-        ];
-        for basis in mismatched {
-            snap.set_search(SearchHighlights {
-                basis,
-                ..base.clone()
-            });
-            assert!(snap.visible_search().is_empty(), "{basis:?}");
-        }
-        snap.set_search(SearchHighlights {
-            basis: SpanBasis {
-                total: 7,
-                ..base.basis
-            },
-            ..base
-        });
-        assert_eq!(
-            snap.visible_search().len(),
-            2,
-            "rows appended since keep the basis valid"
-        );
-    }
-
-    #[test]
     fn visible_search_puts_the_selected_match_first() {
         let mut snap = search_snap();
-        snap.set_search(highlights(
+        snap.set_search_cells(highlights(
             vec![((5, 0), (5, 2)), ((6, 0), (6, 2))],
             Some(((5, 0), (5, 2))),
         ));
@@ -2747,7 +2680,7 @@ mod tests {
         let cells: Vec<AbsSpan> = (5..8)
             .flat_map(|r| (0..10).map(move |c| ((r, c), (r, c))))
             .collect();
-        snap.set_search(highlights(cells, Some(((7, 8), (7, 9)))));
+        snap.set_search_cells(highlights(cells, Some(((7, 8), (7, 9)))));
         let runs = snap.visible_search();
         assert_eq!(runs.len(), 30, "still at most rows × cols runs");
         assert!(runs.contains(&run(2, 8, 9, true)), "{runs:?}");
@@ -2771,7 +2704,7 @@ mod tests {
         for col in 0..3 {
             put(&mut snap, 1, col, 'x', CellFlags::empty(), true);
         }
-        snap.set_search(highlights(vec![((5, 0), (5, 5)), ((6, 0), (6, 2))], None));
+        snap.set_search_cells(highlights(vec![((5, 0), (5, 5)), ((6, 0), (6, 2))], None));
         assert_eq!(
             snap.visible_search(),
             vec![run(0, 0, 1, false), run(0, 4, 5, false)],
@@ -2784,7 +2717,7 @@ mod tests {
         let mut snap = search_snap();
         put(&mut snap, 0, 3, '中', CellFlags::WIDE_CHAR, false);
         put(&mut snap, 0, 4, '\0', CellFlags::WIDE_CHAR_SPACER, false);
-        snap.set_search(highlights(vec![((5, 3), (5, 3))], None));
+        snap.set_search_cells(highlights(vec![((5, 3), (5, 3))], None));
         assert_eq!(snap.visible_search(), vec![run(0, 3, 4, false)]);
     }
 
@@ -2797,7 +2730,7 @@ mod tests {
             }
         }
         let rows: Vec<AbsSpan> = (5..8).map(|r| ((r, 0), (r, 9))).collect();
-        snap.set_search(highlights(rows.repeat(3), None)); // 9 spans × 5 runs
+        snap.set_search_cells(highlights(rows.repeat(3), None)); // 9 spans × 5 runs
         assert_eq!(snap.visible_search().len(), 30);
     }
 
@@ -2839,7 +2772,7 @@ mod tests {
                     }
                 }
                 let order = |(a, b): AbsSpan| if a <= b { (a, b) } else { (b, a) };
-                snap.set_search(highlights(spans.into_iter().map(order).collect(), selected.map(order)));
+                snap.set_search_cells(highlights(spans.into_iter().map(order).collect(), selected.map(order)));
                 let runs = snap.visible_search();
                 prop_assert!(runs.len() <= rows * cols);
                 for r in &runs {

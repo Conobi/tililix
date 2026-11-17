@@ -1128,6 +1128,12 @@ pub(crate) mod test_support {
     }
 
     /// Runs the main loop until `done` holds or `limit` passes; returns whether it held.
+    ///
+    /// The deadline is checked between main-loop iterations only. An iteration that blocks
+    /// (a draw waiting on a terminal lock another thread holds) is never interrupted, so
+    /// `limit` does not bound it. A test that holds a pane's lock on another thread while
+    /// pumping must use `hold_lock_elsewhere_for_test`, which lets go as soon as a draw
+    /// blocks on it, and never a holder that waits for the pump to finish.
     pub(crate) fn pump_until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
         let ctx = glib::MainContext::default();
         let deadline = Instant::now() + limit;
@@ -1141,9 +1147,24 @@ pub(crate) mod test_support {
         done()
     }
 
-    /// Runs the main loop for `span`.
+    /// Runs the main loop for `span`; bounded as [`pump_until`] is.
     pub(crate) fn pump_for(span: Duration) {
         pump_until(span, || false);
+    }
+
+    /// Runs the main loop for `n` frame-clock ticks of `widget`'s window (10 s cap): a frame
+    /// count rather than a duration, for waits that assert nothing happens meanwhile.
+    pub(crate) fn pump_frames(widget: &impl gtk4::prelude::IsA<gtk4::Widget>, n: u32) {
+        use gtk4::prelude::WidgetExtManual;
+        let seen = std::rc::Rc::new(std::cell::Cell::new(0u32));
+        let counter = std::rc::Rc::clone(&seen);
+        let id = widget.add_tick_callback(move |_, _| {
+            counter.set(counter.get() + 1);
+            glib::ControlFlow::Continue
+        });
+        let done = pump_until(Duration::from_secs(10), || seen.get() >= n);
+        id.remove();
+        assert!(done, "only {} of {n} frame-clock ticks", seen.get());
     }
 
     /// Top-left pixel of `texture` as premultiplied RGBA8, read back through GDK.
@@ -1433,7 +1454,11 @@ mod tests {
         assert_eq!(presenter.latest(), last, "the last texture stays");
 
         drop(held);
-        pump_for(Duration::from_millis(100));
+        assert!(
+            pump_until(Duration::from_secs(10), || !lock(&presenter.releases)
+                .is_empty()),
+            "GDK never released a texture"
+        );
         presenter.frame(&keyed(4), &p);
         let counters = presenter.counters();
         assert_eq!(counters.renders, 4, "released textures are reused");
@@ -1514,7 +1539,11 @@ mod tests {
         assert_eq!(presenter.renderer_mut().lost.len(), 1, "lent at the loss");
 
         drop(shown);
-        pump_for(Duration::from_millis(100));
+        assert!(
+            pump_until(Duration::from_secs(10), || !lock(&presenter.releases)
+                .is_empty()),
+            "GDK never released the lent texture"
+        );
         presenter.frame(&keyed(3), &p);
         assert!(
             presenter.renderer_mut().lost.is_empty(),
@@ -1608,7 +1637,13 @@ mod tests {
         assert_eq!(orphan_textures(), 1, "GDK still holds one texture");
 
         drop(still_shown);
-        pump_for(Duration::from_millis(100));
+        assert!(
+            pump_until(Duration::from_secs(10), || ORPHANS.with(|orphans| orphans
+                .borrow()
+                .iter()
+                .all(|orphan| !lock(&orphan.queue).is_empty()))),
+            "GDK never released the orphan"
+        );
         let (mut next, font) = clear_presenter(size, 1.0);
         next.frame(&snapshot_of(b"y"), &params(size, 1.0, 0, RED, font));
         assert_eq!(orphan_textures(), 0, "the released orphan was deleted");

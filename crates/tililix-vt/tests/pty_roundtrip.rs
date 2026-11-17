@@ -51,7 +51,7 @@ impl PtyPair {
                     return Ok(text.into_owned());
                 }
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(2));
         }
 
         let text = String::from_utf8_lossy(&accumulated);
@@ -60,14 +60,14 @@ impl PtyPair {
         ))
     }
 
+    /// Discards everything the shell has printed so far (its start-up output).
+    ///
+    /// Marks the end with a command whose typed echo differs from its output
+    /// (`SY''NC` prints `SYNC`): once `SYNC` arrives the shell is at a prompt.
     fn drain(&self) {
-        let mut buf = [0u8; 4096];
-        let start = std::time::Instant::now();
-        while start.elapsed() < Duration::from_millis(500) {
-            if !matches!((&self.master).read(&mut buf), Ok(1..)) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
+        self.write_bytes(b"echo SY''NC\r");
+        self.read_until_contains("SYNC", Duration::from_secs(10))
+            .expect("the shell reached its prompt");
     }
 }
 
@@ -146,11 +146,11 @@ fn bracketed_paste_does_not_execute_lines() {
     paste.extend_from_slice(b"\x1b[201~");
     pty.write_bytes(&paste);
 
-    // Give the shell time to process
-    std::thread::sleep(Duration::from_millis(500));
-
     // Press Enter to submit whatever the shell buffered
     pty.write_bytes(b"\r");
+
+    // The shell has consumed the paste once a later command answers.
+    pty.drain();
 
     // If bracketed paste works, the shell sees "LINE_ONE\nLINE_TWO" as a
     // single input, not as two separate commands. We should NOT see

@@ -253,24 +253,18 @@ pub(super) mod tests {
         assert_eq!(glyphs[4], block, "an unmarked cell");
     }
 
-    use tililix_vt::snapshot::{SearchHighlights, SelectionSpan, SpanBasis};
+    use tililix_vt::snapshot::{SearchCells, SelectionSpan};
     use tililix_vt::Terminal;
 
-    /// Sets highlights in scrollback-absolute spans on `snap`'s own, fresh basis.
+    /// Sets the resolved search cells, in screen-row spans, on `snap`.
     pub(in crate::frame) fn highlight(
         snap: &mut Snapshot,
         matches: &[SelectionSpan],
         selected: Option<SelectionSpan>,
     ) {
-        let basis = SpanBasis {
-            total: snap.viewport().total,
-            origin: snap.origin(),
-            screen: snap.screen_key(),
-        };
-        snap.set_search(SearchHighlights {
-            matches: matches.to_vec(),
+        snap.set_search_cells(SearchCells {
+            spans: matches.to_vec(),
             selected,
-            basis,
         });
     }
 
@@ -367,43 +361,6 @@ pub(super) mod tests {
         let mut snap = term.snapshot();
         highlight(&mut snap, &[((0, 0), (0, 5)), ((0, 2), (0, 3))], None);
         assert_eq!(drawn(&snap), [(0, 0, 2), (0, 4, 2)], "no box on 'cd'");
-    }
-
-    #[test]
-    fn stale_highlights_draw_no_box() {
-        let mut term = Terminal::without_scrollback(2, 8).expect("terminal");
-        term.feed(b"foo");
-        let mut snap = term.snapshot();
-        highlight(&mut snap, &[((0, 0), (0, 2))], None);
-        assert_eq!(drawn(&snap), [(0, 0, 3)], "a fresh basis draws");
-        let basis = SpanBasis {
-            total: snap.viewport().total + 1,
-            origin: snap.origin(),
-            screen: snap.screen_key(),
-        };
-        snap.set_search(SearchHighlights {
-            matches: vec![((0, 0), (0, 2))],
-            selected: None,
-            basis,
-        });
-        assert!(
-            drawn(&snap).is_empty(),
-            "highlights from a later total are stale"
-        );
-        let basis = SpanBasis {
-            total: snap.viewport().total,
-            origin: Some(tililix_vt::snapshot::RowOrigin { base: 7, epoch: 2 }),
-            screen: snap.screen_key(),
-        };
-        snap.set_search(SearchHighlights {
-            matches: vec![((0, 0), (0, 2))],
-            selected: None,
-            basis,
-        });
-        assert!(
-            drawn(&snap).is_empty(),
-            "highlights built for another row numbering are stale"
-        );
     }
 
     #[test]

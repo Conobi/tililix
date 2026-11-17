@@ -606,20 +606,41 @@ mod tests {
         (app, window, home)
     }
 
-    /// Runs the default main context for about `ms` milliseconds.
-    fn pump(ms: u64) {
+    /// Runs what is already pending on the main context, then returns (bounded).
+    fn settle() {
         let ctx = glib::MainContext::default();
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..500 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Runs the main loop until `done` holds, failing after 10 s (only reached on failure).
+    fn wait_for(what: &str, done: impl FnMut() -> bool) {
+        assert!(
+            crate::presenter::test_support::pump_until(std::time::Duration::from_secs(10), done),
+            "timed out waiting for {what}"
+        );
+    }
+
+    /// The editor's Back button, once the editor is the visible page.
+    fn editor_shown(dialog: &adw::Dialog, title: &str) {
+        wait_for("the editor", || {
+            descendants(dialog.upcast_ref())
+                .into_iter()
+                .find_map(|w| w.downcast::<adw::NavigationView>().ok())
+                .and_then(|nav| nav.visible_page())
+                .is_some_and(|page| page.title().as_str() == title)
+        });
+        settle();
     }
 
     /// Opens the preferences on `draft`, showing the profile list.
     fn open(window: &crate::window::Window, draft: &Rc<DraftState>) -> adw::Dialog {
         let dialog = show_preferences_from_draft(window, draft, None);
-        pump(300);
+        wait_for("Preferences to show", || dialog.is_mapped());
+        settle();
         dialog
     }
 
@@ -804,7 +825,6 @@ mod tests {
         assert!(draft.dirty.get(), "the rename is still pending");
 
         dialog.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -821,7 +841,7 @@ mod tests {
         let dialog = open(&window, &draft);
 
         row(&dialog, "Profiles", "work").emit_by_name::<()>("activated", &[]);
-        pump(300);
+        editor_shown(&dialog, "work");
         let editor = visible_page(&dialog);
         descendants(editor.upcast_ref())
             .into_iter()
@@ -829,21 +849,27 @@ mod tests {
             .find(|r| r.title() == "Name")
             .expect("the Name row")
             .set_text("night");
-        pump(200);
+        settle();
         descendants(editor.upcast_ref())
             .into_iter()
             .filter_map(|w| w.downcast::<gtk4::Button>().ok())
             .find(|b| b.tooltip_text().as_deref() == Some("Back"))
             .expect("the editor's back button")
             .emit_clicked();
-        pump(300);
-        let question = descendants(window.upcast_ref())
-            .into_iter()
-            .find_map(|w| w.downcast::<adw::AlertDialog>().ok())
-            .expect("the question");
+        let find_question = || {
+            descendants(window.upcast_ref())
+                .into_iter()
+                .find_map(|w| w.downcast::<adw::AlertDialog>().ok())
+        };
+        wait_for("the question", || find_question().is_some());
+        let question = find_question().expect("the question");
         question.emit_by_name::<()>("response", &[&"apply"]);
         question.force_close();
-        pump(600);
+        wait_for("the list again", || {
+            visible_page(&dialog).title().as_str() == "Preferences"
+                && titles(&dialog, "Profiles") == ["default", "night", "home"]
+        });
+        settle();
 
         assert_eq!(visible_page(&dialog).title().as_str(), "Preferences");
         assert_eq!(titles(&dialog, "Profiles"), ["default", "night", "home"]);
@@ -871,7 +897,6 @@ mod tests {
         );
 
         dialog.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -903,7 +928,7 @@ mod tests {
         assert!(star_of(&row(&dialog, "Profiles", "work")).is_sensitive());
 
         row(&dialog, "Profiles", "Profile").emit_by_name::<()>("activated", &[]);
-        pump(300);
+        editor_shown(&dialog, "Profile");
         draft.commit(&app);
         descendants(visible_page(&dialog).upcast_ref())
             .into_iter()
@@ -911,7 +936,10 @@ mod tests {
             .find(|b| b.tooltip_text().as_deref() == Some("Back"))
             .expect("the editor's back button")
             .emit_clicked();
-        pump(600);
+        wait_for("the list again", || {
+            visible_page(&dialog).title().as_str() == "Preferences"
+        });
+        settle();
 
         for group in ["Profiles", "Current"] {
             assert!(
@@ -923,7 +951,6 @@ mod tests {
         assert_eq!(app.config().default_profile, "Profile");
 
         dialog.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -957,7 +984,6 @@ mod tests {
         assert!(draft.dirty.get(), "Other is still pending");
         assert!(apply.is_sensitive());
 
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -974,7 +1000,7 @@ mod tests {
         let dialog = open(&window, &draft);
         assert!(group(&dialog, "Current").is_none(), "no current profile");
         dialog.force_close();
-        pump(100);
+        wait_for("the dialog to go", || dialog.parent().is_none());
 
         *draft.current_profile.borrow_mut() = Some("work".to_string());
         let dialog = open(&window, &draft);
@@ -1002,7 +1028,7 @@ mod tests {
         assert_eq!(app.config().default_profile, "default");
 
         row(&dialog, "Current", "work").emit_by_name::<()>("activated", &[]);
-        pump(300);
+        editor_shown(&dialog, "work");
         let editor = visible_page(&dialog);
         assert_eq!(editor.title().as_str(), "work", "its editor");
 
@@ -1013,10 +1039,15 @@ mod tests {
             .find(|r| r.title() == "Name")
             .expect("the Name row");
         name_row.set_text("night");
-        pump(200);
+        settle();
         super::super::confirm_profile_deletion(&app, &draft, &dialog, "home".to_string())
             .emit_by_name::<()>("response", &[&"delete"]);
-        pump(300);
+        wait_for("Preferences to reopen", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| d != dialog && d.is_mapped())
+        });
+        settle();
         let reopened = window.visible_dialog().expect("the preferences reopened");
         assert_eq!(
             titles(&reopened, "Current"),
@@ -1027,14 +1058,19 @@ mod tests {
         // Discard: back to the saved name.
         draft.discard(&app);
         reopened.force_close();
-        pump(100);
+        wait_for("the dialog to go", || reopened.parent().is_none());
         let dialog = open(&window, &draft);
         assert_eq!(titles(&dialog, "Current"), ["work"]);
 
         // Deleting the current profile leaves the group out.
         super::super::confirm_profile_deletion(&app, &draft, &dialog, "work".to_string())
             .emit_by_name::<()>("response", &[&"delete"]);
-        pump(300);
+        wait_for("Preferences to reopen", || {
+            window
+                .visible_dialog()
+                .is_some_and(|d| d != dialog && d.is_mapped())
+        });
+        settle();
         let reopened = window.visible_dialog().expect("the preferences reopened");
         assert!(group(&reopened, "Current").is_none());
 
@@ -1042,12 +1078,12 @@ mod tests {
         // a second profile comes.
         *draft.current_profile.borrow_mut() = Some("default".to_string());
         reopened.force_close();
-        pump(100);
+        wait_for("the dialog to go", || reopened.parent().is_none());
         let dialog = open(&window, &draft);
         assert!(group(&dialog, "Current").is_none(), "the only profile");
         assert_eq!(titles(&dialog, "Profiles"), ["default"]);
         dialog.force_close();
-        pump(100);
+        wait_for("the dialog to go", || dialog.parent().is_none());
         draft
             .config
             .borrow_mut()
@@ -1058,7 +1094,6 @@ mod tests {
         assert_eq!(titles(&reopened, "Current"), ["default"], "two profiles");
 
         reopened.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1121,7 +1156,21 @@ mod tests {
         assert!(!draft.dirty.get(), "a move is not an edit to Apply");
         assert!(!apply.is_sensitive());
         // The write is debounced by 500 ms.
-        pump(800);
+        wait_for("the order on disk", || {
+            std::fs::read_to_string(&config_file)
+                .ok()
+                .and_then(|text| text.parse::<toml::Table>().ok())
+                .is_some_and(|saved| {
+                    saved
+                        .get("profile_order")
+                        .and_then(|o| o.as_array())
+                        .is_some_and(|o| {
+                            o.iter()
+                                .filter_map(|v| v.as_str())
+                                .eq(["home", "default", "work"])
+                        })
+                })
+        });
         assert_eq!(saved_order(&config_file), ["home", "default", "work"]);
 
         draft.discard(&app);
@@ -1168,7 +1217,6 @@ mod tests {
         );
 
         dialog.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -1253,7 +1301,6 @@ mod tests {
         assert_eq!(live_order(), ["work", "home", "default"], "nothing moved");
 
         dialog.force_close();
-        pump(800);
         let _ = std::fs::remove_dir_all(&home);
     }
 }

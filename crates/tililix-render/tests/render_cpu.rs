@@ -8,6 +8,8 @@ mod gl_runner;
 #[path = "../../tililix-term/tests/perf_common/mod.rs"]
 mod perf_common;
 mod scene_common;
+#[path = "scene_common/tests.rs"]
+mod scene_common_tests;
 
 use gl_runner::GlRunner;
 use perf_common::Usage;

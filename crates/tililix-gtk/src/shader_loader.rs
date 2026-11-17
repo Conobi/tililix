@@ -1402,6 +1402,7 @@ mod tests {
             ops.release();
             loader.request(ticket(2), a.clone(), false, answer(&answers, "new"));
             pump_until(ctx, "the new answer", || answers.borrow().len() == 2);
+            // Time wait: a stray answer from the discarded read would arrive from its worker.
             pump_for(ctx, 50);
             assert_eq!(
                 kinds(&answers),
@@ -1453,6 +1454,7 @@ mod tests {
             ops.wait_entered(1);
             drop(loader);
             ops.release();
+            // Time wait: an answer from the dropped loader's worker would arrive late.
             pump_for(ctx, 100);
             assert!(answers.borrow().is_empty(), "{:?}", kinds(&answers));
         });

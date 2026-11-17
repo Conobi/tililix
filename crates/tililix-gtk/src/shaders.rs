@@ -39,8 +39,8 @@ use tililix_i18n::{gettext, Lang};
 
 pub(crate) use rules::{
     animation_driver, paste_window, settle_allowed, settle_for_frame, settle_rearm, wake_action,
-    AnimationDriver, NoticeBook, NoticeKey, PasteState, SettleSpec, ViewportMoves, WakeAction,
-    BURST, NOTICE_TITLE,
+    AnimationDriver, NoticeBook, NoticeKey, PasteState, RelayoutMarks, SettleSpec, ViewportMoves,
+    WakeAction, BURST, NOTICE_TITLE,
 };
 
 /// How often compiling shaders are polled; the timer exists only while one compiles.
@@ -1151,6 +1151,7 @@ mod tests {
             b"#version 330\nvoid mainImage(out vec4 c, in vec2 p) {}\n",
         )
         .expect("rewritten");
+        // Time wait: nothing signals that the registry did not re-read.
         pump_for(Duration::from_millis(300));
         assert_eq!(
             registry.files("p"),
@@ -1172,6 +1173,7 @@ mod tests {
         heard.borrow_mut().clear();
         drop(watch);
         registry.reload("p");
+        // Time wait: nothing signals that a dropped watch stays silent.
         pump_for(Duration::from_millis(300));
         assert!(heard.borrow().is_empty(), "a dropped watch hears nothing");
         let _ = std::fs::remove_dir_all(&dir);

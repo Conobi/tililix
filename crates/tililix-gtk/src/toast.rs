@@ -847,15 +847,10 @@ mod tests {
         }
     }
 
-    /// Runs the default main context for about `ms` milliseconds.
-    fn pump(ms: u64) {
-        let ctx = glib::MainContext::default();
-        let end = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
+    use crate::presenter::test_support::pump_until;
+
+    /// Safety net for condition waits; only reached when a test fails.
+    const WAIT: Duration = Duration::from_secs(10);
 
     /// A presented window whose whole content is a toast layer. Animations
     /// are off, so removal is immediate and the test is deterministic.
@@ -870,7 +865,7 @@ mod tests {
         let window = gtk4::Window::new();
         window.set_child(Some(layer.widget()));
         window.present();
-        pump(100);
+        assert!(pump_until(WAIT, || window.is_mapped()), "never mapped");
         (window, layer)
     }
 
@@ -961,7 +956,13 @@ mod tests {
         let top: Vec<ToastWidget> = (1..=4)
             .map(|n| layer.show(&content(&format!("t{n}")), ToastPosition::TopRight))
             .collect();
-        pump(50);
+        assert!(
+            pump_until(WAIT, || !top[0].is_live()
+                && layer
+                    .stack_at(ToastPosition::TopRight)
+                    .is_some_and(|s| children(&s) == MAX_TOASTS)),
+            "the oldest toast was never pushed out"
+        );
         assert!(!top[0].is_live(), "a fourth toast pushes out the oldest");
         assert_eq!(layer.live().len(), MAX_TOASTS);
         let stack = layer
@@ -981,7 +982,10 @@ mod tests {
         let low: Vec<ToastWidget> = (1..=2)
             .map(|n| layer.show(&content(&format!("b{n}")), ToastPosition::BottomLeft))
             .collect();
-        pump(50);
+        assert!(
+            pump_until(WAIT, || !top[1].is_live() && !top[2].is_live()),
+            "the cap never pushed out the older toasts"
+        );
         let bottom = layer
             .stack_at(ToastPosition::BottomLeft)
             .expect("a bottom stack");
@@ -1008,7 +1012,10 @@ mod tests {
         let inner = Rc::downgrade(&toast.0);
         toast.dismiss();
         drop(toast);
-        pump(50);
+        assert!(
+            pump_until(WAIT, || layer.0.toasts.borrow().is_empty()),
+            "never pruned"
+        );
         assert!(layer.0.toasts.borrow().is_empty(), "pruned when removed");
         assert!(
             inner.upgrade().is_none(),
@@ -1022,15 +1029,24 @@ mod tests {
         let (_window, layer) = shown_layer();
         set_lifetime_for_test(Duration::from_millis(300));
         let toast = layer.show(&content("t"), ToastPosition::TopCenter);
-        pump(100);
+        assert!(toast.0.timer.borrow().is_some(), "the countdown runs");
+        // Hover pauses the countdown by removing its timer: checked on the
+        // timer itself, since no wait can show a timer that never fires.
         toast.hover(true);
-        pump(600);
+        assert!(toast.0.timer.borrow().is_none(), "hovering stops the timer");
         assert!(toast.is_live(), "hovering pauses the countdown");
         toast.hover(false);
-        pump(600);
+        assert!(toast.0.timer.borrow().is_some(), "leaving restarts it");
+        assert!(
+            pump_until(WAIT, || !toast.is_live()),
+            "it never resumed after the pointer left"
+        );
         assert!(!toast.is_live(), "it resumes when the pointer leaves");
         let unhovered = layer.show(&content("u"), ToastPosition::TopCenter);
-        pump(600);
+        assert!(
+            pump_until(WAIT, || !unhovered.is_live()),
+            "an unhovered toast never left"
+        );
         assert!(!unhovered.is_live(), "an unhovered toast leaves on its own");
     }
 

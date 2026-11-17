@@ -282,15 +282,10 @@ mod tests {
         assert_eq!(chosen.borrow().as_deref(), Some("mike"));
     }
 
-    /// Pumps the main loop for about `ms` milliseconds.
-    fn pump(ms: u64) {
-        let ctx = glib::MainContext::default();
-        let end = std::time::Instant::now() + std::time::Duration::from_millis(ms);
-        while std::time::Instant::now() < end {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-    }
+    use crate::presenter::test_support::pump_until;
+
+    /// Safety net for condition waits; only reached when a test fails.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_creation_picker_list_fits_its_rows"]
@@ -313,8 +308,15 @@ mod tests {
             let dots = tililix_core::context::SchemeColorProfile::from_scheme(scheme);
             let picker = build_creation_picker(&config, &themes, "one", &anchor, dots, |_, _| {});
             picker.popup();
-            pump(300);
             let list = list_box(picker.upcast_ref()).expect("the profile list");
+            // Row heights and the box's size settle once the popover is allocated.
+            assert!(
+                pump_until(WAIT, || list.is_mapped()
+                    && list.height() > 0
+                    && (0..count)
+                        .all(|i| list.row_at_index(i).is_some_and(|r| r.height() > 0))),
+                "the list never got its size"
+            );
             let rows: i32 = (0..count)
                 .map(|i| list.row_at_index(i).expect("a row").height())
                 .sum();
@@ -335,7 +337,10 @@ mod tests {
                 );
             }
             picker.popdown();
-            pump(100);
+            assert!(
+                pump_until(WAIT, || !picker.is_mapped()),
+                "the popover never closed"
+            );
         }
     }
 }

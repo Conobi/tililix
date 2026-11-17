@@ -15,6 +15,12 @@
 #   scripts/ui-test.sh                    # whole suite
 #   scripts/ui-test.sh test_splits.py     # one file (bare filename, cwd is tests/ui)
 #   scripts/ui-test.sh -k some_test       # any other pytest arguments
+#
+# Every test is limited to UI_TEST_TIMEOUT seconds (default 120; pytest-timeout kills the
+# whole run on the first that exceeds it and names it), and the whole run to
+# UI_TEST_RUN_TIMEOUT seconds (default 3600; TERM, then KILL after 5 s). Both must be
+# positive whole numbers. Ctrl-C or SIGTERM takes the Xvfb, the buses
+# and every process under them down with the run.
 set -euo pipefail
 
 # Pinned to English: the developer's locale must change neither Tililix's
@@ -23,6 +29,12 @@ export LC_ALL=C.UTF-8
 unset LANGUAGE
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TEST_TIMEOUT="${UI_TEST_TIMEOUT:-120}"
+RUN_TIMEOUT="${UI_TEST_RUN_TIMEOUT:-3600}"
+# The limits are this script's own settings: the app and the tests never see them.
+unset UI_TEST_TIMEOUT UI_TEST_RUN_TIMEOUT
+# Seconds a process group gets to leave on TERM before it is killed.
+GRACE=5
 PYTEST="$ROOT/.venv/bin/pytest"
 A11Y_CONF=/usr/share/defaults/at-spi2/accessibility.conf
 REGISTRYD=/usr/lib/at-spi2-registryd
@@ -31,6 +43,9 @@ fail() {
   echo "ui-test: $1" >&2
   exit 2
 }
+
+[[ "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || fail "UI_TEST_TIMEOUT must be a whole number of seconds, got '$TEST_TIMEOUT'"
+[[ "$RUN_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || fail "UI_TEST_RUN_TIMEOUT must be a whole number of seconds, got '$RUN_TIMEOUT'"
 
 [ -x "$PYTEST" ] || fail "no pytest in $ROOT/.venv — create it and install tests/ui/requirements.txt"
 [ -f "$A11Y_CONF" ] || fail "missing $A11Y_CONF — install at-spi2-core"
@@ -69,14 +84,28 @@ cd "$ROOT/tests/ui" || fail "no tests/ui directory"
 # mid-run leaves evidence. xvfb-run truncates that file when it cleans up, so
 # the log is shown from inside, while the display still exists.
 XVFB_LOG="$(mktemp)"
-trap 'rm -f "$XVFB_LOG"; [ -z "$STAGED" ] || rm -rf "$STAGED"' EXIT
+# `timeout` leads its own process group, so one signal reaches xvfb-run, the buses and pytest.
+RUN_PID=""
+stop_run() {
+  [ -n "$RUN_PID" ] || return 0
+  kill -TERM -- "-$RUN_PID" 2>/dev/null || true
+  # Returns as soon as the leader is gone, at the latest after GRACE seconds.
+  timeout "$GRACE" tail --pid="$RUN_PID" -f /dev/null 2>/dev/null || true
+  kill -KILL -- "-$RUN_PID" 2>/dev/null || true
+  wait "$RUN_PID" 2>/dev/null || true
+  RUN_PID=""
+}
+trap 'stop_run; rm -f "$XVFB_LOG"; [ -z "$STAGED" ] || rm -rf "$STAGED"' EXIT
+trap 'echo "ui-test: interrupted." >&2; exit 130' INT
+trap 'echo "ui-test: terminated." >&2; exit 143' TERM
 export XVFB_LOG
 
 # -d lets Xvfb claim a free display itself (-displayfd). The older -a guesses a
 # number from lock files, then runs the command on that display even when its
 # own Xvfb lost the race to a concurrent run, so two suites shared one screen.
 rc=0
-xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
+began=$SECONDS
+timeout --kill-after="$GRACE" "$RUN_TIMEOUT" xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
   # Tililix refuses to start without OpenGL: check this display has it.
   if ! eglinfo -B -p x11 2>/dev/null |
     grep -qE "OpenGL core profile version: (3\.[3-9]|[4-9]\.)|OpenGL ES profile version: OpenGL ES [3-9]\."; then
@@ -90,7 +119,7 @@ xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
   rm -f "$ADDR_FILE"
   '"$REGISTRYD"' &
   sleep 1.5
-  "$PYTEST" "$@"
+  "$PYTEST" --timeout='"$TEST_TIMEOUT"' --timeout-method=thread "$@"
   rc=$?
   kill %1 2>/dev/null
   if [ $rc -ne 0 ]; then
@@ -101,5 +130,13 @@ xvfb-run -d -e "$XVFB_LOG" dbus-run-session -- sh -c '
     tail -n 40 "$XVFB_LOG" | sed "s/^/      /" >&2
   fi
   exit $rc
-' -- "$@" || rc=$?
+' -- "$@" &
+RUN_PID=$!
+wait "$RUN_PID" || rc=$?
+RUN_PID=""
+# `timeout` answers 124 when TERM was enough and 137 when it had to KILL after the grace
+# period; a 137 before the limit passed was someone else's kill, not a timeout.
+if [ "$rc" -eq 124 ] || { [ "$rc" -eq 137 ] && [ $((SECONDS - began)) -ge "$RUN_TIMEOUT" ]; }; then
+  echo "ui-test: the run exceeded ${RUN_TIMEOUT}s and was killed." >&2
+fi
 exit $rc

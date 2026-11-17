@@ -5143,14 +5143,46 @@ mod tests {
         );
     }
 
-    /// Pumps the GTK main loop for `rounds` iterations, letting the frame
-    /// clock allocate and every queued idle run.
-    fn pump(rounds: usize) {
+    use crate::presenter::test_support::{pump_for, pump_until};
+
+    /// Safety net for condition waits; only reached when a test fails.
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+    /// Runs queued idle callbacks until none is pending (capped).
+    fn drain() {
         let ctx = glib::MainContext::default();
-        for _ in 0..rounds {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..1000 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Lets GTK finish what the last action queued: two frames on every mapped
+    /// window, so a full layout and paint ran after it, then the idle callbacks.
+    /// A frame count, not a time: it is as fast as the frame clock ticks.
+    fn settle() {
+        let clocks: Vec<(gdk4::FrameClock, i64)> = gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter(|w| w.is_mapped())
+            .filter_map(|w| w.frame_clock())
+            .map(|clock| {
+                let frames = clock.frame_counter();
+                (clock, frames)
+            })
+            .collect();
+        assert!(
+            pump_until(WAIT, || {
+                for (clock, _) in &clocks {
+                    clock.request_phase(gdk4::FrameClockPhase::LAYOUT);
+                }
+                clocks
+                    .iter()
+                    .all(|(clock, start)| clock.frame_counter() >= start + 2)
+            }),
+            "the frame clock never advanced"
+        );
+        drain();
     }
 
     /// The first `GtkPaned` found in `widget`'s subtree, breadth-first.
@@ -5214,7 +5246,7 @@ mod tests {
         // As if the first copy had filled the themes folder.
         app.set_themes_for_test(crate::theme_folder::bundled_library());
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
 
         let tid = {
             let ws = app.workspace();
@@ -5236,9 +5268,9 @@ mod tests {
 
         // Two panes, so there is one divider.
         tab.split_focused(direction, None);
-        pump(400);
+        settle();
         drag_divider(&tab, 0.75);
-        pump(200);
+        settle();
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
@@ -5248,7 +5280,7 @@ mod tests {
 
         // Splitting the *other* pane must not disturb this divider.
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(500);
+        settle();
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
@@ -5320,7 +5352,7 @@ mod tests {
         let (_app, _tid, tab) = seeded_app();
         gtk4::Widget::set_default_direction(text);
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let leaves = tab.imp().model.borrow().leaves();
         let [first, second] = leaves[..] else {
             panic!("two panes, got {leaves:?}");
@@ -5338,16 +5370,16 @@ mod tests {
         );
 
         tab.request_focus(right);
-        pump(100);
+        settle();
         tab.focus_direction(Direction::Left);
-        pump(100);
+        settle();
         assert_eq!(
             tab.focused_pane(),
             left,
             "Left focuses the pane drawn on the left"
         );
         tab.focus_direction(Direction::Right);
-        pump(100);
+        settle();
         assert_eq!(
             tab.focused_pane(),
             right,
@@ -5356,7 +5388,7 @@ mod tests {
 
         let before = pane_span(&tab, left).1;
         tab.resize_direction(Direction::Right);
-        pump(200);
+        settle();
         let grown = pane_span(&tab, left).1;
         assert!(
             grown > before,
@@ -5364,7 +5396,7 @@ mod tests {
         );
         tab.resize_direction(Direction::Left);
         tab.resize_direction(Direction::Left);
-        pump(200);
+        settle();
         let shrunk = pane_span(&tab, left).1;
         assert!(
             shrunk < before,
@@ -5397,7 +5429,7 @@ mod tests {
         gtk4::Widget::set_default_direction(text);
         let original = tab.focused_pane();
         WidgetExt::activate_action(&tab, "pane.split-right", None).expect("the split action");
-        pump(400);
+        settle();
         let new = tab.focused_pane();
         assert_ne!(new, original, "the split focuses the new pane");
         assert!(
@@ -5408,7 +5440,7 @@ mod tests {
         let newest = tab
             .split_pane_at(original, SplitDirection::Horizontal, None, None, None)
             .expect("a second split");
-        pump(400);
+        settle();
         assert!(
             drawn_left_of(&tab, original, newest) && drawn_left_of(&tab, newest, new),
             "a split right of the left pane lands between it and its old neighbour"
@@ -5434,7 +5466,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
         gtk4::Widget::set_default_direction(text);
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let leaves = tab.imp().model.borrow().leaves();
         let [a, b] = leaves[..] else {
             panic!("two panes, got {leaves:?}");
@@ -5446,13 +5478,13 @@ mod tests {
         };
 
         assert!(tab.move_pane_here(left, right, DragQuadrant::Right));
-        pump(400);
+        settle();
         assert!(
             drawn_left_of(&tab, right, left),
             "a drop on the right edge lands on the right"
         );
         assert!(tab.move_pane_here(left, right, DragQuadrant::Left));
-        pump(400);
+        settle();
         assert!(
             drawn_left_of(&tab, left, right),
             "a drop on the left edge lands on the left"
@@ -5467,7 +5499,7 @@ mod tests {
                 .new_tab_in_window(window, 1, None)
                 .expect("another tab");
             crate::reconcile::apply(&app, &created);
-            pump(300);
+            settle();
             let other = app
                 .tab_widget(created.created_tabs[0])
                 .expect("the other tab's widget");
@@ -5478,9 +5510,9 @@ mod tests {
 
         let (other, moved) = other_tab();
         window_widget.select_tab_page_if_needed(&tab);
-        pump(200);
+        settle();
         assert!(tab.move_pane_here_from(&other, moved, left, DragQuadrant::Right));
-        pump(400);
+        settle();
         assert!(
             drawn_left_of(&tab, left, moved),
             "a pane from another tab dropped on the right edge lands on the right"
@@ -5488,14 +5520,14 @@ mod tests {
 
         let (other, grafted) = other_tab();
         window_widget.select_tab_page_if_needed(&tab);
-        pump(200);
+        settle();
         assert!(crate::dnd::graft_tab_onto(
             &other,
             &tab,
             right,
             DragQuadrant::Left
         ));
-        pump(400);
+        settle();
         assert!(
             drawn_left_of(&tab, grafted, right),
             "a tab dropped on the left edge lands on the left"
@@ -5522,8 +5554,14 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh program_titles_are_shown_cleaned"]
     fn program_titles_are_shown_cleaned() {
         let (app, tid, tab) = seeded_app();
+        // The split pane runs `cat`, not the user's shell: a shell titles its own
+        // prompt whenever it starts, and that title would replace ours.
+        let mut config = app.config();
+        let profile = config.default_profile.clone();
+        config.profiles.entry(profile).or_default().shell = "cat".into();
+        app.set_config_for_test(config);
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let pane = tab.focused_pane();
         let terminal = tab.terminal_for(pane).expect("the pane's terminal");
         let window = app
@@ -5541,29 +5579,34 @@ mod tests {
             ]
         };
 
+        let show = |sent: &str, shown_as: &str| {
+            terminal.emit_by_name::<()>("title-changed", &[&sent.to_owned()]);
+            pump_until(WAIT, || {
+                settle();
+                shown() == [shown_as; 3]
+            })
+        };
         let hostile = "vim \u{1b}[2J\u{9b}31m\u{202e}gnp.exe\u{2069}\u{2066}notes";
-        terminal.emit_by_name::<()>("title-changed", &[&hostile.to_owned()]);
-        pump(50);
         let clean = "vim [2J31mgnp.exenotes";
+        assert!(show(hostile, clean), "the cleaned title never showed");
         assert_eq!(shown(), [clean; 3], "tab {tid:?}");
 
         let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} \u{645}\u{6CC}\u{200C}\u{634}\u{648}\u{62F}";
-        terminal.emit_by_name::<()>("title-changed", &[&family.to_owned()]);
-        pump(50);
+        assert!(show(family, family), "the joiners title never showed");
         assert_eq!(shown(), [family; 3], "joiners stay");
     }
 
     /// Pumps until `pane`'s terminal has a font and a grid; returns it.
     fn laid_out_terminal(tab: &TabWidget, pane: PaneId) -> TerminalWidget {
-        for _ in 0..3000 {
-            if let Some(t) = tab.terminal_for(pane) {
-                if t.device_cell_for_test().is_some() && t.grid_for_test().is_some() {
-                    return t;
-                }
-            }
-            pump(1);
-        }
-        panic!("pane {pane} never got a font and a grid");
+        let ready = || {
+            tab.terminal_for(pane)
+                .filter(|t| t.device_cell_for_test().is_some() && t.grid_for_test().is_some())
+        };
+        assert!(
+            pump_until(WAIT, || ready().is_some()),
+            "pane {pane} never got a font and a grid"
+        );
+        ready().expect("checked above")
     }
 
     /// The grid `split_fits` predicts for a `size` slot of `t`, under the header.
@@ -5615,9 +5658,17 @@ mod tests {
             let new = tab
                 .split_pane_at(pane, direction, None, None, None)
                 .expect("an 800x600 window has room");
-            pump(400);
+            settle();
             let first = laid_out_terminal(&tab, pane);
             let second = laid_out_terminal(&tab, new);
+            let sized = |t: &TerminalWidget, size: (i32, i32)| {
+                (t.width(), t.height()) == size
+                    && t.grid_for_test() == Some(predicted_grid(t, size))
+            };
+            assert!(
+                pump_until(WAIT, || sized(&first, a) && sized(&second, b)),
+                "{direction:?}: the halves never reached their predicted sizes and grids"
+            );
             for (t, size) in [(&first, a), (&second, b)] {
                 assert_eq!((t.width(), t.height()), size, "{direction:?} slot");
                 assert_eq!(
@@ -5641,7 +5692,7 @@ mod tests {
             .and_then(|r| r.downcast::<crate::window::Window>().ok())
             .expect("the tab's window");
         window.set_default_size(300, 200);
-        pump(400);
+        settle();
         let pane = tab.focused_pane();
         let terminal = laid_out_terminal(&tab, pane);
         let slot = (terminal.width(), terminal.height());
@@ -5657,7 +5708,7 @@ mod tests {
         let before = layout();
 
         tab.split_focused(SplitDirection::Vertical, None);
-        pump(100);
+        settle();
         assert!(layout().structurally_eq(&before), "the layout changed");
         assert_eq!(tab.registered_pane_ids(), vec![pane], "a pane was added");
 
@@ -5703,11 +5754,11 @@ mod tests {
 
         // A | (B / C), with the root divider dragged off-centre.
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(300);
+        settle();
         tab.split_focused(SplitDirection::Vertical, None);
-        pump(400);
+        settle();
         drag_divider(&tab, 0.75);
-        pump(200);
+        settle();
         assert!(
             (root_ratio(&app, tid).expect("a root split") - 0.75).abs() < 0.05,
             "the drag must reach the model"
@@ -5720,7 +5771,7 @@ mod tests {
             ws.tab(tid).expect("tab").layout.focused()
         };
         tab.close_pane(doomed);
-        pump(500);
+        settle();
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
@@ -5749,16 +5800,16 @@ mod tests {
             ws.tab(tid).expect("tab").layout.focused()
         };
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(300);
+        settle();
         tab.split_focused(SplitDirection::Vertical, None);
-        pump(300);
+        settle();
         tab.request_focus(first_pane);
-        pump(100);
+        settle();
         tab.split_focused(SplitDirection::Vertical, None);
-        pump(400);
+        settle();
 
         drag_divider(&tab, 0.75);
-        pump(200);
+        settle();
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
@@ -5799,9 +5850,9 @@ mod tests {
 
         // A | (B / C), created in that order.
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(300);
+        settle();
         tab.split_focused(SplitDirection::Vertical, None);
-        pump(300);
+        settle();
 
         let before = announced_and_cli_numbers(&app, tid, &tab);
         assert_eq!(before.len(), 3);
@@ -5822,7 +5873,7 @@ mod tests {
             ws.tab(tid).expect("tab").layout.leaves()[0]
         };
         tab.close_pane(first);
-        pump(400);
+        settle();
 
         let after = announced_and_cli_numbers(&app, tid, &tab);
         assert_eq!(after, before[1..], "survivors keep their announced numbers");
@@ -5901,7 +5952,7 @@ mod tests {
         terminal.apply_profile_scheme(scheme);
 
         tab.show_terminal_context_popover(pane, 10.0, 10.0);
-        pump(200);
+        settle();
 
         let popover = first_popover_menu(tab.upcast_ref::<gtk4::Widget>())
             .expect("the right-click popover is parented in the tab subtree");
@@ -5909,7 +5960,7 @@ mod tests {
             .expect("the popover offers Split Right");
         assert!(item.is_sensitive(), "Split Right must be sensitive");
         item.activate();
-        pump(400);
+        settle();
 
         let leaves_after = {
             let ws = app.workspace();
@@ -5951,7 +6002,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
         if split {
             tab.split_focused(SplitDirection::Horizontal, None);
-            pump(400);
+            settle();
         }
         let pane = {
             let ws = app.workspace();
@@ -5971,7 +6022,7 @@ mod tests {
         terminal.apply_profile_scheme(scheme);
 
         tab.show_terminal_context_popover(pane, 10.0, 10.0);
-        pump(200);
+        settle();
 
         let popover = first_popover_menu(tab.upcast_ref::<gtk4::Widget>())
             .expect("the right-click popover is parented in the tab subtree");
@@ -5993,14 +6044,14 @@ mod tests {
         };
 
         dot.emit_clicked();
-        pump(200);
+        settle();
         assert!(
             context_of_pane(&app).is_some(),
             "the first click must assign the dot's colour to the pane"
         );
 
         dot.emit_clicked();
-        pump(200);
+        settle();
         assert!(
             context_of_pane(&app).is_none(),
             "the same dot again must clear the context, with the popover still open"
@@ -6177,7 +6228,7 @@ mod tests {
     fn background_retag() {
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = leaves(&app, tid);
         assert_eq!(panes.len(), 2);
 
@@ -6220,7 +6271,7 @@ mod tests {
         );
         app.set_config_for_test(config.clone());
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let pane = tab.focused_pane();
         let summary = app
             .workspace()
@@ -6261,7 +6312,7 @@ mod tests {
             .set_pane_context(tid, pane, Some(context_tag(25.0)))
             .expect("a pane colour");
         crate::reconcile::apply(&app, &summary);
-        pump(50);
+        settle();
         let terminal = tab.terminal_for(pane).expect("the pane's terminal");
         let scheme = terminal.base_background().expect("the pane has a scheme");
         let program = tililix_core::HexColor {
@@ -6272,12 +6323,12 @@ mod tests {
         assert_ne!(scheme, program, "precondition");
 
         terminal.feed_and_refresh_for_test(b"\x1b]11;rgb:30/10/10\x1b\\");
-        pump(50);
+        settle();
         assert_eq!(terminal.base_background(), Some(program));
         assert_pushed(&app, tid, &tab, "after OSC 11");
 
         terminal.feed_and_refresh_for_test(b"\x1b]111\x1b\\");
-        pump(50);
+        settle();
         assert_eq!(terminal.base_background(), Some(scheme));
         assert_pushed(&app, tid, &tab, "after OSC 111");
     }
@@ -6297,7 +6348,7 @@ mod tests {
 
         stain(&tab, first);
         tab.close_pane(second);
-        pump(200);
+        settle();
         assert_eq!(
             leaves(&app, tid),
             vec![first],
@@ -6333,7 +6384,7 @@ mod tests {
         tab: &TabWidget,
     ) -> Vec<PaneId> {
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = leaves(app, tid);
         let summary = app
             .workspace()
@@ -6387,9 +6438,9 @@ mod tests {
                 .profiles
                 .insert(config.default_profile.clone(), profile);
         });
-        pump(300);
+        settle();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(300);
+        settle();
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6434,7 +6485,7 @@ mod tests {
                 .profiles
                 .insert(config.default_profile.clone(), profile);
         });
-        pump(300);
+        settle();
         let pane = tab.focused_pane();
         let nord = app.themes().get("nord").expect("nord parsed").background;
         assert_eq!(
@@ -6444,7 +6495,7 @@ mod tests {
 
         std::fs::remove_file(themes.join("nord.toml")).expect("delete");
         app.reload_themes();
-        pump(300);
+        settle();
         assert_eq!(
             tab.terminal_for(pane).and_then(|t| t.base_background()),
             Some(tililix_core::color_scheme::default_scheme().background),
@@ -6529,7 +6580,7 @@ mod tests {
         };
         let window = app.window_widget(wid).expect("the window");
         crate::preferences::show_preferences(&window);
-        pump(300);
+        settle();
         let dialog = window.visible_dialog().expect("the preferences dialog");
         let row: libadwaita::ActionRow = find_descendant(
             dialog.upcast_ref::<gtk4::Widget>(),
@@ -6541,7 +6592,7 @@ mod tests {
                 .expect("the opacity slider");
 
         slider.set_value(0.5);
-        pump(100);
+        settle();
 
         let held = pushed(&tab, pane);
         assert!(
@@ -6552,7 +6603,10 @@ mod tests {
 
         dialog.force_close();
         // The save is debounced by 500 ms: let it land in the scratch home.
-        pump(800);
+        assert!(
+            pump_until(WAIT, || crate::config_watcher::config_path().exists()),
+            "the debounced save never landed"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -6583,7 +6637,7 @@ mod tests {
         let window = app.window_widget(wid).expect("the window");
         let shown_current = || {
             crate::preferences::show_preferences(&window);
-            pump(300);
+            settle();
             let dialog = window.visible_dialog().expect("the preferences dialog");
             let title = find_descendant(
                 dialog.upcast_ref::<gtk4::Widget>(),
@@ -6597,7 +6651,7 @@ mod tests {
             })
             .map(|row| row.title().to_string());
             dialog.force_close();
-            pump(100);
+            settle();
             title
         };
         let set_override = |profile: Option<&str>| {
@@ -6617,7 +6671,7 @@ mod tests {
         app.set_config_for_test(config);
         assert_eq!(shown_current(), None, "the built-in fallback");
 
-        pump(800);
+        settle();
         let _ = std::fs::remove_dir_all(&home);
     }
 
@@ -6638,11 +6692,11 @@ mod tests {
         std::fs::create_dir_all(file.parent().expect("a config dir")).expect("config dir");
         std::fs::write(
             &file,
-            "[appearance]\nbackground_opacity = 0.75\n\n[profiles.default]\ncontext_tint = 0.6\n",
+            "[appearance]\nbackground_opacity = 0.75\n\n[profiles.default]\ncontext_tint = 0.3\n",
         )
         .expect("config written");
         app.reload_config();
-        pump(100);
+        settle();
 
         assert_pushed(&app, tid, &tab, "after the reload");
         let after = pushed(&tab, panes[0]);
@@ -6664,7 +6718,7 @@ mod tests {
     fn background_tab_move() {
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let source = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6677,9 +6731,9 @@ mod tests {
             .new_tab_in_window(source, 1, None)
             .expect("a second tab");
         crate::reconcile::apply(&app, &created);
-        pump(300);
+        settle();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
         let dest = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6699,7 +6753,7 @@ mod tests {
             .move_tab_to_window(tid, dest, 1)
             .expect("a cross-window move");
         crate::reconcile::apply(&app, &moved);
-        pump(400);
+        settle();
 
         let holder = {
             let ws = app.workspace();
@@ -6757,7 +6811,7 @@ mod tests {
         // Two panes, so a pane-scoped colour stays pane-scoped rather than
         // folding up onto the tab.
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6800,7 +6854,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
 
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let pane = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6853,7 +6907,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
 
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6939,7 +6993,7 @@ mod tests {
             let params = terminal.last_frame_params().expect("a drawn frame");
             (params.top_inset_px, params.scale)
         };
-        pump(200);
+        settle();
         let write = |tag: Option<tililix_core::context::ContextTag>| {
             let summary = {
                 let ws = app.workspace();
@@ -6947,7 +7001,7 @@ mod tests {
                 ws.set_pane_context(tid, only, tag).expect("context write")
             };
             crate::reconcile::apply(&app, &summary);
-            pump(200);
+            settle();
         };
 
         assert_eq!(inset(only).0, 0, "no colour, no rule, no inset");
@@ -6963,7 +7017,7 @@ mod tests {
 
         write(Some(context_tag(25.0)));
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -6988,7 +7042,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
         let first = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let second = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -7011,7 +7065,7 @@ mod tests {
             .find(|c| c.button() == gdk4::BUTTON_PRIMARY)
             .expect("the header listens to primary clicks");
         click.emit_by_name::<()>("released", &[&1i32, &10.0f64, &10.0f64]);
-        pump(200);
+        settle();
 
         assert_eq!(tab.focused_pane(), first, "the model follows the click");
         let terminal = tab.terminal_for(first).expect("the first terminal");
@@ -7029,7 +7083,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
         let first = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let second = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -7040,11 +7094,14 @@ mod tests {
         let terminal = tab.terminal_for(first).expect("the first terminal");
         // Normal mouse tracking with SGR reports, as nano and btop request.
         terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
-        pump(50);
+        settle();
 
         let (x, y) = root_centre(&terminal);
         xdotool(&["mousemove", &x.to_string(), &y.to_string(), "click", "1"]);
-        pump(400);
+        assert!(
+            pump_until(WAIT, || tab.focused_pane() == first && terminal.has_focus()),
+            "the click never focused the pane"
+        );
 
         assert_eq!(tab.focused_pane(), first, "the model follows the click");
         assert!(
@@ -7067,10 +7124,10 @@ mod tests {
         };
         let pane = tab.focused_pane();
         tab.terminal_for(pane).expect("the terminal").grab_focus();
-        pump(100);
+        settle();
 
         tab.show_terminal_context_popover(pane, 10.0, 10.0);
-        pump(300);
+        settle();
         let wrapper = tab.wrapper_for(pane).expect("the pane's wrapper");
         let popover = std::iter::successors(wrapper.first_child(), |w| w.next_sibling())
             .find_map(|w| w.downcast::<gtk4::PopoverMenu>().ok())
@@ -7099,14 +7156,11 @@ mod tests {
         );
 
         crate::test_display::point_at(&split);
-        pump(100);
+        settle();
         xdotool(&["key", "ctrl+alt+r"]);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        while panes() < 2 && std::time::Instant::now() < deadline {
-            pump(10);
-        }
-        // Long enough for a second run, had one been queued.
-        pump(400);
+        pump_until(WAIT, || panes() >= 2);
+        // Time wait: a second run, had one been queued, has no event to wait for.
+        pump_for(std::time::Duration::from_millis(250));
         assert_eq!(panes(), 2, "the shown shortcut splits exactly once");
         assert!(!popover.is_visible(), "the item's click closes the menu");
     }
@@ -7145,14 +7199,14 @@ mod tests {
         let (_app, _tid, tab) = seeded_app();
         let first = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let terminal = tab.terminal_for(first).expect("the first terminal");
         assert!(
             !terminal.has_focus(),
             "precondition: the split took the focus"
         );
         terminal.process_output(b"\x1b[?1000h\x1b[?1006h");
-        pump(50);
+        settle();
         let writes = terminal.capture_pty_writes();
         let click = terminal
             .observe_controllers()
@@ -7169,20 +7223,29 @@ mod tests {
             "mousedown",
             "1",
         ]);
-        pump(100);
+        assert!(
+            pump_until(WAIT, || terminal.has_focus()),
+            "the press never focused the pane"
+        );
         assert!(terminal.has_focus(), "the press focused the pane");
         // What GTK does when the grab breaks mid-press.
         click.reset();
         xdotool(&["mouseup", "1"]);
-        pump(100);
-
         xdotool(&["click", "1"]);
-        pump(200);
 
+        // The second click reports a press and a release; the cancelled one
+        // reports nothing.
         let mut sent = Vec::new();
-        while let Ok(bytes) = writes.try_recv() {
-            sent.extend(bytes);
-        }
+        let mut collect = || {
+            while let Ok(bytes) = writes.try_recv() {
+                sent.extend(bytes);
+            }
+            String::from_utf8_lossy(&sent).matches("\x1b[<0;").count() >= 2
+        };
+        assert!(
+            pump_until(WAIT, &mut collect),
+            "the second click never reported"
+        );
         // SGR reports: the second click's press `ESC[<0;x;yM`, then its
         // release `ESC[<0;x;ym`; the focusing click reports nothing.
         let sent = String::from_utf8_lossy(&sent);
@@ -7201,7 +7264,7 @@ mod tests {
     fn the_focused_header_survives_the_pointer_leaving() {
         let (_app, _tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         // The split's new pane holds the focus.
         let first = tab.focused_pane();
         assert!(tab.header_revealed(first), "precondition: header shown");
@@ -7215,8 +7278,9 @@ mod tests {
             .expect("the wrapper tracks the pointer");
         motion.emit_by_name::<()>("motion", &[&10.0f64, &10.0f64]);
         motion.emit_by_name::<()>("leave", &[]);
-        // Past the 300 ms hide timer and the revealer's fade.
-        pump(800);
+        // Time wait: the 300 ms hide timer has no hook, and the header must
+        // survive it.
+        pump_for(std::time::Duration::from_millis(450));
 
         assert!(
             tab.header_revealed(first),
@@ -7235,10 +7299,10 @@ mod tests {
     fn a_bell_in_a_split_flashes_only_its_header() {
         let (_app, _tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         // Keep the pointer off both panes, so no hover holds a header up.
         crate::test_display::xdotool(&["mousemove", "1279", "799"]);
-        pump(50);
+        settle();
         let focused = tab.focused_pane();
         let ringing = tab
             .imp()
@@ -7400,7 +7464,7 @@ mod tests {
         config.profiles.insert("Serif".to_owned(), serif);
         app.set_config_for_test(config);
         tab.ensure_pane_profile(pane, Some("Serif"), true);
-        pump(50);
+        settle();
 
         let expected = (
             Some("DejaVu Serif".to_owned()),
@@ -7421,7 +7485,7 @@ mod tests {
     fn a_whole_tab_colour_is_drawn_under_the_window_bar() {
         let (app, tid, tab) = seeded_app();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -7440,7 +7504,7 @@ mod tests {
             .set_tab_context(tid, Some(context_tag(25.0)))
             .expect("tab colour");
         crate::reconcile::apply(&app, &summary);
-        pump(200);
+        settle();
         assert!(window_bar_rule(&tab), "the tab colour is under the bar");
         for &pane in &panes {
             assert!(!pane_rule_shown(&tab, pane), "no rule on pane {pane}");
@@ -7452,7 +7516,7 @@ mod tests {
             .set_pane_context(tid, panes[0], Some(context_tag(235.0)))
             .expect("pane colour");
         crate::reconcile::apply(&app, &summary);
-        pump(200);
+        settle();
         assert!(!window_bar_rule(&tab), "no tab colour is left");
         for &pane in &panes {
             assert!(pane_rule_shown(&tab, pane), "pane {pane} marks its own");
@@ -7487,7 +7551,7 @@ mod tests {
         // A pane draws its own rule only when its colour differs from the
         // tab's, which takes a second pane.
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let themes = app.themes();
         let (scheme, _) = tililix_core::color_scheme::resolve_color_scheme("gruvbox-dark", &themes);
         dress_pane(&tab, only, scheme);
@@ -7498,7 +7562,7 @@ mod tests {
                 .expect("context write")
         };
         crate::reconcile::apply(&app, &summary);
-        pump(200);
+        settle();
 
         let rule = tab
             .imp()
@@ -7537,7 +7601,7 @@ mod tests {
         }
 
         crate::notifications::on_progress(&app, only, tililix_core::notify::ProgressState::Set(40));
-        pump(50);
+        settle();
         let w = tab.pane_status_widgets(only).expect("status widgets");
         assert_eq!(
             w.header_text().as_deref(),
@@ -7554,7 +7618,7 @@ mod tests {
         let (app, tid, tab) = seeded_app();
 
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let panes = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -7613,7 +7677,7 @@ mod tests {
         app.set_config_for_test(config.clone());
 
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
         let (light_wid, dark_wid, dark_tid) = {
             let ws = app.workspace();
             let ws = ws.borrow();
@@ -7627,14 +7691,14 @@ mod tests {
             .expect("a new tab in the light window");
         let background_tid = created.created_tabs[0];
         crate::reconcile::apply(&app, &created);
-        pump(300);
+        settle();
         let reselect = app
             .workspace()
             .borrow_mut()
             .activate_tab(light_wid, light_tid)
             .expect("the first tab goes back to the front");
         crate::reconcile::apply(&app, &reselect);
-        pump(300);
+        settle();
 
         for (tid, profile) in [
             (light_tid, "Light"),
@@ -7650,7 +7714,7 @@ mod tests {
             };
             crate::reconcile::apply(&app, &summary);
         }
-        pump(300);
+        settle();
 
         let light_window = app.window_widget(light_wid).expect("light window");
         let dark_window = app.window_widget(dark_wid).expect("dark window");
@@ -7695,7 +7759,7 @@ mod tests {
             &config,
             tililix_core::ConfigChange::PROFILES | tililix_core::ConfigChange::COLOR_SCHEMES,
         );
-        pump(300);
+        settle();
         assert_own("after a config reload");
     }
 
@@ -7715,11 +7779,11 @@ mod tests {
         let (app, tid, tab) = seeded_app();
         let hidden = tab.focused_pane();
         tab.split_focused(SplitDirection::Horizontal, None);
-        pump(400);
+        settle();
         let survivor = tab.focused_pane();
         assert_ne!(survivor, hidden, "the split focuses its new pane");
         tab.toggle_maximize(survivor);
-        pump(300);
+        settle();
 
         let terminal = tab.terminal_for(survivor).expect("the survivor's terminal");
         let window = tab
@@ -7749,9 +7813,9 @@ mod tests {
             })
         };
         tab.queue_draw();
-        pump(500);
+        let ran = pump_until(WAIT, || closed.get());
         clock.disconnect(handler);
-        assert!(closed.get(), "a frame was painted, so the close ran");
+        assert!(ran && closed.get(), "a frame was painted, so the close ran");
 
         let (panes, maximized) = {
             let ws = app.workspace();
@@ -7788,7 +7852,7 @@ mod tests {
         let term = tab.terminal_for(pane).expect("a terminal");
         let shape = |term: &TerminalWidget| {
             term.force_repaint();
-            pump(200);
+            settle();
             term.snapshot_cursor_shape()
         };
         let layout = || {
@@ -7800,7 +7864,7 @@ mod tests {
                 .clone()
         };
         tab.switch_pane_profile(pane, &name);
-        pump(200);
+        settle();
         assert_eq!(shape(&term), Some(CursorShape::Bar), "the profile's style");
 
         // The program asks for a block cursor (DECSCUSR 2).
@@ -7856,17 +7920,17 @@ mod tests {
         let term = tab.terminal_for(pane).expect("a terminal");
         let shape = |term: &TerminalWidget| {
             term.force_repaint();
-            pump(200);
+            settle();
             term.snapshot_cursor_shape()
         };
 
         tab.switch_pane_profile(pane, "A");
-        pump(200);
+        settle();
         assert_eq!(term.font_family(), "DejaVu Sans Mono", "A's font");
         assert_eq!(shape(&term), Some(CursorShape::Bar), "A's cursor style");
 
         tab.switch_pane_profile(pane, "B");
-        pump(200);
+        settle();
         assert_eq!(term.font_family(), "DejaVu Serif", "same scheme, B's font");
         assert_eq!(
             shape(&term),

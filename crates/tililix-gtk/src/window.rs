@@ -3341,7 +3341,7 @@ mod tests {
             .tab_view()
             .append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
         window.present();
-        pump(300);
+        settle();
 
         // A light header, which is what puts black on the tab labels.
         let white = crate::application::GradientStop {
@@ -3363,7 +3363,7 @@ mod tests {
             1.0,
             false,
         );
-        pump(300);
+        settle();
 
         let tab_bar = window.tab_bar().expect("the window has a tab bar");
         let tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
@@ -3372,14 +3372,14 @@ mod tests {
             .expect("the page has a tab widget");
         tab.remove_css_class(crate::tab_bar::TAB_ON_DARK_CLASS);
         tab.add_css_class(crate::tab_bar::TAB_ON_LIGHT_CLASS);
-        pump(100);
+        settle();
 
         let item = gtk4::Label::new(Some("Split Right"));
         let popover = gtk4::Popover::new();
         popover.set_child(Some(&item));
         popover.set_parent(&tab);
         popover.popup();
-        pump(300);
+        settle();
 
         let luma = |c: gdk4::RGBA| {
             0.2126 * c.red() as f64 + 0.7152 * c.green() as f64 + 0.0722 * c.blue() as f64
@@ -3421,7 +3421,7 @@ mod tests {
                 .append(&gtk4::Box::new(gtk4::Orientation::Vertical, 0));
         }
         window.present();
-        pump(300);
+        settle();
         // A light header over the bar puts black on everything under it; the
         // menu must still take the (dark) focused scheme's light foreground.
         let white = crate::application::GradientStop {
@@ -3443,7 +3443,7 @@ mod tests {
             1.0,
             false,
         );
-        pump(100);
+        settle();
 
         let tab_bar = window.tab_bar().expect("the window has a tab bar");
         let adw_tab = crate::tab_bar::find_adw_tabs(tab_bar.upcast_ref())
@@ -3481,7 +3481,15 @@ mod tests {
         popover.set_halign(gtk4::Align::Start);
         popover.set_pointing_to(Some(&gdk4::Rectangle::new(x as i32, y as i32, 1, 1)));
         popover.popup();
-        pump(300);
+        // The menu grows once its parent re-presents it on allocation: wait
+        // for that (a bug shows in the assertion below, after the wait).
+        pump_until(WAIT, || {
+            first_descendant::<gtk4::ScrolledWindow>(popover.upcast_ref()).is_some_and(|s| {
+                let adj = s.vadjustment();
+                adj.upper() <= adj.page_size() + 0.5
+            })
+        });
+        settle();
 
         let scroller = first_descendant::<gtk4::ScrolledWindow>(popover.upcast_ref())
             .expect("a PopoverMenu scrolls its items in a ScrolledWindow");
@@ -3491,7 +3499,7 @@ mod tests {
         let c = item.color();
         let luma = 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
         popover.popdown();
-        pump(50);
+        settle();
         assert!(
             upper <= page + 0.5,
             "the menu must open tall enough for its items: content {upper}px in a {page}px view"
@@ -3532,14 +3540,46 @@ mod tests {
         None
     }
 
-    /// Pumps the GTK main loop for `rounds` iterations, letting the frame
-    /// clock allocate and every queued idle run.
-    fn pump(rounds: usize) {
+    use crate::presenter::test_support::pump_until;
+
+    /// Safety net for condition waits; only reached when a test fails.
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// Runs queued idle callbacks until none is pending (capped).
+    fn drain() {
         let ctx = glib::MainContext::default();
-        for _ in 0..rounds {
-            ctx.iteration(false);
-            std::thread::sleep(std::time::Duration::from_millis(1));
+        for _ in 0..1000 {
+            if !ctx.iteration(false) {
+                return;
+            }
         }
+    }
+
+    /// Lets GTK finish what the last action queued: two frames on every mapped
+    /// window, so a full layout and paint ran after it, then the idle callbacks.
+    /// A frame count, not a time: it is as fast as the frame clock ticks.
+    fn settle() {
+        let clocks: Vec<(gdk4::FrameClock, i64)> = gtk4::Window::list_toplevels()
+            .into_iter()
+            .filter(|w| w.is_mapped())
+            .filter_map(|w| w.frame_clock())
+            .map(|clock| {
+                let frames = clock.frame_counter();
+                (clock, frames)
+            })
+            .collect();
+        assert!(
+            pump_until(WAIT, || {
+                for (clock, _) in &clocks {
+                    clock.request_phase(gdk4::FrameClockPhase::LAYOUT);
+                }
+                clocks
+                    .iter()
+                    .all(|(clock, start)| clock.frame_counter() >= start + 2)
+            }),
+            "the frame clock never advanced"
+        );
+        drain();
     }
 
     /// A directory the shell reports with OSC 7 is where a split and then a
@@ -3559,7 +3599,7 @@ mod tests {
 
         let app = crate::application::Application::default();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
         let tid = app.workspace().borrow().windows()[0].tabs[0];
         let tab = app.tab_widget(tid).expect("seed tab widget");
         let window = tab
@@ -3576,7 +3616,7 @@ mod tests {
         // A pane's child `chdir`s before `exec`, so its `/proc` cwd is
         // right as soon as the reconcile has built it.
         tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
-        pump(300);
+        settle();
         let split = tab
             .terminal_for(tab.focused_pane())
             .expect("split terminal");
@@ -3584,7 +3624,7 @@ mod tests {
         assert_eq!(split.child_dir().as_deref(), Some(dir.as_path()));
 
         window.create_tab(None);
-        pump(300);
+        settle();
         let new_tab = window.selected_tab().expect("the new tab");
         let terminal = new_tab
             .terminal_for(new_tab.focused_pane())
@@ -3625,7 +3665,7 @@ mod tests {
         libadwaita::init().expect("adw init");
         let app = crate::application::Application::default();
         crate::cli_ops::open_window(&app, None);
-        pump(300);
+        settle();
         let wid = app.workspace().borrow().windows()[0].id;
         let window = app.window_widget(wid).expect("seed window registered");
         (app, window)
@@ -3643,7 +3683,7 @@ mod tests {
         let (app, window, _) = scratch_window(name);
         window.create_tab(None);
         window.create_tab(None);
-        pump(300);
+        settle();
         let wid = window.window_id().expect("registered");
         assert_eq!(window.tab_view().n_pages(), 3);
         assert_eq!(selected_index(&window), 2, "the newest tab is selected");
@@ -3673,7 +3713,7 @@ mod tests {
     /// Activates `win.<name>` on `window` and lets the reconcile settle.
     fn run_action(window: &Window, name: &str) {
         gtk4::prelude::WidgetExt::activate_action(window, name, None).expect(name);
-        pump(100);
+        settle();
     }
 
     /// Every header hint is read from the live table when shown: the main
@@ -3691,7 +3731,7 @@ mod tests {
         // Opens the main menu and returns its New Tab row's combo.
         let new_tab_row = || {
             menu_button.popup();
-            pump(100);
+            settle();
             let popover = menu_button.popover().expect("the main menu");
             let mut stack = vec![popover.upcast::<gtk4::Widget>()];
             let mut found = None;
@@ -3706,7 +3746,7 @@ mod tests {
                 }));
             }
             menu_button.popdown();
-            pump(100);
+            settle();
             found.expect("a New Tab row in the main menu")
         };
         let combo = |s: &str| tililix_core::KeyCombo::from_config_str(s).expect(s);
@@ -3762,7 +3802,7 @@ mod tests {
         window.set_default_size(1000, 700);
         // A second tab, so the tab bar and its tab menu show.
         gio::prelude::ActionGroupExt::activate_action(&window, "new-tab", None);
-        pump(400);
+        settle();
         let menu_button = window
             .imp()
             .menu_button
@@ -3823,7 +3863,7 @@ mod tests {
             app.set_config_for_test(config.clone());
             app.apply_config_changes(&config, old.diff(&config));
             window.refresh_chrome();
-            pump(300);
+            settle();
             let themes = app.themes();
             let (scheme, _) =
                 tililix_core::color_scheme::resolve_color_scheme(scheme_name, &themes);
@@ -3862,7 +3902,7 @@ mod tests {
             ];
             for (name, open) in openers {
                 open();
-                pump(300);
+                settle();
                 let menu = open_menu();
                 let (row, cap) = row_and_cap(&menu);
                 let (fg, got) = (row.color(), cap.color());
@@ -3873,7 +3913,7 @@ mod tests {
                     "{scheme_name}, {name} menu: keycap {got:?}, expected {expected:?}"
                 );
                 menu.popdown();
-                pump(300);
+                settle();
             }
         }
     }
@@ -3887,7 +3927,7 @@ mod tests {
         window.set_default_size(1000, 700);
         // A second tab, so the tab bar and its tab menu show.
         gio::prelude::ActionGroupExt::activate_action(&window, "new-tab", None);
-        pump(400);
+        settle();
 
         let old = app.config();
         let mut config = old.clone();
@@ -3899,7 +3939,7 @@ mod tests {
         config.set_profile_order(["mike", "zulu", "mike"].map(String::from).to_vec());
         app.set_config_for_test(config.clone());
         app.apply_config_changes(&config, old.diff(&config));
-        pump(300);
+        settle();
 
         // The open menu: the one visible PopoverMenu in the window.
         let open_menu = || {
@@ -3961,7 +4001,7 @@ mod tests {
         ];
         for (name, open) in openers {
             open();
-            pump(300);
+            settle();
             let menu = open_menu();
             assert_eq!(
                 profile_items(&menu),
@@ -3969,7 +4009,7 @@ mod tests {
                 "{name} menu"
             );
             menu.popdown();
-            pump(300);
+            settle();
         }
     }
 
@@ -3983,7 +4023,7 @@ mod tests {
         let page = window.tab_view().nth_page(0);
 
         let dest = drop_on_desktop(&window, &page);
-        pump(300);
+        settle();
 
         assert!(
             &dest == window.tab_view(),
@@ -4005,7 +4045,7 @@ mod tests {
     fn tearing_off_one_of_two_tabs_registers_the_new_window() {
         let (app, window) = seeded_window();
         window.create_tab(None);
-        pump(300);
+        settle();
         let page = window
             .tab_view()
             .selected_page()
@@ -4024,7 +4064,7 @@ mod tests {
         );
         // libadwaita's attach into the returned view.
         window.tab_view().transfer_page(&page, &dest, 0);
-        pump(300);
+        settle();
 
         assert!(unregistered_windows(&app).is_empty());
         let ws = app.workspace();
@@ -4070,29 +4110,81 @@ mod tests {
 
     /// A one-window app reading and saving its config under a scratch
     /// `XDG_CONFIG_HOME`, so neither the user's settings nor their file are
-    /// involved; returns the config file's path too.
+    /// involved; returns the config file's path too. Every pane it opens
+    /// (the seed one included) runs `cat`, never the user's shell: no start-up
+    /// output, no prompt, no title of its own, and never busy.
     fn scratch_window(name: &str) -> (crate::application::Application, Window, std::path::PathBuf) {
+        scratch_window_running(name, idle_launch())
+    }
+
+    /// [`scratch_window`] whose seed pane runs `launch`.
+    fn scratch_window_running(
+        name: &str,
+        launch: tililix_pty::Launch,
+    ) -> (crate::application::Application, Window, std::path::PathBuf) {
         let home = std::env::temp_dir().join(format!("tililix-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).expect("scratch config home");
         std::env::set_var("XDG_CONFIG_HOME", &home);
         let config_file = crate::config_watcher::config_path();
         assert!(config_file.starts_with(&home));
-        let (app, window) = seeded_window();
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let app = crate::application::Application::default();
+        let mut config = app.config();
+        let profile = config.default_profile.clone();
+        config.profiles.entry(profile).or_default().shell = "cat".into();
+        app.set_config_for_test(config);
+        crate::cli_ops::open_window(
+            &app,
+            Some(crate::cli_ops::NewPane {
+                profile: None,
+                title: None,
+                launch,
+            }),
+        );
+        settle();
+        let wid = app.workspace().borrow().windows()[0].id;
+        let window = app.window_widget(wid).expect("seed window registered");
         (app, window, config_file)
     }
 
-    /// Runs `sleep 30` in `terminal`'s shell and waits until it holds the
-    /// foreground. By name: the shell's fork leads the job, as `zsh`, until
-    /// it execs.
-    fn run_sleep(terminal: &crate::terminal_widget::TerminalWidget) {
-        use crate::presenter::test_support::pump_until;
-        terminal.send_bytes(b"sleep 30\r");
+    /// `cat` with the terminal's echo off: prints nothing, holds the foreground itself.
+    fn idle_launch() -> tililix_pty::Launch {
+        let argv = ["sh", "-c", "stty -echo; exec cat"].map(std::ffi::OsString::from);
+        tililix_pty::Launch::command(&argv, std::path::Path::new("/")).expect("sh is on PATH")
+    }
+
+    /// A pane in `dir` whose foreground job is `sleep 30`, behind a shell that
+    /// runs it as a job of its own (`set -m`), the way an interactive shell does.
+    /// Nothing is typed anywhere; the trailing builtin keeps `sh` from
+    /// exec-ing the sleep over itself.
+    fn busy_launch(dir: &str) -> tililix_pty::Launch {
+        let argv = ["sh", "-c", "set -m; sleep 30; true"].map(std::ffi::OsString::from);
+        tililix_pty::Launch::command(&argv, std::path::Path::new(dir)).expect("sh is on PATH")
+    }
+
+    /// Splits `tab`'s focused pane; the new pane runs [`busy_launch`] in `dir`.
+    fn split_busy(tab: &crate::tab::TabWidget, dir: &str) {
+        let pane = tab.focused_pane();
+        tab.split_pane_at(
+            pane,
+            tililix_core::SplitDirection::Horizontal,
+            None,
+            None,
+            Some(busy_launch(dir)),
+        )
+        .expect("the split");
+        settle();
+    }
+
+    /// Waits until `terminal`'s foreground job is the `sleep` a [`busy_launch`] runs.
+    fn wait_busy(terminal: &crate::terminal_widget::TerminalWidget) {
         assert!(
-            pump_until(Duration::from_secs(10), || terminal
+            pump_until(Duration::from_secs(20), || terminal
                 .foreground_job()
                 .is_some_and(|job| job.name.as_deref() == Some("sleep"))),
-            "the shell never ran sleep"
+            "the pane never ran sleep"
         );
     }
 
@@ -4141,7 +4233,10 @@ mod tests {
     /// The open alert, asserting its heading.
     fn alert_headed(heading: &str) -> adw::AlertDialog {
         use libadwaita::prelude::AlertDialogExt;
-        pump(50);
+        assert!(
+            pump_until(WAIT, || open_alert().is_some()),
+            "no {heading:?} alert"
+        );
         let alert = open_alert().unwrap_or_else(|| panic!("no {heading:?} alert"));
         assert_eq!(alert.heading().as_deref(), Some(heading));
         alert
@@ -4187,24 +4282,34 @@ mod tests {
             }
         }
         button.expect("the dialog's Close button").emit_clicked();
-        pump(100);
+        assert!(
+            pump_until(WAIT, || open_alert().is_none()),
+            "the dialog never closed"
+        );
+        // The response is delivered as the dialog goes.
+        settle();
     }
 
     /// What Escape does: the dialog closes with its close response, Cancel.
     fn press_escape(alert: &adw::AlertDialog) {
         use libadwaita::prelude::AdwDialogExt;
         alert.close();
-        pump(100);
+        assert!(
+            pump_until(WAIT, || open_alert().is_none()),
+            "the dialog never closed"
+        );
+        // The response is delivered as the dialog goes.
+        settle();
     }
 
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_window_running_a_job_asks_before_closing"]
     fn a_window_running_a_job_asks_before_closing() {
         use libadwaita::prelude::AlertDialogExt;
-        let (app, window, _) = scratch_window("close-window");
+        let (app, window, _) = scratch_window_running("close-window", busy_launch("/"));
         let wid = window.window_id().expect("registered");
         let tab = window.selected_tab().expect("seed tab");
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("seed terminal"));
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("seed terminal"));
 
         window.close();
         let alert = alert_headed("Close Window?");
@@ -4217,7 +4322,7 @@ mod tests {
         // A second close while it asks dismisses the dialog (libadwaita's
         // dialog host closes it, answering Cancel) and nothing else.
         window.close();
-        pump(50);
+        settle();
         assert!(open_alert().is_none(), "the dialog is still up");
         assert!(window.is_visible() && modelled(&app, wid));
         assert_eq!(window.imp().close_gate.get(), CloseGate::Ask);
@@ -4240,7 +4345,7 @@ mod tests {
             "the shell never reached its prompt"
         );
         window.close();
-        pump(50);
+        settle();
         assert!(open_alert().is_none(), "an idle window asked");
         assert!(!modelled(&app, wid));
         assert!(!window.is_visible());
@@ -4251,13 +4356,12 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_busy_pane_closed_by_its_action_asks_once"]
     fn a_busy_pane_closed_by_its_action_asks_once() {
-        let (app, window, _) = scratch_window("close-pane");
+        let (app, window, _) = scratch_window_running("close-pane", busy_launch("/"));
         let wid = window.window_id().expect("registered");
         let tab = window.selected_tab().expect("seed tab");
-        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
-        pump(300);
+        split_busy(&tab, "/");
         assert_eq!(tab.pane_count(), 2);
-        run_sleep(
+        wait_busy(
             &tab.terminal_for(tab.focused_pane())
                 .expect("split terminal"),
         );
@@ -4270,16 +4374,16 @@ mod tests {
         tab.activate_action("terminal.close", None)
             .expect("the close-pane action");
         click_close(&alert_headed("Close Pane?"));
-        pump(200);
+        settle();
         assert_eq!(tab.pane_count(), 1, "Close closed the pane");
         assert!(open_alert().is_none());
         assert!(window.is_visible() && modelled(&app, wid));
 
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("last terminal"));
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("last terminal"));
         tab.activate_action("terminal.close", None)
             .expect("the close-pane action");
         click_close(&alert_headed("Close Pane?"));
-        pump(200);
+        settle();
         assert!(open_alert().is_none(), "the window's close asked again");
         assert!(!modelled(&app, wid), "the last pane took the window");
         assert!(!window.is_visible());
@@ -4293,11 +4397,12 @@ mod tests {
         let (app, window, _) = scratch_window("close-tab");
         let wid = window.window_id().expect("registered");
         window.create_tab(None);
-        pump(300);
+        settle();
         assert_eq!(window.tab_view().n_pages(), 2);
         let tab = window.selected_tab().expect("the new tab");
         let tid = tab.tab_id().expect("modelled tab");
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("tab terminal"));
+        split_busy(&tab, "/");
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("tab terminal"));
         let page = window.tab_view().page(&tab);
 
         window.tab_view().close_page(&page);
@@ -4307,7 +4412,7 @@ mod tests {
 
         WidgetExt::activate_action(&window, "win.close-tab", None).expect("the close-tab action");
         click_close(&alert_headed("Close Tab?"));
-        pump(200);
+        settle();
         assert_eq!(window.tab_view().n_pages(), 1, "Close removed the tab");
         assert!(app.workspace().borrow().tab(tid).is_none());
         assert!(open_alert().is_none());
@@ -4320,21 +4425,19 @@ mod tests {
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh dont_ask_again_turns_the_question_off"]
     fn dont_ask_again_turns_the_question_off() {
         use crate::presenter::test_support::pump_until;
-        let (app, window, config_file) = scratch_window("close-dont-ask");
+        let (app, window, config_file) = scratch_window_running("close-dont-ask", busy_launch("/"));
         let tab = window.selected_tab().expect("seed tab");
-        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
-        pump(300);
-        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
-        pump(300);
+        split_busy(&tab, "/");
+        split_busy(&tab, "/");
         assert_eq!(tab.pane_count(), 3);
 
         // Preferences stays open meanwhile: its switch must follow.
         crate::preferences::show_preferences(&window);
-        pump(100);
+        settle();
         let switch = switch_titled("Confirm Closing Running Processes");
         assert!(switch.is_active());
 
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
         tab.activate_action("terminal.close", None)
             .expect("the close-pane action");
         let alert = alert_headed("Close Pane?");
@@ -4354,10 +4457,10 @@ mod tests {
             "the preference was not saved"
         );
 
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
         tab.activate_action("terminal.close", None)
             .expect("the close-pane action");
-        pump(200);
+        settle();
         assert!(open_alert().is_none(), "asked with the preference off");
         assert_eq!(tab.pane_count(), 1);
     }
@@ -4366,7 +4469,7 @@ mod tests {
     fn two_idle_tabs(window: &Window) {
         use crate::presenter::test_support::pump_until;
         window.create_tab(None);
-        pump(300);
+        settle();
         assert_eq!(window.tab_view().n_pages(), 2);
         assert!(
             pump_until(Duration::from_secs(10), || window.busy_panes().is_empty()),
@@ -4420,7 +4523,7 @@ mod tests {
         two_idle_tabs(&window);
 
         window.close();
-        pump(50);
+        settle();
         assert!(open_alert().is_none(), "asked with the question off");
         assert!(!modelled(&app, wid));
         assert!(!window.is_visible());
@@ -4436,7 +4539,8 @@ mod tests {
         let wid = window.window_id().expect("registered");
         two_idle_tabs(&window);
         let tab = window.selected_tab().expect("a tab");
-        run_sleep(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
+        split_busy(&tab, "/");
+        wait_busy(&tab.terminal_for(tab.focused_pane()).expect("a terminal"));
 
         window.close();
         let alert = alert_headed("Close Window?");
@@ -4450,40 +4554,21 @@ mod tests {
         assert!(!window.is_visible());
     }
 
-    /// Runs `command` in `dir` in `terminal`'s shell and waits until `name`
-    /// holds the foreground.
-    fn run_in(
-        terminal: &crate::terminal_widget::TerminalWidget,
-        dir: &str,
-        command: &str,
-        name: &str,
-    ) {
-        use crate::presenter::test_support::pump_until;
-        terminal.send_bytes(format!("cd {dir} && {command}\r").as_bytes());
-        assert!(
-            pump_until(Duration::from_secs(10), || terminal
-                .foreground_job()
-                .is_some_and(|job| job.name.as_deref() == Some(name))),
-            "the shell never ran {name}"
-        );
-    }
-
     /// Two busy panes in different directories give two rows, each with its
     /// own directory, in layout order.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh each_busy_pane_gets_its_own_row"]
     fn each_busy_pane_gets_its_own_row() {
         use libadwaita::prelude::AlertDialogExt;
-        let (_app, window, _) = scratch_window("close-rows");
+        let (_app, window, _) = scratch_window_running("close-rows", busy_launch("/tmp"));
         let tab = window.selected_tab().expect("seed tab");
         let first = tab.terminal_for(tab.focused_pane()).expect("seed terminal");
-        tab.split_focused(tililix_core::SplitDirection::Horizontal, None);
-        pump(300);
+        split_busy(&tab, "/");
         let second = tab
             .terminal_for(tab.focused_pane())
             .expect("split terminal");
-        run_in(&first, "/tmp", "sleep 30", "sleep");
-        run_in(&second, "/", "sleep 30", "sleep");
+        wait_busy(&first);
+        wait_busy(&second);
 
         window.close();
         let alert = alert_headed("Close Window?");
@@ -4549,7 +4634,7 @@ mod tests {
         assert_eq!(selected_index(&window), 2);
 
         window.observe_key_release(gdk4::Key::Control_L);
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert!(!model.is_cycling());
         assert_eq!(model.active, tabs[0]);
@@ -4589,7 +4674,7 @@ mod tests {
     fn cycle_in_two_tabs_flips_at_once_without_a_card() {
         let (app, window, _) = scratch_window("cycle-two");
         window.create_tab(None);
-        pump(300);
+        settle();
         let wid = window.window_id().expect("registered");
         let tabs = model_of(&app, wid).tabs.clone();
         assert_eq!(model_of(&app, wid).active, tabs[1]);
@@ -4597,7 +4682,7 @@ mod tests {
         for expected in [tabs[0], tabs[1]] {
             window.imp().held_mods.set(tililix_core::KeyModifiers::CTRL);
             run_action(&window, "win.cycle-tabs");
-            pump(300);
+            settle();
             let model = model_of(&app, wid);
             assert_eq!(model.active, expected, "each held press flips at once");
             assert!(!model.is_cycling());
@@ -4658,7 +4743,7 @@ mod tests {
             "Alt and Shift do not hold it"
         );
         window.observe_key_release(gdk4::Key::Control_L);
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert!(!model.is_cycling());
         assert_eq!(model.active, candidate);
@@ -4745,7 +4830,7 @@ mod tests {
         assert_eq!(selected_index(&window), 2, "nothing selected before Enter");
 
         assert_eq!(press(gdk4::Key::Return), Stop);
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert!(!model.is_cycling());
         assert_eq!(model.active, tabs[0]);
@@ -4766,7 +4851,7 @@ mod tests {
         // The history is t2, t1, t0: row 1 is t1. The pointer's row, not the
         // candidate, is what a click names.
         card.activate_row_for_test(1);
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert!(!model.is_cycling());
         assert_eq!(model.active, tabs[1]);
@@ -4937,7 +5022,7 @@ mod tests {
         assert_eq!(card.candidate(), Some(0), "the highlight follows the wrap");
 
         window.observe_key_release(gdk4::Key::Control_L);
-        pump(100);
+        settle();
         assert!(!card.is_shown(), "a commit hides it");
 
         step_with_ctrl(&window);
@@ -4955,8 +5040,10 @@ mod tests {
         let card = window.imp().switcher.clone();
         step_with_ctrl(&window);
         assert!(!card.is_shown());
-        pump(400);
-        assert!(card.is_shown(), "still cycling after the delay");
+        assert!(
+            pump_until(WAIT, || card.is_shown()),
+            "still cycling after the delay"
+        );
         assert_eq!(card.candidate(), Some(1));
     }
 
@@ -4970,7 +5057,7 @@ mod tests {
         assert!(window.imp().switcher_timer.borrow().is_some());
         window.observe_key_release(gdk4::Key::Control_L);
         assert!(window.imp().switcher_timer.borrow().is_none());
-        pump(400);
+        settle();
         assert!(!card.is_shown(), "the delay must not show a finished cycle");
     }
 
@@ -5000,7 +5087,7 @@ mod tests {
         let tabs = model_of(&app, wid).tabs.clone();
         let summary = app.workspace().borrow_mut().close_tab(tabs[0]);
         crate::reconcile::apply(&app, &summary.expect("close"));
-        pump(100);
+        settle();
         assert!(!model_of(&app, wid).is_cycling());
         assert_cycle_forgotten(&window);
     }
@@ -5015,7 +5102,7 @@ mod tests {
         assert!(window.imp().switcher.is_shown());
         let view = window.tab_view();
         view.set_selected_page(&view.nth_page(1));
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert!(!model.is_cycling());
         assert_eq!(model.active, model.tabs[1]);
@@ -5046,17 +5133,17 @@ mod tests {
     fn focus_dispatches_keys_only_in_a_terminal() {
         let (_app, window, _wid) = three_tab_window("keys-outside");
         window.present();
-        pump(100);
+        settle();
         let tab = window.selected_tab().expect("a selected tab");
         let terminal = tab
             .terminal_for(tab.focused_pane())
             .expect("the focused terminal");
         terminal.grab_focus();
-        pump(50);
+        settle();
         assert!(window.focus_dispatches_keys());
         window.tab_view().set_focusable(true);
         assert!(window.tab_view().grab_focus());
-        pump(50);
+        settle();
         assert!(!window.focus_dispatches_keys());
     }
 
@@ -5067,10 +5154,10 @@ mod tests {
     fn tab_keys_work_with_the_focus_outside_a_terminal() {
         let (app, window, wid) = three_tab_window("keys-outside-send");
         window.present();
-        pump(100);
+        settle();
         window.tab_view().set_focusable(true);
         assert!(window.tab_view().grab_focus());
-        pump(50);
+        settle();
         assert!(!window.focus_dispatches_keys());
         // The press goes to the window's capture controllers: the one the
         // window installed answers true (event taken) for a tab key.
@@ -5086,7 +5173,7 @@ mod tests {
                 .filter(|c| c.propagation_phase() == gtk4::PropagationPhase::Capture)
                 .any(|c| c.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &0u32, &mods]));
             assert!(taken, "the window took the key");
-            pump(100);
+            settle();
         };
         let ctrl = gdk4::ModifierType::CONTROL_MASK;
         send(gdk4::Key::Page_Down, ctrl);
@@ -5097,7 +5184,7 @@ mod tests {
         );
         window.tab_view().set_focusable(true);
         assert!(window.tab_view().grab_focus());
-        pump(50);
+        settle();
         send(gdk4::Key::Tab, ctrl);
         let model = model_of(&app, wid);
         assert_eq!(
@@ -5106,7 +5193,7 @@ mod tests {
             "Ctrl+Tab picks the tab used before"
         );
         window.observe_key_release(gdk4::Key::Control_L);
-        pump(100);
+        settle();
         let model = model_of(&app, wid);
         assert_eq!(model.active, model.tabs[2], "the release selects it");
     }

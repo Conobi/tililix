@@ -30,6 +30,10 @@ jiff = { workspace = true }
 clap = { workspace = true }
 clap_mangen = { workspace = true }
 
+[features]
+# Hooks that let other crates' tests damage stored data; never enabled in a release build.
+test-hooks = []
+
 [dev-dependencies]
 regex = { workspace = true }
 proptest = "1"

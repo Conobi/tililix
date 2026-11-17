@@ -1,27 +1,59 @@
 //! The pane's search (the spec's `PaneSearch`): card state, the pane's
-//! worker, its latest results and the selection. It lives on the widget, so
-//! a pane moved to another tab or window keeps its query, corner, counter
-//! and search; the wrapper rebuilds the card from it (`build_search_ui`).
+//! maintainer handle, its latest results and the selection. It lives on the
+//! widget, so a pane moved to another tab or window keeps its query, corner,
+//! counter and search; the wrapper rebuilds the card from it
+//! (`build_search_ui`).
 //!
-//! The only file of this widget that speaks tililix-term's search API.
+//! The maintainer lives as long as the pane's terminal; the card only tells it
+//! when events are wanted and which needle to answer. The only files of this
+//! widget that speak tililix-term's search API are this one and
+//! `search_cells`.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
-use tililix_core::search::index::AbsRow;
-use tililix_core::search::matches::{Nav, Restart, Want};
-use tililix_core::search::view::{
-    after_update, applies, navigate, typing_pick, PendingPick, PickFrom, Selection, ViewRows,
+use tililix_core::search::matcher::Key;
+use tililix_core::search::matches::{MatchSet, Nav, Want};
+use tililix_core::search::progress::Progress;
+use tililix_core::search::select::{
+    after_update, applies, navigate, typing_pick, PendingPick, PickFrom, Selection, ViewLines,
 };
-use tililix_core::search::{counter_label, normalize_query, scroll_target, Corner};
-use tililix_term::search::{Command, SearchUpdate, Worker};
+use tililix_core::search::{
+    card_state, marks_on_screen, normalize_query, scroll_target, Corner, MarkView, Spinner,
+};
+use tililix_term::maintainer::{
+    Command, Event, Maintainer, MarksUpdate, MatchesUpdate, ProgressUpdate,
+};
+use tililix_vt::lines::{LineCell, LocateResume};
 use tililix_vt::snapshot::{ScreenKey, Viewport};
 
 use crate::find_card::{counter_description, CardEvent, FindCard};
+
+/// Rows one navigation hold formats before it lets go of the lock.
+const PLACE_ROWS: usize = 512;
+
+/// How far placing a match got over several lock holds.
+#[derive(Clone, Copy, Default)]
+pub(in crate::terminal_widget) struct PlaceProgress {
+    resume: Option<LocateResume>,
+    /// The match's first byte, once located.
+    start: Option<LineCell>,
+}
+
+/// Where the selected match was located: absolute rows and columns of its
+/// first and last byte, valid while the terminal's layout generation holds.
+#[derive(Clone, Copy)]
+pub(in crate::terminal_widget) struct Placed {
+    pub(in crate::terminal_widget) key: Key,
+    pub(in crate::terminal_widget) start: LineCell,
+    pub(in crate::terminal_widget) end: LineCell,
+    pub(in crate::terminal_widget) layout: u64,
+}
 
 /// The card and the marks strip of one wrapper.
 pub(crate) struct SearchUi {
@@ -29,33 +61,56 @@ pub(crate) struct SearchUi {
     pub(crate) marks: gtk4::DrawingArea,
 }
 
-/// The newest-wins hand-off from the worker thread: the latest update and
-/// whether an idle source is queued to apply it. Never locked inside the
-/// terminal lock.
-///
-/// A post reports the strongest restart since its screen's previous post, so
-/// a post that is never applied (overwritten here, or dropped as stale) must
-/// not take its restart with it: it is carried into that screen's next post.
-/// Otherwise a `Grid` restart followed by a quiet post would reach the card
-/// as no restart, and the selection would clear instead of re-selecting.
+/// What the maintainer posted since the main thread last looked.
 #[derive(Default)]
-pub(crate) struct Slot {
-    inner: Mutex<SlotInner>,
+pub(crate) struct Drained {
+    matches: Option<MatchesUpdate>,
+    marks: Option<MarksUpdate>,
+    progress: Option<ProgressUpdate>,
+}
+
+/// The newest-wins hand-off from the maintainer thread: the latest event of
+/// each kind and whether an idle source is queued to apply them. Never locked
+/// inside the terminal lock.
+#[derive(Default)]
+pub(crate) struct Inbox {
+    inner: Mutex<InboxInner>,
 }
 
 #[derive(Default)]
-struct SlotInner {
-    update: Option<SearchUpdate>,
+struct InboxInner {
+    drained: Drained,
     /// An idle source is queued.
     queued: bool,
-    /// Restarts of unapplied posts, per screen (primary, alternate).
-    carried: [Option<Restart>; 2],
 }
 
-impl SlotInner {
-    fn carry(&mut self, update: &SearchUpdate) {
-        let carried = &mut self.carried[screen_index(update.screen)];
-        *carried = (*carried).max(update.restarted);
+impl Inbox {
+    /// Maintainer thread: keeps `event` over an unapplied older one of its
+    /// kind; true when no idle source is queued yet, so the caller queues one.
+    pub(crate) fn put(&self, event: Event) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        match event {
+            Event::Matches(u) => inner.drained.matches = Some(u),
+            Event::Marks(u) => inner.drained.marks = Some(u),
+            Event::Progress(u) => inner.drained.progress = Some(u),
+        }
+        !std::mem::replace(&mut inner.queued, true)
+    }
+
+    /// Main thread: everything posted so far; the next `put` queues a new
+    /// source.
+    fn take(&self) -> Drained {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.queued = false;
+        std::mem::take(&mut inner.drained)
+    }
+
+    /// Forgets everything (the card closed).
+    fn clear(&self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drained = Drained::default();
     }
 }
 
@@ -67,67 +122,50 @@ fn screen_index(screen: ScreenKey) -> usize {
     }
 }
 
-impl Slot {
-    /// Worker thread: keeps `update` (an unapplied older one is dropped, its
-    /// restart carried); true when no idle source is queued yet, so the caller
-    /// queues one.
-    pub(crate) fn put(&self, update: SearchUpdate) -> bool {
-        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(old) = slot.update.take() {
-            slot.carry(&old);
-        }
-        slot.update = Some(update);
-        !std::mem::replace(&mut slot.queued, true)
-    }
-
-    /// Main thread: the newest update, with the strongest restart of its
-    /// screen's unapplied posts; the next `put` queues a new source.
-    pub(crate) fn take(&self) -> Option<SearchUpdate> {
-        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.queued = false;
-        let mut update = slot.update.take()?;
-        let carried = slot.carried[screen_index(update.screen)].take();
-        update.restarted = update.restarted.max(carried);
-        Some(update)
-    }
-
-    /// Main thread: `update` was taken but dropped as stale; its restart goes
-    /// to its screen's next post.
-    pub(crate) fn carry(&self, update: &SearchUpdate) {
-        let mut slot = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        slot.carry(update);
-    }
-
-    /// Forgets everything (the worker is gone).
-    pub(crate) fn clear(&self) {
-        *self.inner.lock().unwrap_or_else(PoisonError::into_inner) = SlotInner::default();
-    }
+/// The marks strip's input: what the maintainer posted, and the view the strip
+/// was last placed for (cleared when new marks arrive, so the next placement
+/// runs).
+#[derive(Default)]
+struct MarksState {
+    /// Absolute rows, with the layout generation they were computed for.
+    posted: Option<(Arc<[u64]>, u64)>,
+    placed_for: Option<MarkView>,
 }
 
-/// The primary screen's selection key and the post it was made in.
-type SavedPrimary = (Option<(AbsRow, u32)>, SearchUpdate);
-
-/// The pane's search state. Invariant: `worker` is `Some` exactly while
-/// `open` (unless the worker failed to start).
+/// The pane's search state. Invariant: the maintainer is `Some` from the
+/// terminal's creation to `dispose` (unless it failed to start); events flow
+/// only while `open`.
 #[derive(Default)]
 pub(in crate::terminal_widget) struct SearchState {
     pub(in crate::terminal_widget) open: Cell<bool>,
-    /// The entry's text as typed; normalised only on its way to the worker.
+    /// The entry's text as typed; normalised only on its way to the maintainer.
     pub(in crate::terminal_widget) query: RefCell<String>,
     pub(in crate::terminal_widget) corner: Cell<Corner>,
-    pub(in crate::terminal_widget) worker: RefCell<Option<Worker>>,
+    pub(in crate::terminal_widget) maintainer: RefCell<Option<Maintainer>>,
     /// The newest needle's generation.
     pub(in crate::terminal_widget) generation: Cell<u64>,
-    pub(in crate::terminal_widget) slot: Arc<Slot>,
-    /// The last applied post.
-    pub(in crate::terminal_widget) latest: RefCell<Option<SearchUpdate>>,
-    /// The current match, by key (valid in `latest`'s epoch).
-    pub(in crate::terminal_widget) selected: Cell<Option<(AbsRow, u32)>>,
-    /// While the alternate screen shows: the primary screen's selection and
-    /// the post it was made in, so leaving it follows the key across the
-    /// primary copy's changes.
-    saved_primary: RefCell<Option<SavedPrimary>>,
+    /// Bytes of the newest needle, as sent.
+    needle_len: Cell<usize>,
+    pub(in crate::terminal_widget) inbox: Arc<Inbox>,
+    /// The last applied match set, with the needle length it answers.
+    pub(in crate::terminal_widget) latest: RefCell<Option<MatchesUpdate>>,
+    pub(in crate::terminal_widget) latest_len: Cell<usize>,
+    /// The current match of each screen (primary, alternate), by key.
+    selected: Cell<[Option<Key>; 2]>,
     pub(in crate::terminal_widget) pending: Cell<Option<PendingPick>>,
+    /// The last applied progress, for the newest needle.
+    progress: Cell<Option<ProgressUpdate>>,
+    /// When the search began building, and the timer that shows the spinner.
+    pub(in crate::terminal_widget) building_since: Cell<Option<Instant>>,
+    spinner_timer: RefCell<Option<glib::SourceId>>,
+    /// Where the selected match was last located, for the frame to draw.
+    pub(in crate::terminal_widget) placed: Cell<Option<Placed>>,
+    /// The frame found the selected match unplaceable for the current layout: locate it again
+    /// (once per key and layout), from an idle.
+    pub(super) relocate: Cell<Option<(Key, u64)>>,
+    pub(super) relocated: Cell<Option<(Key, u64)>>,
+    /// The timer of a match being placed over several lock turns.
+    place_timer: RefCell<Option<glib::SourceId>>,
     /// The card's entry has the keys: the pane keeps its focused look.
     pub(in crate::terminal_widget) card_focused: Cell<bool>,
     /// The keys belong in the card: set when its entry takes them, cleared
@@ -140,38 +178,46 @@ pub(in crate::terminal_widget) struct SearchState {
     pub(in crate::terminal_widget) user_scroll_epoch: Cell<u64>,
     pub(in crate::terminal_widget) card: RefCell<Option<FindCard>>,
     pub(in crate::terminal_widget) marks: RefCell<Option<gtk4::DrawingArea>>,
+    /// The marks the maintainer posted, and where they were last placed.
+    marks_state: RefCell<MarksState>,
     /// Screen rows of the marks, and the scrollback's rows.
     pub(in crate::terminal_widget) mark_rows: Rc<RefCell<(Vec<usize>, usize)>>,
+    /// What the last frame saw of the terminal.
+    pub(super) view_seen: Cell<Option<MarkView>>,
     /// Logical px of header or context rule over the pane's top.
     pub(in crate::terminal_widget) top_inset: Cell<i32>,
     /// The card's colours, from this pane's scheme; one class per pane, kept
     /// across the cards its wrappers build.
     pub(in crate::terminal_widget) style: std::cell::OnceCell<crate::scoped_css::ScopedStyle>,
-    /// The needle, epoch and count the marks were computed for: two needles
-    /// with the same count (both capped) have different marks.
-    marks_for: Cell<Option<(u64, u32, usize)>>,
-    /// The needle and count, and when either last changed.
-    count_since: Cell<Option<(u64, usize, std::time::Instant)>>,
-    last_marks: Cell<Option<std::time::Instant>>,
-    /// The queued marks re-check; removed when the card closes.
-    marks_timer: RefCell<Option<glib::SourceId>>,
-    #[cfg(test)]
-    pub(in crate::terminal_widget) applied: Cell<u64>,
-    #[cfg(test)]
-    pub(in crate::terminal_widget) pokes: Cell<u64>,
+}
+
+impl SearchState {
+    /// The current match of `screen`.
+    pub(in crate::terminal_widget) fn selected(&self, screen: ScreenKey) -> Option<Key> {
+        self.selected.get()[screen_index(screen)]
+    }
+
+    fn set_selected(&self, screen: ScreenKey, key: Option<Key>) {
+        let mut all = self.selected.get();
+        all[screen_index(screen)] = key;
+        self.selected.set(all);
+    }
 }
 
 impl super::TerminalWidget {
-    /// Tells the worker new output may be there (output, resize, reveal):
-    /// only while the card is open and the pane is visible.
+    /// Tells the maintainer new output or a new grid may be there (output,
+    /// resize, reveal, a reflow step). Pokes merge, and a hidden pane's are
+    /// spaced by the maintainer itself.
     pub(in crate::terminal_widget) fn search_poke(&self) {
-        if !self.search.open.get() || !self.is_visible() {
-            return;
+        if let Some(maintainer) = self.search.maintainer.borrow().as_ref() {
+            maintainer.poke();
         }
-        if let Some(worker) = self.search.worker.borrow().as_ref() {
-            worker.send(Command::Output);
-            #[cfg(test)]
-            self.search.pokes.set(self.search.pokes.get() + 1);
+    }
+
+    /// Tells the maintainer whether the pane is on screen.
+    pub(in crate::terminal_widget) fn search_set_visible(&self, visible: bool) {
+        if let Some(maintainer) = self.search.maintainer.borrow().as_ref() {
+            maintainer.set_visible(visible);
         }
     }
 
@@ -181,42 +227,62 @@ impl super::TerminalWidget {
         epoch.set(epoch.get().wrapping_add(1));
     }
 
-    /// The worker for this pane. Its `post` stores the update in the slot and
-    /// queues one idle source when none is pending (the output wake's
-    /// pattern); the idle applies it on the main thread.
-    fn spawn_worker(&self) -> std::io::Result<Worker> {
-        let shared = self
-            .shared
-            .borrow()
-            .clone()
-            // i18n-ignore: logged only ("search unavailable")
-            .ok_or_else(|| std::io::Error::other("the pane has no terminal"))?;
-        let slot = Arc::clone(&self.search.slot);
+    /// Starts the pane's maintainer, once its terminal is shared. Its `post`
+    /// stores the event in the inbox and queues one idle source when none is
+    /// pending (the output wake's pattern); the idle applies them on the main
+    /// thread.
+    pub(in crate::terminal_widget) fn spawn_maintainer(&self) {
+        #[cfg(test)]
+        if !crate::terminal_widget::MAINTAINERS_FOR_TEST.get() {
+            return;
+        }
+        let Some(shared) = self.shared.borrow().clone() else {
+            return;
+        };
+        let inbox = Arc::clone(&self.search.inbox);
         let ctx = glib::MainContext::default();
-        // Cloned as an `Arc` on the worker thread: cloning the weak ref itself
-        // takes a strong ref for a moment, and its release could then be the
-        // widget's last, running `dispose` off the main thread.
+        // Cloned as an `Arc` on the maintainer thread: cloning the weak ref
+        // itself takes a strong ref for a moment, and its release could then be
+        // the widget's last, running `dispose` off the main thread.
         let widget = Arc::new(glib::SendWeakRef::from(self.obj().downgrade()));
-        Worker::spawn(
+        let spawned = Maintainer::spawn(
             shared,
-            Box::new(move |update| {
-                if slot.put(update) {
+            Box::new(move |event| {
+                if inbox.put(event) {
                     let widget = Arc::clone(&widget);
                     super::pty_io::post_wake(&ctx, move || {
                         if let Some(widget) = widget.upgrade() {
-                            widget.imp().apply_search_update();
+                            widget.imp().apply_search_events();
                         }
                     });
                 }
             }),
-        )
+        );
+        match spawned {
+            Ok(maintainer) => *self.search.maintainer.borrow_mut() = Some(maintainer),
+            Err(e) => log::warn!("search unavailable: {e}"),
+        }
+    }
+
+    /// Takes the maintainer out for `dispose`, which stops it before the PTY.
+    pub(in crate::terminal_widget) fn maintainer_for_dispose(&self) -> Option<Maintainer> {
+        self.search.open.set(false);
+        self.search.maintainer.take()
+    }
+
+    /// Tells the maintainer, if there is one.
+    fn tell_maintainer(&self, f: impl FnOnce(&Maintainer)) {
+        if let Some(maintainer) = self.search.maintainer.borrow().as_ref() {
+            f(maintainer);
+        }
     }
 
     /// Opens the card, or focuses its entry when it is open; `select` (only
     /// for the find key, which the user presses on purpose) then also selects
     /// the query, which claims PRIMARY. Called from a LOW idle
     /// (`TerminalWidget::open_find`) and, with the card's keys, directly
-    /// (`CardEvent::Find`). Reopening searches for the last query again.
+    /// (`CardEvent::Find`). Reopening searches for the last query again, from
+    /// the maintainer's copy.
     pub(in crate::terminal_widget) fn show_find(&self, select: bool) {
         let s = &self.search;
         let card = s.card.borrow().clone();
@@ -226,12 +292,9 @@ impl super::TerminalWidget {
             }
             return;
         }
-        match self.spawn_worker() {
-            Ok(worker) => *s.worker.borrow_mut() = Some(worker),
-            Err(e) => {
-                log::warn!("search unavailable: {e}");
-                return;
-            }
+        if s.maintainer.borrow().is_none() {
+            log::warn!("search unavailable: the pane has no maintainer");
+            return;
         }
         s.open.set(true);
         let query = s.query.borrow().clone();
@@ -246,9 +309,10 @@ impl super::TerminalWidget {
         }
     }
 
-    /// Closes the card: stops and joins the worker (outside any lock hold),
-    /// drops results still in the slot, clears the highlights and gives the
-    /// terminal the keys. The viewport is not touched; the query is kept.
+    /// Closes the card: tells the maintainer (it drops the match set, never
+    /// its copy), drops results still in the inbox, clears the highlights and
+    /// gives the terminal the keys. The viewport is not touched; the query is
+    /// kept.
     pub(in crate::terminal_widget) fn close_find(&self) {
         let s = &self.search;
         if !s.open.replace(false) {
@@ -258,44 +322,39 @@ impl super::TerminalWidget {
         s.card_wants_keys.set(false);
         if let Some(card) = s.card.borrow().clone() {
             card.root.set_visible(false);
+            // A hidden card drops its count and the room it took.
+            card.set_counter("", false, "", true);
         }
-        let worker = s.worker.take();
-        if let Some(Err(e)) = worker.map(Worker::stop) {
-            log::error!("{e}");
-        }
-        // After the join nothing more is put; an idle already queued finds
-        // the slot empty or the card closed.
-        s.slot.clear();
-        s.latest.take();
-        s.selected.set(None);
-        s.saved_primary.take();
-        s.pending.set(None);
-        self.forget_marks();
+        self.tell_maintainer(|m| m.send(Command::CardClosed));
+        // An idle already queued finds the inbox empty or the card closed.
+        s.inbox.clear();
+        self.forget_results();
         // Even a held frame (mode 2026) loses them.
         self.frame
             .snapshot
             .borrow_mut()
-            .set_search(Default::default());
+            .set_search_cells(Default::default());
         self.update_card();
         self.queue_draw();
         self.refocus_after_card();
     }
 
-    /// The highlights a frame draws from `snap`: built from the latest post
-    /// and the selection with that frame's own origin while the card is open
-    /// with a query, none otherwise. No terminal lock: the origin was copied
-    /// in the draw's hold.
-    pub(in crate::terminal_widget) fn search_highlights_for(
-        &self,
-        snap: &tililix_vt::snapshot::Snapshot,
-    ) -> tililix_vt::snapshot::SearchHighlights {
+    /// Drops what the last needle found: the match set, selections, pick,
+    /// progress, marks and timers.
+    fn forget_results(&self) {
         let s = &self.search;
-        if !s.open.get() || s.query.borrow().is_empty() {
-            return Default::default();
+        s.latest.take();
+        s.selected.set([None; 2]);
+        s.placed.set(None);
+        s.pending.set(None);
+        s.progress.set(None);
+        s.building_since.set(None);
+        for timer in [&s.spinner_timer, &s.place_timer] {
+            if let Some(timer) = timer.take() {
+                timer.remove();
+            }
         }
-        let latest = s.latest.borrow();
-        let results = latest.as_ref().map(|u| (u.screen, &*u.matches));
-        tililix_core::search::view::highlights_for(results, s.selected.get(), snap)
+        self.forget_marks();
     }
 
     /// A deliberate move took the keys away from the card (a click on a
@@ -303,12 +362,6 @@ impl super::TerminalWidget {
     /// terminal.
     pub(in crate::terminal_widget) fn release_card_keys(&self) {
         self.search.card_wants_keys.set(false);
-    }
-
-    /// Takes the worker out for `dispose`, which stops it before the PTY.
-    pub(in crate::terminal_widget) fn worker_for_dispose(&self) -> Option<Worker> {
-        self.search.open.set(false);
-        self.search.worker.take()
     }
 
     /// The gated focus grab back to the tab's focused pane; a bare widget
@@ -330,32 +383,44 @@ impl super::TerminalWidget {
         }
     }
 
-    /// Sends the normalised `query` as the new needle and records the
-    /// typing pick its answer resolves.
+    /// Sends the normalised `query` as the new needle, starts a new progress
+    /// epoch and records the typing pick its answer resolves.
+    ///
+    /// `latest` (the old needle's set) is kept on purpose until the new
+    /// needle's first post replaces it, one maintainer round-trip: the
+    /// highlights and the typing pick do not flash empty between keystrokes.
     fn send_needle(&self, query: &str) {
         let s = &self.search;
-        let Some(generation) = s
-            .worker
-            .borrow()
-            .as_ref()
-            .map(|w| w.set_needle(normalize_query(query).into_bytes()))
-        else {
+        let needle = normalize_query(query).into_bytes();
+        let len = needle.len();
+        let Some(generation) = s.maintainer.borrow().as_ref().map(|m| m.set_needle(needle)) else {
             return;
         };
         s.generation.set(generation);
+        s.needle_len.set(len);
+        s.progress.set(None);
+        s.building_since.set(None);
+        let screen = s
+            .latest
+            .borrow()
+            .as_ref()
+            .map_or(ScreenKey::Primary, |u| u.screen);
+        let view = self
+            .view_lines()
+            .filter(|(on, _)| *on == screen)
+            .map(|(_, v)| v);
         let latest = s.latest.borrow();
-        let view = latest.as_ref().and_then(|u| self.view_rows(u));
         let set = latest.as_ref().map(|u| &*u.matches);
         s.pending.set(Some(typing_pick(
             set,
-            s.selected.get(),
+            s.selected(screen),
             view.as_ref(),
             s.user_scroll_epoch.get(),
         )));
     }
 
     /// The entry's text changed. An empty query clears the counter and the
-    /// highlights at once and tells the worker to stop matching (it keeps
+    /// highlights at once and tells the maintainer to stop matching (it keeps
     /// its copy, so the next query is answered from it).
     pub(in crate::terminal_widget) fn set_query(&self, text: &str) {
         let s = &self.search;
@@ -364,14 +429,9 @@ impl super::TerminalWidget {
         }
         *s.query.borrow_mut() = text.to_owned();
         if text.is_empty() {
-            if let Some(worker) = s.worker.borrow().as_ref() {
-                s.generation.set(worker.set_needle(Vec::new()));
-            }
-            s.latest.take();
-            s.selected.set(None);
-            s.saved_primary.take();
-            s.pending.set(None);
-            self.forget_marks();
+            self.tell_maintainer(|m| s.generation.set(m.set_needle(Vec::new())));
+            s.needle_len.set(0);
+            self.forget_results();
             self.update_card();
             self.queue_draw();
             return;
@@ -383,258 +443,409 @@ impl super::TerminalWidget {
     /// open with a non-empty query.
     pub(in crate::terminal_widget) fn find_nav(&self, nav: Nav) -> bool {
         let s = &self.search;
-        if !s.open.get() || s.query.borrow().is_empty() || s.worker.borrow().is_none() {
+        if !s.open.get() || s.query.borrow().is_empty() || s.maintainer.borrow().is_none() {
             return false;
         }
         let epoch = s.user_scroll_epoch.get();
-        let selection = {
-            let latest = s.latest.borrow();
-            match latest.as_ref() {
-                Some(update) => {
-                    let view = self.view_rows(update);
-                    navigate(&update.matches, s.selected.get(), nav, view.as_ref(), epoch)
-                }
-                // No post yet: the pick waits for the first one.
-                None => {
-                    let (from, want) = match nav {
-                        Nav::Next => (PickFrom::BottomRight, Want::AtOrAbove),
-                        Nav::Previous => (PickFrom::TopLeft, Want::AtOrBelow),
-                    };
-                    Selection {
-                        key: None,
-                        pending: Some(PendingPick {
-                            from,
-                            want,
-                            command: Some(epoch),
-                        }),
-                        scroll: None,
-                    }
-                }
+        let screen = s.latest.borrow().as_ref().map(|u| u.screen);
+        let selection = match screen {
+            Some(screen) => {
+                let view = self
+                    .view_lines()
+                    .filter(|(on, _)| *on == screen)
+                    .map(|(_, v)| v);
+                let latest = s.latest.borrow();
+                latest.as_ref().map_or_else(Selection::default, |u| {
+                    navigate(&u.matches, s.selected(screen), nav, view.as_ref(), epoch)
+                })
             }
+            // No post yet: the pick waits for the first one.
+            None => Selection {
+                pending: Some(PendingPick {
+                    from: match nav {
+                        Nav::Next => PickFrom::BottomRight,
+                        Nav::Previous => PickFrom::TopLeft,
+                    },
+                    want: match nav {
+                        Nav::Next => Want::AtOrAbove,
+                        Nav::Previous => Want::AtOrBelow,
+                    },
+                    command: Some(epoch),
+                }),
+                ..Selection::default()
+            },
         };
-        self.apply_selection(selection);
+        self.apply_selection(selection, screen.unwrap_or(ScreenKey::Primary));
         true
     }
 
-    /// The view in `update`'s numbering, read in one terminal lock hold:
-    /// `None` when the terminal's anchor belongs to another epoch (the
-    /// worker restarted; its next post brings the new numbering).
-    fn view_rows(&self, update: &SearchUpdate) -> Option<ViewRows> {
-        let (anchor, (_, offset, len)) =
-            self.with_terminal(LockSite::Other, |t| (t.row_anchor(), t.scrollbar_state()))?;
-        let base = match update.screen {
-            ScreenKey::Alternate => 0,
-            ScreenKey::Primary => {
-                let at = anchor.filter(|a| a.mark.epoch == update.matches.epoch())?;
-                at.mark.abs.checked_sub(at.y)?
+    /// The lines the view shows, in the numbering of the screen the terminal
+    /// shows, read in one terminal lock hold. `None` while the index does not
+    /// reach the view.
+    fn view_lines(&self) -> Option<(ScreenKey, ViewLines)> {
+        self.with_terminal(LockSite::Other, |t| {
+            let (_, offset, len) = t.scrollbar_state();
+            match t.active_screen() {
+                // An alternate screen's lines are named by screen row.
+                screen @ ScreenKey::Alternate => Some((
+                    screen,
+                    ViewLines {
+                        first: 0,
+                        last: len.checked_sub(1)?,
+                    },
+                )),
+                screen @ ScreenKey::Primary => {
+                    let pruned = t.line_state().ok()?.rows_pruned;
+                    let (first, last) = t.view_lines(pruned, offset, len)?;
+                    Some((screen, ViewLines { first, last }))
+                }
             }
-        };
-        Some(ViewRows {
-            base,
-            rows: base + offset..base + offset + len,
         })
+        .flatten()
     }
 
-    /// The idle source: applies the newest post. Dropped when the card closed
-    /// or it answers an older needle. A screen switch saves or restores the
-    /// primary screen's selection with the post it was made in; then the
-    /// selection follows the rules of `after_update`; the counter, the marks
-    /// and a draw follow.
-    pub(in crate::terminal_widget) fn apply_search_update(&self) {
+    /// The idle source: applies what the maintainer posted. Dropped when the
+    /// card closed; an answer to an older needle is ignored. The counter and a
+    /// draw follow.
+    pub(in crate::terminal_widget) fn apply_search_events(&self) {
         let s = &self.search;
-        let Some(update) = s.slot.take() else {
-            return;
-        };
-        if !applies(s.open.get(), s.generation.get(), update.generation) {
-            if s.open.get() {
-                s.slot.carry(&update);
-            }
+        let drained = s.inbox.take();
+        if !s.open.get() {
             return;
         }
-        let mut before = s.latest.take();
-        let switched = before.as_ref().is_some_and(|b| b.screen != update.screen);
-        if switched {
-            match update.screen {
-                ScreenKey::Alternate => {
-                    *s.saved_primary.borrow_mut() =
-                        before.take().map(|primary| (s.selected.take(), primary));
-                }
-                ScreenKey::Primary => {
-                    let saved = s.saved_primary.take();
-                    s.selected.set(saved.as_ref().and_then(|(key, _)| *key));
-                    before = saved.map(|(_, primary)| primary);
-                }
-            }
+        if let Some(update) = drained.progress {
+            self.apply_progress(update);
         }
-        let needs_view = s.pending.get().is_some() || update.restarted.is_some();
-        let view = needs_view.then(|| self.view_rows(&update)).flatten();
-        let selection = after_update(
-            &update.matches,
-            before.as_ref().map(|b| &*b.matches),
-            s.selected.get(),
-            update.restarted,
-            s.pending.get(),
-            view.as_ref(),
-            s.user_scroll_epoch.get(),
-        );
-        *s.latest.borrow_mut() = Some(update);
-        #[cfg(test)]
-        s.applied.set(s.applied.get() + 1);
-        self.apply_selection(selection);
-        self.marks_check();
-    }
-
-    /// Hides the strip and drops its rows and timing (closed card, empty
-    /// query).
-    fn forget_marks(&self) {
-        let s = &self.search;
-        *s.mark_rows.borrow_mut() = (Vec::new(), 0);
-        s.marks_for.set(None);
-        s.count_since.set(None);
-        s.last_marks.set(None);
-        if let Some(timer) = s.marks_timer.take() {
-            timer.remove();
+        if let Some(update) = drained.matches {
+            self.apply_matches(update);
         }
-        if let Some(marks) = s.marks.borrow().clone() {
-            marks.set_visible(false);
-        }
-    }
-
-    /// Recomputes the marks when `marks_due` says so: every match's start row
-    /// (sampled to 1024), as screen rows with the latest snapshot's origin
-    /// (base 0 on the alternate screen). While a pass waits for a stable
-    /// count or the interval, one timeout re-checks; nothing runs closed.
-    fn marks_check(&self) {
-        use std::time::{Duration, Instant};
-        use tililix_core::search::schedule::{marks_due, MARKS_INTERVAL, MARKS_STABLE};
-        let s = &self.search;
-        let latest = s.latest.borrow();
-        let Some(update) = latest.as_ref().filter(|_| s.open.get()) else {
-            return;
-        };
-        let set = &update.matches;
-        let now = Instant::now();
-        let needle = update.generation;
-        let since = match s.count_since.get() {
-            Some((g, len, at)) if (g, len) == (needle, set.len()) => at,
-            _ => {
-                s.count_since.set(Some((needle, set.len(), now)));
-                now
-            }
-        };
-        let up_to_date = s.marks_for.get() == Some((needle, set.epoch(), set.len()));
-        let stable_for = now - since;
-        let since_last = s.last_marks.get().map(|t| now - t);
-        if marks_due(set.complete(), up_to_date, stable_for, since_last) {
-            let snap = self.snapshot();
-            let vp = snap.viewport();
-            let base = match update.screen {
-                ScreenKey::Alternate => Some(0),
-                ScreenKey::Primary => snap
-                    .origin()
-                    .filter(|o| o.epoch == set.epoch())
-                    .map(|o| o.base),
-            };
-            if let Some(base) = base {
-                let rows = tililix_core::search::matches::mark_rows(set)
-                    .into_iter()
-                    .filter_map(|row| usize::try_from(row.checked_sub(base)?).ok())
-                    .collect();
-                *s.mark_rows.borrow_mut() = (rows, usize::try_from(vp.total).unwrap_or(usize::MAX));
-                s.marks_for.set(Some((needle, set.epoch(), set.len())));
-                s.last_marks.set(Some(now));
-            }
-            if let Some(marks) = s.marks.borrow().clone() {
-                marks.set_visible(!set.is_empty() && vp.total > vp.len);
-                marks.queue_draw();
-            }
-        } else if set.complete() && !up_to_date && s.marks_timer.borrow().is_none() {
-            let wait = MARKS_STABLE
-                .saturating_sub(stable_for)
-                .max(since_last.map_or(Duration::ZERO, |l| MARKS_INTERVAL.saturating_sub(l)))
-                .max(Duration::from_millis(1));
-            let weak = self.obj().downgrade();
-            let timer = glib::timeout_add_local_once(wait, move || {
-                if let Some(widget) = weak.upgrade() {
-                    // Fired: its id is spent, not removed.
-                    let _spent = widget.imp().search.marks_timer.take();
-                    widget.imp().marks_check();
-                }
-            });
-            *s.marks_timer.borrow_mut() = Some(timer);
-        }
-    }
-
-    /// Stores a selection; scrolls to its match when it asks to; the counter
-    /// and a draw follow.
-    fn apply_selection(&self, selection: Selection) {
-        let s = &self.search;
-        s.selected.set(selection.key);
-        s.pending.set(selection.pending);
-        if let Some(i) = selection.scroll {
-            self.scroll_to_match(i);
+        if let Some(update) = drained.marks {
+            self.apply_marks(update);
         }
         self.update_card();
         self.queue_draw();
     }
 
-    /// Scrolls so match `i` of the latest post lands a third of the way down:
-    /// one lock hold reads the base from the anchor and scrolls to the screen
-    /// row; then the scrollbar follows (programmatic: no epoch bump).
-    fn scroll_to_match(&self, i: usize) {
+    /// Keeps `update` when it answers the newest needle.
+    fn apply_progress(&self, update: ProgressUpdate) {
         let s = &self.search;
-        let Some((m, screen, epoch)) = s
-            .latest
-            .borrow()
-            .as_ref()
-            .and_then(|u| u.matches.get(i).map(|m| (*m, u.screen, u.matches.epoch())))
-        else {
-            return;
-        };
-        let scrolled = self.with_terminal(LockSite::Other, |t| {
-            let base = match screen {
-                ScreenKey::Alternate => 0,
-                ScreenKey::Primary => {
-                    let at = t.row_anchor().filter(|a| a.mark.epoch == epoch)?;
-                    at.mark.abs.checked_sub(at.y)?
-                }
-            };
-            let (total, offset, len) = t.scrollbar_state();
-            let rows = (
-                usize::try_from(m.start.0.checked_sub(base)?).ok()?,
-                usize::try_from(m.end.0.checked_sub(base)?).ok()?,
-            );
-            let row = scroll_target(rows, Viewport { total, offset, len })?;
-            t.scroll_viewport_to_row(row);
-            Some(())
-        });
-        if scrolled.flatten().is_some() {
-            self.sync_adjustment_from_terminal();
+        if applies(s.open.get(), s.generation.get(), update.generation) {
+            s.progress.set(Some(update));
         }
     }
 
-    /// The counter and the error state from the latest post; none while
-    /// the card is closed.
+    /// Stores a match set and moves the selection by the rules of
+    /// `after_update`. Entering the alternate screen selects nothing: the
+    /// counter shows "0/N" until Next or Previous; the primary screen's
+    /// selection waits for the way back.
+    fn apply_matches(&self, update: MatchesUpdate) {
+        let s = &self.search;
+        if !applies(s.open.get(), s.generation.get(), update.generation) {
+            return;
+        }
+        let screen = update.screen;
+        let before = s.latest.borrow().as_ref().map(|u| u.screen);
+        if screen == ScreenKey::Alternate && before != Some(ScreenKey::Alternate) {
+            s.set_selected(screen, None);
+        }
+        let view = s
+            .pending
+            .get()
+            .and_then(|_| self.view_lines())
+            .filter(|(on, _)| *on == screen)
+            .map(|(_, v)| v);
+        let pending = s.pending.get();
+        let mut selection = after_update(
+            &update.matches,
+            s.selected(screen),
+            pending,
+            view.as_ref(),
+            s.user_scroll_epoch.get(),
+        );
+        // A set that is not complete (the copy is still being built or read)
+        // says nothing final: a pick that found no match waits for the next
+        // set, which the maintainer posts whenever the coverage changes.
+        if selection.key.is_none() && selection.pending.is_none() && !update.matches.complete() {
+            selection.pending = pending;
+        }
+        s.latest_len.set(s.needle_len.get());
+        *s.latest.borrow_mut() = Some(update);
+        self.apply_selection(selection, screen);
+    }
+
+    /// Stores a selection of `screen`; places its match (a user command's
+    /// pick) in view; the counter and a draw follow.
+    fn apply_selection(&self, selection: Selection, screen: ScreenKey) {
+        let s = &self.search;
+        s.set_selected(screen, selection.key);
+        s.pending.set(selection.pending);
+        if let Some(timer) = s.place_timer.take() {
+            timer.remove();
+        }
+        if let (true, Some(key)) = (selection.scroll, selection.key) {
+            self.place_selected(
+                key,
+                s.user_scroll_epoch.get(),
+                true,
+                PlaceProgress::default(),
+            );
+        }
+        self.update_card();
+        self.queue_draw();
+    }
+
+    /// Finds the cells of the match at `key` and, when `scroll`, scrolls so the
+    /// whole match shows (a third of the way down when it was off screen): one
+    /// lock hold locates its first and last byte. A match deep in a huge line
+    /// takes several holds: each formats a bounded number of rows and the rest
+    /// follows from a timer, until the user scrolls or picks again. A match on
+    /// pruned rows is dropped. The cells are kept (`Placed`) so the frame can
+    /// draw a match too deep for its own per-frame locate.
+    pub(in crate::terminal_widget) fn place_selected(
+        &self,
+        key: Key,
+        epoch: u64,
+        scroll: bool,
+        progress: PlaceProgress,
+    ) {
+        enum Step {
+            Done(Placed, bool),
+            Pruned,
+            More(PlaceProgress),
+        }
+        let s = &self.search;
+        let on = s.latest.borrow().as_ref().map(|u| u.screen);
+        // The alternate screen has no history to scroll through.
+        if on != Some(ScreenKey::Primary) || s.user_scroll_epoch.get() != epoch {
+            return;
+        }
+        let needle_len = u64::try_from(s.latest_len.get()).unwrap_or(1).max(1);
+        let step = self
+            .with_terminal(LockSite::Other, |t| {
+                let first = u64::from(key.byte);
+                let last = first + needle_len - 1;
+                let all = [first, last];
+                let all = if last == first { &all[..1] } else { &all[..] };
+                let rest = &all[usize::from(progress.start.is_some())..];
+                let mut cells = [LineCell::Pruned; 2];
+                let located = t
+                    .locate_bytes(
+                        key.line,
+                        rest,
+                        progress.resume.as_ref(),
+                        PLACE_ROWS,
+                        &mut cells,
+                    )
+                    .ok()??;
+                let mut found: Vec<LineCell> = progress.start.into_iter().collect();
+                found.extend_from_slice(&cells[..located.located]);
+                if found.contains(&LineCell::Pruned) {
+                    return Some(Step::Pruned);
+                }
+                if found.len() < all.len() {
+                    // Not there yet; or the line ends before the match does.
+                    return (!located.complete).then_some(Step::More(PlaceProgress {
+                        resume: Some(located.next),
+                        start: found.first().copied(),
+                    }));
+                }
+                let (start, end) = (found[0], found[found.len() - 1]);
+                let pruned = t.line_state().ok()?.rows_pruned;
+                let rows = (start.on_screen(pruned)?.0, end.on_screen(pruned)?.0);
+                let (total, offset, len) = t.scrollbar_state();
+                let scrolled = scroll
+                    && match scroll_target(rows, Viewport { total, offset, len }) {
+                        Some(target) => {
+                            t.scroll_viewport_to_row(target);
+                            true
+                        }
+                        None => false,
+                    };
+                let placed = Placed {
+                    key,
+                    start,
+                    end,
+                    layout: t.reflow_state().layout_generation,
+                };
+                Some(Step::Done(placed, scrolled))
+            })
+            .flatten();
+        match step {
+            Some(Step::Done(placed, scrolled)) => {
+                s.placed.set(Some(placed));
+                if scrolled {
+                    self.sync_adjustment_from_terminal();
+                }
+                self.queue_draw();
+            }
+            Some(Step::Pruned) => {
+                s.set_selected(ScreenKey::Primary, None);
+                self.update_card();
+            }
+            Some(Step::More(next)) => {
+                let weak = self.obj().downgrade();
+                let timer = glib::timeout_add_local_once(Duration::from_millis(1), move || {
+                    if let Some(widget) = weak.upgrade() {
+                        // Fired: its id is spent, not removed.
+                        let _spent = widget.imp().search.place_timer.take();
+                        widget.imp().place_selected(key, epoch, scroll, next);
+                    }
+                });
+                *s.place_timer.borrow_mut() = Some(timer);
+            }
+            None => {}
+        }
+    }
+
+    /// Stores marks that answer the newest needle and places them for the
+    /// view the last frame saw.
+    fn apply_marks(&self, update: MarksUpdate) {
+        let s = &self.search;
+        if !applies(s.open.get(), s.generation.get(), update.generation) {
+            return;
+        }
+        *s.marks_state.borrow_mut() = MarksState {
+            posted: Some((update.rows, update.layout_generation)),
+            placed_for: None,
+        };
+        self.place_marks();
+    }
+
+    /// Puts the marks on the strip for the view the last frame saw, unless
+    /// that is where they already are.
+    fn place_marks(&self) {
+        let s = &self.search;
+        let Some(view) = s.view_seen.get() else {
+            return;
+        };
+        let rows = {
+            let mut state = s.marks_state.borrow_mut();
+            let Some((abs, layout)) = state
+                .posted
+                .clone()
+                .filter(|_| state.placed_for != Some(view))
+            else {
+                return;
+            };
+            state.placed_for = Some(view);
+            marks_on_screen(&abs, layout, view)
+        };
+        let shown = !rows.is_empty() && view.total > view.len;
+        *s.mark_rows.borrow_mut() = (rows, usize::try_from(view.total).unwrap_or(usize::MAX));
+        if let Some(marks) = s.marks.borrow().clone() {
+            marks.set_visible(shown);
+            marks.queue_draw();
+        }
+    }
+
+    /// After a frame: places the relocated match, and re-places the marks
+    /// when its view moved (a prune, new rows, a new layout, a switch of
+    /// screen).
+    pub(super) fn follow_marks(&self) {
+        let s = &self.search;
+        if let Some((key, layout)) = s.relocate.take() {
+            s.relocated.set(Some((key, layout)));
+            let weak = self.obj().downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(widget) = weak.upgrade() {
+                    let imp = widget.imp();
+                    if imp.search.selected(ScreenKey::Primary) == Some(key) {
+                        let epoch = imp.search.user_scroll_epoch.get();
+                        imp.place_selected(key, epoch, false, PlaceProgress::default());
+                    }
+                }
+            });
+        }
+        self.place_marks();
+    }
+
+    /// Hides the strip and drops its rows (closed card, empty query).
+    fn forget_marks(&self) {
+        let s = &self.search;
+        s.marks_state.take();
+        *s.mark_rows.borrow_mut() = (Vec::new(), 0);
+        if let Some(marks) = s.marks.borrow().clone() {
+            marks.set_visible(false);
+        }
+    }
+
+    /// Where the search stands for the newest needle: what its last progress
+    /// post said, or building before the first.
+    fn progress_state(&self) -> Progress {
+        let s = &self.search;
+        match s.progress.get() {
+            Some(p) if p.generation >= s.generation.get() => p.state,
+            _ => Progress::Building {
+                scanned: 0,
+                backlog: 0,
+            },
+        }
+    }
+
+    /// The counter, the error state and the spinner from the latest
+    /// results; none while the card is closed.
     pub(in crate::terminal_widget) fn update_card(&self) {
         let s = &self.search;
         let Some(card) = s.card.borrow().clone() else {
             return;
         };
         let query_empty = !s.open.get() || s.query.borrow().is_empty();
+        let progress = self.progress_state();
+        let building = matches!(progress, Progress::Building { .. });
         let latest = s.latest.borrow();
-        let (selected, total, complete, capped) =
-            latest.as_ref().map_or((None, 0, false, false), |u| {
-                let set = &u.matches;
-                let k = s
-                    .selected
-                    .get()
-                    .and_then(|key| set.index_of(key))
-                    .map(|i| set.k_of(i));
-                (k, set.len(), set.complete(), set.capped())
-            });
-        let (label, error) = counter_label(query_empty, selected, total, complete, capped);
-        let words = counter_description(query_empty, selected, total, capped);
-        card.set_counter(&label, error, &words);
+        let (selected, total, capped) = latest.as_ref().map_or((None, 0, false), |u| {
+            let set: &MatchSet = &u.matches;
+            let k = s
+                .selected(u.screen)
+                .and_then(|key| set.index_of(key))
+                .map(|i| set.k_of(i));
+            (k, set.len(), set.capped())
+        });
+        let since =
+            (building && !query_empty).then(|| s.building_since.get().unwrap_or_else(Instant::now));
+        s.building_since.set(since);
+        let waited = since.map_or(Duration::ZERO, |t| t.elapsed());
+        let needle_len = normalize_query(&s.query.borrow()).len();
+        let state = card_state(
+            query_empty,
+            needle_len,
+            selected,
+            total,
+            capped,
+            &progress,
+            waited,
+        );
+        card.set_counter(
+            &state.label,
+            state.error,
+            &counter_description(&state.words),
+            query_empty,
+        );
+        match state.spinner {
+            Spinner::Hidden => card.set_spinner(None),
+            Spinner::After(wait) => {
+                card.set_spinner(None);
+                self.arm_spinner_timer(wait);
+            }
+            Spinner::Shown(percent) => card.set_spinner(Some(percent)),
+        }
+    }
+
+    /// Re-checks the spinner once its delay has passed.
+    fn arm_spinner_timer(&self, wait: Duration) {
+        let s = &self.search;
+        if s.spinner_timer.borrow().is_some() {
+            return;
+        }
+        let weak = self.obj().downgrade();
+        let timer = glib::timeout_add_local_once(wait.max(Duration::from_millis(1)), move || {
+            if let Some(widget) = weak.upgrade() {
+                // Fired: its id is spent, not removed.
+                let _spent = widget.imp().search.spinner_timer.take();
+                widget.imp().update_card();
+            }
+        });
+        *s.spinner_timer.borrow_mut() = Some(timer);
     }
 
     /// Answers the card.
@@ -755,71 +966,26 @@ impl super::TerminalWidget {
 }
 
 #[cfg(test)]
-mod slot_tests {
+mod inbox_tests {
     use super::*;
-    use tililix_core::search::matches::MatchSet;
 
-    fn post(generation: u64, screen: ScreenKey, restarted: Option<Restart>) -> SearchUpdate {
-        SearchUpdate {
+    fn progress(generation: u64) -> Event {
+        Event::Progress(ProgressUpdate {
             generation,
-            matches: Arc::new(MatchSet::new(1)),
-            screen,
-            restarted,
-            stats: tililix_term::search::WorkerStats::default(),
-        }
+            state: Progress::Complete,
+        })
     }
 
     #[test]
-    fn an_overwritten_post_keeps_its_restart() {
-        let slot = Slot::default();
-        assert!(slot.put(post(1, ScreenKey::Primary, Some(Restart::Grid))));
-        assert!(
-            !slot.put(post(1, ScreenKey::Primary, None)),
-            "one idle source"
-        );
-        let taken = slot.take().expect("an update");
-        assert_eq!(taken.restarted, Some(Restart::Grid));
-        assert!(slot.put(post(1, ScreenKey::Primary, None)));
-        assert_eq!(
-            slot.take().expect("an update").restarted,
-            None,
-            "carried once"
-        );
-    }
-
-    #[test]
-    fn the_strongest_restart_wins_per_screen() {
-        let slot = Slot::default();
-        slot.put(post(1, ScreenKey::Primary, Some(Restart::Lost)));
-        slot.put(post(1, ScreenKey::Primary, Some(Restart::Grid)));
-        slot.put(post(1, ScreenKey::Alternate, Some(Restart::Open)));
-        let alt = slot.take().expect("an update");
-        assert_eq!(
-            alt.restarted,
-            Some(Restart::Open),
-            "the primary's stays with it"
-        );
-        slot.put(post(1, ScreenKey::Primary, None));
-        assert_eq!(
-            slot.take().expect("an update").restarted,
-            Some(Restart::Lost)
-        );
-    }
-
-    #[test]
-    fn a_stale_post_hands_its_restart_on() {
-        let slot = Slot::default();
-        slot.put(post(1, ScreenKey::Primary, Some(Restart::Grid)));
-        let stale = slot.take().expect("an update");
-        slot.carry(&stale);
-        slot.put(post(2, ScreenKey::Primary, None));
-        assert_eq!(
-            slot.take().expect("an update").restarted,
-            Some(Restart::Grid)
-        );
-        slot.put(post(2, ScreenKey::Primary, Some(Restart::Grid)));
-        slot.clear();
-        slot.put(post(3, ScreenKey::Primary, None));
-        assert_eq!(slot.take().expect("an update").restarted, None, "cleared");
+    fn the_inbox_keeps_the_newest_event_of_each_kind_and_queues_one_idle() {
+        let inbox = Inbox::default();
+        assert!(inbox.put(progress(1)), "the first put queues the idle");
+        assert!(!inbox.put(progress(2)), "one idle source");
+        let taken = inbox.take();
+        assert_eq!(taken.progress.map(|p| p.generation), Some(2), "newest wins");
+        assert!(taken.matches.is_none() && taken.marks.is_none());
+        assert!(inbox.put(progress(3)), "taken: the next put queues again");
+        inbox.clear();
+        assert!(inbox.take().progress.is_none(), "cleared");
     }
 }

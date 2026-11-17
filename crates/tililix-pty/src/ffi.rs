@@ -494,7 +494,21 @@ mod writer_tests {
     fn a_closed_reader_is_an_error() {
         let (reader, writer) = pipe();
         drop(reader);
-        let err = super::write_nonblocking(writer.as_fd(), b"x").expect_err("EPIPE");
+        // A child another test forked a moment ago still holds a copy of the read end until
+        // its `execve` closes it, so the error can lag the drop: wait for it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let err = loop {
+            match super::write_nonblocking(writer.as_fd(), b"x") {
+                Err(err) => break err,
+                Ok(_) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "a write with no reader never failed"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        };
         assert_eq!(err.raw_os_error(), Some(libc::EPIPE));
     }
 }
@@ -514,4 +528,19 @@ pub(crate) fn thread_cpu_time() -> std::time::Duration {
     let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
     let nanos = u32::try_from(ts.tv_nsec).unwrap_or(0);
     std::time::Duration::new(secs, nanos)
+}
+
+/// Asks glibc to return freed heap memory to the system.
+///
+/// Freed history pages stay resident in glibc's free lists (the heap cannot
+/// shrink past a live allocation), so after a clear the process keeps the old
+/// history's memory. This releases it, at a cost of about 60 ms for a few
+/// hundred MB and a brief hold of the allocator's arena locks: call it off
+/// the UI thread, and rarely. A no-op where the allocator is not glibc.
+pub fn trim_heap() {
+    #[cfg(target_env = "gnu")]
+    // SAFETY: `malloc_trim` takes no pointers and is safe to call from any thread.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }

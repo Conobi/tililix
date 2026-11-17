@@ -16,7 +16,7 @@ pub fn reset_thread_nice() -> std::io::Result<()> {
 }
 
 /// CPU time the calling thread has used (a vDSO clock, cheap to read): what
-/// the search worker records per lock turn.
+/// the search maintainer records per lock turn.
 pub fn thread_cpu_time() -> std::time::Duration {
     crate::ffi::thread_cpu_time()
 }

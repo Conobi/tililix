@@ -30,8 +30,8 @@ const _: () = assert!(
 pub enum TryLock<T> {
     /// `f` ran exactly once under the lock.
     Done(T),
-    /// The budget passed: `f` did not run, the lock was never held, `demand` is back to its
-    /// value before the call.
+    /// The budget passed (or, for `try_with_terminal_idle`, the terminal was busy): `f` did
+    /// not run, the lock was never held, `demand` is back to its value before the call.
     TimedOut,
     /// Nested on this thread (a bug): nothing ran. Debug builds panic first, as `lock` does.
     Refused,
@@ -145,6 +145,24 @@ impl TerminalShared {
         TryLock::Done(f(&mut guard))
     }
 
+    /// UI thread, background work: runs `f` only if the terminal is free this instant.
+    /// Never waits and never raises `demand`, so the feeding thread keeps the lock to
+    /// itself; `TimedOut` here means busy, not that a budget passed.
+    pub fn try_with_terminal_idle<T>(&self, f: impl FnOnce(&mut Terminal) -> T) -> TryLock<T> {
+        let Some(inside) = enter_once() else {
+            return TryLock::Refused;
+        };
+        let Some(raw) = self.terminal.try_lock() else {
+            return TryLock::TimedOut;
+        };
+        let mut guard = TermGuard {
+            guard: raw,
+            shared: self,
+            _inside: inside,
+        };
+        TryLock::Done(f(&mut guard))
+    }
+
     /// Feeds counted so far. Read it inside the lock that copies a snapshot
     /// to learn which feeds that snapshot holds.
     pub fn fed_count(&self) -> u64 {
@@ -184,13 +202,13 @@ impl TerminalShared {
         self.lock()
     }
 
-    /// True while a parse thread waits for the terminal; the search worker
+    /// True while a parse thread waits for the terminal; the search maintainer
     /// reads it under the lock to end its turn.
     pub fn feeder_waiting(&self) -> bool {
         self.feeder_waiting.load(Ordering::Acquire) > 0
     }
 
-    /// The search worker: [`TerminalShared::lock`] with no demand raised, so
+    /// The search maintainer: [`TerminalShared::lock`] with no demand raised, so
     /// the parse thread's release stays plain unless a draw waits. Nested
     /// calls are refused like `lock`. Release with [`TermGuard::release`]:
     /// fair only under demand, so a waiting draw goes first.
@@ -589,13 +607,14 @@ mod draw_lock_tests {
     use super::*;
     use proptest::prelude::*;
     use std::sync::mpsc;
-    use std::time::{Duration, Instant};
 
     fn shared() -> Arc<TerminalShared> {
         TerminalShared::new(Terminal::without_scrollback(4, 10).expect("terminal"))
     }
 
-    /// Runs `body` while another thread holds `s`'s lock; the holder lets go once `body` returned.
+    /// Runs `body` while another thread holds `s`'s lock; the holder lets go once `body` returned,
+    /// so a `body` that waited for the lock would never return: a try that comes back proves it
+    /// did not wait, with no clock involved.
     fn while_held<T>(s: &Arc<TerminalShared>, body: impl FnOnce() -> T) -> T {
         let (locked_tx, locked_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel::<()>();
@@ -612,19 +631,16 @@ mod draw_lock_tests {
         out
     }
 
-    /// A busy lock gives up within the budget (50 ms only catches a hang) and never runs `f`.
+    /// A busy lock gives up at its budget, while still held, and never runs `f`.
     #[test]
     fn try_lock_times_out_and_never_runs_f() {
         let s = shared();
         let mut ran = false;
-        let (outcome, took) = while_held(&s, || {
-            let started = Instant::now();
-            let outcome = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |_| ran = true);
-            (outcome, started.elapsed())
+        let outcome = while_held(&s, || {
+            s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |_| ran = true)
         });
         assert_eq!(outcome, TryLock::TimedOut);
         assert!(!ran, "f ran without the lock");
-        assert!(took < Duration::from_millis(50), "waited {took:?}");
     }
 
     /// A waiter that gave up no longer counts: the feeder would otherwise hand the lock to nobody.
@@ -644,6 +660,32 @@ mod draw_lock_tests {
         let mut calls = 0;
         let outcome = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |t| {
             calls += 1;
+            t.rows()
+        });
+        assert_eq!(outcome, TryLock::Done(4));
+        assert_eq!(calls, 1);
+        assert_eq!(s.demand(), 0);
+    }
+
+    /// A busy terminal is skipped at once: no wait, `f` never runs, no demand raised.
+    #[test]
+    fn the_idle_try_skips_a_busy_terminal_without_waiting() {
+        let s = shared();
+        let mut ran = false;
+        let outcome = while_held(&s, || s.try_with_terminal_idle(|_| ran = true));
+        assert_eq!(outcome, TryLock::TimedOut);
+        assert!(!ran, "f ran without the lock");
+        assert_eq!(s.demand(), 0);
+    }
+
+    /// Background work must not ask the feeder to hand the lock over.
+    #[test]
+    fn the_idle_try_runs_f_once_and_never_raises_demand() {
+        let s = shared();
+        let mut calls = 0;
+        let outcome = s.try_with_terminal_idle(|t| {
+            calls += 1;
+            assert_eq!(s.demand(), 0, "the idle try raised demand");
             t.rows()
         });
         assert_eq!(outcome, TryLock::Done(4));

@@ -13,7 +13,7 @@ use tililix_render::types::{
     HintStyle, RenderError, RenderedFrame, SearchColors, SrgbAlpha, StackStep, TargetId,
     UnfocusedEffects,
 };
-use tililix_vt::snapshot::{SearchHighlights, SelectionSpan, Snapshot, SpanBasis};
+use tililix_vt::snapshot::{SearchCells, SelectionSpan, Snapshot};
 use tililix_vt::Terminal;
 
 use crate::font_common;
@@ -34,17 +34,11 @@ pub const MATCH_BG: [u8; 3] = [0xFF, 0xE0, 0x82];
 /// `SearchColors::default()` current-match box.
 pub const SELECTED_BG: [u8; 3] = [0xF2, 0xA5, 0x7E];
 
-/// Sets search highlights in scrollback-absolute spans on `snap`'s own, fresh basis.
+/// Sets the resolved search cells, in screen-row spans, on `snap`.
 pub fn highlight(snap: &mut Snapshot, matches: &[SelectionSpan], selected: Option<SelectionSpan>) {
-    let basis = SpanBasis {
-        total: snap.viewport().total,
-        origin: snap.origin(),
-        screen: snap.screen_key(),
-    };
-    snap.set_search(SearchHighlights {
-        matches: matches.to_vec(),
+    snap.set_search_cells(SearchCells {
+        spans: matches.to_vec(),
         selected,
-        basis,
     });
 }
 
