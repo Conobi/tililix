@@ -14,10 +14,10 @@ FR_PLURAL = parse_plural_forms("nplurals=2; plural=(n > 1);")
 NOTE = "Translators: [button] Header bar. Does it."
 
 
-def _tag(msgid, plural=None, note=NOTE, **changes):
+def _tag(msgid, plural=None, note=NOTE, forms=("M",), **changes):
     """A machine tag for `msgid` whose fields match the entry unless overridden by `changes`."""
     fields = {"src": entry_key(None, msgid, plural), "note": note_hash([note])} | changes
-    return machine_tag("x/y", "2026-10-19", fields["src"], fields["note"])
+    return machine_tag("x/y", "2026-10-19", fields["src"], fields["note"], forms)
 
 
 def test_selection_rules():
@@ -39,6 +39,18 @@ def test_selection_rules():
     )
     chosen = [e.msgid for e in po if needs_translation(e)]
     assert chosen == ["Empty", "Fuzzy", "Machine stale note", "Machine stale src", "Reviewed empty", "{n}", "{n} file"]
+
+
+def test_a_hand_edited_tagged_entry_is_never_retranslated():
+    stale = {"note": "old"}
+    edited = entry("Edited", msgstr="Mine", tcomment=_tag("Edited", forms=("M",), **stale))
+    plural = entry("{n} file", "Translators: [label] L. Counts. {n}: files.", plural="{n} files",
+                   forms=["{n} fichier", "{n} fichiers!"], flags=["rust-format"],
+                   tcomment=_tag("{n} file", "{n} files",
+                                 forms=("{n} fichier", "{n} fichiers"), **stale))
+    legacy = entry("Legacy", msgstr="Old", tcomment=_tag("x", forms=("Old",)).rsplit(" out=", 1)[0])
+    untouched = entry("Untouched", msgstr="M", tcomment=_tag("Untouched", **stale))
+    assert [needs_translation(e) for e in (edited, plural, legacy, untouched)] == [False, False, False, True]
 
 
 def test_export_builds_schema_valid_requests_with_targets():

@@ -2,6 +2,8 @@
 
 import polib
 
+from i18nlib.model import entry_key, machine_tag, note_hash
+
 FR_HEADER = {
     "Project-Id-Version": "tililix", "Language": "fr", "MIME-Version": "1.0",
     "Content-Type": "text/plain; charset=UTF-8", "Content-Transfer-Encoding": "8bit",
@@ -31,3 +33,11 @@ def catalog(*entries, header=None):
     for e in entries:
         po.append(e)
     return po
+
+
+def machine_entry(msgid, *forms, ctxt=None, plural=None, note="Translators: [button] Header bar. Does it.", **kwargs):
+    """An entry as the pipeline writes it: `forms` as msgstr and a matching machine tag (`kwargs` go to `entry`)."""
+    tag = machine_tag("x/y", "2026-10-19", entry_key(ctxt, msgid, plural), note_hash([note]), forms)
+    if plural is None:
+        return entry(msgid, note, msgstr=forms[0], ctxt=ctxt, tcomment=tag, **kwargs)
+    return entry(msgid, note, plural=plural, forms=list(forms), ctxt=ctxt, tcomment=tag, **kwargs)

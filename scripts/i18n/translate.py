@@ -11,6 +11,7 @@
     translate.py review --lang CODE… [--config P] [--report P] [--review-chars 200000]
                  [--dry-run] [--export-dir D] [--allow-bad-notes] [--include-human]
     translate.py glossary --lang CODE [--config P]
+    translate.py migrate-tags (--lang CODE… | --all)
 
 After a language is translated, the entries this run translated are
 reviewed in one request (split by note location past `--review-chars`); the
@@ -18,9 +19,13 @@ model proposes corrections, and those passing the same checks as a
 translation are merged. A run that translated nothing reviews nothing.
 `--no-review` skips that; `review` reviews the whole existing po files,
 and `review --dry-run` only writes the review requests. Only machine
-translations (tagged `state=machine`) are reviewed: `review --include-human`
-also sends hand-written ones, and a correction merged into one makes it a
-machine translation.
+translations are reviewed: tagged `state=machine` with an `out` hash that
+matches the current text. An edited entry, with its tag kept or removed, is
+human: it is never retranslated, `review` skips it unless `--include-human`
+(a correction merged into it makes it machine again), and the next write of
+its po drops the stale tag. `migrate-tags` gives the tags written before
+`out` existed their hash, trusting the current text; it needs no backend, is
+idempotent, and should run before the first write after an upgrade.
 
 Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
 3 backend unavailable, or every request of the run failed on the backend (the
@@ -64,6 +69,7 @@ from i18nlib.pofile import ToolError, commit_po, load_po, new_po, remove_stale_t
 from i18nlib.prompt import json_text
 from i18nlib.references import ReferenceIndex, load_references
 from i18nlib.schema import RESPONSE, RESPONSE_ID
+from i18nlib.tags import fill_missing_out
 from i18nlib.validate import Policy
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -141,8 +147,17 @@ def review_parser() -> argparse.ArgumentParser:
     parser.add_argument("--export-dir", help="dry-run output (default target/i18n/export)")
     parser.add_argument("--allow-bad-notes", action="store_true", help="review even if the notes check fails")
     parser.add_argument("--include-human", action="store_true",
-                        help="also review translations not tagged state=machine (a merged correction "
+                        help="also review human translations (edited or untagged; a merged correction "
                              "replaces the hand-written text)")
+    return parser
+
+
+def migrate_parser() -> argparse.ArgumentParser:
+    """Options of `translate.py migrate-tags`."""
+    parser = argparse.ArgumentParser(prog="translate.py migrate-tags",
+                                     description="Give machine tags lacking `out` the hash of their current text.")
+    parser.add_argument("--lang", type=_code, action="append", default=[], help="language code (repeatable)")
+    parser.add_argument("--all", action="store_true", help="every language in po/languages.toml")
     return parser
 
 
@@ -508,6 +523,26 @@ def fill_glossary(ctx: Context, argv: list[str]) -> int:
     return UNTRANSLATED if report.untranslated else OK
 
 
+def migrate_tags(ctx: Context, argv: list[str]) -> int:
+    """`translate.py migrate-tags`: add `out` to the legacy machine tags of each selected po.
+
+    Offline and idempotent; rewrites a po only when a tag changed, and leaves PO-Revision-Date alone.
+    """
+    args = migrate_parser().parse_args(argv)
+    selected = selected_languages(args, load_languages(ctx))
+    for lang in selected:
+        with language_lock(ctx.root, lang.code):
+            path, po, _ = open_catalog(ctx, lang, write=False)
+            filled, skipped = fill_missing_out(po)
+            if filled:
+                try:
+                    commit_po(po, path)
+                except (OSError, ToolError) as err:
+                    raise Usage(f"{lang.code}: {err}") from None
+        print(f"{lang.code}: {filled} tag(s) given out, {skipped} left without (fuzzy, obsolete or incomplete)")
+    return OK
+
+
 def _glossary_export(entries: list[dict]) -> Export:
     """Merge targets for glossary entries (they never reach a po)."""
     return Export(entries, {e["key"]: Target(e["key"], CONTEXT, e["msgid"], None, "") for e in entries})
@@ -522,6 +557,8 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, env: Mapping[str, 
     try:
         if argv[:1] == ["glossary"]:
             return fill_glossary(ctx, argv[1:])
+        if argv[:1] == ["migrate-tags"]:
+            return migrate_tags(ctx, argv[1:])
         if argv[:1] == ["review"]:
             return review_command(ctx, argv[1:])
         args = translate_parser().parse_args(argv)

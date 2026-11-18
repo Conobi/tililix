@@ -12,9 +12,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from .backends import CATALOGUE_REVIEW, Backend, BackendError, Task
-from .export import CREDITS, Export, Target, forms_of, has_content, needs_translation, plural_of, request_entry
+from .export import (
+    CREDITS, Export, Target, forms_of, has_content, is_machine, needs_translation, plural_of, request_entry,
+)
 from .merge import MergeResult
-from .model import entry_key, note_hash, parse_tag
+from .model import entry_key, note_hash
 from .notes import split_notes
 from .pipeline import Job, commit_bisecting, review
 from .plural import PluralForms, sample_slots
@@ -50,12 +52,12 @@ class ReviewReport:
 
 def reviewable(entry, include_human: bool = False) -> bool:
     """A live, complete, non-fuzzy translation that no rerun is about to replace,
-    tagged `state=machine` unless `include_human`.
+    and machine (`is_machine`) unless `include_human`.
 
-    A merged correction is tagged machine, so reviewing a translation without
-    the tag (written or edited by hand) would overwrite a person's work.
+    Reviewing a human translation, one edited after the pipeline wrote it or
+    written by hand, would overwrite a person's work with a model's.
     """
-    if not include_human and (parse_tag(entry.tcomment) or {}).get("state") != "machine":
+    if not include_human and not is_machine(entry):
         return False
     return (not entry.obsolete and entry.msgid not in ("", CREDITS) and has_content(entry)
             and not needs_translation(entry) and all(forms_of(entry)))

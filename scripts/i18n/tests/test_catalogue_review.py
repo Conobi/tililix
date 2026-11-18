@@ -272,11 +272,27 @@ def test_review_entries_skip_translations_not_tagged_machine(tmp_path):
     po_path.write_text(HUMAN_AND_MACHINE, encoding="utf-8")
     po = load_po(po_path)
     tab = po.find("New Tab")
-    tab.tcomment = machine_tag("m", "2026-10-19", entry_key(None, "New Tab", None), note_hash(split_notes(tab.comment)))
+    tab.tcomment = machine_tag("m", "2026-10-19", entry_key(None, "New Tab", None), note_hash(split_notes(tab.comment)),
+                               ["Nouvel onglet"])
     plural = parse_plural_forms("nplurals=2; plural=(n > 1);")
     assert [e["msgid"] for e in review_entries(po, plural).entries] == ["New Tab"]
     assert [e["msgid"] for e in review_entries(po, plural, include_human=True).entries] == [
         "New Tab", "Close Tab", "Move Tab", "Pin Tab"]
+
+
+def test_review_entries_skip_an_edit_that_kept_its_tag(tmp_path):
+    po_path = tmp_path / "fr.po"
+    po_path.write_text(HUMAN_AND_MACHINE, encoding="utf-8")
+    po = load_po(po_path)
+    plural = parse_plural_forms("nplurals=2; plural=(n > 1);")
+    for msgid in ("New Tab", "Close Tab"):
+        e = po.find(msgid)
+        e.tcomment = machine_tag("m", "2026-10-19", entry_key(None, msgid, None), note_hash(split_notes(e.comment)),
+                                 [e.msgstr])
+    assert [e["msgid"] for e in review_entries(po, plural).entries] == ["New Tab", "Close Tab"]
+    po.find("Close Tab").msgstr = "Clore l’onglet"
+    assert [e["msgid"] for e in review_entries(po, plural).entries] == ["New Tab"]
+    assert "Close Tab" in [e["msgid"] for e in review_entries(po, plural, include_human=True).entries]
 
 
 def test_review_entries_keep_only_the_given_keys(tmp_path):

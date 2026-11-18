@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 
 from .consistency import surface
 from .languages import Language
-from .model import entry_key, note_hash, parse_tag
+from .model import entry_key, note_hash, out_hash, parse_tag
 from .notes import entry_notes, lenient_notes, split_notes
 from .placeholders import names_of
 from .plural import PluralForms, parse_plural_forms, sample_slots
@@ -53,16 +53,30 @@ def has_content(entry) -> bool:
     return any(c.isalpha() for c in text) or bool(names_of(entry.msgid, plural_of(entry)))
 
 
+def is_machine(entry) -> bool:
+    """Tagged `state=machine` and still holding the text the pipeline wrote: the tag's `out` matches the msgstr.
+
+    Anything else, tagged or not, is human: an edit changes the text, not the tag. A tag without `out`
+    predates `translate.py migrate-tags` and is not machine until migrated.
+    """
+    tag = parse_tag(entry.tcomment)
+    return (tag is not None and tag.get("state") == "machine"
+            and tag.get("out") == out_hash(forms_of(entry)))
+
+
 def needs_translation(entry) -> bool:
-    """Empty, fuzzy, or machine-translated from a different source or note."""
+    """Empty, fuzzy, or machine-translated from a different source or note.
+
+    A non-empty human translation is never selected, whatever its tag says.
+    """
     if entry.obsolete or entry.msgid in ("", CREDITS) or not has_content(entry):
         return False
     forms = forms_of(entry)
     if not forms or any(not form for form in forms) or "fuzzy" in entry.flags:
         return True
-    tag = parse_tag(entry.tcomment)
-    if tag is None or tag.get("state") != "machine":
+    if not is_machine(entry):
         return False
+    tag = parse_tag(entry.tcomment)
     key = entry_key(entry.msgctxt, entry.msgid, plural_of(entry))
     return tag.get("src") != key or tag.get("note") != note_hash(split_notes(entry.comment or ""))
 

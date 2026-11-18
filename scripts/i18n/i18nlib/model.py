@@ -31,9 +31,20 @@ def parse_tag(tcomment: str | None) -> dict[str, str] | None:
     return None
 
 
-def machine_tag(model: str, date: str, src: str, note: str) -> str:
-    """The tag line written for a machine translation."""
-    return f"{TAG_PREFIX} state=machine model={model} date={date} src={src} note={note}"
+def out_hash(forms: Sequence[str]) -> str:
+    """First 16 hex digits of SHA-256 over the unescaped msgstr `forms` joined by NUL (a singular entry is one form)."""
+    return hashlib.sha256("\x00".join(forms).encode()).hexdigest()[:16]
+
+
+def machine_tag(model: str, date: str, src: str, note: str, forms: Sequence[str]) -> str:
+    """The tag line written for a machine translation; `out` ties it to `forms`, the msgstr as written,
+    so a later edit of the text is detectable."""
+    return f"{TAG_PREFIX} state=machine model={model} date={date} src={src} note={note} out={out_hash(forms)}"
+
+
+def remove_tag(tcomment: str | None) -> str:
+    """`tcomment` without its `tililix-mt:` lines (other lines kept); empty when nothing else is left."""
+    return "\n".join(line for line in (tcomment or "").splitlines() if not line.startswith(TAG_PREFIX))
 
 
 def replace_tag(tcomment: str | None, tag: str) -> str:

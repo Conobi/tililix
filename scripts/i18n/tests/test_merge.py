@@ -5,9 +5,9 @@ from hypothesis import strategies as st
 
 from i18nlib.export import export, forms_of
 from i18nlib.merge import apply_translations
-from i18nlib.model import parse_tag
+from i18nlib.model import out_hash, parse_tag
 from i18nlib.plural import parse_plural_forms
-from catalogs import catalog, entry
+from catalogs import catalog, entry, machine_entry
 
 NOW = datetime(2026, 10, 19, 12, 30, tzinfo=timezone.utc)
 FR_PLURAL = parse_plural_forms("nplurals=2; plural=(n > 1);")
@@ -27,7 +27,9 @@ def test_merge_sets_forms_drops_fuzzy_and_previous_and_tags():
     assert fuzzy.msgstr == "Approximatif" and fuzzy.flags == ["rust-format"] and fuzzy.previous_msgid is None
     assert fuzzy.tcomment.startswith("keep\n")
     assert parse_tag(fuzzy.tcomment) == {"state": "machine", "model": "x/y", "date": "2026-10-19",
-                                         "src": keys[0], "note": result.targets[keys[0]].note}
+                                         "src": keys[0], "note": result.targets[keys[0]].note,
+                                         "out": out_hash(["Approximatif"])}
+    assert parse_tag(plural.tcomment)["out"] == out_hash(["{n} fichier", "{n} fichiers"])
     assert forms_of(plural) == ["{n} fichier", "{n} fichiers"]
     assert po.metadata["PO-Revision-Date"] == "2026-10-19 12:30+0000"
 
@@ -70,3 +72,18 @@ def test_identity_merge_then_export_selects_nothing(specs):
     apply_translations(po, identity, first.targets, "x/y", NOW)
     assert export(po, FR_PLURAL, None).entries == []
     assert all("fuzzy" not in e.flags for e in po if parse_tag(e.tcomment) and parse_tag(e.tcomment)["state"] == "machine")
+
+
+def test_merge_sweeps_the_tags_of_hand_edited_entries_but_not_fuzzy_ones():
+    edited = machine_entry("Edited", "Mine")
+    edited.msgstr = "Mine, changed"
+    fuzzy = machine_entry("Fuzzy", "Flou", flags=["fuzzy"])
+    fuzzy.msgstr = "Flou, changed"
+    fuzzy_tag = fuzzy.tcomment
+    po = catalog(edited, fuzzy, entry("Fresh"))
+    result = export(po, FR_PLURAL, None)
+    key = next(e["key"] for e in result.entries if e["msgid"] == "Fresh")
+    apply_translations(po, {key: ["Frais"]}, result.targets, "x/y", NOW)
+    assert edited.tcomment == "" and edited.msgstr == "Mine, changed"
+    assert "fuzzy" in fuzzy.flags and fuzzy.tcomment == fuzzy_tag
+    assert parse_tag(po[2].tcomment)["out"] == out_hash(["Frais"])
