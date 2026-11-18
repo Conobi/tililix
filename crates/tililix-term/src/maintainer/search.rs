@@ -463,6 +463,11 @@ impl Run<'_> {
         let content = self.content;
         let behind = self.holding();
         let alt = self.alt_screen;
+        let tail_first = self.store.tail().first_line;
+        let unread = [
+            self.store.gap().unwrap_or(0..0),
+            self.held_end().min(tail_first)..tail_first,
+        ];
         let screen = if alt {
             ScreenKey::Alternate
         } else {
@@ -483,9 +488,14 @@ impl Run<'_> {
             } else {
                 s.set.clone()
             };
-            if behind && !alt {
-                // Lines the copy has not read are unsearched: not complete.
-                set.set_coverage(set.covered_from(), false);
+            if !alt {
+                if behind {
+                    // Lines the copy has not read are unsearched: not complete.
+                    set.set_coverage(set.covered_from(), false);
+                }
+                // Output that left the screen before the copy read it: its
+                // matches are unknown, not gone, even in a complete set.
+                set.set_unread(unread);
             }
             (self.ctx.post)(Event::Matches(MatchesUpdate {
                 generation: s.generation,

@@ -60,8 +60,13 @@ pub struct MatchSet {
     tail: Vec<Key>,
     capped: bool,
     complete: bool,
-    /// Every match on or after this line is known.
+    /// Every match on or after this line is known, except on `unread`.
     covered_from: LineId,
+    /// Lines the copy has not read yet, oldest first: output moved them off
+    /// the screen before the copy took them in (a catch-up reads the newest
+    /// first, so they may also sit in its backward-fill gap). Their matches
+    /// are unknown, whatever `complete` says.
+    unread: Vec<Range<LineId>>,
 }
 
 impl Default for MatchSet {
@@ -79,6 +84,7 @@ impl MatchSet {
             capped: false,
             complete: false,
             covered_from: LineId::MAX,
+            unread: Vec::new(),
         }
     }
 
@@ -91,6 +97,7 @@ impl MatchSet {
             capped,
             complete: true,
             covered_from: 0,
+            unread: Vec::new(),
         }
     }
 
@@ -130,9 +137,19 @@ impl MatchSet {
         self.complete
     }
 
-    /// The oldest line from which every match is known.
+    /// The oldest line from which every match is known (but `unread`).
     pub fn covered_from(&self) -> LineId {
         self.covered_from
+    }
+
+    /// The copy has not read `line` yet: its matches are unknown.
+    pub fn is_unread(&self, line: LineId) -> bool {
+        self.unread.iter().any(|r| r.contains(&line))
+    }
+
+    /// Records the lines the copy has not read yet; empty ranges are dropped.
+    pub fn set_unread(&mut self, ranges: impl IntoIterator<Item = Range<LineId>>) {
+        self.unread = ranges.into_iter().filter(|r| !r.is_empty()).collect();
     }
 
     /// Match `i`, oldest first (history, then tail).

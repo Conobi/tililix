@@ -393,10 +393,13 @@ fn a_session_keeps_the_view_through_output_the_alternate_screen_and_close() {
     // Not `print_lines`: it waits for the text in the view, which stays up.
     let more: String = (200..260).map(|i| format!("more {i} needle\n")).collect();
     term.send_bytes(more.as_bytes());
+    // All 60 lines, not just the first to arrive: the counter's total is
+    // the 20 matches before plus the 60 new ones.
     assert!(
         pump_until(Duration::from_secs(10), || term.search_complete_for_test()
-            && term.search_counter_for_test() != counter),
-        "the output wake poked the worker"
+            && term.search_counter_for_test().ends_with("/80")),
+        "the output wake poked the worker: {} after {counter}",
+        term.search_counter_for_test()
     );
     assert_eq!(offset(), before, "the view stayed");
 
@@ -404,6 +407,8 @@ fn a_session_keeps_the_view_through_output_the_alternate_screen_and_close() {
     // counter shows "0/N" over its highlighted matches until Next selects
     // one; leaving it brings the primary screen's selection back.
     let primary = term.search_counter_for_test();
+    // Line 190's match, the 61st newest: output never drops the selection.
+    assert_eq!(primary, "61/80", "the selection outlived the output");
     // A full-screen program's screen, fed straight into the terminal.
     term.imp().with_terminal(LockSite::Other, |t| {
         t.feed(b"\x1b[?1049h\x1b[Hneedle one\r\nneedle two\r\n")

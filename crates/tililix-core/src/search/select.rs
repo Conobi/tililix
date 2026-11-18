@@ -162,7 +162,8 @@ pub fn navigate(
 
 /// The selection after a new match set: a waiting pick is resolved first;
 /// otherwise the key stays while the set holds it, and also while the scan has
-/// not reached its line yet (a new needle's set fills newest first); it is
+/// not reached its line yet (a new needle's set fills newest first) or the
+/// copy has not read it (output moved it off the screen first); it is
 /// dropped once its line is covered or the set complete without it (pruned,
 /// capped, rewritten). Never scrolls.
 pub fn after_update(
@@ -175,8 +176,11 @@ pub fn after_update(
     if let Some(pending) = pending {
         return resolve(set, pending, view, epoch);
     }
-    let kept = key
-        .filter(|k| set.index_of(*k).is_some() || (!set.complete() && k.line < set.covered_from()));
+    let kept = key.filter(|k| {
+        set.index_of(*k).is_some()
+            || (!set.complete() && k.line < set.covered_from())
+            || set.is_unread(k.line)
+    });
     Selection {
         key: kept,
         ..Selection::default()
@@ -204,6 +208,18 @@ mod tests {
         assert!(!applies(true, 5, 4), "an older needle's answer");
         assert!(applies(true, 4, 4));
         assert!(!applies(false, 4, 4), "the card closed");
+    }
+
+    #[test]
+    fn a_complete_set_keeps_a_key_on_lines_the_copy_has_not_read() {
+        let mut s = set(&[k(10, 0)], &[k(90, 1)]);
+        s.set_unread([20..30, 40..80]);
+        let kept = after_update(&s, Some(k(50, 3)), None, None, 0);
+        assert_eq!(kept.key, Some(k(50, 3)), "its line is not read yet");
+        let gone = after_update(&s, Some(k(85, 3)), None, None, 0);
+        assert_eq!(gone.key, None, "a read line without the match");
+        let between = after_update(&s, Some(k(35, 3)), None, None, 0);
+        assert_eq!(between.key, None, "read between two unread runs");
     }
 
     #[test]

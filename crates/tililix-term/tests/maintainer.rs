@@ -1385,6 +1385,79 @@ fn a_search_under_continuous_output_completes_and_stays_complete() {
     );
 }
 
+/// Output that scrolls a match off the screen while the copy is held back
+/// (the parse thread wants the lock, so a turn reads the screen but no
+/// history) leaves that match on lines the set calls unread, never just
+/// missing: the card would drop a selection on it for good.
+#[test]
+fn a_match_scrolled_off_before_the_copy_reads_it_stays_unread_not_gone() {
+    let mut pane = Pane::new(24, 80);
+    let lines: String = (0..200)
+        .map(|i| {
+            if i % 10 == 0 {
+                format!("line {i} needle\r\n")
+            } else {
+                format!("line {i}\r\n")
+            }
+        })
+        .collect();
+    feed(&pane.shared, &lines);
+    pane.settle();
+    pane.search("needle");
+    let set = pane.set();
+    let newest = set.get(set.len() - 1).expect("a match");
+    // A feeder racing the maintainer for the lock as the parse thread does:
+    // while it waits, a turn that has read the screen reads no history.
+    let shared = pane.shared.clone();
+    let feeder = std::thread::spawn(move || {
+        // 2,000 more matches over 20,000 lines: under the history cap, so
+        // none is dropped as too old.
+        for chunk in 0..2_000 {
+            let text: String = (0..10)
+                .map(|i| {
+                    let n = 200 + chunk * 10 + i;
+                    if i == 0 {
+                        format!("more {n} needle\r\n")
+                    } else {
+                        format!("more {n}\r\n")
+                    }
+                })
+                .collect();
+            let mut guard = shared.lock_as_feeder().expect("lock");
+            guard.feed(text.as_bytes());
+            guard.note_fed(text.len());
+            guard.release();
+        }
+    });
+    let mut posts = 0;
+    let mut last = None;
+    let mut check = |pane: &mut Pane| {
+        for event in pane.rx.try_iter() {
+            if let Event::Matches(u) = event {
+                posts += 1;
+                let set = &u.matches;
+                assert!(
+                    set.index_of(newest).is_some() || set.is_unread(newest.line),
+                    "post {posts}: the match vanished; {} matches",
+                    set.len()
+                );
+                last = Some(u.matches.clone());
+            }
+        }
+    };
+    while !feeder.is_finished() {
+        pane.m.poke();
+        check(&mut pane);
+    }
+    feeder.join().expect("the feeder");
+    pane.m.poke();
+    // Not `settle`: it would take the posts this test checks.
+    wait_until("the maintainer settles", || pane.m.settled());
+    check(&mut pane);
+    let last = last.expect("a set posted during the output");
+    assert!(last.index_of(newest).is_some(), "read in the end");
+}
+
 /// `seq 1 n` as a terminal sees it.
 fn seq_lines(range: std::ops::Range<u64>) -> String {
     range.map(|n| format!("{n}\r\n")).collect()

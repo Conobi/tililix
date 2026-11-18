@@ -783,13 +783,7 @@ impl Run<'_> {
         self.sync_losses();
         self.refresh_coverage();
         self.post_if_due(false);
-        let cov = self.store.coverage();
-        let held = if cov.newest.is_empty() && self.store.gap().is_none() {
-            self.first_line
-        } else {
-            cov.newest.end
-        };
-        let unread = self.end_line.saturating_sub(held);
+        let unread = self.end_line.saturating_sub(self.held_end());
         // A backlog worth a chain of turns (and a permit): more than a
         // slice of lines unread, a fill, a gap, queued edits, a clear.
         // Anything smaller is one more turn on the poke's own schedule.
@@ -801,6 +795,17 @@ impl Run<'_> {
             || self.force_clear
             || self.store.pending_reread().is_some();
         (g.cut_short || unread > 0 || heavy, heavy)
+    }
+
+    /// The line after the newest one the copy holds; lines from there to the
+    /// tail are output the copy has not read yet.
+    pub(super) fn held_end(&self) -> LineId {
+        let cov = self.store.coverage();
+        if cov.newest.is_empty() && self.store.gap().is_none() {
+            self.first_line
+        } else {
+            cov.newest.end
+        }
     }
 
     /// Output that pushed the copy past its ceiling evicted live lines: they
