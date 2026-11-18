@@ -59,6 +59,7 @@ pub mod text;
 pub mod theme_library;
 pub mod types;
 pub mod ui_text;
+pub mod version;
 pub mod window;
 pub mod workspace;
 

@@ -52,6 +52,7 @@ pub mod terminal;
 
 pub use cell::{Cell, CellAttributes, CellFlags, Color, Underline};
 pub use compression::{CompressionStep, MemoryUsage};
+pub use ffi::set_xtversion;
 pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseEncoder,

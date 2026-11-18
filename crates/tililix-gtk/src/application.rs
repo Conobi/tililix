@@ -686,9 +686,7 @@ mod imp {
 
     use super::build_chrome_css;
     use gtk4::subclass::prelude::*;
-    use libadwaita::prelude::AdwDialogExt;
     use libadwaita::subclass::prelude::*;
-    use tililix_i18n::gettext;
 
     use tililix_core::{TabId, WindowId};
 
@@ -990,26 +988,7 @@ mod imp {
                 let Some(app) = app_weak.upgrade() else {
                     return;
                 };
-                // Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
-                let credits = gettext("translator-credits");
-                // Translators: [about] About dialog › Details. One-line description of the application.
-                let comments = gettext("A tiling terminal emulator for Linux");
-                let mut about = libadwaita::AboutDialog::builder()
-                    // i18n-ignore: product name
-                    .application_name("Tililix")
-                    .application_icon(tililix_core::APP_ID)
-                    // i18n-ignore: project name shown as the developer
-                    .developer_name("Tililix Contributors")
-                    .version("0.1.0")
-                    .comments(glib::markup_escape_text(&comments).as_str())
-                    .license_type(gtk4::License::MitX11);
-                if credits != "translator-credits" {
-                    about = about.translator_credits(credits.as_str());
-                }
-                let about = about.build();
-                // The dialog CSS gives its headers the body's colour by this class.
-                about.add_css_class("about");
-                about.present(app.active_window().as_ref());
+                crate::about_dialog::present(&app);
             });
             app.add_action(&action_about);
             crate::notifications::install_focus_action(&app);

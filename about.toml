@@ -1,0 +1,25 @@
+# cargo-about configuration: which licence text is reproduced for each crate
+# linked into the tililix binary (see scripts/notices.py).
+#
+# Order matters: for an `A OR B` expression the first listed licence wins, so
+# MIT comes first and dual-licensed crates resolve to one short MIT text.
+# Keep this list equal to deny.toml `allow` plus its exceptions.
+#
+# If `cargo about` cannot determine a crate's licence text (it fails with
+# --fail), add a `[<crate>.clarify]` table at the END of this file with the
+# SPDX expression and a `[[<crate>.clarify.files]]` entry whose `checksum` is
+# the SHA-256 of the licence file in the published crate.
+accepted = [
+    "MIT",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MPL-2.0",
+]
+targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+ignore-build-dependencies = true
+ignore-dev-dependencies = true

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-18 00:26+0100\n"
+"POT-Creation-Date: 2026-11-18 11:04+0100\n"
 "PO-Revision-Date: 2026-11-16 21:23+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -599,16 +599,89 @@ msgstr "{zoom} · {cols} × {rows}"
 msgid "{cols} × {rows}"
 msgstr "{cols} × {rows}"
 
-#. Translators: [about] About dialog › Credits. Your names as translators, one per line ("Name <email>"); never translate the word itself.
-#: crates/tililix-gtk/src/application.rs:994
-msgid "translator-credits"
-msgstr ""
-
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=97d4db009b2b9813 note=cb81f911eec997a6
-#. Translators: [about] About dialog › Details. One-line description of the application.
-#: crates/tililix-gtk/src/application.rs:996
+#. Translators: [about] About dialog › hero. One-line description of the application.
+#: crates/tililix-gtk/src/about_dialog.rs:76
 msgid "A tiling terminal emulator for Linux"
 msgstr "Paanidega terminaliemulaator Linuxile"
+
+#. Translators: [about] About dialog › row. Opens the source code repository. Max 20 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:87
+msgid "Source Code"
+msgstr ""
+
+#. Translators: [about] About dialog › row. Opens the bug report form. Max 20 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:89
+msgid "Report an Issue"
+msgstr ""
+
+#. Translators: [about] About dialog › row. Opens the page where translators coordinate. Max 20 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:91
+msgid "Help Translate"
+msgstr ""
+
+#. Translators: [about] About dialog › row and page title. Third-party licences. Max 20 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:93
+msgid "Licenses"
+msgstr ""
+
+#. Translators: [about] About dialog › first page. Title of the page, shown in the header bar. Max 20 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:138
+msgid "About"
+msgstr ""
+
+#. Translators: [about] Licenses page › group title. Projects Tililix thanks. Max 30 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:342
+msgid "Thanks"
+msgstr ""
+
+#. Translators: [about] Licenses page › Thanks group description. One warm sentence of gratitude to the projects listed below.
+#: crates/tililix-gtk/src/about_dialog.rs:344
+msgid "Tililix wouldn’t exist without these amazing projects."
+msgstr ""
+
+#. Translators: [about] Licenses page › Thanks row subtitle. Tilix is the terminal Tililix succeeds and takes its layout and shortcuts from.
+#: crates/tililix-gtk/src/about_dialog.rs:351
+msgid "The terminal that inspired Tililix"
+msgstr ""
+
+#. Translators: [about] Licenses page › Thanks row subtitle. Ghostty provides the terminal emulation library Tililix is built on.
+#: crates/tililix-gtk/src/about_dialog.rs:358
+msgid "The terminal engine under every pane"
+msgstr ""
+
+#. Translators: [about] Licenses page › Tililix group description. Introduces Tililix's own licence, shown below.
+#: crates/tililix-gtk/src/about_dialog.rs:382
+msgid "Tililix is free software, released under this licence."
+msgstr ""
+
+#. Translators: [about] Licenses page › group title. The libraries, fonts and artwork Tililix is made from, listed below with their licences. Max 40 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:389
+msgid "Built With"
+msgstr ""
+
+#. Translators: [about] Licenses page › Built With group description. Describes the rows below.
+#: crates/tililix-gtk/src/about_dialog.rs:391
+msgid "Libraries, fonts and artwork shipped inside Tililix."
+msgstr ""
+
+#. Translators: [about] Licenses page › description above the Rust Crates row. Describes what the row opens.
+#: crates/tililix-gtk/src/about_dialog.rs:400
+msgid "The open source Rust libraries Tililix is built with."
+msgstr ""
+
+#. Translators: [about] Licenses page › row. Opens the licences of the Rust libraries Tililix uses. Max 30 chars.
+#: crates/tililix-gtk/src/about_dialog.rs:405
+msgid "Rust Crates"
+msgstr ""
+
+#. Translators: [about] Licenses page › Rust Crates row subtitle. Counts the Rust libraries listed on the next page. {n}: how many Rust libraries, e.g. `170`.
+#: crates/tililix-gtk/src/about_dialog.rs:408
+#, rust-format
+msgid "{n} crate"
+msgid_plural "{n} crates"
+msgstr[0] ""
+msgstr[1] ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=71a258b0e8cecd05 note=b731148ea6cb920c
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a pane whose program is still running. Max 40 chars.

@@ -66,6 +66,8 @@ bench = ["tililix-term/bench", "dep:glib-unix"]
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = "1"
+# Hash of Cargo.lock for the stale-notices test.
+sha2 = { workspace = true }
 # Test-only PTY hooks for the widget tests.
 tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 # Test-only renderer seams (shader library, shared context) for the display tests.

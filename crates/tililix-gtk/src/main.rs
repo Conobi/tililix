@@ -8,6 +8,7 @@
 
 #![deny(unsafe_code)]
 
+mod about_dialog;
 mod accent;
 mod application;
 mod atomic_file;
@@ -233,6 +234,9 @@ fn launch(mut opts: SpawnOpts, no_shaders: bool) -> ExitCode {
         gtk4::disable_setlocale();
     }
     launcher_env::prefer_desktop_gl();
+    tililix_vt::set_xtversion(Box::leak(
+        tililix_core::version::xtversion().into_boxed_str(),
+    ));
     logging::init();
     if let Some(line) = i18n.warning() {
         log::warn!("{line}");

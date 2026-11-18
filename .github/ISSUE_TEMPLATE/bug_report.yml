@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in Tililix does not work as it should
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Please look through the existing issues first.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem. A screenshot or a short recording helps.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest list of steps that makes the problem appear.
+      placeholder: |
+        1. Open a new tab
+        2. Split the pane
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: debug-info
+    attributes:
+      label: Debug information
+      description: "Filled in automatically when you use About Tililix › Report an Issue. Otherwise: Tililix version, GTK version, Wayland or X11."
+      render: text
+    validations:
+      required: true

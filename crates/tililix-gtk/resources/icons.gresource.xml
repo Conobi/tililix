@@ -18,6 +18,11 @@
     <file preprocess="xml-stripblanks">scalable/actions/tililix-progress-paused-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-shader-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-check-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-external-link-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-brand-github-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-bug-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-language-symbolic.svg</file>
+    <file preprocess="xml-stripblanks">scalable/actions/tililix-license-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-switch-panes-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-search-symbolic.svg</file>
     <file preprocess="xml-stripblanks">scalable/actions/tililix-back-symbolic.svg</file>

@@ -1,0 +1,247 @@
+# Notices for everything linked into or bundled with tililix that Cargo cannot
+# see. scripts/notices.py prints each component, in this order, and refuses to
+# run when a pinned file changed: read the new text, then update the pin.
+#
+# Component keys:
+#   id        unique, lower-case
+#   name      heading in THIRD-PARTY-NOTICES
+#   section   "built-in" (linked into the binary) or "assets" (bundled data)
+#   spdx      the licence(s) that apply; say which branch of an OR was chosen
+#   source    upstream URL
+#   version   upstream version or commit; for components listed in Ghostty's
+#             own dependency list it must contain that list's version
+#   used_in   where in tililix the code or data is used (repeatable)
+#   note      free text
+#   covers    names from the submodule's deps/libghostty-vt-third-party.json
+#             that this component's licence text covers
+#
+# Bumping Ghostty: compare that JSON file (and `zig build lib-vt-packages`)
+# with the components below; the test in scripts/tests fails on any linked
+# package that no component covers. If simdutf.h moved, re-extract its PyTorch
+# notice into licenses/ (see the commit that added it) and update the pin.
+#
+# Translation catalogues are not listed: see scripts/notices.py.
+
+[tililix]
+file = "LICENSE"
+sha256 = "a29e7079b2f538b1bce769a7ae911cc59ad6b4b7d902be6e44cd7acfae1c2846"
+
+[courtesy]
+text = """\
+Tililix links GTK 4, libadwaita, Pango, Cairo, GLib, GObject, GIO, Graphene, \
+HarfBuzz, Fontconfig, FreeType and the Wayland client library dynamically, and \
+opens libepoxy and libcanberra at run time. They are not part of Tililix and \
+are not included here; each is distributed by your system or runtime under its \
+own licence (mostly LGPL-2.1-or-later, some MIT)."""
+
+[[component]]
+id = "ghostty"
+name = "Ghostty (libghostty-vt) and code ported from it"
+section = "built-in"
+spdx = "MIT"
+source = "https://github.com/ghostty-org/ghostty"
+version = "vt-1.0.0 plus Tililix patches (exact commit in the header)"
+used_in = [
+    "libghostty-vt, linked statically (crates/tililix-vt)",
+    "font fitting, sprites, shader and frame code ported from Ghostty (crates/tililix-render)",
+]
+note = "Ghostty's text also covers the Nerd Font constraint table generated from its sources and the X11 colour-name table it ships (src/terminal/res/rgb.txt)."
+[[component.license]]
+file = "crates/tililix-vt/ghostty/LICENSE"
+sha256 = "386211873e5b7a02f663ae4d7adf96285999f91608f8f9f31fecfd0f4095e6f1"
+
+[[component]]
+id = "zig"
+name = "Zig compiler runtime and standard-library code"
+section = "built-in"
+spdx = "MIT"
+source = "https://ziglang.org"
+version = "0.17.1 (compiler_rt, ubsan_rt); translate_c 2.0.0"
+covers = ["translate_c"]
+used_in = [
+    "compiler_rt and ubsan_rt bundled into libghostty-vt.a",
+    "standard-library code copied into Ghostty (src/lib/compat) and translate_c helpers",
+]
+[[component.license]]
+file = "licenses/Zig-MIT.txt"
+sha256 = "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177"
+
+[[component]]
+id = "uucode"
+name = "uucode"
+section = "built-in"
+spdx = "MIT AND Unicode-3.0"
+source = "https://github.com/jacobsandlund/uucode"
+version = "0.2.0 (commit 1fb73433)"
+covers = ["uucode"]
+used_in = ["grapheme-break and width tables in libghostty-vt"]
+[[component.license]]
+title = "uucode"
+file = "licenses/uucode-MIT.txt"
+sha256 = "312e901e142be2477b4ca859e9311f9e3f80d33372991759b7921c1893605f33"
+[[component.license]]
+title = "Unicode data files"
+file = "licenses/uucode-Unicode-3.0.txt"
+sha256 = "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175"
+
+[[component]]
+id = "hoehrmann"
+name = "Bjoern Hoehrmann's UTF-8 decoder"
+section = "built-in"
+spdx = "MIT"
+source = "https://bjoern.hoehrmann.de/utf-8/decoder/dfa/"
+used_in = ["uucode, and Ghostty's src/terminal/UTF8Decoder.zig"]
+[[component.license]]
+file = "licenses/Hoehrmann-MIT.txt"
+sha256 = "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd"
+
+[[component]]
+id = "simdutf"
+name = "simdutf"
+section = "built-in"
+spdx = "MIT (offered as Apache-2.0 OR MIT; MIT chosen), plus BSD-3-Clause for the code its CPU detection derives from"
+source = "https://github.com/simdutf/simdutf"
+version = "9.0.0"
+covers = ["simdutf"]
+used_in = ["UTF-8 validation and transcoding in libghostty-vt"]
+[[component.license]]
+title = "simdutf"
+file = "crates/tililix-vt/ghostty/pkg/simdutf/vendor/LICENSE-MIT"
+sha256 = "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f"
+[[component.license]]
+title = "CPU detection code derived from PyTorch (embedded in simdutf.h)"
+file = "licenses/simdutf-isadetection-BSD-3-Clause.txt"
+sha256 = "d7ea4ab7943774b8b3c2b4f89f4e2c491586bf0e44a39032a5e780dc9c3578f0"
+
+[[component]]
+id = "highway"
+name = "Highway"
+section = "built-in"
+spdx = "BSD-3-Clause (offered as Apache-2.0 OR BSD-3-Clause; BSD-3-Clause chosen)"
+source = "https://github.com/google/highway"
+version = "1.2.0 (commit 66486a10)"
+covers = ["highway"]
+used_in = ["SIMD dispatch in libghostty-vt"]
+[[component.license]]
+file = "licenses/Highway-BSD-3-Clause.txt"
+sha256 = "d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2"
+
+[[component]]
+id = "wuffs"
+name = "Wuffs"
+section = "built-in"
+spdx = "MIT (offered as Apache-2.0 OR MIT; MIT chosen)"
+source = "https://github.com/google/wuffs"
+version = "0.4.0-alpha.10 (commit 7411f488)"
+covers = ["wuffs"]
+used_in = ["Kitty graphics pixel conversion and blending in libghostty-vt"]
+[[component.license]]
+file = "licenses/Wuffs-MIT.txt"
+sha256 = "bb811a4b485eac3caeb8bdc58bbafb355fbcb6116010a7ea9179e5c70b0bc878"
+
+[[component]]
+id = "musl"
+name = "musl libc"
+section = "built-in"
+spdx = "MIT"
+source = "https://musl.libc.org"
+version = "1.2.5 (licence text)"
+used_in = ["Ghostty's vectorised memset (src/quirks_memset.zig) is based on musl's"]
+[[component.license]]
+file = "licenses/musl-COPYRIGHT.txt"
+sha256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
+
+[[component]]
+id = "rust-std"
+name = "Rust standard library"
+section = "built-in"
+spdx = "MIT (offered as MIT OR Apache-2.0; MIT chosen)"
+source = "https://github.com/rust-lang/rust"
+used_in = ["every Tililix binary (std, core, alloc and the crates they are built from)"]
+[[component.license]]
+file = "licenses/Rust-MIT.txt"
+sha256 = "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1"
+
+[[component]]
+id = "nerd-font"
+name = "Symbols Nerd Font Mono 3.5.1"
+section = "assets"
+spdx = "MIT (font); glyph sets under MIT, CC-BY-4.0, Apache-2.0 and OFL-1.1, listed below"
+source = "https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1"
+version = "3.5.1"
+used_in = [
+    "built into the binary as the icon fallback font (crates/tililix-render/fonts)",
+    "constraint table crates/tililix-render/src/font/nerd_constraints.rs, from the Nerd Fonts patcher attributes (MIT)",
+]
+note = "Font Awesome 6.5.1 (Fonticons, Inc.) and Codicons 0.0.45 (Microsoft Corporation) icons are used under CC BY 4.0. Nerd Fonts rescaled and repositioned the icons into one font; Tililix uses the font unmodified. Material Design Icons (Pictogrammers) are Apache-2.0; Weather Icons (Erik Flowers) and Pomicons (Gabriele Lana, Reserved Font Name \"Pomicons\") are SIL OFL 1.1. Font Logos logos are trademarks of their owners."
+[[component.license]]
+title = "Notice"
+file = "crates/tililix-render/fonts/LICENSES/NOTICE.txt"
+sha256 = "668dc4784fb49e16d6093afe61803e1eb6dd0d7fb8bd8dc6a24eb2b5957ff356"
+[[component.license]]
+title = "Nerd Fonts (MIT)"
+file = "crates/tililix-render/fonts/LICENSES/NerdFonts-MIT.txt"
+sha256 = "84a7a98c82140fb12c37fe42b93805baa16024cb3e5acc599b7ffe612c55d847"
+[[component.license]]
+title = "Nerd Fonts glyph sets and their licences"
+file = "crates/tililix-render/fonts/LICENSES/NerdFonts-README.md"
+sha256 = "a4463554f951c8153d0bdfcb6e03b382baf99dcdd3f99790014427687abdc55b"
+[[component.license]]
+title = "Font Awesome"
+file = "crates/tililix-render/fonts/LICENSES/FontAwesome-LICENSE.txt"
+sha256 = "de784a808496d49f5f80dd9d1d6e9a51cff712cfbc339e7c25155631ae3cdb5d"
+[[component.license]]
+title = "Codicons (CC BY 4.0)"
+file = "crates/tililix-render/fonts/LICENSES/Codicons-CC-BY-4.0.txt"
+sha256 = "d6239afa918961b465b07bf7411cbe34ff6685854f58553db7966f4881a0211f"
+[[component.license]]
+title = "Material Design Icons"
+file = "crates/tililix-render/fonts/LICENSES/MaterialDesign-LICENSE.txt"
+sha256 = "3bae6305bcaa6d10219b999f65c342034c2d40b1c0e8567fa08605e73ccba829"
+[[component.license]]
+title = "Apache License 2.0"
+file = "crates/tililix-render/fonts/LICENSES/Apache-2.0.txt"
+sha256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+[[component.license]]
+title = "Weather Icons (OFL 1.1)"
+file = "crates/tililix-render/fonts/LICENSES/WeatherIcons-OFL-1.1.txt"
+sha256 = "69cdedc8a4f57a30d68e4f045af8b9cce0ec3b1a6e7eec1ad41737c894f26790"
+[[component.license]]
+title = "Pomicons (OFL 1.1)"
+file = "crates/tililix-render/fonts/LICENSES/Pomicons-OFL-1.1.txt"
+sha256 = "cb4797a9745683f287c28833db596e9d68ec43082d59359b3a49c504f0f610ce"
+
+[[component]]
+id = "material-symbols"
+name = "Material Symbols"
+section = "assets"
+spdx = "Apache-2.0"
+source = "https://github.com/google/material-design-icons"
+used_in = ["symbolic action icons (crates/tililix-gtk/resources/scalable/actions)"]
+note = "Copyright Google LLC."
+[[component.license]]
+file = "licenses/MaterialSymbols-Apache-2.0.txt"
+sha256 = "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
+
+[[component]]
+id = "tabler"
+name = "Tabler Icons"
+section = "assets"
+spdx = "MIT"
+source = "https://github.com/tabler/tabler-icons"
+used_in = ["symbolic action icons (crates/tililix-gtk/resources/scalable/actions)"]
+[[component.license]]
+file = "licenses/Tabler-MIT.txt"
+sha256 = "b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db"
+
+[[component]]
+id = "gogh"
+name = "Gogh colour schemes"
+section = "assets"
+spdx = "MIT (offered as MIT or Apache-2.0; MIT chosen)"
+source = "https://github.com/Gogh-Co/Gogh"
+used_in = ["built-in colour schemes (data/themes)"]
+note = "The schemes come from the Gogh collection; each one is the work of its own author or project, and scheme names belong to their owners."
+[[component.license]]
+file = "licenses/Gogh-MIT.txt"
+sha256 = "3335c22494af383aedd4c681c9bcd7782fb87fd058f476789f73d7960e01cd73"

@@ -2,4 +2,5 @@
 
 #![forbid(unsafe_code)]
 
+pub mod notices;
 pub mod url_detector;

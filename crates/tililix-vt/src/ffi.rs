@@ -18,6 +18,7 @@
 
 use crate::callbacks::CallbackState;
 use std::os::raw::{c_char, c_void};
+use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
 // Result type
@@ -2906,15 +2907,23 @@ unsafe extern "C" fn device_attributes_trampoline(
     true
 }
 
-/// Reports `tililix` as the XTVERSION name, from static memory.
+/// XTVERSION reply set by [`set_xtversion`]; `tililix` until then.
+static XTVERSION: OnceLock<&'static str> = OnceLock::new();
+
+/// Sets the XTVERSION reply for every terminal; the first call wins.
+pub fn set_xtversion(version: &'static str) {
+    let _ = XTVERSION.set(version);
+}
+
+/// Reports the XTVERSION reply, from static memory.
 unsafe extern "C" fn xtversion_trampoline(
     _terminal: GhosttyTerminal,
     _userdata: *mut c_void,
 ) -> GhosttyString {
-    static VERSION: &[u8] = b"tililix";
+    let version = XTVERSION.get().copied().unwrap_or("tililix");
     GhosttyString {
-        ptr: VERSION.as_ptr(),
-        len: VERSION.len(),
+        ptr: version.as_ptr(),
+        len: version.len(),
     }
 }
 
