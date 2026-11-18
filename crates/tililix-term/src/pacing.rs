@@ -105,8 +105,10 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
 
     /// Focused → `DrawNow` always. Unfocused → `DrawNow` iff the pane's last
     /// routed draw is at least `UNFOCUSED_INTERVAL` ago (leading edge, no added
-    /// latency), else `Deferred` (idempotent while deferred). Every `DrawNow`
-    /// is recorded as a routed draw.
+    /// latency) and no echo of the focused pane is pending (it waits for the
+    /// slow tick, `ECHO_WAIT_MAX` at most: the echo's frame stays the echo's),
+    /// else `Deferred` (idempotent while deferred). Every `DrawNow` is recorded
+    /// as a routed draw.
     pub fn on_output(&mut self, pane: K, focused: bool, now: Duration) -> Route {
         if self.last_routed.len() > PRUNE_AT {
             self.prune(now);
@@ -121,7 +123,7 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         if self.deferred.contains(&pane) {
             return Route::Deferred;
         }
-        if self.routed_within(pane, now, UNFOCUSED_INTERVAL) {
+        if self.routed_within(pane, now, UNFOCUSED_INTERVAL) || self.echo_pending(now) {
             if self.deferred.is_empty() {
                 self.next_due = self.next_due.max(now);
             }
@@ -274,6 +276,12 @@ impl<K: Copy + Eq + Hash> WindowPacer<K> {
         self.last_routed
             .get(&pane)
             .is_some_and(|at| now.saturating_sub(*at) < gap)
+    }
+
+    /// The focused pane's echo is pending and under `ECHO_WAIT_MAX` old.
+    fn echo_pending(&self, now: Duration) -> bool {
+        self.echo
+            .is_some_and(|echo| now.saturating_sub(echo.since) < ECHO_WAIT_MAX)
     }
 
     /// Whether a pending echo still holds back this due tick. The wait ends at
@@ -551,6 +559,27 @@ mod tests {
         );
         p.on_echo_painted(1);
         assert_eq!(p.tick(ms(51), R60).output, vec![2]);
+    }
+
+    #[test]
+    fn a_leading_edge_waits_for_a_pending_echo() {
+        let mut p = WindowPacer::new();
+        p.on_input(1u8, ms(0));
+        assert_eq!(
+            p.on_output(2, false, ms(5)),
+            Route::Deferred,
+            "a quiet pane drew in the echo's frame"
+        );
+        assert!(p.tick(ms(6), R60).is_empty(), "the echo still pending");
+        p.on_echo_painted(1);
+        assert_eq!(p.tick(ms(22), R60).output, vec![2]);
+    }
+
+    #[test]
+    fn an_unanswered_echo_stops_holding_a_leading_edge_after_echo_wait_max() {
+        let mut p = WindowPacer::new();
+        p.on_input(1u8, ms(0));
+        assert_eq!(p.on_output(2, false, ECHO_WAIT_MAX), Route::DrawNow);
     }
 
     #[test]
