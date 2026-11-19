@@ -43,13 +43,16 @@ lint_deb() {
 lint_rpm() {
   local file="$1" allow="$2" cfg
   cfg="$(mktemp)"
+  # EXIT, not RETURN: set -e leaves the shell without returning. lint.sh runs
+  # as its own process, and $cfg is expanded now since it is local.
+  # shellcheck disable=SC2064
+  trap "rm -f '$cfg'" EXIT
   {
     printf 'Filters = [\n'
     allowed_tags rpmlint "$allow" | sed 's/.*/  "&",/'
     printf ']\n'
   } >"$cfg"
   rpmlint --config "$cfg" "$file"
-  rm -f "$cfg"
 }
 
 lint_arch() {

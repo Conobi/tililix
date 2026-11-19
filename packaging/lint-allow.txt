@@ -7,5 +7,8 @@
 # The reason is mandatory; lint.sh refuses an entry without one. Remove an entry
 # when the package no longer triggers it.
 #
-# (No entries yet: the first run against real packages adds the ones that are
-# justified, each with its reason.)
+
+lintian embedded-library # zlib is vendored in libghostty-vt (Kitty PNG decoding) and linked statically by the Zig build, like the other Ghostty dependencies
+lintian no-changelog # release notes are published as the GitHub release; no changelog.gz is generated yet (owner decision pending)
+rpmlint no-changelogname-tag # same as the Debian changelog: release notes are published as the GitHub release, no changelog is generated yet (owner decision pending)
+rpmlint no-buildhost-tag # cargo-generate-rpm writes no BuildHost tag and has no option to set one
