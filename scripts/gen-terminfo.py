@@ -40,7 +40,16 @@ SE_RESET = r"\E[0 q"
 REQUIRED = ("Smulx", "Setulc", "Sync", "Ss", "Se", "Tc", "kcuu1", "kf1", "smkx")
 # k* capability -> terminfo value, for strings the key encoder sends differently
 # from Ghostty's table. Filled from the failures of terminfo_keys.rs, if any.
-KEY_OVERRIDES: dict[str, str] = {}
+KEY_OVERRIDES: dict[str, str] = {
+    # The encoder sends a plain CR for keypad Enter even after `smkx`.
+    "kent": "^M",
+    # Modified F3 is CSI 13;m ~: CSI 1;m R would collide with cursor position reports.
+    "kf15": r"\E[13;2~",
+    "kf27": r"\E[13;5~",
+    "kf39": r"\E[13;6~",
+    "kf51": r"\E[13;3~",
+    "kf63": r"\E[13;4~",
+}
 COMMIT = re.compile(r"[0-9a-f]{40}")
 CAP_NAME = re.compile(r"[A-Za-z0-9]+")
 STRING = r'"((?:[^"\\]|\\.)*)"'

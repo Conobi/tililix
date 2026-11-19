@@ -84,20 +84,20 @@ def test_a_malformed_capability_name_is_refused():
 
 def test_the_differences_apply():
     names, caps = gen.parse_zig(ZIG)
-    out = gen.apply_differences(caps, require=())
+    out = gen.apply_differences(caps, require=(), overrides={})
     assert [c.name for c in out] == ["am", "colors", "Se", "acsc", "kbs", "rs1"]
 
 
 def test_a_duplicate_capability_is_refused():
     _, caps = gen.parse_zig(with_cap('.{ .name = "am", .value = .{ .boolean = {} } },'))
     with pytest.raises(gen.TerminfoError, match="twice"):
-        gen.apply_differences(caps, require=())
+        gen.apply_differences(caps, require=(), overrides={})
 
 
 def test_se_must_stay_the_default_cursor_reset():
     _, caps = gen.parse_zig(ZIG.replace(r"\\E[0 q", r"\\E[2 q"))
     with pytest.raises(gen.TerminfoError, match="Se"):
-        gen.apply_differences(caps, require=())
+        gen.apply_differences(caps, require=(), overrides={})
 
 
 def test_a_missing_required_capability_is_refused():
@@ -116,7 +116,7 @@ def test_key_overrides_replace_the_value_and_must_name_a_capability():
 
 def test_render_is_exact_and_deterministic():
     _, caps = gen.parse_zig(ZIG)
-    caps = gen.apply_differences(caps, require=())
+    caps = gen.apply_differences(caps, require=(), overrides={})
     commit = "e6cf78281dc7f473663b9cf96935f64118866ef6"
     text = gen.render(caps, commit)
     assert text == gen.render(caps, commit)
