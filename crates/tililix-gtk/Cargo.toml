@@ -77,3 +77,23 @@ tililix-render = { path = "../tililix-render", default-features = false, feature
 [[bench]]
 name = "url"
 harness = false
+
+[package.metadata.deb]
+name = "tililix"
+maintainer = "Conobi <Conobi@users.noreply.github.com>"
+copyright = "2026, Tililix Contributors"
+license-file = ["../../LICENSE", "0"]
+section = "x11"
+priority = "optional"
+revision = ""
+depends = "$auto, libegl1"
+recommends = "libcanberra0"
+extended-description = """\
+Tililix splits a window into panes, groups windows into tabs and draws \
+with OpenGL. Terminal emulation comes from libghostty-vt."""
+# The staged tree (deb.sh) provides everything but the binary: desktop entry,
+# metainfo, icons, catalogues, terminfo and notices under usr/share.
+assets = [
+  ["target/release/tililix", "usr/bin/", "755"],
+  ["../../.stage/deb/usr/share/**/*", "usr/share/", "644"],
+]
