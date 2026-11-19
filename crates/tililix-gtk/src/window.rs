@@ -3014,7 +3014,7 @@ pub(crate) fn install_hold_to_pick(
     button.add_controller(gesture.clone());
     match button_click_gesture(button, &gesture) {
         Some(own) => gesture.group_with(&own),
-        None => log::warn!("hold-to-pick: the button has no click gesture to group with"),
+        None => log::debug!("hold-to-pick: the button has no click gesture to group with"),
     }
 }
 
