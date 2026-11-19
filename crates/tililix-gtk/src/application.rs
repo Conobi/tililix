@@ -498,6 +498,10 @@ pub(crate) fn high_contrast_dim(selector: &str, dim_opacity: f64) -> String {
 /// contents` once the theme has set it there, so the background and
 /// foreground are also set as direct properties on `contents` and `arrow`.
 ///
+/// A tooltip over a popover's widget (the context colour dots) is styled like a descendant
+/// of that popover: without its own direct colour rules it inherits the popover's
+/// foreground, dark in a light scheme, over libadwaita's black tooltip background.
+///
 /// The tab switcher card takes the same palette: it floats over the terminal
 /// like a menu and must be as opaque as one.
 ///
@@ -546,6 +550,9 @@ fn build_popover_css(css_class: &str, scheme: &tililix_core::ColorScheme) -> Str
          }} \
          .{c} popover > contents label, \
          .{c} popover > contents button {{ color: {pop_fg}; }} \
+         .{c} tooltip.background, \
+         .{c} tooltip.background label {{ color: {pop_fg}; }} \
+         .{c} tooltip.background {{ background-color: {pop_bg}; }} \
          .{c} .{card} {{ \
              --popover-bg-color: {pop_bg}; \
              --popover-fg-color: {pop_fg}; \
@@ -2562,8 +2569,8 @@ pub(crate) fn pane_chrome_css_for_test() -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_chrome_css, build_dialog_css, build_window_css, sample_stops, GradientStop,
-        WindowChrome,
+        build_chrome_css, build_dialog_css, build_popover_css, build_window_css, sample_stops,
+        GradientStop, WindowChrome,
     };
 
     /// A scheme with the given background and foreground, `#rrggbb` each.
@@ -2573,6 +2580,20 @@ mod tests {
             background: tililix_core::HexColor::from_hex(bg).expect("valid hex"),
             foreground: tililix_core::HexColor::from_hex(fg).expect("valid hex"),
             ..base.clone()
+        }
+    }
+
+    #[test]
+    fn a_tooltip_over_a_popover_gets_its_own_readable_colours() {
+        for (bg, fg) in [("#fafafa", "#222222"), ("#101010", "#eeeeee")] {
+            let css = build_popover_css("tililix-w-1", &scheme(bg, fg));
+            let label = rule_body(&css, ".tililix-w-1 tooltip.background label")
+                .expect("a tooltip label rule");
+            assert!(label.contains("color:"), "{label}");
+            assert!(
+                css.contains(".tililix-w-1 tooltip.background { background-color:"),
+                "{css}"
+            );
         }
     }
 
