@@ -2,6 +2,7 @@
   description = "Tililix: pinned toolchain for building, packaging and testing";
 
   inputs = {
+    self.submodules = true;
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -9,7 +10,7 @@
     };
   };
 
-  outputs = { nixpkgs, rust-overlay, ... }:
+  outputs = { self, nixpkgs, rust-overlay, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -17,8 +18,24 @@
         overlays = [ rust-overlay.overlays.default ];
       };
       sets = import ./nix/packages.nix pkgs;
+      # The release number can only come from the environment, which flakes see
+      # only with `--impure`: `TILILIX_VERSION=X.Y.Z nix build --impure .#tililix`.
+      # A pure `nix build` silently yields `dev` (a pure evaluation cannot tell
+      # whether the variable was set), so release builds must pass --impure.
+      version =
+        let v = builtins.getEnv "TILILIX_VERSION"; in if v == "" then "dev" else v;
+      # YYYY-MM-DD of the source's last modification (the tag's commit for a release).
+      releaseDate =
+        let d = self.lastModifiedDate; in
+        "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
+      tililix = pkgs.callPackage ./nix/package.nix {
+        src = self;
+        zig = pkgs.zig_0_17;
+        inherit version releaseDate;
+      };
     in
     {
+      packages.${system} = { inherit tililix; default = tililix; };
       devShells.${system}.default = pkgs.mkShell {
         nativeBuildInputs = sets.tools;
         buildInputs = sets.libs;
