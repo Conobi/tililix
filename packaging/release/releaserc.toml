@@ -1,0 +1,14 @@
+# python-semantic-release 10.x, used only to compute the next version from
+# Conventional Commits and to create the tag: no release commit, no version
+# file, no changelog, no forge release (the workflow's draft does that).
+# Run: uvx --from 'python-semantic-release==10.7.0' semantic-release \
+#        -c packaging/release/releaserc.toml version --no-commit --tag --push --no-changelog --no-vcs-release
+[semantic_release]
+tag_format = "v{version}"
+commit_parser = "conventional"
+allow_zero_version = false
+major_on_zero = true
+build_command = ""
+
+[semantic_release.branches.main]
+match = "main"
