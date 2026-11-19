@@ -97,3 +97,21 @@ assets = [
   ["target/release/tililix", "usr/bin/", "755"],
   ["../../.stage/deb/usr/share/**/*", "usr/share/", "644"],
 ]
+
+[package.metadata.generate-rpm]
+name = "tililix"
+license = "MIT"
+summary = "A tiling terminal emulator"
+url = "https://github.com/Conobi/tililix"
+release = "1"
+auto-req = "auto"
+# rpm.sh replaces this with the whole staged tree (44 catalogues need a list).
+assets = [
+  { source = "target/release/tililix", dest = "/usr/bin/tililix", mode = "0755" },
+]
+
+[package.metadata.generate-rpm.requires]
+mesa-libEGL = "*"
+
+[package.metadata.generate-rpm.recommends]
+libcanberra = "*"
