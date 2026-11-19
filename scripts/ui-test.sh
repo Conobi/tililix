@@ -15,6 +15,8 @@
 #   scripts/ui-test.sh                    # whole suite
 #   scripts/ui-test.sh test_splits.py     # one file (bare filename, cwd is tests/ui)
 #   scripts/ui-test.sh -k some_test       # any other pytest arguments
+#   scripts/ui-test.sh --wm openbox [--compositor picom] [--gl glx|egl] test_tabs.py
+#                                         # flags come first; the rest goes to pytest
 #
 # Every test is limited to UI_TEST_TIMEOUT seconds (default 120; pytest-timeout kills the
 # whole run on the first that exceeds it and names it), and the whole run to
@@ -43,6 +45,31 @@ fail() {
   echo "ui-test: $1" >&2
   exit 2
 }
+
+WM=""
+COMP=""
+GL_BACKEND=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --wm | --compositor | --gl)
+      [ $# -ge 2 ] || fail "$1 needs a value"
+      case "$1" in
+        --wm) WM="$2" ;;
+        --compositor) COMP="$2" ;;
+        --gl) GL_BACKEND="$2" ;;
+      esac
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
+# shellcheck source=lib/x11-wm.sh
+. "$ROOT/scripts/lib/x11-wm.sh"
+if [ -n "$COMP" ] && [ -z "$WM" ]; then WM=openbox; fi
+x11_opts_validate "$WM" "$COMP" "$GL_BACKEND" || exit 2
+x11_wm_check "$WM" "$COMP" || exit 2
+export X11_WM="$WM" X11_COMP="$COMP" X11_WM_LIB="$ROOT/scripts/lib/x11-wm.sh"
+if [ -n "$GL_BACKEND" ]; then export GDK_DEBUG="gl-$GL_BACKEND"; fi
 
 [[ "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || fail "UI_TEST_TIMEOUT must be a whole number of seconds, got '$TEST_TIMEOUT'"
 [[ "$RUN_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || fail "UI_TEST_RUN_TIMEOUT must be a whole number of seconds, got '$RUN_TIMEOUT'"
@@ -119,9 +146,12 @@ timeout --kill-after="$GRACE" "$RUN_TIMEOUT" xvfb-run -d -e "$XVFB_LOG" dbus-run
   rm -f "$ADDR_FILE"
   '"$REGISTRYD"' &
   sleep 1.5
+  . '"$X11_WM_LIB"'
+  x11_wm_start "$X11_WM" "$X11_COMP" || exit 2
   "$PYTEST" --timeout='"$TEST_TIMEOUT"' --timeout-method=thread "$@"
   rc=$?
   kill %1 2>/dev/null
+  x11_wm_stop
   if [ $rc -ne 0 ]; then
     if command -v xdpyinfo >/dev/null 2>&1 && ! xdpyinfo >/dev/null 2>&1; then
       echo "ui-test: Xvfb exited." >&2

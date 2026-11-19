@@ -22,6 +22,10 @@
 #   scripts/gtk-test.sh <filter>                # only tests whose name contains <filter>
 #   scripts/gtk-test.sh --timeout 300 <filter>  # per-test limit in seconds
 #   GTK_TEST_TIMEOUT=300 scripts/gtk-test.sh    # same, from the environment
+#   scripts/gtk-test.sh --wm openbox            # the x11_wm_* and x11_nocomp_* tests, under openbox
+#   scripts/gtk-test.sh --compositor picom      # the x11_wm_* and x11_comp_* tests, openbox + picom
+#   scripts/gtk-test.sh --gl glx|egl            # the whole suite with GDK_DEBUG=gl-glx / gl-egl
+#   (with --wm and no filter only the x11_* mode tests run; a filter picks from every test)
 set -euo pipefail
 
 # Pinned to English: the developer's locale must change neither Tililix's
@@ -33,14 +37,37 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_TIMEOUT="${GTK_TEST_TIMEOUT:-120}"
 # The limit is the script's own setting: the tests it starts never see it.
 unset GTK_TEST_TIMEOUT
-if [ "${1:-}" = "--timeout" ]; then
-  TEST_TIMEOUT="${2:-}"
-  shift 2 || true
-fi
+WM=""
+COMP=""
+GL_BACKEND=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --timeout | --wm | --compositor | --gl)
+      [ $# -ge 2 ] || {
+        echo "gtk-test: $1 needs a value." >&2
+        exit 2
+      }
+      case "$1" in
+        --timeout) TEST_TIMEOUT="$2" ;;
+        --wm) WM="$2" ;;
+        --compositor) COMP="$2" ;;
+        --gl) GL_BACKEND="$2" ;;
+      esac
+      shift 2
+      ;;
+    *) break ;;
+  esac
+done
 [[ "$TEST_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || {
   echo "gtk-test: the time limit must be a whole number of seconds." >&2
   exit 2
 }
+# shellcheck source=lib/x11-wm.sh
+. "$ROOT/scripts/lib/x11-wm.sh"
+# A compositor needs a window manager to run beside; openbox is the only one.
+if [ -n "$COMP" ] && [ -z "$WM" ]; then WM=openbox; fi
+x11_opts_validate "$WM" "$COMP" "$GL_BACKEND" || exit 2
+x11_wm_check "$WM" "$COMP" || exit 2
 FILTER="${1:-}"
 
 # Zig 0.17.x; libghostty-vt's build.zig.zon requires 0.17.0.
@@ -95,6 +122,7 @@ kill_current() {
 }
 
 cleanup() {
+  x11_wm_stop
   kill_current
   kill "$XVFB_PID" 2>/dev/null || true
   rm -f "$DISPLAY_FILE" "$XVFB_LOG"
@@ -152,6 +180,8 @@ export GDK_BACKEND=x11
 export TILILIX_TEST_DISPLAY=1
 # Mesa's software rasteriser: deterministic, and present wherever Mesa is.
 export LIBGL_ALWAYS_SOFTWARE=1
+if [ -n "$GL_BACKEND" ]; then export GDK_DEBUG="gl-$GL_BACKEND"; fi
+x11_wm_start "$WM" "$COMP" || exit 2
 
 cd "$ROOT"
 
@@ -176,6 +206,20 @@ if [ "$gl_rc" -ne 0 ]; then
 fi
 rm -f "$GL_LOG"
 
+# Whether a test name belongs to one of the window-manager modes.
+is_mode_test() {
+  case "$1" in *::x11_wm_* | *::x11_nocomp_* | *::x11_comp_*) return 0 ;; *) return 1 ;; esac
+}
+# Whether the mode this run was started in provides what a mode test needs.
+x11_mode_allows() {
+  case "$1" in
+    *::x11_nocomp_*) [ "$WM" = openbox ] && [ -z "$COMP" ] ;;
+    *::x11_comp_*) [ -n "$COMP" ] ;;
+    *::x11_wm_*) [ -n "$WM" ] ;;
+  esac
+}
+mode_skipped=0
+
 # Discover the ignored tests per target: --list prints "path::to::name: test".
 declare -a TARGETS=(--lib --bins)
 declare -a RUN_TARGET=()
@@ -188,6 +232,15 @@ for target in "${TARGETS[@]}"; do
     [[ "$name" == *bus_tests::* || "$name" == *system_rtkit* ]] && continue
     # Already run above, before every other test.
     [[ "$name" == gl_context::tests::xvfb_has_gl ]] && continue
+    if is_mode_test "$name"; then
+      x11_mode_allows "$name" || {
+        mode_skipped=$((mode_skipped + 1))
+        continue
+      }
+    elif [ -n "$WM" ] && [ -z "$FILTER" ]; then
+      # A window manager changes geometry and focus for every test written for a bare Xvfb.
+      continue
+    fi
     if [ -n "$FILTER" ] && [[ "$name" != *"$FILTER"* ]]; then
       continue
     fi
@@ -196,6 +249,8 @@ for target in "${TARGETS[@]}"; do
   done < <(cargo test -p tililix-gtk "$target" --quiet -- --ignored --list 2>/dev/null |
     sed -n 's/^\(.*\): test$/\1/p')
 done
+[ "$mode_skipped" -eq 0 ] ||
+  echo "gtk-test: $mode_skipped window-manager tests skipped (they need --wm openbox, or --compositor picom)."
 
 total=${#RUN_NAME[@]}
 if [ "$total" -eq 0 ]; then
@@ -234,7 +289,7 @@ for i in $(seq 0 $((total - 1))); do
 done
 
 echo
-echo "gtk-test: $((total - ${#failed[@]}))/$total passed on DISPLAY=$DISPLAY"
+echo "gtk-test: $((total - ${#failed[@]}))/$total passed on DISPLAY=$DISPLAY${WM:+ wm=$WM}${COMP:+ compositor=$COMP}${GL_BACKEND:+ gl=$GL_BACKEND}"
 if [ ${#failed[@]} -gt 0 ]; then
   echo "failed:"
   for f in "${failed[@]}"; do
