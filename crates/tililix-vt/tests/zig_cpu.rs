@@ -1,0 +1,11 @@
+//! The Zig build of libghostty-vt must target the baseline CPU, never the build machine's.
+
+#[test]
+fn build_script_passes_baseline_cpu_to_zig() {
+    let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs"))
+        .expect("build.rs is readable");
+    assert!(
+        src.contains("\"-Dcpu=baseline\""),
+        "build.rs must pass -Dcpu=baseline to `zig build`: a package built for the build machine's CPU raises SIGILL on older CPUs"
+    );
+}

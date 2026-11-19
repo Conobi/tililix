@@ -65,6 +65,9 @@ fn main() {
     cmd.current_dir(&ghostty_dir).args([
         "build",
         "-Demit-lib-vt=true",
+        // Baseline x86-64: the library ships in packages that run on CPUs older than
+        // the build machine. Its SIMD code (highway, simdutf) dispatches at run time.
+        "-Dcpu=baseline",
         "--release=fast",
         "-p",
         &install_prefix_str,
