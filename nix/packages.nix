@@ -24,6 +24,9 @@ pkgs: {
     dpkg
     rpm
     appstream
+    # Workflow and shell-script linters for .github/.
+    actionlint
+    shellcheck
     desktop-file-utils
   ];
 
