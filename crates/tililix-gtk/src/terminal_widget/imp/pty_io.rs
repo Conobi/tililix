@@ -311,10 +311,20 @@ impl super::TerminalWidget {
         for event in batch.into_ordered() {
             match event {
                 // pwd and the shaders' copy of its path are stored on the parse thread.
-                AppliedEvent::PwdChanged => obj.note_shader_event(ShaderEvent::Directory),
+                AppliedEvent::PwdChanged => {
+                    self.osc7_seen.set(true);
+                    obj.note_shader_event(ShaderEvent::Directory);
+                }
                 AppliedEvent::Title(title) => {
                     *self.current_title.borrow_mut() = title.clone();
                     obj.note_shader_event(ShaderEvent::Title);
+                    // Stock bash on Ubuntu/Debian/Fedora sends no OSC 7 but retitles at every
+                    // prompt: that is the cue to re-read the shell's directory.
+                    if title_rereads_directory(self.osc7_seen.get(), || {
+                        obj.foreground_job().is_some()
+                    }) {
+                        obj.note_shader_event(ShaderEvent::Directory);
+                    }
                     obj.emit_by_name::<()>("title-changed", &[&title]);
                 }
                 AppliedEvent::Progress(state) => {
@@ -427,14 +437,17 @@ impl crate::terminal_widget::TerminalWidget {
         reported.or_else(|| self.child_dir())
     }
 
-    /// The last directory the shell reported (any host), as the parse thread stored it;
-    /// empty when none or once the terminal is gone.
+    /// The directory the shaders see: the shell's last OSC 7 report (any host), as the parse
+    /// thread stored it, empty when none or once the terminal is gone. A pane whose shell never
+    /// sent one gets the shell's `/proc` directory instead (see [`shader_directory`]).
     pub(crate) fn directory_path(&self) -> Vec<u8> {
-        self.imp()
+        let imp = self.imp();
+        let reported = imp
             .shared
             .borrow()
             .as_ref()
-            .map_or_else(Vec::new, |shared| shared.directory_path())
+            .map_or_else(Vec::new, |shared| shared.directory_path());
+        shader_directory(imp.osc7_seen.get(), reported, || self.child_dir())
     }
 
     /// The `/proc` directory of the job in the foreground on this pane's PTY.
@@ -483,6 +496,64 @@ impl crate::terminal_widget::TerminalWidget {
     #[cfg(test)]
     pub(crate) fn type_keys(&self, bytes: &[u8]) {
         self.imp().send_typed_bytes(bytes.to_vec());
+    }
+}
+
+/// Whether a title event should re-read the shell's directory: only without any OSC 7 report
+/// and with the shell at its prompt. While a job runs (vim sets a title) the event is skipped,
+/// so the last known directory stays instead of flipping to a job's or to none.
+fn title_rereads_directory(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
+    !osc7_seen && !job_running()
+}
+
+/// The directory a pane's shaders get: the OSC 7 report once the shell has ever sent one
+/// (even an empty, clearing one), else `shell_dir` (`None`: unknown, so empty).
+fn shader_directory(
+    osc7_seen: bool,
+    reported: Vec<u8>,
+    shell_dir: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Vec<u8> {
+    use std::os::unix::ffi::OsStringExt;
+    if osc7_seen {
+        return reported;
+    }
+    shell_dir().map_or_else(Vec::new, |dir| dir.into_os_string().into_vec())
+}
+
+#[cfg(test)]
+mod shader_directory_tests {
+    use super::shader_directory;
+    use std::path::PathBuf;
+
+    #[test]
+    fn without_an_osc_7_report_the_shells_proc_directory_is_used() {
+        let got = shader_directory(false, Vec::new(), || Some(PathBuf::from("/srv/proj")));
+        assert_eq!(got, b"/srv/proj");
+        assert!(shader_directory(false, Vec::new(), || None).is_empty());
+    }
+
+    #[test]
+    fn a_title_rereads_only_without_osc_7_and_at_the_prompt() {
+        assert!(super::title_rereads_directory(false, || false));
+        assert!(
+            !super::title_rereads_directory(false, || true),
+            "a job runs"
+        );
+        let never = || -> bool { panic!("no job lookup once OSC 7 was seen") };
+        assert!(!super::title_rereads_directory(true, never));
+    }
+
+    #[test]
+    fn once_an_osc_7_report_arrived_it_stays_authoritative() {
+        let never = || -> Option<PathBuf> { panic!("/proc must not be read") };
+        assert_eq!(
+            shader_directory(true, b"/home/u".to_vec(), never),
+            b"/home/u"
+        );
+        assert!(
+            shader_directory(true, Vec::new(), never).is_empty(),
+            "a clearing report"
+        );
     }
 }
 

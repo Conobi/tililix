@@ -118,6 +118,9 @@ pub struct TerminalWidget {
     pub(super) selection_color: Cell<(f64, f64, f64, f64)>,
     /// The most recent OSC title, if any.
     pub(super) current_title: RefCell<String>,
+    /// True once the shell has sent an OSC 7 / OSC 9;9 report; from then on it alone names
+    /// the shaders' directory (see `TerminalWidget::directory_path`).
+    pub(super) osc7_seen: Cell<bool>,
     /// Last known mouse position in pixel coordinates.
     ///
     /// Updated by the motion controller on every mouse move, read by the
@@ -194,6 +197,7 @@ impl Default for TerminalWidget {
             swallowed_presses: Cell::new(0),
             selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
+            osc7_seen: Cell::new(false),
             last_mouse_pos: Cell::new((0.0, 0.0)),
             font_request: RefCell::new(crate::font_request::FontRequest::default()),
             font_zoom: Cell::new(tililix_core::FontZoom::DEFAULT),
