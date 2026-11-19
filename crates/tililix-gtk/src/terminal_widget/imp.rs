@@ -62,6 +62,8 @@ thread_local! {
     pub(crate) static PROFILE_CURSOR_STYLE: StdRefCell<Option<CursorStyle>> = const { StdRefCell::new(None) };
     /// Profile scrollback lines, consumed by `constructed()`.
     pub(crate) static PROFILE_SCROLLBACK: StdRefCell<Option<usize>> = const { StdRefCell::new(None) };
+    /// Profile terminal type, consumed by `start_pty_io`.
+    pub(crate) static PROFILE_TERM: StdRefCell<Option<tililix_core::TermChoice>> = const { StdRefCell::new(None) };
 }
 
 /// Initial terminal rows.

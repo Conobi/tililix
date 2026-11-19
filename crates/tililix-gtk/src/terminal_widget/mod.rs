@@ -89,6 +89,11 @@ pub(crate) fn set_profile_scrollback(lines: Option<usize>) {
     imp::PROFILE_SCROLLBACK.with(|s| *s.borrow_mut() = lines);
 }
 
+/// Sets the profile terminal type consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_term(choice: Option<tililix_core::TermChoice>) {
+    imp::PROFILE_TERM.with(|s| *s.borrow_mut() = choice);
+}
+
 glib::wrapper! {
     /// Terminal pane widget.
     ///

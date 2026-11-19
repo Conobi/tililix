@@ -13,7 +13,7 @@ use tililix_core::bench::LockSite;
 
 use crate::shader_inputs::ShaderEvent;
 
-use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
+use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH, PROFILE_TERM};
 
 /// The pane's PTY side. Field order is drop order: the parse thread stops
 /// first, then the writer goes, then the child is hung up and reaped. The
@@ -95,8 +95,18 @@ impl super::TerminalWidget {
         if let Some(title) = launch.title() {
             *self.current_title.borrow_mut() = title;
         }
+        let term = tililix_term::terminfo::choose_term(
+            PROFILE_TERM
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or_default(),
+        );
+        // XTGETTCAP "TN" names the entry the child was actually given.
+        if let Some(Err(e)) = self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(term)) {
+            log::warn!("XTGETTCAP TN left unanswered: {e}");
+        }
         let env = tililix_core::child_env::child_env(
             std::env::vars_os(),
+            term,
             pane_number,
             &crate::launcher_env::child_restores(),
             !super::clipboard::current_config().writes_denied(),

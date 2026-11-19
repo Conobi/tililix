@@ -1562,6 +1562,7 @@ impl TabWidget {
         crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
         crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));
         crate::terminal_widget::set_profile_scrollback(Some(profile.scrollback_lines));
+        crate::terminal_widget::set_profile_term(Some(profile.term));
 
         let terminal = TerminalWidget::new();
 
