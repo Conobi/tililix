@@ -43,3 +43,7 @@ Thumbs.db
 *.so.*
 *.dylib
 .claude/worktrees/
+
+# Packaging outputs
+/dist/
+/.stage/
