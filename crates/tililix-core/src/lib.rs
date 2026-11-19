@@ -57,6 +57,7 @@ pub mod size_hint;
 pub mod spawn_dir;
 pub mod split_room;
 pub mod tab;
+pub mod term_type;
 pub mod text;
 pub mod theme_library;
 pub mod types;
@@ -96,6 +97,7 @@ pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use size_hint::{size_hint_text, SizeHintTracker};
 pub use split_room::{leaf_size, split_fits, MIN_SPLIT_CELLS};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
+pub use term_type::TermChoice;
 pub use theme_library::ThemeLibrary;
 pub use types::{
     hit_test_panes, Direction, DragQuadrant, HeaderMode, PaneDropOutcome, PaneId, PaneRect,
