@@ -524,6 +524,34 @@ mod tests {
         );
     }
 
+    /// The GL backend GDK really created `context` on: `glx` or `egl`, by the GType name of
+    /// its X11 context class (`GdkX11GLContextGLX` / `GdkX11GLContextEGL`).
+    fn backend_of(context: &gdk4::GLContext) -> &'static str {
+        let name = glib::prelude::ObjectExt::type_(context).name();
+        if name.ends_with("GLX") {
+            "glx"
+        } else if name.ends_with("EGL") {
+            "egl"
+        } else {
+            panic!("an unexpected GDK GL context class: {name}")
+        }
+    }
+
+    /// Fails when `GDK_DISABLE` switches one backend off (`egl` pins GLX, `glx` pins EGL) and
+    /// GDK did not end on the other one.
+    fn assert_pinned_backend_used(used: &str) {
+        let disabled = std::env::var("GDK_DISABLE").unwrap_or_default();
+        for (off, expected) in [("egl", "glx"), ("glx", "egl")] {
+            let named = disabled
+                .split([',', ':', ' ', ';', '\t'])
+                .any(|token| token.eq_ignore_ascii_case(off));
+            assert!(
+                !named || used == expected,
+                "GDK_DISABLE={off} pins {expected} but GDK used {used}"
+            );
+        }
+    }
+
     /// The wrapper script runs this first: GDK gets a GL context on the private Xvfb.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh xvfb_has_gl"]
@@ -534,10 +562,12 @@ mod tests {
         let app = app_gl().expect("init stores the AppGl");
         let gl = app.gl();
         let caps = gl.caps();
+        let backend = backend_of(&app.context());
         println!(
-            "xvfb_has_gl: {:?} {}.{} renderer={} vendor={}",
+            "xvfb_has_gl: backend={backend} {:?} {}.{} renderer={} vendor={}",
             caps.api, caps.version.0, caps.version.1, caps.renderer, caps.vendor
         );
+        assert_pinned_backend_used(backend);
         assert!(
             caps.is_software(),
             "LIBGL_ALWAYS_SOFTWARE=1 should give llvmpipe, got {}",
@@ -562,11 +592,9 @@ mod tests {
         let app = app_gl().expect("init stores the AppGl");
         app.make_current();
         let gl = app.gl();
-        let glx = std::env::var("GDK_DEBUG").is_ok_and(|value| {
-            value
-                .split([',', ':', ' ', ';', '\t'])
-                .any(|token| token.eq_ignore_ascii_case("gl-glx"))
-        });
+        let backend = backend_of(&app.context());
+        assert_pinned_backend_used(backend);
+        let glx = backend == "glx";
         match gl.probe_shared_context() {
             Ok(renderer) => assert_eq!(
                 renderer,
@@ -575,7 +603,7 @@ mod tests {
             ),
             // The worker is raw EGL: under GLX shaders compile on the main thread.
             Err(e) if glx => println!(
-                "shader_worker_context: no worker under gl-glx ({e}); shaders run on the main thread"
+                "shader_worker_context: no worker on the GLX context ({e}); shaders run on the main thread"
             ),
             Err(e) => panic!("no shader worker context on GDK's: {e}"),
         }

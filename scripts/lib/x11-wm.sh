@@ -68,9 +68,10 @@ x11_wm_start() {
   X11_WM_DIR="$(mktemp -d)" || return 2
   _fifo="$X11_WM_DIR/ready"
   mkfifo "$_fifo" || return 2
-  printf '#!/bin/sh\nexec timeout 15 sh -c "echo ready >%s"\n' "$_fifo" >"$X11_WM_DIR/ready.sh"
-  chmod +x "$X11_WM_DIR/ready.sh"
-  openbox --sm-disable --startup "$X11_WM_DIR/ready.sh" >"$X11_WM_DIR/openbox.log" 2>&1 &
+  # The FIFO path travels in the environment, never in command text, so it may hold spaces.
+  X11_READY_FIFO="$_fifo" openbox --sm-disable \
+    --startup "timeout 15 sh -c 'echo ready >\"\$X11_READY_FIFO\"'" \
+    >"$X11_WM_DIR/openbox.log" 2>&1 &
   X11_WM_PID=$!
   if ! timeout 10 head -n 1 "$_fifo" >/dev/null 2>&1; then
     x11_wm_fail "openbox was not ready within 10 s" "$X11_WM_DIR/openbox.log"
@@ -85,6 +86,10 @@ x11_wm_start() {
     return 2
   fi
   X11_PICOM_PID="$(cat "$X11_WM_DIR/picom.pid" 2>/dev/null || true)"
+  if [ -z "$X11_PICOM_PID" ]; then
+    x11_wm_fail "picom started but wrote no pid file, so it could not be stopped" "$X11_WM_DIR/picom.log"
+    return 2
+  fi
 }
 
 # x11_wm_stop: kills what x11_wm_start started and removes its scratch directory. Idempotent.
@@ -106,4 +111,15 @@ x11_wm_stop() {
 # for another reason.
 x11_gl_refused_cleanly() {
   [ "$1" -eq 101 ] && grep -q "Tililix needs OpenGL 3.3 or OpenGL ES 3.0" "$2" 2>/dev/null
+}
+
+# x11_gl_pin <glx|egl|>: makes GDK use only that GL backend by disabling the other
+# (GDK_DISABLE=egl leaves GLX, GDK_DISABLE=glx leaves EGL); exports nothing when empty.
+x11_gl_pin() {
+  case "$1" in
+    glx) GDK_DISABLE=egl ;;
+    egl) GDK_DISABLE=glx ;;
+    *) return 0 ;;
+  esac
+  export GDK_DISABLE
 }

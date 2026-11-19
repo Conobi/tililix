@@ -113,3 +113,21 @@ def test_picom_runs_on_xvfb_with_the_xrender_backend_and_is_gone_after_stop(xvfb
         'kill -0 "$cm" 2>/dev/null && exit 4; exit 0'
     )
     assert r.returncode == 0, r.stderr
+
+
+@needs_openbox
+def test_openbox_starts_when_the_scratch_directory_has_a_space(xvfb, tmp_path):
+    spaced = tmp_path / "a b"
+    spaced.mkdir()
+    r = sh(
+        f'DISPLAY={xvfb}; export DISPLAY; TMPDIR="{spaced}"; export TMPDIR; '
+        "x11_wm_start openbox '' || exit 3; x11_wm_stop; exit 0"
+    )
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("gl,disabled", [("glx", "egl"), ("egl", "glx"), ("", "")])
+def test_gl_pin_disables_the_other_backend(gl, disabled):
+    r = sh(f'unset GDK_DISABLE; x11_gl_pin "{gl}"; printf %s "${{GDK_DISABLE:-}}"')
+    assert r.returncode == 0
+    assert r.stdout == disabled

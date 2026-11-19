@@ -24,7 +24,7 @@
 #   GTK_TEST_TIMEOUT=300 scripts/gtk-test.sh    # same, from the environment
 #   scripts/gtk-test.sh --wm openbox            # the x11_wm_* and x11_nocomp_* tests, under openbox
 #   scripts/gtk-test.sh --compositor picom      # the x11_wm_* and x11_comp_* tests, openbox + picom
-#   scripts/gtk-test.sh --gl glx|egl            # the whole suite with GDK_DEBUG=gl-glx / gl-egl
+#   scripts/gtk-test.sh --gl glx|egl            # the whole suite with GDK_DISABLE=egl / glx (GDK then has one GL backend)
 #   (with --wm and no filter only the x11_* mode tests run; a filter picks from every test)
 set -euo pipefail
 
@@ -180,7 +180,7 @@ export GDK_BACKEND=x11
 export TILILIX_TEST_DISPLAY=1
 # Mesa's software rasteriser: deterministic, and present wherever Mesa is.
 export LIBGL_ALWAYS_SOFTWARE=1
-if [ -n "$GL_BACKEND" ]; then export GDK_DEBUG="gl-$GL_BACKEND"; fi
+x11_gl_pin "$GL_BACKEND"
 x11_wm_start "$WM" "$COMP" || exit 2
 
 cd "$ROOT"
@@ -193,7 +193,7 @@ cargo test -p tililix-gtk --lib --bins --no-run --quiet
 GL_LOG="$(mktemp)"
 gl_rc=0
 run_limited "$GL_LOG" cargo test -p tililix-gtk --bins --quiet -- --ignored --exact \
-  --test-threads=1 gl_context::tests::xvfb_has_gl || gl_rc=$?
+  --test-threads=1 --nocapture gl_context::tests::xvfb_has_gl || gl_rc=$?
 if [ "$gl_rc" -ne 0 ]; then
   if [ -n "$GL_BACKEND" ] && x11_gl_refused_cleanly "$gl_rc" "$GL_LOG"; then
     echo "gtk-test: gl-$GL_BACKEND gives no usable GL on this Xvfb; the app must refuse it with its alert and exit 1:"
@@ -220,6 +220,8 @@ if [ "$gl_rc" -ne 0 ]; then
   rm -f "$GL_LOG"
   exit 2
 fi
+# The backend GDK really used, as the preflight test reports it.
+echo "gtk-test: $(grep -m1 '^xvfb_has_gl:' "$GL_LOG" || echo 'xvfb_has_gl: backend unknown')"
 rm -f "$GL_LOG"
 
 # Whether a test name belongs to one of the window-manager modes.
