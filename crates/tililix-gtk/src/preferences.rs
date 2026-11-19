@@ -1061,6 +1061,47 @@ fn build_profile_editor(
     }
 
     terminal_group.add(&scrollback_row);
+    let term_labels: Vec<String> = tililix_core::TermChoice::ALL
+        .iter()
+        .map(|choice| match choice {
+            // Translators: [option] Preferences › Profile › Terminal Type. Lets Tililix pick the terminal type itself. Max 20 chars.
+            tililix_core::TermChoice::Auto => gettext("Automatic"),
+            other => other.as_config_str().to_owned(),
+        })
+        .collect();
+    let term_row = adw::ComboRow::new();
+    term_row.set_use_markup(false);
+    // Translators: [row-title] Preferences › Profile › Terminal. Names the terminal type programs see. Max 30 chars.
+    term_row.set_title(&gettext("Terminal Type"));
+    term_row.set_subtitle(&gettext(
+        // Translators: [row-subtitle] Preferences › Profile › Terminal Type. "xterm-tililix" and "xterm-256color" are terminal type names: keep them as written. Applies to panes opened afterwards.
+        "What programs in new panes see as the terminal. Automatic uses xterm-tililix when it is installed, xterm-256color otherwise.",
+    ));
+    term_row.set_model(Some(&gtk4::StringList::new(
+        &term_labels.iter().map(String::as_str).collect::<Vec<_>>(),
+    )));
+    term_row.set_selected(
+        tililix_core::TermChoice::ALL
+            .iter()
+            .position(|c| *c == profile.term)
+            .unwrap_or(0) as u32,
+    );
+    {
+        let current_name = Rc::clone(&current_name);
+        let draft_term = Rc::clone(draft);
+        term_row.connect_selected_notify(move |row| {
+            let choice = tililix_core::TermChoice::ALL
+                .get(row.selected() as usize)
+                .copied()
+                .unwrap_or_default();
+            let name = current_name.borrow().clone();
+            if let Some(p) = draft_term.config.borrow_mut().profiles.get_mut(&name) {
+                p.term = choice;
+            }
+            draft_term.mark_dirty();
+        });
+    }
+    terminal_group.add(&term_row);
     prefs_page.add(&terminal_group);
     prefs_page.add(&build_notifications_group(&profile, &current_name, draft));
     prefs_page.add(&build_bell_group(&profile, &current_name, draft));
@@ -3350,6 +3391,57 @@ mod tests {
         find_row(root, title)
             .and_then(|w| w.downcast().ok())
             .unwrap_or_else(|| panic!("no row titled {title:?}"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh terminal_type_row_edits_the_draft"]
+    fn terminal_type_row_edits_the_draft() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-term-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(three_profiles());
+        let window = crate::window::Window::new_empty(&app);
+        window.present();
+        let draft = DraftState::new(app.config());
+        let dialog = open_preferences(&window, &draft, Some("work"));
+        let page = find_nav(dialog.upcast_ref())
+            .and_then(|nav| nav.visible_page())
+            .expect("the editor page");
+        let row = row_titled::<adw::ComboRow>(&page, "Terminal Type");
+
+        let model = row
+            .model()
+            .and_downcast::<gtk4::StringList>()
+            .expect("a string list");
+        let labels: Vec<_> = (0..model.n_items())
+            .filter_map(|i| model.string(i))
+            .collect();
+        assert_eq!(labels, ["Automatic", "xterm-tililix", "xterm-256color"]);
+        assert_eq!(row.selected(), 0, "auto is the default");
+
+        row.set_selected(2);
+        assert_eq!(
+            draft.config.borrow().profiles["work"].term,
+            tililix_core::TermChoice::Xterm256Color
+        );
+        row.set_selected(1);
+        assert_eq!(
+            draft.config.borrow().profiles["work"].term,
+            tililix_core::TermChoice::XtermTililix
+        );
+        assert_eq!(
+            draft.config.borrow().profiles["home"].term,
+            tililix_core::TermChoice::Auto,
+            "other profiles are untouched"
+        );
+
+        dialog.force_close();
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
