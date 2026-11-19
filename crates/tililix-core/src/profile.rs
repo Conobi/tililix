@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use tililix_i18n::{gettext_in, Lang};
 
 use crate::config::{ConfigWarning, CursorStyle};
-use crate::term_type::TermChoice;
 
 /// An OpenType feature tag: exactly 4 ASCII [A-Za-z0-9]. The only way config text reaches Pango.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -340,8 +339,6 @@ pub struct Profile {
     pub custom_shaders: Vec<ShaderPath>,
     /// When the custom shaders animate.
     pub custom_shader_animation: ShaderAnimation,
-    /// Terminal type children see in TERM; read at spawn.
-    pub term: TermChoice,
 }
 
 impl Default for Profile {
@@ -364,7 +361,6 @@ impl Default for Profile {
             font_features: BTreeMap::new(),
             custom_shaders: Vec::new(),
             custom_shader_animation: ShaderAnimation::Focused,
-            term: TermChoice::Auto,
         }
     }
 }

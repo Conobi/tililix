@@ -115,8 +115,8 @@ pub struct Restore<'a> {
 /// `TERM_PROGRAM_VERSION`, `TERM_FEATURES` and, when `pane` is `Some`,
 /// `TILILIX_PANE`. Our values always replace inherited ones.
 ///
-/// `TERM` is chosen per spawn by the caller (the profile's `term` and whether
-/// the `xterm-tililix` entry is installed); `TERMINFO` and `TERMINFO_DIRS` are
+/// `TERM` is chosen per spawn by the caller (whether the
+/// `xterm-tililix` entry is installed); `TERMINFO` and `TERMINFO_DIRS` are
 /// never set or removed.
 /// `TERM_FEATURES` advertises OSC 52 writes only when `clipboard_write`
 /// (the `[clipboard] write` policy at spawn; the child keeps that answer).

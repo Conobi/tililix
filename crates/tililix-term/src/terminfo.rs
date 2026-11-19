@@ -1,13 +1,13 @@
 //! Whether Tililix's terminfo entry is installed, looked up the way ncurses
 //! does, and the `TERM` a pane gets because of it. std only: the pure choice
-//! is in `tililix_core::term_type`.
+//! is `tililix_core::term_type::term_for`.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tililix_core::term_type::{resolve, TermChoice, TERM_FALLBACK, TERM_TILILIX};
+use tililix_core::term_type::{term_for, TERM_FALLBACK, TERM_TILILIX};
 
 /// Where ncurses looks when no variable says otherwise.
 const SYSTEM_DIRS: [&str; 4] = [
@@ -99,14 +99,12 @@ fn first_time(flag: &AtomicBool) -> bool {
     !flag.swap(true, Ordering::Relaxed)
 }
 
-/// The `TERM` for a pane spawned now. Only `auto` probes the filesystem (so an
-/// install while Tililix runs takes effect at the next spawn); it falls back
-/// to `xterm-256color` and logs one warning per process when the entry is missing.
-pub fn choose_term(choice: TermChoice) -> &'static str {
-    let term = resolve(choice, || {
-        entry_installed(TERM_TILILIX, &SearchEnv::from_process())
-    });
-    if choice == TermChoice::Auto && term == TERM_FALLBACK && first_time(&WARNED) {
+/// The `TERM` for a pane spawned now. Probes the filesystem on every call, so
+/// an install while Tililix runs takes effect at the next spawn; logs one
+/// warning per process when the entry is missing.
+pub fn choose_term() -> &'static str {
+    let term = term_for(entry_installed(TERM_TILILIX, &SearchEnv::from_process()));
+    if term == TERM_FALLBACK && first_time(&WARNED) {
         log::warn!("terminfo entry {TERM_TILILIX} not found; panes get TERM={TERM_FALLBACK}");
     }
     term
@@ -258,11 +256,5 @@ mod tests {
         assert!(first_time(&flag));
         assert!(!first_time(&flag));
         assert!(!first_time(&flag));
-    }
-
-    #[test]
-    fn an_explicit_choice_is_returned_without_a_lookup() {
-        assert_eq!(choose_term(TermChoice::XtermTililix), "xterm-tililix");
-        assert_eq!(choose_term(TermChoice::Xterm256Color), "xterm-256color");
     }
 }
