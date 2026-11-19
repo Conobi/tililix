@@ -676,6 +676,37 @@ pub(crate) fn app_id() -> String {
     std::env::var("TILILIX_APP_ID").unwrap_or_else(|_| tililix_core::APP_ID.to_string())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What tests make [`display_is_composited`] answer: `Some(true)` by default, so display
+    /// tests on a bare Xvfb keep the opacity they configure; `None` reads the real display.
+    static FORCED_COMPOSITED: std::cell::Cell<Option<bool>> =
+        const { std::cell::Cell::new(Some(true)) };
+}
+
+/// Overrides the compositing probe for this thread; `None` restores the real one.
+#[cfg(test)]
+pub(crate) fn force_composited_for_test(forced: Option<bool>) {
+    FORCED_COMPOSITED.with(|cell| cell.set(forced));
+}
+
+/// Whether the default display has a compositing manager. Always true on Wayland; on X11 it
+/// follows the `_NET_WM_CM_S<n>` selection and changes while the app runs.
+pub(crate) fn display_is_composited() -> bool {
+    #[cfg(test)]
+    if let Some(forced) = FORCED_COMPOSITED.with(std::cell::Cell::get) {
+        return forced;
+    }
+    gdk4::Display::default()
+        .is_none_or(|display| gdk4::prelude::DisplayExt::is_composited(&display))
+}
+
+/// The `background_opacity` to draw with: `configured` while the display is composited,
+/// 1 otherwise. The config keeps the user's value.
+pub(crate) fn effective_background_opacity(configured: f64) -> f64 {
+    tililix_core::effective_opacity(configured, display_is_composited())
+}
+
 mod imp {
     use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
@@ -812,6 +843,8 @@ mod imp {
             // `startup` runs only in the primary instance, so `Cli1` is never
             // exported by a process that merely forwards or lost the race.
             let app = self.obj();
+            // X11 without a compositor draws opaque, and the compositor can come and go.
+            app.watch_compositing(&display);
             if let (Some(connection), Some(path)) = (app.dbus_connection(), app.dbus_object_path())
             {
                 match crate::cli_server::register(&app, &connection, &path) {
@@ -1272,6 +1305,25 @@ impl Application {
     /// Used by terminal creation to read scrollback, shell, and cursor settings.
     pub(crate) fn config(&self) -> tililix_core::Config {
         self.imp().config.borrow().clone()
+    }
+
+    /// Repaints on every change of the display's compositing state: window chrome and
+    /// every pane's background take the new effective opacity. Called once from `startup`.
+    pub(crate) fn watch_compositing(&self, display: &gdk4::Display) {
+        let weak = self.downgrade();
+        gdk4::prelude::DisplayExt::connect_composited_notify(display, move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.refresh_opacity();
+            }
+        });
+    }
+
+    /// Rebuilds every window's stylesheet and re-pushes every pane's background.
+    fn refresh_opacity(&self) {
+        self.refresh_all_window_chrome();
+        for tab in self.tab_widgets_snapshot() {
+            tab.repaint_pane_tints();
+        }
     }
 
     /// The themes folder's library, shared: a reload replaces it, so a held `Rc` keeps the

@@ -2850,7 +2850,8 @@ impl TabWidget {
                 .collect();
             (view.tab.cloned(), shown)
         };
-        let opacity = config.appearance.background_opacity;
+        let opacity =
+            crate::application::effective_background_opacity(config.appearance.background_opacity);
         for (pane_id, spec, strength) in &shown {
             let Some(terminal) = self.terminal_for(*pane_id) else {
                 continue;
@@ -6140,7 +6141,11 @@ mod tests {
                 .expect("a pane with a scheme harmonizes its colour");
             (harmonizer.resolve_context_color(&spec), strength)
         });
-        tililix_core::pane_background(base, tint, config.appearance.background_opacity)
+        tililix_core::pane_background(
+            base,
+            tint,
+            crate::application::effective_background_opacity(config.appearance.background_opacity),
+        )
     }
 
     /// The background `pane`'s terminal holds; panics before the first push.
@@ -6709,6 +6714,76 @@ mod tests {
             after.rgb, before.rgb,
             "the reloaded strength reaches the pane"
         );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Losing the compositor makes every pane opaque at once; gaining it back
+    /// restores the configured opacity. The display's `composited` property is
+    /// notified by hand: a bare Xvfb never changes it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh compositing_toggle_repaints_panes"]
+    fn compositing_toggle_repaints_panes() {
+        let home = scratch_config_home("composited");
+        let (app, tid, tab) = seeded_app();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        app.watch_compositing(&display);
+        let configured = app.config().appearance.background_opacity;
+        assert!(configured < 1.0, "the default config is translucent");
+        let first = tab.focused_pane();
+        assert!((pushed(&tab, first).alpha - configured as f32).abs() < f32::EPSILON);
+
+        crate::application::force_composited_for_test(Some(false));
+        glib::prelude::ObjectExt::notify(&display, "composited");
+        assert_eq!(
+            pushed(&tab, first).alpha,
+            1.0,
+            "no compositor: opaque, live"
+        );
+        assert_pushed(&app, tid, &tab, "after the compositor went away");
+
+        crate::application::force_composited_for_test(Some(true));
+        glib::prelude::ObjectExt::notify(&display, "composited");
+        assert!((pushed(&tab, first).alpha - configured as f32).abs() < f32::EPSILON);
+        assert_pushed(&app, tid, &tab, "after the compositor came back");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Under openbox without a compositor the real probe says "not composited"
+    /// and the pane background is opaque whatever the config asks.
+    #[test]
+    #[ignore = "needs a window manager and no compositor; run via scripts/gtk-test.sh --wm openbox x11_nocomp"]
+    fn x11_nocomp_background_is_opaque() {
+        let home = scratch_config_home("nocomp");
+        crate::application::force_composited_for_test(None);
+        let (app, tid, tab) = seeded_app();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        assert!(
+            !gdk4::prelude::DisplayExt::is_composited(&display),
+            "needs --wm openbox without --compositor"
+        );
+        assert!(app.config().appearance.background_opacity < 1.0);
+        assert_eq!(pushed(&tab, tab.focused_pane()).alpha, 1.0);
+        assert_pushed(&app, tid, &tab, "on an uncomposited display");
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Under openbox with picom the real probe says "composited" and the pane
+    /// keeps the configured opacity.
+    #[test]
+    #[ignore = "needs a window manager and a compositor; run via scripts/gtk-test.sh --compositor picom x11_comp"]
+    fn x11_comp_background_keeps_opacity() {
+        let home = scratch_config_home("comp");
+        crate::application::force_composited_for_test(None);
+        let (app, tid, tab) = seeded_app();
+        let display = gdk4::Display::default().expect("the wrapper's display");
+        assert!(
+            gdk4::prelude::DisplayExt::is_composited(&display),
+            "needs --compositor picom"
+        );
+        let configured = app.config().appearance.background_opacity;
+        let held = pushed(&tab, tab.focused_pane()).alpha;
+        assert!((held - configured as f32).abs() < f32::EPSILON, "{held}");
+        assert_pushed(&app, tid, &tab, "on a composited display");
         let _ = std::fs::remove_dir_all(&home);
     }
 

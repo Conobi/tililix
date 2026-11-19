@@ -2168,7 +2168,7 @@ impl Window {
         let appearance = &config.appearance;
         self.apply_chrome(
             &chrome,
-            appearance.background_opacity,
+            crate::application::effective_background_opacity(appearance.background_opacity),
             appearance.background_blur,
         );
     }

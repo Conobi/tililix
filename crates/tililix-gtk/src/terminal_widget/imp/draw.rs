@@ -278,13 +278,18 @@ fn srgb_alpha((r, g, b, a): (f64, f64, f64, f64)) -> SrgbAlpha {
     }
 }
 
-/// The configured `background_opacity`; core's default outside an application.
+/// The configured `background_opacity` (1 on a display without a compositor); core's
+/// default outside an application.
 fn global_background_opacity() -> f64 {
     gio::Application::default()
         .and_then(|app| app.downcast::<crate::application::Application>().ok())
         .map_or(
             tililix_core::AppearanceConfig::default().background_opacity,
-            |app| app.config().appearance.background_opacity,
+            |app| {
+                crate::application::effective_background_opacity(
+                    app.config().appearance.background_opacity,
+                )
+            },
         )
 }
 
