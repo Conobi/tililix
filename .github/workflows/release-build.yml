@@ -1,0 +1,230 @@
+name: Release build
+
+# verify -> package -> smoke (+ nix) -> draft. Called by release.yml only.
+# A dry run builds and tests everything and uploads the would-be assets as a
+# workflow artifact, but creates no draft release.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'The release tag, vX.Y.Z (a dry run only uses it to name the version)'
+        required: true
+        type: string
+      dry_run:
+        description: 'Stop before the draft release'
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  verify:
+    name: Verify the tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      ref: ${{ steps.check.outputs.ref }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.dry_run && github.sha || format('refs/tags/{0}', inputs.tag) }}
+      - id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Tag '$TAG' is not vX.Y.Z" >&2
+            exit 1
+          fi
+          if [ "$DRY_RUN" != true ]; then
+            git fetch --quiet origin main
+            commit="$(git rev-parse "refs/tags/$TAG^{commit}")"
+            if ! git merge-base --is-ancestor "$commit" origin/main; then
+              echo "Tag $TAG is not on main" >&2
+              exit 1
+            fi
+            echo "ref=refs/tags/$TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+  # The arch job also builds the source and binary tarballs the PKGBUILDs
+  # checksum, so there is no separate tarball job.
+  package:
+    name: Package (${{ matrix.format }})
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        format: [deb, rpm, arch]
+    env:
+      TILILIX_VERSION: ${{ needs.verify.outputs.version }}
+      TILILIX_DIST: ${{ github.workspace }}/../dist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.ref }}
+      - uses: ./.github/actions/prepare-runner
+      - name: Build
+        env:
+          FORMAT: ${{ matrix.format }}
+        run: nix run .#package -- "$FORMAT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.format }}
+          path: ${{ github.workspace }}/../dist
+          if-no-files-found: error
+          retention-days: 7
+
+  smoke:
+    name: Smoke (${{ matrix.target }})
+    needs: [verify, package]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [debian-13, ubuntu-26.04, ubuntu-26.10, fedora-43, fedora-44, arch-src, arch-bin]
+    env:
+      TILILIX_DIST: ${{ github.workspace }}/../dist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.ref }}
+      - uses: ./.github/actions/prepare-runner
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: ${{ github.workspace }}/../dist
+      - name: Smoke
+        env:
+          TARGET: ${{ matrix.target }}
+        run: nix run .#smoke -- "$TARGET"
+
+  nix:
+    name: Flake package and NixOS VM checks
+    needs: verify
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TILILIX_VERSION: ${{ needs.verify.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.ref }}
+      - id: prep
+        uses: ./.github/actions/prepare-runner
+        with:
+          kvm: 'true'
+      - name: Flake package
+        # --impure: the flake reads TILILIX_VERSION from the environment; a pure build is "dev".
+        run: nix build --impure --no-link -L .#tililix
+      - name: NixOS VM smoke (needs /dev/kvm)
+        env:
+          KVM: ${{ steps.prep.outputs.kvm }}
+        run: |
+          set -euo pipefail
+          if [ "$KVM" != true ]; then
+            echo "::warning::No /dev/kvm on this runner: the NixOS VM smoke cells were skipped"
+            echo "NixOS VM smoke: skipped (no /dev/kvm)" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          nix run .#smoke-vm -- both --require-kvm
+
+  draft:
+    name: Draft release
+    needs: [verify, package, smoke, nix]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.verify.outputs.version }}
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: all
+      - name: Assemble the release assets
+        run: |
+          set -euo pipefail
+          # One directory per package job (no merge): the tarballs and the filled PKGBUILDs all
+          # come from the arch job, so the PKGBUILD checksums are those of the files attached.
+          mkdir assets
+          cp "all/dist-deb/tililix_${VERSION}_amd64.deb" \
+             "all/dist-rpm/tililix-${VERSION}-1.x86_64.rpm" \
+             "all/dist-arch/tililix-${VERSION}-x86_64-linux.tar.zst" \
+             "all/dist-arch/tililix-${VERSION}-src.tar.zst" \
+             all/dist-arch/PKGBUILD-tililix all/dist-arch/PKGBUILD-tililix-bin assets/
+          for f in assets/PKGBUILD-*; do
+            if grep -q '@[A-Za-z0-9_]*@' "$f"; then
+              echo "unfilled token in $f" >&2
+              exit 1
+            fi
+          done
+          src_sum="$(sha256sum "assets/tililix-${VERSION}-src.tar.zst" | cut -d' ' -f1)"
+          bin_sum="$(sha256sum "assets/tililix-${VERSION}-x86_64-linux.tar.zst" | cut -d' ' -f1)"
+          grep -q "$src_sum" assets/PKGBUILD-tililix || { echo "PKGBUILD-tililix does not match the source tarball" >&2; exit 1; }
+          grep -q "$bin_sum" assets/PKGBUILD-tililix-bin || { echo "PKGBUILD-tililix-bin does not match the binary tarball" >&2; exit 1; }
+          (cd assets && sha256sum -- \
+            "tililix_${VERSION}_amd64.deb" \
+            "tililix-${VERSION}-1.x86_64.rpm" \
+            "tililix-${VERSION}-x86_64-linux.tar.zst" \
+            "tililix-${VERSION}-src.tar.zst" \
+            PKGBUILD-tililix PKGBUILD-tililix-bin > SHA256SUMS)
+          cat assets/SHA256SUMS
+      - name: Upload the assets (dry run)
+        if: inputs.dry_run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-assets
+          path: assets
+          retention-days: 3
+          if-no-files-found: error
+      - name: Create the draft release
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          releases() { gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+                         --jq '.[] | select(.tag_name == env.TAG)'; }
+          existing="$(releases)"
+          if [ -n "$existing" ]; then
+            if [ "$(jq -r '.draft' <<<"$existing" | head -n1)" != true ]; then
+              echo "Release $TAG is already published: refusing to touch it." >&2
+              exit 1
+            fi
+            # A draft left by an earlier run may be missing assets: start again.
+            for id in $(jq -r '.id' <<<"$existing"); do
+              gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"
+            done
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Tililix v${VERSION}" --notes "Release notes pending review." assets/*
+          expected="$(find assets -maxdepth 1 -type f -printf '%f\n' | sort)"
+          actual="$(releases | jq -r '.assets[].name' | sort)"
+          if [ "$expected" != "$actual" ]; then
+            printf 'Draft assets differ from the built assets.\nexpected:\n%s\nactual:\n%s\n' "$expected" "$actual" >&2
+            exit 1
+          fi
