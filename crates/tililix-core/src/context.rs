@@ -593,9 +593,50 @@ pub fn pane_background(
     PaneBackground { rgb, alpha }
 }
 
+/// The opacity a pane or window draws with: `configured` on a display with a
+/// compositing manager, 1 on one without (X11 alpha shows black or garbage there).
+/// A runtime view only; the configured value is never rewritten.
+pub fn effective_opacity(configured: f64, composited: bool) -> f64 {
+    if composited {
+        configured
+    } else {
+        1.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn effective_opacity_is_one_without_a_compositor() {
+        for configured in [0.0, 0.3, 0.9, 1.0, f64::NAN] {
+            assert_eq!(effective_opacity(configured, false), 1.0, "{configured}");
+        }
+    }
+
+    #[test]
+    fn effective_opacity_keeps_the_configured_value_with_a_compositor() {
+        assert_eq!(effective_opacity(0.42, true), 0.42);
+        assert_eq!(effective_opacity(1.0, true), 1.0);
+    }
+
+    #[test]
+    fn effective_opacity_feeds_pane_background_unchanged() {
+        let scheme = crate::HexColor {
+            r: 10,
+            g: 20,
+            b: 30,
+        };
+        assert_eq!(
+            pane_background(scheme, None, effective_opacity(0.5, false)).alpha,
+            1.0
+        );
+        assert_eq!(
+            pane_background(scheme, None, effective_opacity(0.5, true)).alpha,
+            0.5
+        );
+    }
     use crate::ids::TabId;
     use crate::paned_model::PanedModel;
     use crate::tab::Tab;

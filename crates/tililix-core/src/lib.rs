@@ -75,8 +75,8 @@ pub use config::{
     DEFAULT_MAX_SCROLLBACK,
 };
 pub use context::{
-    pane_background, ContextColorSpec, ContextSeed, ContextTag, PaneBackground, ResolvedContext,
-    SchemeColorProfile, TabContextView, CONTEXT_SEEDS,
+    effective_opacity, pane_background, ContextColorSpec, ContextSeed, ContextTag, PaneBackground,
+    ResolvedContext, SchemeColorProfile, TabContextView, CONTEXT_SEEDS,
 };
 pub use font_zoom::FontZoom;
 pub use ids::{IdSource, TabId, WindowId};
