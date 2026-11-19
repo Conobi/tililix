@@ -6,6 +6,7 @@
 //! `ghostty` package ships one) can never be loaded instead.
 
 use std::env;
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -18,6 +19,30 @@ use std::process::Command;
 /// own runtime hooks, so no C++ runtime is linked. Recheck after a
 /// submodule update.
 const SYSTEM_LIBS: &[&str] = &["c"];
+
+/// Environment variable naming Zig's unpacked package directory (`<cache>/p`).
+///
+/// Set, the Zig build runs with `--system <dir>` and never touches the network.
+/// Pair it with an empty `ZIG_GLOBAL_CACHE_DIR`: Zig 0.17 can abort when the
+/// default cache holds an archive the directory lacks.
+const SYSTEM_DIR_ENV: &str = "TILILIX_ZIG_SYSTEM_DIR";
+
+/// `--system <dir>` for an offline build, nothing when the variable is unset.
+///
+/// A set but unusable value panics: falling back to a networked build would
+/// silently break the offline guarantee the caller asked for.
+fn system_args() -> Vec<OsString> {
+    let Some(dir) = env::var_os(SYSTEM_DIR_ENV) else {
+        return Vec::new();
+    };
+    let resolved = std::fs::canonicalize(&dir)
+        .unwrap_or_else(|e| panic!("{SYSTEM_DIR_ENV}={dir:?} is not usable: {e}"));
+    assert!(
+        resolved.is_dir(),
+        "{SYSTEM_DIR_ENV}={dir:?} is not a directory (expected the `p` directory of a Zig package cache)"
+    );
+    vec!["--system".into(), resolved.into_os_string()]
+}
 
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -45,6 +70,8 @@ fn main() {
         &install_prefix_str,
     ]);
 
+    cmd.args(system_args());
+
     let status = cmd
         .status()
         .expect("Failed to run zig build. Is Zig 0.17 installed and on PATH?");
@@ -71,6 +98,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ghostty/build.zig.zon");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ZIG_PATH");
+    println!("cargo:rerun-if-env-changed={SYSTEM_DIR_ENV}");
 
     let include_dir = ghostty_dir.join("include");
     println!("cargo:include={}", include_dir.display());
