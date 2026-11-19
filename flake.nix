@@ -34,6 +34,8 @@
         inherit version releaseDate;
       };
       smoke = import ./nix/smoke.nix { inherit pkgs self; };
+      vmChecks = import ./nix/checks.nix { inherit pkgs tililix; };
+      smokeVm = import ./nix/smoke-vm.nix { inherit pkgs tililix; };
     in
     {
       packages.${system} = { inherit tililix; default = tililix; };
@@ -47,11 +49,12 @@
         '';
       };
 
-      checks.${system} = smoke.checks;
+      checks.${system} = smoke.checks // vmChecks;
 
       # The host's rootless podman is used on purpose: it is not in runtimeInputs.
       apps.${system} = {
         smoke = smoke.app;
+        smoke-vm = smokeVm.mkApp { inherit self system; };
         package = {
           type = "app";
           program = "${pkgs.writeShellApplication {
