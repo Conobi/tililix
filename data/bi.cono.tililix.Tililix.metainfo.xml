@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>bi.cono.tililix.Tililix</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Tililix</name>
+  <summary>A tiling terminal emulator</summary>
+  <developer id="bi.cono">
+    <name>Tililix Contributors</name>
+  </developer>
+  <description>
+    <p>Tililix is a terminal emulator that tiles. Split a window into panes, group windows into tabs and drag panes between windows.</p>
+    <p>Terminal emulation comes from libghostty-vt, the library behind Ghostty. Drawing is done with OpenGL.</p>
+    <ul>
+      <li>Ligatures and fallback fonts through Pango</li>
+      <li>Kitty graphics protocol, including animated images</li>
+      <li>Scrollback compressed in memory and searchable in full</li>
+      <li>Animated shader backgrounds</li>
+      <li>Translated into more than forty languages</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">bi.cono.tililix.Tililix.desktop</launchable>
+  <provides>
+    <binary>tililix</binary>
+  </provides>
+  <url type="homepage">https://github.com/Conobi/tililix</url>
+  <url type="bugtracker">https://github.com/Conobi/tililix/issues</url>
+  <url type="vcs-browser">https://github.com/Conobi/tililix</url>
+  <content_rating type="oars-1.1"/>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+</component>
