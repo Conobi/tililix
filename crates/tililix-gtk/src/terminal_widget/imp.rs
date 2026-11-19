@@ -326,9 +326,8 @@ impl ObjectImpl for TerminalWidget {
             log::warn!("Kitty graphics left disabled: {e}");
         }
 
-        // Set cursor style from profile (DECSCUSR escape).
-        let cursor_escape = format!("\x1b[{} q", cursor_style.decscusr_param());
-        terminal.feed(cursor_escape.as_bytes());
+        // The profile's cursor, also the one DECSCUSR 0 restores.
+        super::appearance::write_profile_cursor(&mut terminal, cursor_style);
         self.applied_cursor_style.set(Some(cursor_style));
 
         // VT color overrides are set by apply_profile_scheme in

@@ -6,6 +6,31 @@ use tililix_render::types::SrgbAlpha;
 
 use crate::font_request::FontRequest;
 
+/// The shape and blink DECSCUSR 0 restores for a profile's cursor; mirrors
+/// `CursorStyle::decscusr_param` (blinking block, bar and underline; hollow is steady).
+pub(crate) fn default_cursor_of(
+    style: tililix_core::CursorStyle,
+) -> (tililix_vt::snapshot::CursorShape, bool) {
+    use tililix_core::CursorStyle;
+    use tililix_vt::snapshot::CursorShape;
+    match style {
+        CursorStyle::Block => (CursorShape::Block, true),
+        CursorStyle::Bar => (CursorShape::Bar, true),
+        CursorStyle::Underline => (CursorShape::Underline, true),
+        CursorStyle::BlockHollow => (CursorShape::Block, false),
+    }
+}
+
+/// Makes `style` the terminal's cursor now and the one `CSI 0 q` restores.
+pub(crate) fn write_profile_cursor(
+    terminal: &mut tililix_vt::Terminal,
+    style: tililix_core::CursorStyle,
+) {
+    let (shape, blinking) = default_cursor_of(style);
+    terminal.set_default_cursor(shape, blinking);
+    terminal.feed(format!("\x1b[{} q", style.decscusr_param()).as_bytes());
+}
+
 impl super::TerminalWidget {
     /// The cell height in logical px (may be fractional), once a font is applied.
     #[cfg(test)]
@@ -217,18 +242,16 @@ impl super::TerminalWidget {
         }
     }
 
-    /// Feeds the profile's cursor style (`\x1b[N q`) when it differs from the one last
-    /// applied, so the relayouts that re-apply every pane's profile never override a shape
-    /// the program set. `force` (a config reload) feeds it anyway: the edited config wins over
+    /// Feeds the profile's cursor style (`\x1b[N q`) and makes it the terminal's default
+    /// cursor (what `CSI 0 q` restores) when it differs from the one last applied, so the
+    /// relayouts that re-apply every pane's profile never override a shape the program set. `force` (a config reload) feeds it anyway: the edited config wins over
     /// the program's shape.
     pub(crate) fn apply_cursor_config(&self, style: tililix_core::CursorStyle, force: bool) {
         if self.imp().applied_cursor_style.replace(Some(style)) == Some(style) && !force {
             return;
         }
-        let param = style.decscusr_param();
-        let escape = format!("\x1b[{param} q");
         self.imp()
-            .with_terminal(LockSite::Other, |t| t.feed(escape.as_bytes()));
+            .with_terminal(LockSite::Other, |t| write_profile_cursor(t, style));
     }
 
     /// Updates appearance settings for unfocused pane rendering.
@@ -325,5 +348,38 @@ mod scheme_color_tests {
             (0xff, 0xff, 0xff),
             "xterm cube past the scheme"
         );
+    }
+
+    #[test]
+    fn each_profile_cursor_maps_to_the_default_cursor_decscusr_zero_restores() {
+        use tililix_core::CursorStyle;
+        use tililix_vt::snapshot::CursorShape;
+        assert_eq!(
+            default_cursor_of(CursorStyle::Block),
+            (CursorShape::Block, true)
+        );
+        assert_eq!(
+            default_cursor_of(CursorStyle::Bar),
+            (CursorShape::Bar, true)
+        );
+        assert_eq!(
+            default_cursor_of(CursorStyle::Underline),
+            (CursorShape::Underline, true)
+        );
+        assert_eq!(
+            default_cursor_of(CursorStyle::BlockHollow),
+            (CursorShape::Block, false)
+        );
+    }
+
+    #[test]
+    fn csi_zero_q_restores_the_profile_cursor() {
+        use tililix_core::CursorStyle;
+        let mut t = tililix_vt::Terminal::without_scrollback(4, 20).expect("terminal");
+        write_profile_cursor(&mut t, CursorStyle::Underline);
+        t.feed(b"\x1b[5 q\x1b[0 q");
+        let cursor = t.snapshot().cursor().expect("cursor");
+        assert_eq!(cursor.shape, tililix_vt::snapshot::CursorShape::Underline);
+        assert!(cursor.blinking);
     }
 }
