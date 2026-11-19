@@ -28,5 +28,15 @@
           export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
         '';
       };
+
+      # The host's rootless podman is used on purpose: it is not in runtimeInputs.
+      apps.${system}.package = {
+        type = "app";
+        program = "${pkgs.writeShellApplication {
+          name = "tililix-package";
+          runtimeInputs = with pkgs; [ git gnutar zstd coreutils gnused gawk ];
+          text = ''exec ${./packaging/package.sh} "$@"'';
+        }}/bin/tililix-package";
+      };
     };
 }
