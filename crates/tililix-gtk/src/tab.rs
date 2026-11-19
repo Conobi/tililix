@@ -1848,7 +1848,7 @@ impl TabWidget {
             }
         }
         if !grouped {
-            log::warn!(
+            log::debug!(
                 "no internal GestureDrag found on scrollbar — drag observation may conflict"
             );
         }

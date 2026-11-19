@@ -592,7 +592,8 @@ pub fn journal_fields(record: &JournalRecord<'_>) -> Vec<(JournalKey, Cow<'stati
 // Filter and output selection
 // ---------------------------------------------------------------------------
 
-/// Filter used when `RUST_LOG` is unset or unusable.
+/// Filter used when `RUST_LOG` is unset or unusable: [`DEBUG_FILTER`] in debug builds,
+/// [`RELEASE_FILTER`] otherwise.
 ///
 /// The `ghostty::*=error` directives quiet the libghostty-vt scopes whose
 /// messages are driven by bytes a program writes to the terminal. They are
@@ -600,7 +601,17 @@ pub fn journal_fields(record: &JournalRecord<'_>) -> Vec<(JournalKey, Cow<'stati
 /// covers every `tililix_*` crate the same way. The unscoped `ghostty`
 /// target also logs program-triggerable warnings, so it is held at error
 /// while `ghostty::` (longest match wins) keeps the scoped targets at warn.
-pub const DEFAULT_FILTER: &str = "warn,tililix=info,ghostty=error,ghostty::=warn,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
+pub const DEFAULT_FILTER: &str = if cfg!(debug_assertions) {
+    DEBUG_FILTER
+} else {
+    RELEASE_FILTER
+};
+
+/// Debug builds: Tililix's own info messages show.
+const DEBUG_FILTER: &str = "warn,tililix=info,ghostty=error,ghostty::=warn,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
+
+/// Release builds: warnings and errors only, so a terminal launch stays quiet.
+const RELEASE_FILTER: &str = "warn,ghostty=error,ghostty::=warn,ghostty::parser=error,ghostty::stream=error,ghostty::osc=error,ghostty::kitty=error,ghostty::terminal_apc=error,ghostty::terminal_dcs=error,ghostty::terminal_tmux=error,ghostty::simd_base64=error";
 
 const NON_UTF8_WARNING: &str = "RUST_LOG is not valid UTF-8; using default filter";
 const NO_DIRECTIVES_WARNING: &str =
@@ -1669,6 +1680,25 @@ mod tests {
             assert_eq!(warning, None, "{raw:?}");
             assert_eq!(format!("{filter:?}"), default_debug());
         }
+    }
+
+    #[test]
+    fn the_default_is_info_in_debug_builds_and_warn_in_release_builds() {
+        let info = Record::builder()
+            .level(log::Level::Info)
+            .target("tililix_gtk::tab")
+            .build();
+        let warn = Record::builder()
+            .level(log::Level::Warn)
+            .target("tililix_gtk::tab")
+            .build();
+        let (filter, _, _) = effective_filter(None);
+        assert_eq!(filter.matches(&info), cfg!(debug_assertions));
+        assert!(filter.matches(&warn), "warnings always show");
+        assert_eq!(
+            DEFAULT_FILTER.contains("tililix=info"),
+            cfg!(debug_assertions)
+        );
     }
 
     #[test]
