@@ -33,6 +33,7 @@
         zig = pkgs.zig_0_17;
         inherit version releaseDate;
       };
+      smoke = import ./nix/smoke.nix { inherit pkgs self; };
     in
     {
       packages.${system} = { inherit tililix; default = tililix; };
@@ -46,14 +47,19 @@
         '';
       };
 
+      checks.${system} = smoke.checks;
+
       # The host's rootless podman is used on purpose: it is not in runtimeInputs.
-      apps.${system}.package = {
-        type = "app";
-        program = "${pkgs.writeShellApplication {
-          name = "tililix-package";
-          runtimeInputs = with pkgs; [ git gnutar zstd coreutils gnused gawk ];
-          text = ''exec ${./packaging/package.sh} "$@"'';
-        }}/bin/tililix-package";
+      apps.${system} = {
+        smoke = smoke.app;
+        package = {
+          type = "app";
+          program = "${pkgs.writeShellApplication {
+            name = "tililix-package";
+            runtimeInputs = with pkgs; [ git gnutar zstd coreutils gnused gawk ];
+            text = ''exec ${./packaging/package.sh} "$@"'';
+          }}/bin/tililix-package";
+        };
       };
     };
 }
