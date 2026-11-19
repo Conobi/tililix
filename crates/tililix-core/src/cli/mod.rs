@@ -590,7 +590,7 @@ fn grammar(only_used: bool) -> Command {
         cmd
     });
     Command::new("tililix")
-        .version(env!("CARGO_PKG_VERSION"))
+        .version(crate::version::cli_version())
         .about("Opens a new Tililix window. If Tililix is already running, the window opens there.")
         .override_usage(root_usage())
         .help_template(root_template())
@@ -1444,6 +1444,13 @@ mod tests {
             "the help ends with the examples: {root}"
         );
         assert!(!root.contains("Exit codes"), "{root}");
+    }
+
+    #[test]
+    fn version_prints_the_build_version() {
+        let out = usage(&["--version"]);
+        assert_eq!(out.code, 0);
+        assert_eq!(out.text, format!("tililix {}\n", crate::version::display()));
     }
 
     #[test]

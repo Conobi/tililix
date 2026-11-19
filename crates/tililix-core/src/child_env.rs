@@ -134,7 +134,7 @@ pub fn child_env(
         ("TERM", "xterm-256color"),
         ("COLORTERM", "truecolor"),
         ("TERM_PROGRAM", "tililix"),
-        ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
+        ("TERM_PROGRAM_VERSION", crate::version::VERSION),
         ("TERM_FEATURES", features),
     ];
     let restore: Vec<&Restore<'_>> = restore
@@ -200,7 +200,7 @@ mod tests {
         assert_eq!(env["TERM"], "xterm-256color");
         assert_eq!(env["COLORTERM"], "truecolor");
         assert_eq!(env["TERM_PROGRAM"], "tililix");
-        assert_eq!(env["TERM_PROGRAM_VERSION"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(env["TERM_PROGRAM_VERSION"], crate::version::VERSION);
         assert_eq!(env["TILILIX_PANE"], "7");
     }
 
@@ -268,7 +268,7 @@ mod tests {
         ];
         let env = env_of(&inherited, None);
         assert_eq!(env["TERM_PROGRAM"], "tililix");
-        assert_eq!(env["TERM_PROGRAM_VERSION"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(env["TERM_PROGRAM_VERSION"], crate::version::VERSION);
         for (key, _) in &inherited[2..] {
             assert!(!env.contains_key(*key), "{key} leaked");
         }
