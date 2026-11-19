@@ -200,17 +200,17 @@ install_tools() {
   case "$(detect_family)" in
     debian)
       DEBIAN_FRONTEND=noninteractive apt-get install -y \
-        xvfb openbox dbus mutter cage neovim tmux ncurses-bin x11-utils \
+        xvfb openbox dbus mutter cage neovim tmux ncurses-bin \
         desktop-file-utils appstream mesa-utils libgl1-mesa-dri util-linux
       ;;
     fedora)
       dnf install -y \
         xorg-x11-server-Xvfb openbox dbus-daemon dbus-tools mutter cage neovim tmux ncurses \
-        xorg-x11-utils desktop-file-utils appstream mesa-dri-drivers mesa-demos util-linux
+        desktop-file-utils appstream mesa-dri-drivers egl-utils util-linux
       ;;
     arch)
       pacman -S --noconfirm --needed \
-        xorg-server-xvfb openbox dbus mutter cage neovim tmux ncurses xorg-xprop \
+        xorg-server-xvfb openbox dbus mutter cage neovim tmux ncurses \
         desktop-file-utils appstream mesa mesa-utils util-linux
       ;;
   esac

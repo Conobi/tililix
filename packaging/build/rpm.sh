@@ -23,9 +23,16 @@ while IFS= read -r -d '' file; do
 done < <(find "$stage" -type f -print0 | sort -z)
 assets+=$'\n]'
 
+# An rpm deletes only the files it lists, and cargo-generate-rpm cannot list
+# directories (its `dir` assets fail with ENOENT), so a scriptlet removes the
+# now-empty licence directories, deepest first. An upgrade leaves them: the new
+# files make rmdir fail, which is ignored.
+rmdirs="$(find "$stage/usr/share/licenses/tililix" -depth -type d | sed "s#^$stage##" | paste -sd' ' -)"
+
 cd "$ROOT"
 cargo generate-rpm -p crates/tililix-gtk \
   --set-metadata "version = \"$TILILIX_VERSION\"
+post_uninstall_script = 'rmdir $rmdirs 2>/dev/null || :'
 $assets" \
   --output "/dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
 echo "rpm.sh: /dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
