@@ -24,6 +24,26 @@ in_container() { # target, script
   "$containers/run.sh" "$1" "packaging/build/$2"
 }
 
+# A failed build must never leave an old artifact (or checksum list) that looks
+# valid: every output of the requested target is deleted before anything runs.
+v="$TILILIX_VERSION"
+src_out=("tililix-$v-src.tar.zst")
+tarball_out=("tililix-$v-x86_64-linux.tar.zst")
+deb_out=("tililix_${v}_amd64.deb")
+rpm_out=("tililix-$v-1.x86_64.rpm")
+arch_out=(PKGBUILD-tililix PKGBUILD-tililix-bin "tililix-$v-1-x86_64.pkg.tar.zst"
+  "tililix-bin-$v-1-x86_64.pkg.tar.zst")
+case "$what" in
+  src) stale=("${src_out[@]}") ;;
+  tarball) stale=("${src_out[@]}" "${tarball_out[@]}") ;;
+  deb) stale=("${src_out[@]}" "${deb_out[@]}") ;;
+  rpm) stale=("${src_out[@]}" "${rpm_out[@]}") ;;
+  arch) stale=("${src_out[@]}" "${tarball_out[@]}" "${arch_out[@]}") ;;
+  all) stale=("${src_out[@]}" "${tarball_out[@]}" "${deb_out[@]}" "${rpm_out[@]}" "${arch_out[@]}") ;;
+  *) echo "package.sh: unknown target '$what'" >&2; exit 2 ;;
+esac
+(cd "$TILILIX_DIST" && rm -f SHA256SUMS "${stale[@]}")
+
 do_src() { "$build/src.sh"; }
 do_tarball() { in_container debian-13 tarball.sh; }
 do_deb() { in_container debian-13 deb.sh; }

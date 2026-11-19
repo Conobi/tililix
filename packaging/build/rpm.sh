@@ -10,6 +10,7 @@ SOURCE_DATE_EPOCH="$(source_date_epoch)"
 export SOURCE_DATE_EPOCH
 stage="$ROOT/.stage/rpm"
 
+rm -f "/dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
 build_release
 "$ROOT/packaging/build/stage.sh" --dest "$stage" --prefix usr \
   --licdir share/licenses/tililix --bin "$(target_dir)/release/tililix" --strip

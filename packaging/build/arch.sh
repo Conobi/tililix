@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fills the two PKGBUILD templates (GitHub release URLs, written to
-# /dist/PKGBUILD-tililix{,-bin} for the release), then builds both with makepkg
+# Fills the two PKGBUILD templates (GitHub release URLs; published to
+# /dist/PKGBUILD-tililix{,-bin} only once both packages built), then builds both with makepkg
 # as the non-root `builder` user from a copy whose sources are file:///dist.
 # The resulting *.pkg.tar.zst files are copied to /dist.
 set -euo pipefail
@@ -21,14 +21,18 @@ fill() { # template, main tarball, output
     -e "s|@ZIG_VERSION@|$ZIG_VERSION|g" -e "s|@ZIG_URL@|$ZIG_URL|g" \
     -e "s|@ZIG_SHA256@|$ZIG_SHA256|g" "$1" >"$3"
 }
-fill "$ROOT/packaging/arch/tililix/PKGBUILD" "$src" /dist/PKGBUILD-tililix
-fill "$ROOT/packaging/arch/tililix-bin/PKGBUILD" "$bin" /dist/PKGBUILD-tililix-bin
+# A failed run must leave no old or half-made output behind.
+rm -f /dist/PKGBUILD-tililix /dist/PKGBUILD-tililix-bin \
+  "/dist/tililix-$v-1-x86_64.pkg.tar.zst" "/dist/tililix-bin-$v-1-x86_64.pkg.tar.zst"
+filled="$(mktemp -d)"
+fill "$ROOT/packaging/arch/tililix/PKGBUILD" "$src" "$filled/PKGBUILD-tililix"
+fill "$ROOT/packaging/arch/tililix-bin/PKGBUILD" "$bin" "$filled/PKGBUILD-tililix-bin"
 
 home=/home/builder
 for pkg in tililix tililix-bin; do
   dir="$home/build/$pkg"
   install -d -o builder -g builder "$dir" "$dir/out"
-  sed "s|$base_url|file:///dist|g" "/dist/PKGBUILD-$pkg" >"$dir/PKGBUILD"
+  sed "s|$base_url|file:///dist|g" "$filled/PKGBUILD-$pkg" >"$dir/PKGBUILD"
   chown builder:builder "$dir/PKGBUILD"
   # makepkg cannot install dependencies for a non-root user: do it here.
   (
@@ -39,6 +43,8 @@ for pkg in tililix tililix-bin; do
   )
   runuser -u builder -- env HOME="$home" PKGDEST="$dir/out" PACKAGER="Conobi <contact@cono.bi>" \
     TILILIX_VERSION="$v" bash -c "cd '$dir' && makepkg --noconfirm --nocheck"
-  cp "$dir"/out/*.pkg.tar.zst /dist/
 done
+# Both built: publish.
+cp "$home"/build/tililix/out/*.pkg.tar.zst "$home"/build/tililix-bin/out/*.pkg.tar.zst /dist/
+cp "$filled/PKGBUILD-tililix" "$filled/PKGBUILD-tililix-bin" /dist/
 ls -l /dist/*.pkg.tar.zst

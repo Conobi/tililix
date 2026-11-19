@@ -8,6 +8,7 @@ require_version
 SOURCE_DATE_EPOCH="$(source_date_epoch)"
 export SOURCE_DATE_EPOCH
 
+rm -f "/dist/tililix_${TILILIX_VERSION}_amd64.deb"
 build_release
 "$ROOT/packaging/build/stage.sh" --dest "$ROOT/.stage/deb" --prefix usr \
   --licdir share/doc/tililix

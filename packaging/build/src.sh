@@ -11,6 +11,9 @@ dist="${TILILIX_DIST:-$ROOT/dist}"
 name="tililix-$TILILIX_VERSION"
 sub="crates/tililix-vt/ghostty"
 
+if [ -n "$(git -C "$ROOT" status --porcelain --untracked-files=no)" ]; then
+  echo "src.sh: warning: uncommitted changes are NOT in the tarball (it is built from HEAD)" >&2
+fi
 [ -e "$ROOT/$sub/.git" ] || die "submodule not initialised: git submodule update --init"
 commit="$(git -C "$ROOT" ls-tree HEAD "$sub" | awk '{print $3}')"
 [ -n "$commit" ] || die "HEAD records no commit for $sub"
@@ -27,8 +30,10 @@ release_date >"$work/$name/.release-date"
 
 mkdir -p "$dist"
 out="$dist/$name-src.tar.zst"
+rm -f "$out"
 tar -C "$work" --sort=name --mtime="@$(source_date_epoch)" \
   --owner=0 --group=0 --numeric-owner --format=posix \
   --pax-option=delete=atime,delete=ctime -cf - "$name" |
-  zstd -19 -T0 -q -f -o "$out"
+  zstd -19 -T0 -q -f -o "$out.part"
+mv "$out.part" "$out"
 echo "src.sh: $out"

@@ -9,10 +9,12 @@ require_version
 name="tililix-$TILILIX_VERSION-x86_64-linux"
 stage="$ROOT/.stage/tarball"
 
+rm -f "/dist/$name.tar.zst"
 build_release
 "$ROOT/packaging/build/stage.sh" --dest "$stage/$name" --prefix . \
   --licdir share/doc/tililix --bin "$(target_dir)/release/tililix" --strip
 tar -C "$stage" --sort=name --mtime="@$(source_date_epoch)" \
   --owner=0 --group=0 --numeric-owner -cf - "$name" |
-  zstd -19 -T0 -q -f -o "/dist/$name.tar.zst"
+  zstd -19 -T0 -q -f -o "/dist/$name.tar.zst.part"
+mv "/dist/$name.tar.zst.part" "/dist/$name.tar.zst"
 echo "tarball.sh: /dist/$name.tar.zst"
