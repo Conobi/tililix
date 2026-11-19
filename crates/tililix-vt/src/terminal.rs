@@ -403,6 +403,20 @@ impl Terminal {
         ffi::terminal_pixel_size(self.handle)
     }
 
+    /// Names the terminfo entry this terminal runs as: the XTGETTCAP `TN` answer
+    /// (silent until set). libghostty-vt copies the name and refuses one over
+    /// 128 bytes, leaving the previous name in place.
+    pub fn set_terminfo_name(&mut self, name: &str) -> Result<(), VtError> {
+        let string = ffi::GhosttyString {
+            ptr: name.as_ptr(),
+            len: name.len(),
+        };
+        match ffi::terminal_opt_terminfo_name(self.raw_handle_mut(), &string) {
+            ffi::GHOSTTY_SUCCESS => Ok(()),
+            rc => Err(VtError::InitFailed("terminal_opt_terminfo_name", rc)),
+        }
+    }
+
     /// Sets libghostty's default colours: what cells draw with and OSC
     /// 10/11/12 and OSC 4 queries report until a program sets its own, and
     /// what OSC 110/111/112/104 restore. `palette` replaces the leading
@@ -801,6 +815,44 @@ mod tests {
         t.feed(bytes);
         t.drain_write_pty_into(&mut out);
         out.iter().map(<[u8]>::to_vec).collect()
+    }
+
+    #[test]
+    fn xtgettcap_tn_answers_the_configured_terminfo_name_and_only_that() {
+        let mut t = Terminal::new(5, 20, 0).expect("terminal");
+        let tn = b"\x1bP+q544E\x1b\\";
+        assert!(replies_to(&mut t, tn).is_empty(), "no name set, no answer");
+        t.set_terminfo_name("xterm-tililix").expect("a short name");
+        let hex: String = "xterm-tililix"
+            .bytes()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        assert_eq!(
+            replies_to(&mut t, tn),
+            [format!("\x1bP1+r544E={hex}\x1b\\").into_bytes()]
+        );
+        t.set_terminfo_name("xterm-256color").expect("replaces it");
+        let hex: String = "xterm-256color"
+            .bytes()
+            .map(|b| format!("{b:02X}"))
+            .collect();
+        assert_eq!(
+            replies_to(&mut t, tn),
+            [format!("\x1bP1+r544E={hex}\x1b\\").into_bytes()]
+        );
+    }
+
+    #[test]
+    fn a_terminfo_name_over_128_bytes_is_refused_and_keeps_the_old_one() {
+        let mut t = Terminal::new(5, 20, 0).expect("terminal");
+        t.set_terminfo_name("xterm-tililix").expect("a short name");
+        assert!(t.set_terminfo_name(&"x".repeat(129)).is_err());
+        let replies = replies_to(&mut t, b"\x1bP+q544E\x1b\\");
+        assert_eq!(replies.len(), 1);
+        assert!(
+            replies[0].starts_with(b"\x1bP1+r544E=787465726D2D74696C696C6978"),
+            "{replies:?}"
+        );
     }
 
     /// A terminal with fg `#c0c5ce`, bg `#2b303b`, cursor `#ff8800` and

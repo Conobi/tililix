@@ -333,6 +333,8 @@ pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 14;
 /// Default palette (`GhosttyColorRgb[256]*`, NULL restores the stock one).
 pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 15;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
+/// Terminfo entry name answered to XTGETTCAP `TN` (`GhosttyString*`, copied; at most 128 bytes).
+pub const GHOSTTY_TERMINAL_OPT_TERMINFO_NAME: i32 = 38;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES: i32 = 29;
 /// `GhosttyTerminalScrollbackBytesMode`: the byte cap bounds the uncompressed size.
 pub const GHOSTTY_TERMINAL_SCROLLBACK_BYTES_MODE_LOGICAL: i32 = 0;
@@ -2211,6 +2213,7 @@ typed_set!(fn terminal_opt_kitty_image_medium_shared_mem(GhosttyTerminal, &bool)
 typed_set!(fn terminal_opt_mode(GhosttyTerminal, &GhosttyTerminalModeConfig) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_MODE);
 typed_set!(fn terminal_opt_mode_default(GhosttyTerminal, &GhosttyTerminalModeConfig) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT);
 typed_set!(fn terminal_opt_selection(GhosttyTerminal, Option<&GhosttySelection>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SELECTION);
+typed_set!(fn terminal_opt_terminfo_name(GhosttyTerminal, &GhosttyString) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME);
 
 // -- render state, rows, cells
 typed_get!(fn render_data_dirty(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_DIRTY -> i32);
