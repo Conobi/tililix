@@ -127,3 +127,49 @@ def test_render_is_exact_and_deterministic():
     assert lines[head] == "xterm-tililix|Tililix terminal emulator,"
     assert lines[head + 1:head + 4] == ["\tam,", "\tcolors#256,", "\tSe=\\E[0 q,"]
     assert text.endswith("\trs1=\\E]\\E\\\\\\Ec,\n")
+
+import shutil
+import subprocess
+
+SHIPPED = ROOT / gen.OUTPUT
+
+
+def need_submodule():
+    if not (ROOT / gen.SOURCE).exists():
+        pytest.skip("Ghostty submodule not checked out")
+
+
+def test_the_committed_entry_is_not_stale_against_the_submodule():
+    need_submodule()
+    assert SHIPPED.exists(), "run scripts/gen-terminfo.py"
+    assert SHIPPED.read_text(encoding="utf-8") == gen.generate(ROOT), (
+        "stale: run scripts/gen-terminfo.py and commit the result"
+    )
+
+
+def test_the_real_table_parses_whole():
+    need_submodule()
+    _, caps = gen.parse_zig((ROOT / gen.SOURCE).read_text(encoding="utf-8"))
+    assert len(caps) > 200
+    names = {c.name for c in gen.apply_differences(caps)}
+    assert not names & gen.DROPPED
+    assert {"Smulx", "Setulc", "Sync", "Se", "Ss", "kf63", "kUP7"} <= names
+
+
+def test_the_entry_is_named_for_tililix_and_claims_no_overline():
+    text = SHIPPED.read_text(encoding="utf-8")
+    entry = [l for l in text.splitlines() if not l.startswith("#")]
+    assert entry[0] == "xterm-tililix|Tililix terminal emulator,"
+    assert not any(l.strip().startswith(("Smol", "Rmol")) for l in entry)
+    assert "\tSe=\\E[0 q," in entry
+
+
+@pytest.mark.skipif(shutil.which("tic") is None or shutil.which("infocmp") is None, reason="needs ncurses tic/infocmp")
+def test_the_entry_compiles_with_tic_and_reads_back(tmp_path):
+    subprocess.run(["tic", "-x", "-o", str(tmp_path), str(SHIPPED)], check=True, capture_output=True, text=True)
+    shown = subprocess.run(
+        ["infocmp", "-x", "-A", str(tmp_path), "xterm-tililix"], check=True, capture_output=True, text=True
+    ).stdout
+    for cap in ("Smulx=", "Setulc=", "Sync=", "Tc,", "Se=\\E[0 q", "kf63="):
+        assert cap in shown, cap
+    assert "Smol" not in shown and "Rmol" not in shown
