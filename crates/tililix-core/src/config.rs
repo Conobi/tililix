@@ -728,6 +728,32 @@ fn parse_shader_animation(
     }
 }
 
+/// Parses the profile's `term`: one of `"auto"`, `"xterm-tililix"`, `"xterm-256color"`.
+/// Anything else warns without echoing the value and keeps `auto`.
+fn parse_term(
+    value: &toml::Value,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> crate::term_type::TermChoice {
+    match value
+        .as_str()
+        .and_then(crate::term_type::TermChoice::from_config_str)
+    {
+        Some(choice) => choice,
+        None => {
+            warnings.push(ConfigWarning::InvalidValue {
+                section: section.to_string(),
+                key: "term".to_string(),
+                message: format!(
+                    "expected \"auto\", \"xterm-tililix\" or \"xterm-256color\", got {}",
+                    toml_type_name(value)
+                ),
+            });
+            crate::term_type::TermChoice::default()
+        }
+    }
+}
+
 /// Parses the global `[notifications]` table. A bad value warns and keeps
 /// that key's default; unknown keys are ignored.
 fn parse_global_notifications(
@@ -1269,6 +1295,10 @@ impl Config {
                         .get("custom_shader_animation")
                         .map(|v| parse_shader_animation(v, &section, &mut warnings))
                         .unwrap_or(profile_defaults.custom_shader_animation);
+                    let term = profile_table
+                        .get("term")
+                        .map(|v| parse_term(v, &section, &mut warnings))
+                        .unwrap_or(profile_defaults.term);
 
                     map.insert(
                         name.clone(),
@@ -1289,6 +1319,7 @@ impl Config {
                             font_features,
                             custom_shaders,
                             custom_shader_animation,
+                            term,
                         },
                     );
                 } else {
@@ -1326,6 +1357,7 @@ impl Config {
                     font_features: profile_defaults.font_features.clone(),
                     custom_shaders: profile_defaults.custom_shaders.clone(),
                     custom_shader_animation: profile_defaults.custom_shader_animation,
+                    term: profile_defaults.term,
                 },
             );
             map
@@ -2096,6 +2128,12 @@ impl Config {
                 "custom_shader_animation",
                 animation,
                 profile.custom_shader_animation == defaults.custom_shader_animation,
+            );
+            put(
+                item,
+                "term",
+                profile.term.as_config_str().into(),
+                profile.term == defaults.term,
             );
 
             let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
@@ -5793,6 +5831,67 @@ context_border = false
                 "{text}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn term_reads_the_three_values_and_defaults_to_auto() {
+        use crate::term_type::TermChoice;
+        let read = |line: &str| {
+            Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\n{line}\n"
+            ))
+        };
+        for (text, want) in [
+            ("term = \"auto\"", TermChoice::Auto),
+            ("term = \"xterm-tililix\"", TermChoice::XtermTililix),
+            ("term = \"xterm-256color\"", TermChoice::Xterm256Color),
+            ("", TermChoice::Auto),
+        ] {
+            let (cfg, warnings) = read(text);
+            assert!(warnings.is_empty(), "{text}: {warnings:?}");
+            assert_eq!(cfg.profiles["dev"].term, want, "{text}");
+        }
+        let (cfg, _) = Config::from_toml("");
+        assert_eq!(cfg.profiles["default"].term, TermChoice::Auto);
+    }
+
+    #[test]
+    fn a_bad_term_warns_and_keeps_auto() {
+        use crate::term_type::TermChoice;
+        for text in [
+            "\"vt100\"",
+            "\"Auto\"",
+            "1",
+            "[\"auto\"]",
+            "\"xterm-tililix\\n\"",
+        ] {
+            let (cfg, warnings) = Config::from_toml(&format!(
+                "default_profile = \"dev\"\n[profiles.dev]\nterm = {text}\n"
+            ));
+            assert_eq!(cfg.profiles["dev"].term, TermChoice::Auto, "{text}");
+            assert!(
+                matches!(&warnings[..], [ConfigWarning::InvalidValue { section, key, .. }]
+                    if section == "profiles.dev" && key == "term"),
+                "{text}: {warnings:?}"
+            );
+            let line = warnings[0].to_string();
+            assert!(!line.chars().any(char::is_control), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn term_is_written_only_when_it_differs_from_auto() {
+        use crate::term_type::TermChoice;
+        let mut cfg = Config::from_toml("default_profile = \"dev\"\n[profiles.dev]\n").0;
+        let plain = save_all("default_profile = \"dev\"\n[profiles.dev]\n", &cfg).expect("save");
+        assert!(!plain.contains("term"), "{plain}");
+        cfg.profiles.get_mut("dev").expect("dev").term = TermChoice::Xterm256Color;
+        let text = save_all("default_profile = \"dev\"\n[profiles.dev]\n", &cfg).expect("save");
+        assert!(text.contains("term = \"xterm-256color\""), "{text}");
+        assert_eq!(
+            Config::from_toml(&text).0.profiles["dev"].term,
+            TermChoice::Xterm256Color
+        );
     }
 
     /// Adversary: entries that must never reach the loader. A warning names
