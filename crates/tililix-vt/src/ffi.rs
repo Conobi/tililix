@@ -332,6 +332,10 @@ pub const GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND: i32 = 13;
 pub const GHOSTTY_TERMINAL_OPT_COLOR_CURSOR: i32 = 14;
 /// Default palette (`GhosttyColorRgb[256]*`, NULL restores the stock one).
 pub const GHOSTTY_TERMINAL_OPT_COLOR_PALETTE: i32 = 15;
+/// Cursor style DECSCUSR 0 resets to (`GhosttyCursorStyle*`, NULL = block).
+pub const GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE: i32 = 23;
+/// Whether that default cursor blinks (`bool*`, NULL = steady).
+pub const GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK: i32 = 24;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES: i32 = 28;
 /// Terminfo entry name answered to XTGETTCAP `TN` (`GhosttyString*`, copied; at most 128 bytes).
 pub const GHOSTTY_TERMINAL_OPT_TERMINFO_NAME: i32 = 38;
@@ -2214,6 +2218,8 @@ typed_set!(fn terminal_opt_mode(GhosttyTerminal, &GhosttyTerminalModeConfig) = g
 typed_set!(fn terminal_opt_mode_default(GhosttyTerminal, &GhosttyTerminalModeConfig) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT);
 typed_set!(fn terminal_opt_selection(GhosttyTerminal, Option<&GhosttySelection>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_SELECTION);
 typed_set!(fn terminal_opt_terminfo_name(GhosttyTerminal, &GhosttyString) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME);
+typed_set!(fn terminal_opt_default_cursor_style(GhosttyTerminal, Option<&i32>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE);
+typed_set!(fn terminal_opt_default_cursor_blink(GhosttyTerminal, Option<&bool>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK);
 
 // -- render state, rows, cells
 typed_get!(fn render_data_dirty(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_DIRTY -> i32);

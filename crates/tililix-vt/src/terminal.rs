@@ -417,6 +417,21 @@ impl Terminal {
         }
     }
 
+    /// Sets the cursor DECSCUSR 0 (`CSI 0 q`, terminfo's `Se`) resets to: the
+    /// embedder's configured cursor rather than libghostty's steady block. Does
+    /// not move the cursor now; feed the DECSCUSR for that.
+    pub fn set_default_cursor(&mut self, shape: crate::snapshot::CursorShape, blinking: bool) {
+        let handle = self.raw_handle_mut();
+        let style = shape.to_ffi();
+        let ok = ffi::terminal_opt_default_cursor_style(handle, Some(&style))
+            == ffi::GHOSTTY_SUCCESS
+            && ffi::terminal_opt_default_cursor_blink(handle, Some(&blinking))
+                == ffi::GHOSTTY_SUCCESS;
+        if !ok {
+            log::warn!("libghostty-vt refused the default cursor; CSI 0 q keeps its old shape");
+        }
+    }
+
     /// Sets libghostty's default colours: what cells draw with and OSC
     /// 10/11/12 and OSC 4 queries report until a program sets its own, and
     /// what OSC 110/111/112/104 restore. `palette` replaces the leading
@@ -852,6 +867,41 @@ mod tests {
         assert!(
             replies[0].starts_with(b"\x1bP1+r544E=787465726D2D74696C696C6978"),
             "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn decscusr_zero_restores_the_cursor_the_embedder_set_as_default() {
+        use crate::snapshot::CursorShape;
+        let cursor = |t: &mut Terminal| t.snapshot().cursor().expect("cursor");
+        let mut t = Terminal::new(5, 20, 0).expect("terminal");
+        t.feed(b"\x1b[0 q");
+        assert_eq!(
+            cursor(&mut t).shape,
+            CursorShape::Block,
+            "libghostty's own default"
+        );
+
+        t.set_default_cursor(CursorShape::Bar, true);
+        t.feed(b"\x1b[3 q");
+        assert_eq!(
+            cursor(&mut t).shape,
+            CursorShape::Underline,
+            "a program's choice"
+        );
+        t.feed(b"\x1b[0 q");
+        let restored = cursor(&mut t);
+        assert_eq!(
+            (restored.shape, restored.blinking),
+            (CursorShape::Bar, true)
+        );
+
+        t.set_default_cursor(CursorShape::Underline, false);
+        t.feed(b"\x1b[5 q\x1b[0 q");
+        let restored = cursor(&mut t);
+        assert_eq!(
+            (restored.shape, restored.blinking),
+            (CursorShape::Underline, false)
         );
     }
 

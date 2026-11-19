@@ -71,6 +71,16 @@ pub struct CursorSnapshot {
 }
 
 impl CursorShape {
+    /// The `GHOSTTY_CURSOR_STYLE_*` value of this shape.
+    pub(crate) fn to_ffi(self) -> i32 {
+        match self {
+            Self::Bar => ffi::GHOSTTY_CURSOR_STYLE_BAR,
+            Self::Block => ffi::GHOSTTY_CURSOR_STYLE_BLOCK,
+            Self::Underline => ffi::GHOSTTY_CURSOR_STYLE_UNDERLINE,
+            Self::BlockHollow => ffi::GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW,
+        }
+    }
+
     /// Maps `GHOSTTY_CURSOR_STYLE_*`; an unknown style reads as `Block`.
     fn from_ffi(style: i32) -> Self {
         match style {
