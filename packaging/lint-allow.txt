@@ -1,0 +1,11 @@
+# Findings the package linters may report without failing the smoke test.
+#
+# One entry per line: <tool> <tag-or-text> # <reason>
+#   lintian  <tag>              the lintian tag, e.g. statically-linked-binary
+#   rpmlint  <tag>              the rpmlint tag, e.g. statically-linked-binary
+#   namcap   <message-text>     a substring of the namcap line (namcap has no stable tags)
+# The reason is mandatory; lint.sh refuses an entry without one. Remove an entry
+# when the package no longer triggers it.
+#
+# (No entries yet: the first run against real packages adds the ones that are
+# justified, each with its reason.)
