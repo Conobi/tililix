@@ -97,6 +97,8 @@ pub(crate) fn test_display_refusal_reason(
 /// When [`test_display_refusal_reason`] rejects the environment, when GTK
 /// itself fails to initialise on the display the wrapper provided, or when
 /// that display offers no GL 3.3 / GLES 3.0.
+///
+/// Under `--wm openbox` a window manager runs, and only the `x11_*` tests are written for it.
 pub(crate) fn init_test_display() {
     init_test_display_without_gl();
     if crate::gl_context::app_gl().is_none() {
@@ -157,7 +159,7 @@ pub(crate) fn xdotool(args: &[&str]) {
     assert!(status.success(), "xdotool {args:?} failed");
 }
 
-/// Moves the pointer over `widget`'s centre. Xvfb runs no window manager:
+/// Moves the pointer over `widget`'s centre. Plain Xvfb runs no window manager:
 /// the keyboard follows the pointer (PointerRoot) and toplevels sit at the
 /// root origin. A widget in a popover is offset by the popup's position in
 /// its toplevel.

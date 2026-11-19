@@ -215,6 +215,12 @@ impl crate::terminal_widget::TerminalWidget {
 
 /// X11 sets MINIMIZED together with SUSPENDED (so `notify::suspended`
 /// covers it); Wayland reports only SUSPENDED. Read on each sample.
+///
+/// X11 reports neither for a window on another workspace or one fully covered
+/// (GDK exposes the window's own `_NET_WM_DESKTOP`, but no current desktop and
+/// no notification when it changes), and window managers that never set
+/// `_NET_WM_STATE_HIDDEN` on minimise (i3) never pause: those panes keep
+/// rendering, which costs CPU and GPU only.
 fn toplevel_minimized(window: &gtk4::Window) -> bool {
     window
         .surface()

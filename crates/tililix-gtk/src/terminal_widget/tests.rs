@@ -814,6 +814,48 @@ mod visibility_tests {
         assert!(term.imp().is_visible());
     }
 
+    /// The X11 window id of `window`'s surface, as xdotool prints it.
+    #[cfg(feature = "x11")]
+    fn x11_window_id(window: &gtk4::Window) -> String {
+        use gtk4::prelude::*;
+        let surface = window.surface().expect("a mapped window has a surface");
+        let x11 = surface
+            .downcast_ref::<gdk4_x11::X11Surface>()
+            .expect("the wrapper runs GDK on X11");
+        x11.xid().to_string()
+    }
+
+    /// Under a real window manager, minimising hides the panes (GTK sets
+    /// MINIMIZED and SUSPENDED from `_NET_WM_STATE_HIDDEN`) and restoring shows them.
+    #[test]
+    #[cfg(feature = "x11")]
+    #[ignore = "needs a window manager; run via scripts/gtk-test.sh --wm openbox x11_wm_minimize"]
+    fn x11_wm_minimize_pauses_panes() {
+        use gtk4::prelude::*;
+        let (app, wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let window: gtk4::Window = app.window_widget(wid).expect("window").upcast();
+        wait_for("the pane never showed", || term.imp().is_visible());
+        let id = x11_window_id(&window);
+
+        crate::test_display::xdotool(&["windowminimize", &id]);
+        wait_for("minimising never hid the pane", || !term.imp().is_visible());
+        let state = window
+            .surface()
+            .and_downcast::<gtk4::gdk::Toplevel>()
+            .expect("a toplevel")
+            .state();
+        assert!(
+            state.contains(gtk4::gdk::ToplevelState::MINIMIZED),
+            "{state:?}"
+        );
+
+        crate::test_display::xdotool(&["windowactivate", &id]);
+        wait_for("restoring never showed the pane", || {
+            term.imp().is_visible()
+        });
+    }
+
     /// A pane torn off into a new window listens to that window, and no
     /// handler is left on the old one.
     #[test]
