@@ -45,6 +45,8 @@ pub mod paned_model;
 pub mod paste_risk;
 pub mod preedit;
 pub mod profile;
+#[cfg(test)]
+mod release_version;
 pub mod search;
 pub mod selection;
 pub mod shader_chain;
