@@ -551,8 +551,8 @@ mod tests {
     }
 
     /// The shader worker's context: made sharing GDK's context while it is current, then made
-    /// current on another thread with every entry point the renderer needs (EGL on X11;
-    /// Wayland is checked in a hand-over build).
+    /// current on another thread with every entry point the renderer needs (EGL on X11, absent
+    /// under GLX; Wayland is checked in a hand-over build).
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_worker_context"]
     fn shader_worker_context_shares_gdks() {
@@ -562,14 +562,23 @@ mod tests {
         let app = app_gl().expect("init stores the AppGl");
         app.make_current();
         let gl = app.gl();
-        let renderer = gl
-            .probe_shared_context()
-            .unwrap_or_else(|e| panic!("no shader worker context on GDK's: {e}"));
-        assert_eq!(
-            renderer,
-            gl.caps().renderer,
-            "the worker runs on the app's driver"
-        );
+        let glx = std::env::var("GDK_DEBUG").is_ok_and(|value| {
+            value
+                .split([',', ':', ' ', ';', '\t'])
+                .any(|token| token.eq_ignore_ascii_case("gl-glx"))
+        });
+        match gl.probe_shared_context() {
+            Ok(renderer) => assert_eq!(
+                renderer,
+                gl.caps().renderer,
+                "the worker runs on the app's driver"
+            ),
+            // The worker is raw EGL: under GLX shaders compile on the main thread.
+            Err(e) if glx => println!(
+                "shader_worker_context: no worker under gl-glx ({e}); shaders run on the main thread"
+            ),
+            Err(e) => panic!("no shader worker context on GDK's: {e}"),
+        }
     }
 
     #[test]

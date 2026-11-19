@@ -195,6 +195,22 @@ gl_rc=0
 run_limited "$GL_LOG" cargo test -p tililix-gtk --bins --quiet -- --ignored --exact \
   --test-threads=1 gl_context::tests::xvfb_has_gl || gl_rc=$?
 if [ "$gl_rc" -ne 0 ]; then
+  if [ -n "$GL_BACKEND" ] && x11_gl_refused_cleanly "$gl_rc" "$GL_LOG"; then
+    echo "gtk-test: gl-$GL_BACKEND gives no usable GL on this Xvfb; the app must refuse it with its alert and exit 1:"
+    sed -n '1,5p' "$GL_LOG" | sed 's/^/      /'
+    alert_rc=0
+    run_limited "$GL_LOG" cargo test -p tililix-gtk --bins --quiet -- --ignored --exact \
+      --test-threads=1 gl_context::tests::gl_unavailable_alert_exits_1 || alert_rc=$?
+    if [ "$alert_rc" -ne 0 ]; then
+      echo "gtk-test: the alert-and-exit-1 check failed (status $alert_rc)." >&2
+      sed -n '1,30p' "$GL_LOG" | sed 's/^/      /' >&2
+      rm -f "$GL_LOG"
+      exit 1
+    fi
+    rm -f "$GL_LOG"
+    echo "gtk-test: gl-$GL_BACKEND: clean refusal, alert-and-exit-1 verified (suite not run: no GL)."
+    exit 0
+  fi
   if [ "$gl_rc" -eq 124 ]; then
     echo "gtk-test: the OpenGL check exceeded ${TEST_TIMEOUT}s and was killed" >&2
   else
