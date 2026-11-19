@@ -1,0 +1,24 @@
+# Maintainer: Conobi <Conobi@users.noreply.github.com>
+pkgname=tililix-bin
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='A tiling terminal emulator (prebuilt)'
+arch=(x86_64)
+url='https://github.com/Conobi/tililix'
+license=(MIT)
+depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
+optdepends=('libcanberra: event sounds')
+provides=(tililix)
+conflicts=(tililix)
+options=(!debug)
+source=("tililix-$pkgver-x86_64-linux.tar.zst::@BASE_URL@/tililix-$pkgver-x86_64-linux.tar.zst")
+sha256sums=('@SHA256@')
+
+package() {
+  cd "tililix-$pkgver-x86_64-linux"
+  install -Dm755 bin/tililix "$pkgdir/usr/bin/tililix"
+  cp -a share "$pkgdir/usr/share"
+  install -d "$pkgdir/usr/share/licenses/$pkgname"
+  mv "$pkgdir"/usr/share/doc/tililix/* "$pkgdir/usr/share/licenses/$pkgname/"
+  rmdir "$pkgdir/usr/share/doc/tililix" "$pkgdir/usr/share/doc"
+}

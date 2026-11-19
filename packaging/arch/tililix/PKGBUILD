@@ -1,0 +1,38 @@
+# Maintainer: Conobi <Conobi@users.noreply.github.com>
+pkgname=tililix
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='A tiling terminal emulator'
+arch=(x86_64)
+url='https://github.com/Conobi/tililix'
+license=(MIT)
+depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
+makedepends=(gettext ncurses python-polib rust)
+optdepends=('libcanberra: event sounds')
+options=(!lto !debug)
+source=("$pkgname-$pkgver-src.tar.zst::@BASE_URL@/$pkgname-$pkgver-src.tar.zst"
+        "zig-x86_64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL@")
+sha256sums=('@SHA256@'
+            '@ZIG_SHA256@')
+
+prepare() {
+  cd "$pkgname-$pkgver"
+  export CARGO_HOME="$srcdir/cargo"
+  cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+}
+
+build() {
+  cd "$pkgname-$pkgver"
+  export ZIG_PATH="$srcdir/zig-x86_64-linux-@ZIG_VERSION@/zig"
+  export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache"
+  export CARGO_HOME="$srcdir/cargo"
+  export TILILIX_VERSION="$pkgver"
+  cargo build --release --locked -p tililix-gtk
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  export TILILIX_VERSION="$pkgver"
+  packaging/build/stage.sh --dest "$pkgdir" --prefix usr \
+    --licdir share/licenses/tililix --bin target/release/tililix
+}
