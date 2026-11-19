@@ -1,0 +1,105 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  workflows:
+    name: Workflow lint
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+      - name: Pins
+        run: .github/scripts/check-pins.sh
+      - name: actionlint
+        run: nix develop --command actionlint
+      - name: Smoke script self-test
+        run: nix build --no-link -L .#checks.x86_64-linux.smoke-script
+
+  rust:
+    name: fmt, clippy, tests
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+      - name: Format
+        run: nix develop --command cargo fmt --all --check
+      - name: Clippy
+        run: nix develop --command cargo clippy --workspace -- -D warnings
+      # Display-gated tests are #[ignore]d and refuse to run without
+      # TILILIX_TEST_DISPLAY=1, so this never opens a window.
+      - name: Tests
+        run: nix develop --command cargo test --workspace
+
+  changes:
+    name: Packaging changed?
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      packaging: ${{ steps.diff.outputs.packaging }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != pull_request ]; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(packaging/|nix/|flake\.(nix|lock)$|data/|\.github/|crates/[^/]+/build\.rs$)'; then
+            echo "packaging=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "packaging=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  package-smoke:
+    name: Debian package + smoke
+    needs: changes
+    if: needs.changes.outputs.packaging == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      TILILIX_VERSION: 0.0.0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+      - name: Build the .deb
+        env:
+          TILILIX_DIST: ${{ runner.temp }}/dist
+        run: nix run .#package -- deb
+      - name: Smoke on Debian 13 (X11)
+        env:
+          TILILIX_DIST: ${{ runner.temp }}/dist
+        run: nix run .#smoke -- debian-13
