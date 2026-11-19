@@ -28,6 +28,10 @@ reason = "shell completions stay English"
 path = "crates/tililix-gtk/src/main.rs"
 reason = "stderr before the GUI starts stays English"
 
+[[allow]]
+path = "crates/tililix-core/src/release_version.rs"
+reason = "build-script errors for packagers stay English"
+
 # Logs, bench protocol, test plumbing.
 [[allow]]
 path = "crates/tililix-core/src/logfmt.rs"
