@@ -351,6 +351,30 @@ impl State {
     }
 }
 
+/// What restoring one list file must do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ListRestore {
+    /// Put these exact bytes back.
+    Write(Vec<u8>),
+    /// The file did not exist before us: delete it.
+    Delete,
+    /// Someone edited it since: apply [`remove_entry`] and keep their changes.
+    RemoveEntry,
+}
+
+/// How to restore a list file whose present bytes are `current`.
+///
+/// Only a file that is still exactly what we wrote is overwritten or deleted.
+pub fn list_restore(current: &[u8], prior: &ListPrior) -> ListRestore {
+    if sha256(current) != prior.written_sha256 {
+        return ListRestore::RemoveEntry;
+    }
+    match &prior.original {
+        Some(bytes) => ListRestore::Write(bytes.clone()),
+        None => ListRestore::Delete,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,22 +394,8 @@ mod tests {
         assert!(valid_app_id(&longest));
         assert!(!valid_app_id(&format!("{longest}b")), "256 bytes");
         for bad in [
-            "",
-            "tililix",
-            "1a.b",
-            ".a.b",
-            "a..b",
-            "a.b.",
-            "a.b\n",
-            "a.b\0",
-            "a b.c",
-            "a/b.c",
-            "a.b/c",
-            "a.b c",
-            "..",
-            "a-b.c",
-            "é.b",
-            "a.é",
+            "", "tililix", "1a.b", ".a.b", "a..b", "a.b.", "a.b\n", "a.b\0", "a b.c", "a/b.c",
+            "a.b/c", "a.b c", "..", "a-b.c", "é.b", "a.é",
         ] {
             assert!(!valid_app_id(bad), "{bad:?}");
         }
@@ -393,7 +403,13 @@ mod tests {
 
     #[test]
     fn values_are_one_short_printable_line() {
-        for good in ["", "konsole", "org.kde.konsole.desktop", "-e", "naïve terminal"] {
+        for good in [
+            "",
+            "konsole",
+            "org.kde.konsole.desktop",
+            "-e",
+            "naïve terminal",
+        ] {
             assert!(valid_value(good), "{good:?}");
         }
         assert!(valid_value(&"a".repeat(256)));
@@ -464,7 +480,10 @@ mod tests {
         ] {
             assert!(!names_entry(line, ID), "{line:?}");
         }
-        assert!(!names_entry("", ""), "an empty id names nothing, not blank lines");
+        assert!(
+            !names_entry("", ""),
+            "an empty id names nothing, not blank lines"
+        );
         assert!(!names_entry("a.desktop", ""));
     }
 
@@ -477,7 +496,10 @@ mod tests {
             ("# c\n\nfoo.desktop\n", "ID\n# c\n\nfoo.desktop\n"),
             ("# only a comment\n", "ID\n# only a comment\n"),
             ("\n\n", "ID\n\n\n"),
-            ("foo.desktop\nID\nbar.desktop\n", "ID\nfoo.desktop\nbar.desktop\n"),
+            (
+                "foo.desktop\nID\nbar.desktop\n",
+                "ID\nfoo.desktop\nbar.desktop\n",
+            ),
             ("foo.desktop\nID", "ID\nfoo.desktop"),
             ("ID", "ID"),
             ("ID\nID\n", "ID\n"),
@@ -571,7 +593,10 @@ mod tests {
         assert!(!exec_matches("gnome-terminal", "tililix"));
         assert!(!exec_matches("", "tililix"));
         assert!(!exec_matches("tililix", ""));
-        assert!(!exec_matches("tililix", "/opt/"), "empty basename never matches");
+        assert!(
+            !exec_matches("tililix", "/opt/"),
+            "empty basename never matches"
+        );
         assert!(!exec_matches("/", "/"));
     }
 
@@ -619,7 +644,10 @@ mod tests {
             kde_service: Some(Prior::Value(String::new())),
             ..State::default()
         };
-        assert_eq!(State::decode(&empty_value.encode()), Some(empty_value.clone()));
+        assert_eq!(
+            State::decode(&empty_value.encode()),
+            Some(empty_value.clone())
+        );
     }
 
     #[test]
@@ -651,18 +679,40 @@ mod tests {
         let good = sample().encode();
         let bad: Vec<(&str, String)> = vec![
             ("empty", String::new()),
-            ("future version", good.replace("tililix-default-terminal 1", "tililix-default-terminal 2")),
-            ("no header", good.replace("tililix-default-terminal 1\n", "")),
+            (
+                "future version",
+                good.replace("tililix-default-terminal 1", "tililix-default-terminal 2"),
+            ),
+            (
+                "no header",
+                good.replace("tililix-default-terminal 1\n", ""),
+            ),
             ("unknown key", good.replace("kde_service=", "kde_server=")),
-            ("duplicate key", good.replace("end\n", "kde_service=unset\nend\n")),
+            (
+                "duplicate key",
+                good.replace("end\n", "kde_service=unset\nend\n"),
+            ),
             ("no equals", good.replace("end\n", "kde_service\nend\n")),
             ("blank line", good.replace("end\n", "\nend\n")),
             ("carriage return", good.replace('\n', "\r\n")),
             ("trailing data", format!("{good}kde_service=unset\n")),
-            ("control char", good.replace("gnome-terminal", "gnome\u{7}terminal")),
-            ("long value", good.replace("gnome-terminal", &"a".repeat(257))),
+            (
+                "control char",
+                good.replace("gnome-terminal", "gnome\u{7}terminal"),
+            ),
+            (
+                "long value",
+                good.replace("gnome-terminal", &"a".repeat(257)),
+            ),
             ("bad prior tag", good.replace("value:-x", "val:-x")),
-            ("duplicate list", format!("{}{}", &good[..good.len() - 4], &good[good.find("list=").unwrap()..])),
+            (
+                "duplicate list",
+                format!(
+                    "{}{}",
+                    &good[..good.len() - 4],
+                    &good[good.find("list=").unwrap()..]
+                ),
+            ),
         ];
         for (what, text) in bad {
             assert_eq!(State::decode(&text), None, "{what}");
@@ -720,5 +770,40 @@ mod tests {
         assert_eq!(State::decode_bytes(&bytes), None);
         assert_eq!(State::decode_bytes(b"\xff"), None);
         assert_eq!(State::decode_bytes(b""), None);
+    }
+
+    fn prior(original: Option<&[u8]>, written: &[u8]) -> ListPrior {
+        ListPrior {
+            name: LIST_FILE.into(),
+            original: original.map(<[u8]>::to_vec),
+            written_sha256: sha256(written),
+        }
+    }
+
+    #[test]
+    fn an_untouched_list_goes_back_to_its_original_bytes_or_disappears() {
+        let existed = prior(Some(b"-x.desktop\n# c\n"), b"ID\n-x.desktop\n# c\n");
+        assert_eq!(
+            list_restore(b"ID\n-x.desktop\n# c\n", &existed),
+            ListRestore::Write(b"-x.desktop\n# c\n".to_vec())
+        );
+        let empty = prior(Some(b""), b"ID\n");
+        assert_eq!(
+            list_restore(b"ID\n", &empty),
+            ListRestore::Write(Vec::new())
+        );
+        let absent = prior(None, b"ID\n");
+        assert_eq!(list_restore(b"ID\n", &absent), ListRestore::Delete);
+    }
+
+    #[test]
+    fn an_edited_list_only_loses_our_entry() {
+        let existed = prior(Some(b"a\n"), b"ID\na\n");
+        for current in [&b"ID\na\nb\n"[..], b"a\n", b"", b"ID\na", b"ID\r\na\r\n"] {
+            assert_eq!(list_restore(current, &existed), ListRestore::RemoveEntry);
+        }
+        let absent = prior(None, b"ID\n");
+        assert_eq!(list_restore(b"ID\nb\n", &absent), ListRestore::RemoveEntry);
+        assert_eq!(list_restore(b"", &absent), ListRestore::RemoveEntry);
     }
 }
