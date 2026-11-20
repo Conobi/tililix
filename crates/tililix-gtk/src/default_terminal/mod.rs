@@ -3,12 +3,17 @@
 //! `tililix_core::default_terminal`; this module does the I/O: probes, subprocesses, atomic
 //! writes, the state file and the make-default/restore sequences with rollback.
 
+mod cinnamon;
 mod env;
+mod exec_lookup;
+mod kde;
 mod row;
 mod run;
 mod state_file;
 mod xdg;
 
+#[cfg(test)]
+mod kde_sequence_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -20,10 +25,12 @@ pub(crate) use row::{row, RowMode};
 use tililix_core::default_terminal::State;
 use tililix_i18n::gettext;
 
-/// A place the default terminal is recorded, in write order. Plan 4 adds `Kde` and `Cinnamon`.
+/// A place the default terminal is recorded, in write order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Backend {
     Xdg,
+    Kde,
+    Cinnamon,
 }
 
 /// What one available backend currently says.
@@ -121,22 +128,29 @@ impl Error {
     }
 }
 
-/// The available backends, dispatched by `match` (no `dyn`). Plan 4 adds `Kde` and
-/// `Cinnamon`; each variant's arms below then grow with it.
+/// The available backends, dispatched by `match` (no `dyn`).
 enum BackendIo {
     Xdg(xdg::Xdg),
+    Kde(kde::Kde),
+    Cinnamon(cinnamon::Cinnamon),
 }
 
 impl BackendIo {
     /// Every backend this build knows, in write order.
     fn all() -> Vec<BackendIo> {
-        vec![BackendIo::Xdg(xdg::Xdg)]
+        vec![
+            BackendIo::Xdg(xdg::Xdg),
+            BackendIo::Kde(kde::Kde),
+            BackendIo::Cinnamon(cinnamon::Cinnamon),
+        ]
     }
 
     /// `None` when the backend does not apply on this system.
     async fn probe(&self, env: &Env) -> Option<BackendStatus> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::probe(env).await,
+            BackendIo::Kde(_) => kde::probe(env).await,
+            BackendIo::Cinnamon(_) => cinnamon::probe(env).await,
         }
     }
 
@@ -144,6 +158,8 @@ impl BackendIo {
     async fn capture(&self, env: &Env, state: &mut State) -> Result<(), Error> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::capture(env, state).await,
+            BackendIo::Kde(_) => kde::capture(env, state).await,
+            BackendIo::Cinnamon(_) => cinnamon::capture(env, state).await,
         }
     }
 
@@ -151,6 +167,8 @@ impl BackendIo {
     async fn apply(&self, env: &Env) -> Result<(), Error> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::apply(env).await,
+            BackendIo::Kde(_) => kde::apply(env).await,
+            BackendIo::Cinnamon(_) => cinnamon::apply(env).await,
         }
     }
 
@@ -158,6 +176,8 @@ impl BackendIo {
     async fn rollback(&self, env: &Env, state: &State) -> Result<(), Error> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::rollback(env, state).await,
+            BackendIo::Kde(_) => kde::rollback(env, state).await,
+            BackendIo::Cinnamon(_) => cinnamon::rollback(env, state).await,
         }
     }
 
@@ -165,6 +185,8 @@ impl BackendIo {
     async fn restore_default(&self, env: &Env) -> Result<(), Error> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::restore_default(env).await,
+            BackendIo::Kde(_) => kde::restore_default(env).await,
+            BackendIo::Cinnamon(_) => cinnamon::restore_default(env).await,
         }
     }
 }

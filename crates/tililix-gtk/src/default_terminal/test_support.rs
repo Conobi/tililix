@@ -150,3 +150,139 @@ impl Drop for Sandbox {
         let _ = std::fs::remove_dir_all(&self.root);
     }
 }
+
+/// How the fake `kwriteconfig6` behaves.
+#[derive(Clone, Copy)]
+pub(crate) enum KWrite {
+    /// Stores and deletes keys.
+    Normal,
+    /// Exits 0 but silently ignores writes of this key (a verify-mismatch).
+    IgnoreKey(&'static str),
+    /// Exits 1 on every call.
+    FailAll,
+}
+
+/// `true` when `path` exists (symlinks not followed).
+pub(crate) fn exists(path: &std::path::Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+impl Sandbox {
+    /// A sandbox with fake `kreadconfig6`/`kwriteconfig6` keeping `kdeglobals` keys in the file
+    /// `kdestore` (`key=value` lines). Hold [`serial`] for the whole test, as with every
+    /// fake program.
+    pub(crate) fn new_kde(name: &str, desktop: &str) -> Sandbox {
+        let sandbox = Sandbox::new(name, desktop);
+        std::fs::write(sandbox.root.join("kdestore"), "").expect("store");
+        sandbox.install_kread();
+        sandbox.set_kwrite(KWrite::Normal);
+        sandbox
+    }
+
+    /// Removes the fake KDE tools (a desktop without `kreadconfig6`).
+    pub(crate) fn remove_kde_tools(&self) {
+        let _ = std::fs::remove_file(self.root.join("bin/kreadconfig6"));
+        let _ = std::fs::remove_file(self.root.join("bin/kwriteconfig6"));
+    }
+
+    /// Installs `bin/<name>` as a `/bin/sh` script (written to a temp name, then renamed, like
+    /// [`Sandbox::install`]).
+    fn script(&self, name: &str, body: &str) {
+        let bin = self.root.join("bin");
+        let temp = bin.join(".fake.tmp");
+        std::fs::write(&temp, format!("#!/bin/sh\n{body}")).expect("write fake");
+        std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::fs::rename(&temp, bin.join(name)).expect("install fake");
+    }
+
+    fn store(&self) -> PathBuf {
+        self.root.join("kdestore")
+    }
+
+    fn log_path(&self) -> PathBuf {
+        self.root.join("calls.log")
+    }
+
+    fn install_kread(&self) {
+        let store = self.store();
+        self.script(
+            "kreadconfig6",
+            &format!(
+                r#"key=; def=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --key) key=$2; shift 2;;
+    --default) def=$2; shift 2;;
+    *) shift;;
+  esac
+done
+line=$(grep "^$key=" "{store}" | head -n1)
+if [ -n "$line" ]; then printf '%s\n' "${{line#*=}}"; else printf '%s\n' "$def"; fi
+"#,
+                store = store.display()
+            ),
+        );
+    }
+
+    /// Replaces the fake `kwriteconfig6` with the given behaviour; every call is logged.
+    pub(crate) fn set_kwrite(&self, mode: KWrite) {
+        let store = self.store();
+        let log = self.log_path();
+        let gate = match mode {
+            KWrite::Normal => String::new(),
+            KWrite::IgnoreKey(key) => format!("[ \"$key\" = \"{key}\" ] && exit 0\n"),
+            KWrite::FailAll => "exit 1\n".to_owned(),
+        };
+        self.script(
+            "kwriteconfig6",
+            &format!(
+                r#"echo "kwriteconfig6 $*" >> "{log}"
+key=; del=0; val=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --key) key=$2; shift 2;;
+    --file|--group) shift 2;;
+    --notify) shift;;
+    --delete) del=1; shift;;
+    --) shift; val=$1; [ $# -gt 0 ] && shift;;
+    *) val=$1; shift;;
+  esac
+done
+{gate}grep -v "^$key=" "{store}" > "{store}.tmp"; mv "{store}.tmp" "{store}"
+[ "$del" = 0 ] && printf '%s=%s\n' "$key" "$val" >> "{store}"
+exit 0
+"#,
+                store = store.display(),
+                log = log.display(),
+            ),
+        );
+    }
+
+    /// Sets a KDE key in the fake store.
+    pub(crate) fn put(&self, key: &str, value: &str) {
+        let mut text = self.store_text();
+        text.push_str(&format!("{key}={value}\n"));
+        std::fs::write(self.store(), text).expect("store write");
+    }
+
+    /// A KDE key's current value, `None` when absent.
+    pub(crate) fn get(&self, key: &str) -> Option<String> {
+        self.store_text()
+            .lines()
+            .find_map(|l| l.strip_prefix(&format!("{key}=")).map(str::to_owned))
+    }
+
+    fn store_text(&self) -> String {
+        std::fs::read_to_string(self.store()).unwrap_or_default()
+    }
+
+    /// Every recorded `kwriteconfig6` call, one per line.
+    pub(crate) fn calls(&self) -> String {
+        std::fs::read_to_string(self.log_path()).unwrap_or_default()
+    }
+
+    /// The state file path plan 2's `state_file` uses.
+    pub(crate) fn state_file(&self) -> PathBuf {
+        super::state_file::path(&self.env)
+    }
+}

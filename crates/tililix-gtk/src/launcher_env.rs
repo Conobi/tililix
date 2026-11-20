@@ -356,6 +356,11 @@ mod tests {
             proof: Proof::NoLaunch,
         },
         Reviewed {
+            file: "default_terminal/exec_lookup.rs",
+            line: "gio::AppInfo::all()",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
             file: "default_terminal/mod.rs",
             line: "AppInfoExt::display_name(",
             proof: Proof::NoLaunch,
