@@ -3,10 +3,13 @@
 
 use std::ffi::OsStr;
 use std::io::Read;
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
-use tililix_core::default_terminal::{print_id_matches, MAX_LIST_BYTES};
+use sha2::{Digest, Sha256};
+use tililix_core::default_terminal::{
+    list_file_names, make_first, print_id_matches, ListPrior, State, MAX_LIST_BYTES,
+};
 
 use super::run::{run, RunOutput};
 use super::{Backend, BackendStatus, Env, Error};
@@ -75,6 +78,32 @@ async fn print_id(env: &Env) -> Result<RunOutput, Error> {
     run(&program, &[OsStr::new("--print-id")], env.run_timeout).await
 }
 
+/// Permission bits of a list file we create.
+const NEW_LIST_MODE: u32 = 0o644;
+
+/// The list file names to manage for this desktop, generic one first.
+fn names(env: &Env) -> Vec<String> {
+    list_file_names(&env.tokens())
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Creates `$XDG_CONFIG_HOME` 0700 when missing.
+fn ensure_config_home(env: &Env) -> Result<(), Error> {
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&env.config_home)
+        .map_err(Error::io)
+}
+
+/// Atomically replaces `config_home/name` with `bytes` and permission bits `mode`.
+fn write_list(env: &Env, name: &str, bytes: &[u8], mode: u32) -> Result<(), Error> {
+    crate::atomic_file::replace_mode(&env.config_home, name, bytes, mode).map_err(Error::io)
+}
+
 impl Xdg {
     /// Available when `--print-id` exits 0 (any output, none included); Tililix is the default
     /// when its output, minus any `:action`, names our desktop entry.
@@ -95,6 +124,46 @@ impl Xdg {
             is_tililix: print_id_matches(&output.stdout, &env.desktop_id()),
             current_id: current,
         })
+    }
+
+    /// Records, for every list file we would write, whether it exists, its bytes, and the
+    /// hash of what [`Xdg::apply`] will write into it. Writes nothing; refuses a list that
+    /// `read_list` refuses, so a refusal happens before anything is changed.
+    pub(super) async fn capture(env: &Env, state: &mut State) -> Result<(), Error> {
+        let id = env.desktop_id();
+        for name in names(env) {
+            let current = read_list(&env.config_home.join(&name))?;
+            let base = current.as_ref().map_or("", |file| file.text.as_str());
+            let written = make_first(base, &id);
+            state.lists.push(ListPrior {
+                original: current.as_ref().map(|file| file.text.clone().into_bytes()),
+                written_sha256: sha256(written.as_bytes()),
+                name,
+            });
+        }
+        Ok(())
+    }
+
+    /// Puts our entry first in every list file (re-read just before each write, so a
+    /// concurrent edit in that window can be lost), then checks that `--print-id` names us.
+    /// A list that changed since [`Xdg::capture`] is still handled: its hash then differs and
+    /// a later restore removes only our line.
+    pub(super) async fn apply(env: &Env) -> Result<(), Error> {
+        ensure_config_home(env)?;
+        let id = env.desktop_id();
+        for name in names(env) {
+            let (text, mode) = match read_list(&env.config_home.join(&name))? {
+                Some(file) => (file.text, file.mode),
+                None => (String::new(), NEW_LIST_MODE),
+            };
+            write_list(env, &name, make_first(&text, &id).as_bytes(), mode)?;
+        }
+        let output = print_id(env).await?;
+        if output.success && print_id_matches(&output.stdout, &id) {
+            Ok(())
+        } else {
+            Err(Error::Verify(Backend::Xdg))
+        }
     }
 }
 
@@ -176,5 +245,99 @@ mod tests {
         let status = block_on(Xdg::probe(&sandbox.env)).expect("available with no output");
         assert!(!status.is_tililix);
         assert_eq!(status.current_id, None);
+    }
+
+    fn mode(path: &Path) -> u32 {
+        std::fs::metadata(path).expect("stat").permissions().mode() & 0o7777
+    }
+
+    #[test]
+    fn capture_records_every_list_with_its_bytes_and_the_hash_of_what_apply_writes() {
+        let sandbox = Sandbox::new("xdg-capture", "ubuntu:GNOME");
+        sandbox.write_config("xdg-terminals.list", b"# mine\r\n-x.desktop\r\n");
+        let mut state = State::default();
+        block_on(Xdg::capture(&sandbox.env, &mut state)).expect("captured");
+        let names: Vec<_> = state.lists.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "xdg-terminals.list",
+                "ubuntu-xdg-terminals.list",
+                "gnome-xdg-terminals.list"
+            ]
+        );
+        assert_eq!(
+            state.lists[0].original.as_deref(),
+            Some(&b"# mine\r\n-x.desktop\r\n"[..])
+        );
+        assert_eq!(state.lists[1].original, None, "absent files are recorded as absent");
+        let written = tililix_core::default_terminal::make_first(
+            "# mine\r\n-x.desktop\r\n",
+            &sandbox.env.desktop_id(),
+        );
+        assert_eq!(state.lists[0].written_sha256, sha256(written.as_bytes()));
+    }
+
+    #[test]
+    fn apply_prepends_our_line_keeps_modes_creates_new_files_0644_and_the_folder_0700() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-apply", "GNOME");
+        sandbox.install_list_reader();
+        std::fs::remove_dir(sandbox.root.join("config")).expect("rm empty config dir");
+        block_on(Xdg::apply(&sandbox.env)).expect("created from nothing");
+        assert_eq!(mode(&sandbox.root.join("config")), 0o700);
+        let id = sandbox.env.desktop_id();
+        for name in ["xdg-terminals.list", "gnome-xdg-terminals.list"] {
+            assert_eq!(
+                sandbox.read_config(name),
+                Some(format!("{id}\n").into_bytes()),
+                "{name}"
+            );
+            assert_eq!(mode(&sandbox.config(name)), 0o644, "{name}");
+        }
+
+        sandbox.write_config("xdg-terminals.list", b"a.desktop\n# c\n");
+        std::fs::set_permissions(
+            sandbox.config("xdg-terminals.list"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .expect("chmod");
+        block_on(Xdg::apply(&sandbox.env)).expect("applied again");
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(format!("{id}\na.desktop\n# c\n").into_bytes())
+        );
+        assert_eq!(
+            mode(&sandbox.config("xdg-terminals.list")),
+            0o600,
+            "mode preserved"
+        );
+    }
+
+    #[test]
+    fn apply_fails_verification_when_the_system_names_another_terminal() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-apply-mismatch", "");
+        sandbox.install_fixed("org.example.Other.desktop");
+        assert_eq!(
+            block_on(Xdg::apply(&sandbox.env)),
+            Err(Error::Verify(Backend::Xdg))
+        );
+    }
+
+    #[test]
+    fn apply_never_writes_through_a_symlink() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-apply-symlink", "");
+        sandbox.install_list_reader();
+        let target = sandbox.root.join("managed");
+        std::fs::write(&target, "managed.desktop\n").expect("write");
+        symlink(&target, sandbox.config("xdg-terminals.list")).expect("symlink");
+        assert_eq!(block_on(Xdg::apply(&sandbox.env)), Err(Error::Symlinked));
+        assert_eq!(std::fs::read(&target).expect("read"), b"managed.desktop\n");
+        assert!(std::fs::symlink_metadata(sandbox.config("xdg-terminals.list"))
+            .expect("lstat")
+            .file_type()
+            .is_symlink());
     }
 }
