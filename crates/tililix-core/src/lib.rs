@@ -31,6 +31,7 @@ pub mod color;
 pub mod color_scheme;
 pub mod config;
 pub mod context;
+pub mod default_terminal;
 pub mod font_zoom;
 pub mod ids;
 pub mod keybinds;
