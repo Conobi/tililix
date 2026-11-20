@@ -314,7 +314,15 @@ fn show_preferences_from_draft(
     );
     vsp.set_icon_name(Some("system-users-symbolic"));
 
-    let general_page = build_general_page(&app, draft);
+    let toast_for_rows: Rc<dyn Fn(adw::Toast)> = {
+        let overlay = toast_overlay.downgrade();
+        Rc::new(move |toast| {
+            if let Some(overlay) = overlay.upgrade() {
+                overlay.add_toast(toast);
+            }
+        })
+    };
+    let general_page = build_general_page(&app, draft, toast_for_rows);
     let vsp = pages_stack.add_titled(
         &general_page,
         Some("general"),
@@ -2322,6 +2330,26 @@ fn build_clipboard_group(
     group
 }
 
+/// The first General group: the system's default terminal, one row that acts at once. The
+/// group is hidden with its row (unsupported desktop, or the state not read yet).
+fn build_default_terminal_group(
+    env: Rc<crate::default_terminal::Env>,
+    toast: Rc<dyn Fn(adw::Toast)>,
+) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        // Translators: [group-title] Preferences › General › Default Terminal group. The terminal other programs open. Max 40 chars.
+        .title(glib::markup_escape_text(&gettext("Default Terminal")).as_str())
+        .visible(false)
+        .build();
+    let row =
+        crate::default_terminal::row(crate::default_terminal::RowMode::Preferences, env, toast);
+    row.bind_property("visible", &group, "visible")
+        .sync_create()
+        .build();
+    group.add(&row);
+    group
+}
+
 /// Builds the General page with window-level settings.
 ///
 /// General settings are instant-apply. The draft is kept in sync so that a
@@ -2329,6 +2357,7 @@ fn build_clipboard_group(
 fn build_general_page(
     app: &crate::application::Application,
     draft: &Rc<DraftState>,
+    toast: Rc<dyn Fn(adw::Toast)>,
 ) -> adw::PreferencesPage {
     let config = draft.config.borrow().clone();
 
@@ -2392,6 +2421,10 @@ fn build_general_page(
 
     window_group.add(&opacity_row);
     window_group.add(&blur_row);
+    page.add(&build_default_terminal_group(
+        Rc::new(crate::default_terminal::Env::from_process()),
+        toast,
+    ));
     page.add(&window_group);
 
     // --- Unfocused Panes group ---
@@ -4160,6 +4193,87 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The Default Terminal group: hidden without `xdg-terminal-exec`; with one, the button and
+    /// subtitle follow the real state; it acts at once, outside the draft; a failure is a toast.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh default_terminal_group"]
+    fn default_terminal_group_hides_when_unsupported_and_acts_outside_the_draft() {
+        use crate::default_terminal::test_support::{serial, Sandbox};
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let _serial = serial();
+        let button_of = |group: &adw::PreferencesGroup| {
+            find_widget::<gtk4::Button>(group.upcast_ref()).expect("the row's button")
+        };
+
+        // No xdg-terminal-exec on PATH: nothing to show. One drain of the context is enough
+        // because there is no subprocess to wait for.
+        let bare = Sandbox::new("group-bare", "");
+        let silent: Rc<dyn Fn(adw::Toast)> = Rc::new(|_| {});
+        let group = build_default_terminal_group(Rc::new(bare.env.clone()), Rc::clone(&silent));
+        while glib::MainContext::default().iteration(false) {}
+        assert!(!group.is_visible(), "unsupported desktops show nothing");
+
+        // Supported, another terminal is the default.
+        let sandbox = Sandbox::new("group-fake", "");
+        sandbox.install_list_reader();
+        sandbox.write_config("xdg-terminals.list", b"org.example.Other.desktop\n");
+        let toasts = Rc::new(RefCell::new(Vec::<String>::new()));
+        let sink = Rc::clone(&toasts);
+        let toast: Rc<dyn Fn(adw::Toast)> = Rc::new(move |t| {
+            sink.borrow_mut()
+                .push(t.title().map(|s| s.to_string()).unwrap_or_default())
+        });
+        let draft = DraftState::new(three_profiles());
+        let group = build_default_terminal_group(Rc::new(sandbox.env.clone()), toast);
+        wait_for("the status read", || group.is_visible());
+        let row = find_widget::<adw::ActionRow>(group.upcast_ref()).expect("the row");
+        let button = button_of(&group);
+        assert_eq!(button.label().as_deref(), Some("Use Tililix"));
+        assert_eq!(row.subtitle().as_deref(), Some("Another terminal"));
+
+        button.emit_clicked();
+        assert!(!button.is_sensitive(), "off while working");
+        wait_for("Restore Previous", || {
+            button.is_sensitive() && button.label().as_deref() == Some("Restore Previous")
+        });
+        assert_eq!(row.subtitle().as_deref(), Some("Tililix"));
+        assert!(toasts.borrow().is_empty(), "success shows no toast");
+        assert!(
+            !draft.dirty.get(),
+            "the draft, and so Apply and Cancel, never saw it"
+        );
+
+        button.emit_clicked();
+        wait_for("Use Tililix again", || {
+            button.is_sensitive() && button.label().as_deref() == Some("Use Tililix")
+        });
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(b"org.example.Other.desktop\n".to_vec()),
+            "restored byte for byte"
+        );
+
+        // A system that keeps naming another terminal: the click fails with a toast and the
+        // button comes back.
+        let failing = Sandbox::new("group-fail", "");
+        failing.install_fixed("org.example.Other.desktop");
+        let sink = Rc::clone(&toasts);
+        let toast: Rc<dyn Fn(adw::Toast)> = Rc::new(move |t| {
+            sink.borrow_mut()
+                .push(t.title().map(|s| s.to_string()).unwrap_or_default())
+        });
+        let group = build_default_terminal_group(Rc::new(failing.env.clone()), toast);
+        wait_for("the status read", || group.is_visible());
+        let button = button_of(&group);
+        button.emit_clicked();
+        let expected =
+            crate::default_terminal::Error::Verify(crate::default_terminal::Backend::Xdg).message();
+        wait_for("the failure toast", || toasts.borrow().contains(&expected));
+        wait_for("the button back", || button.is_sensitive());
+        assert_eq!(button.label().as_deref(), Some("Use Tililix"));
+    }
+
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_appearance_edit_on_the_general_page_is_saved"]
     fn an_appearance_edit_on_the_general_page_is_saved() {
@@ -4178,7 +4292,7 @@ mod tests {
         let _ = app.seed_workspace();
         app.set_config_for_test(three_profiles());
         let draft = DraftState::new(app.config());
-        let page = build_general_page(&app, &draft);
+        let page = build_general_page(&app, &draft, Rc::new(|_| {}));
         row_titled::<adw::SwitchRow>(&page, "Inner Border").set_active(false);
         row_titled::<adw::SwitchRow>(&page, "Show Size While Resizing").set_active(false);
         row_titled::<adw::SwitchRow>(&page, "Confirm Copies").set_active(false);
