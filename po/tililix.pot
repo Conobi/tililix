@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 12:32+0100\n"
+"POT-Creation-Date: 2026-11-21 13:25+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -516,7 +516,7 @@ msgstr ""
 msgid "{cols} × {rows}"
 msgstr ""
 
-#. Translators: [about] About dialog › hero. One-line description of the application.
+#. Translators: [about] About dialog › hero. One-line description of the application. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word.
 #: crates/tililix-gtk/src/about_dialog.rs:76
 msgid "A tiling terminal emulator for Linux"
 msgstr ""
@@ -3234,9 +3234,9 @@ msgstr ""
 msgid "Terminal"
 msgstr ""
 
-#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. Max 80 chars.
+#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word. Max 80 chars.
 #: data/bi.cono.tililix.Tililix.desktop:7
-msgid "A tiling terminal emulator"
+msgid "Fast, customizable tiling terminal"
 msgstr ""
 
 #. Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.

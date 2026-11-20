@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 12:32+0100\n"
-"PO-Revision-Date: 2026-11-16 21:23+0000\n"
+"POT-Creation-Date: 2026-11-21 13:25+0100\n"
+"PO-Revision-Date: 2026-11-21 12:26+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ne\n"
@@ -599,89 +599,104 @@ msgstr "{zoom} · {cols} × {rows}"
 msgid "{cols} × {rows}"
 msgstr "{cols} × {rows}"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=97d4db009b2b9813 note=cb81f911eec997a6 out=847a501913d999b3
-#. Translators: [about] About dialog › hero. One-line description of the application.
+# tililix-mt: state=machine model=command/claude date=2026-11-21 src=97d4db009b2b9813 note=849efdd4b416d031 out=46b20ffa25c3608e
+#. Translators: [about] About dialog › hero. One-line description of the application. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word.
 #: crates/tililix-gtk/src/about_dialog.rs:76
 msgid "A tiling terminal emulator for Linux"
-msgstr "Linux का लागि टाइलिङ टर्मिनल इमुलेटर"
+msgstr "Linux का लागि खण्ड-विभाजन टर्मिनल इमुलेटर"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=b3b07268bd0dd307 note=c804f5885e2e9ea0 out=5d7188602b8b8bf5
 #. Translators: [about] About dialog › row. Opens the source code repository. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:87
 msgid "Source Code"
-msgstr ""
+msgstr "स्रोत कोड"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=14f8cb75e690c477 note=83123fd5815b5782 out=73af370ef8098621
 #. Translators: [about] About dialog › row. Opens the bug report form. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:89
 msgid "Report an Issue"
-msgstr ""
+msgstr "समस्या रिपोर्ट"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=0f81f2424e9fc2a3 note=734b3bd229b87dea out=be5c3f28538fc732
 #. Translators: [about] About dialog › row. Opens the page where translators coordinate. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:91
 msgid "Help Translate"
-msgstr ""
+msgstr "अनुवादमा सहयोग"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=6841e1adb481132a note=9962fd5c3888a561 out=86285c48f0033b37
 #. Translators: [about] About dialog › row and page title. Third-party licences. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:93
 msgid "Licenses"
-msgstr ""
+msgstr "इजाजतपत्रहरू"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=32577a046c5071fd note=ba618baba2cf4721 out=3f268d89a05b1abe
 #. Translators: [about] About dialog › first page. Title of the page, shown in the header bar. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:138
 msgid "About"
-msgstr ""
+msgstr "बारेमा"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=2550ee8de2bc5088 note=6c52cdea10967d39 out=45d944ea2c050404
 #. Translators: [about] Licenses page › group title. Projects Tililix thanks. Max 30 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:342
 msgid "Thanks"
-msgstr ""
+msgstr "धन्यवाद"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=623ea77afce9a25b note=9ab989b2a748c5e2 out=21f29f3c3c417002
 #. Translators: [about] Licenses page › Thanks group description. One warm sentence of gratitude to the projects listed below.
 #: crates/tililix-gtk/src/about_dialog.rs:344
 msgid "Tililix wouldn’t exist without these amazing projects."
-msgstr ""
+msgstr "यी उत्कृष्ट परियोजनाहरू बिना Tililix सम्भव हुने थिएन।"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=82eb3da164a38fc8 note=5dfa0101281d46f8 out=df6c3a9b9dd1acab
 #. Translators: [about] Licenses page › Thanks row subtitle. Tilix is the terminal Tililix succeeds and takes its layout and shortcuts from.
 #: crates/tililix-gtk/src/about_dialog.rs:351
 msgid "The terminal that inspired Tililix"
-msgstr ""
+msgstr "Tililix लाई प्रेरणा दिने टर्मिनल"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=c3ebe46838f922ad note=e22be23709f6aca0 out=ade81f8d251ef833
 #. Translators: [about] Licenses page › Thanks row subtitle. Ghostty provides the terminal emulation library Tililix is built on.
 #: crates/tililix-gtk/src/about_dialog.rs:358
 msgid "The terminal engine under every pane"
-msgstr ""
+msgstr "हरेक खण्डमुनि रहेको टर्मिनल इन्जिन"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=5229efc32529ab0c note=55cc69907e6b7563 out=e47cace61a56a447
 #. Translators: [about] Licenses page › Tililix group description. Introduces Tililix's own licence, shown below.
 #: crates/tililix-gtk/src/about_dialog.rs:382
 msgid "Tililix is free software, released under this licence."
-msgstr ""
+msgstr "Tililix यस इजाजतपत्र अन्तर्गत जारी गरिएको स्वतन्त्र सफ्टवेयर हो।"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=400e986152b6a725 note=eb9d187d74498ea0 out=c1dbb9a6bdb84334
 #. Translators: [about] Licenses page › group title. The libraries, fonts and artwork Tililix is made from, listed below with their licences. Max 40 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:389
 msgid "Built With"
-msgstr ""
+msgstr "निर्माणमा प्रयोग गरिएका"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=757874a9b3142f37 note=ec8674fab1646fa1 out=f5b75b5a62a9b9db
 #. Translators: [about] Licenses page › Built With group description. Describes the rows below.
 #: crates/tililix-gtk/src/about_dialog.rs:391
 msgid "Libraries, fonts and artwork shipped inside Tililix."
-msgstr ""
+msgstr "Tililix भित्र समावेश लाइब्रेरीहरू, फन्टहरू र कलाकृतिहरू।"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=cabbb8e27d41aac1 note=92a63dc159cbff0c out=e9693044b67e81ee
 #. Translators: [about] Licenses page › description above the Rust Crates row. Describes what the row opens.
 #: crates/tililix-gtk/src/about_dialog.rs:400
 msgid "The open source Rust libraries Tililix is built with."
-msgstr ""
+msgstr "Tililix निर्माणमा प्रयोग गरिएका खुला स्रोत Rust लाइब्रेरीहरू।"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=fccbab8145678e3e note=d30b98d3c2227cf7 out=aa11867dc23279be
 #. Translators: [about] Licenses page › row. Opens the licences of the Rust libraries Tililix uses. Max 30 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:405
 msgid "Rust Crates"
-msgstr ""
+msgstr "रस्ट क्रेटहरू"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=1d14006b2f5adb73 note=7a40e6beda42f825 out=b2f3ffd729258593
 #. Translators: [about] Licenses page › Rust Crates row subtitle. Counts the Rust libraries listed on the next page. {n}: how many Rust libraries, e.g. `170`.
 #: crates/tililix-gtk/src/about_dialog.rs:408
 #, rust-format
 msgid "{n} crate"
 msgid_plural "{n} crates"
-msgstr[0] ""
-msgstr[1] ""
+msgstr[0] "{n} क्रेट"
+msgstr[1] "{n} क्रेटहरू"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=71a258b0e8cecd05 note=b731148ea6cb920c out=40bf9f39e9ca8988
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a pane whose program is still running. Max 40 chars.
@@ -2903,18 +2918,18 @@ msgctxt "profile-picker"
 msgid "Default profile"
 msgstr "पूर्वनिर्धारित प्रोफाइल"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-16 src=e7731dbfb0883ab1 note=b8b9e2aa285787b2 out=b52c6ada267ee95d
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=e7731dbfb0883ab1 note=bc55fedcc0503a32 out=c6761ed2c32b7354
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip while the search copy is still being built. {percent}: whole percent done, e.g. `40`. Max 50 chars.
 #: crates/tililix-gtk/src/search_spinner.rs:43
 #, rust-format
 msgid "Searching, {percent} % of the history"
-msgstr "खोजी गर्दै, इतिहासको {percent}%"
+msgstr "खोजी हुँदैछ, इतिहासको {percent}%"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-16 src=1df7866f17ccf944 note=56c506596ba52b79 out=c86c48fa41f43a76
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=1df7866f17ccf944 note=004a921191622630 out=e16e30642607b0c5
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip before the first progress numbers arrive. Max 40 chars.
 #: crates/tililix-gtk/src/search_spinner.rs:47
 msgid "Searching the history…"
-msgstr "इतिहास खोजी गर्दै…"
+msgstr "इतिहास खोजिँदैछ…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=384dce1c26ec7a6a note=dd562f51a5edc726 out=fed7a8cb69d0fcb9
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
@@ -3850,11 +3865,11 @@ msgstr "पङ्क्ति {line}: छवि डेटामा {got} बा�
 msgid "Terminal"
 msgstr "टर्मिनल"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06 src=021cde557a3dda5a note=e61f15e97e9200b6 out=81ed9ca77cfa0bb9
-#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. Max 80 chars.
+# tililix-mt: state=machine model=command/claude date=2026-11-21 src=bdbfe5db5084c526 note=9f8cdc7c87cc121c out=896d628da0217e2c
+#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word. Max 80 chars.
 #: data/bi.cono.tililix.Tililix.desktop:7
-msgid "A tiling terminal emulator"
-msgstr "एउटा टाइलिङ टर्मिनल इमुलेटर"
+msgid "Fast, customizable tiling terminal"
+msgstr "छिटो, अनुकूलन योग्य खण्ड-विभाजन टर्मिनल"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=724638a8f7a7097d note=1def399487190e98 out=7667a40a8266e8d6
 #. Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.
@@ -3863,6 +3878,10 @@ msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 "terminal;shell;prompt;command;commandline;tiling;टर्मिनल;शेल;प्रम्प्ट;आदेश;आदेश "
 "रेखा;टाइलिङ;"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-06 src=021cde557a3dda5a note=e61f15e97e9200b6 out=81ed9ca77cfa0bb9
+#~ msgid "A tiling terminal emulator"
+#~ msgstr "एउटा टाइलिङ टर्मिनल इमुलेटर"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06 src=bfeb107ed315ff1f note=c72cc5c5ee742e69
 #~ msgid "Lines of history kept in memory. 0 for unlimited."

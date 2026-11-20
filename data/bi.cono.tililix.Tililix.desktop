@@ -3,7 +3,7 @@ Type=Application
 Name=Tililix
 # Translators: [desktop] Application launcher › Generic name. What kind of program this is, as menus show under the name. Max 30 chars.
 GenericName=Terminal
-# Translators: [desktop] Application launcher › Tooltip. One-line description of the program. Max 80 chars.
+# Translators: [desktop] Application launcher › Tooltip. One-line description of the program. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word. Max 80 chars.
 Comment=Fast, customizable tiling terminal
 # Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.
 Keywords=terminal;shell;prompt;command;commandline;tiling;

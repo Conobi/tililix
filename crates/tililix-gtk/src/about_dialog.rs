@@ -72,7 +72,7 @@ fn build() -> adw::Dialog {
             .css_classes(["title-1"])
             .build(),
     );
-    // Translators: [about] About dialog › hero. One-line description of the application.
+    // Translators: [about] About dialog › hero. One-line description of the application. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word.
     let tagline = gettext("A tiling terminal emulator for Linux");
     hero.append(&gtk4::Label::new(Some(&tagline)));
     version_pill.set_margin_top(6);

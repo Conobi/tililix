@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-19 12:32+0100\n"
-"PO-Revision-Date: 2026-11-16 21:23+0000\n"
+"POT-Creation-Date: 2026-11-21 13:25+0100\n"
+"PO-Revision-Date: 2026-11-21 12:26+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ja\n"
@@ -595,88 +595,105 @@ msgstr "{zoom} · {cols} × {rows}"
 msgid "{cols} × {rows}"
 msgstr "{cols} × {rows}"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=97d4db009b2b9813 note=cb81f911eec997a6 out=ae586a61ee253d18
-#. Translators: [about] About dialog › hero. One-line description of the application.
+# tililix-mt: state=machine model=command/claude date=2026-11-21 src=97d4db009b2b9813 note=849efdd4b416d031 out=cca3cbe5b9101c7b
+#. Translators: [about] About dialog › hero. One-line description of the application. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word.
 #: crates/tililix-gtk/src/about_dialog.rs:76
 msgid "A tiling terminal emulator for Linux"
-msgstr "Linux 向けのタイル型端末エミュレーター"
+msgstr "Linux 向けの分割型端末エミュレーター"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=b3b07268bd0dd307 note=c804f5885e2e9ea0 out=453560d38234f8e5
 #. Translators: [about] About dialog › row. Opens the source code repository. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:87
 msgid "Source Code"
-msgstr ""
+msgstr "ソースコード"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=14f8cb75e690c477 note=83123fd5815b5782 out=426dcf49e2b42bc1
 #. Translators: [about] About dialog › row. Opens the bug report form. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:89
 msgid "Report an Issue"
-msgstr ""
+msgstr "問題を報告する"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=0f81f2424e9fc2a3 note=734b3bd229b87dea out=10de722dbbf5a3ae
 #. Translators: [about] About dialog › row. Opens the page where translators coordinate. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:91
 msgid "Help Translate"
-msgstr ""
+msgstr "翻訳に協力する"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=6841e1adb481132a note=9962fd5c3888a561 out=f52c3ba0fc99c79d
 #. Translators: [about] About dialog › row and page title. Third-party licences. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:93
 msgid "Licenses"
-msgstr ""
+msgstr "ライセンス"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=32577a046c5071fd note=ba618baba2cf4721 out=9a6fe325897d1957
 #. Translators: [about] About dialog › first page. Title of the page, shown in the header bar. Max 20 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:138
 msgid "About"
-msgstr ""
+msgstr "このアプリケーションについて"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=2550ee8de2bc5088 note=6c52cdea10967d39 out=32ab2a02a0d4b95b
 #. Translators: [about] Licenses page › group title. Projects Tililix thanks. Max 30 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:342
 msgid "Thanks"
-msgstr ""
+msgstr "謝辞"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=623ea77afce9a25b note=9ab989b2a748c5e2 out=47293174e23722e7
 #. Translators: [about] Licenses page › Thanks group description. One warm sentence of gratitude to the projects listed below.
 #: crates/tililix-gtk/src/about_dialog.rs:344
 msgid "Tililix wouldn’t exist without these amazing projects."
 msgstr ""
+"これらの素晴らしいプロジェクトがなければ、Tililixは存在しませんでした。"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=82eb3da164a38fc8 note=5dfa0101281d46f8 out=3ed3a1b7fbfe482c
 #. Translators: [about] Licenses page › Thanks row subtitle. Tilix is the terminal Tililix succeeds and takes its layout and shortcuts from.
 #: crates/tililix-gtk/src/about_dialog.rs:351
 msgid "The terminal that inspired Tililix"
-msgstr ""
+msgstr "Tililixの着想の元となった端末"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=c3ebe46838f922ad note=e22be23709f6aca0 out=e1c63484e34f17fb
 #. Translators: [about] Licenses page › Thanks row subtitle. Ghostty provides the terminal emulation library Tililix is built on.
 #: crates/tililix-gtk/src/about_dialog.rs:358
 msgid "The terminal engine under every pane"
-msgstr ""
+msgstr "すべてのペインを支える端末エンジン"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=5229efc32529ab0c note=55cc69907e6b7563 out=940637de43d0fc53
 #. Translators: [about] Licenses page › Tililix group description. Introduces Tililix's own licence, shown below.
 #: crates/tililix-gtk/src/about_dialog.rs:382
 msgid "Tililix is free software, released under this licence."
 msgstr ""
+"Tililixは、このライセンスのもとで公開されているフリーソフトウェアです。"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=400e986152b6a725 note=eb9d187d74498ea0 out=f9d4384288cb25fb
 #. Translators: [about] Licenses page › group title. The libraries, fonts and artwork Tililix is made from, listed below with their licences. Max 40 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:389
 msgid "Built With"
-msgstr ""
+msgstr "使用しているコンポーネント"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=757874a9b3142f37 note=ec8674fab1646fa1 out=c5eeb1c99be31e34
 #. Translators: [about] Licenses page › Built With group description. Describes the rows below.
 #: crates/tililix-gtk/src/about_dialog.rs:391
 msgid "Libraries, fonts and artwork shipped inside Tililix."
-msgstr ""
+msgstr "Tililixに同梱されているライブラリ、フォント、アートワークです。"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=cabbb8e27d41aac1 note=92a63dc159cbff0c out=4f4a5ebbc2eefae5
 #. Translators: [about] Licenses page › description above the Rust Crates row. Describes what the row opens.
 #: crates/tililix-gtk/src/about_dialog.rs:400
 msgid "The open source Rust libraries Tililix is built with."
-msgstr ""
+msgstr "Tililixの構築に使用しているオープンソースのRustライブラリです。"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=fccbab8145678e3e note=d30b98d3c2227cf7 out=af6f9ef4030782de
 #. Translators: [about] Licenses page › row. Opens the licences of the Rust libraries Tililix uses. Max 30 chars.
 #: crates/tililix-gtk/src/about_dialog.rs:405
 msgid "Rust Crates"
-msgstr ""
+msgstr "クレート"
 
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=1d14006b2f5adb73 note=7a40e6beda42f825 out=79ce010af47b40bd
 #. Translators: [about] Licenses page › Rust Crates row subtitle. Counts the Rust libraries listed on the next page. {n}: how many Rust libraries, e.g. `170`.
 #: crates/tililix-gtk/src/about_dialog.rs:408
 #, rust-format
 msgid "{n} crate"
 msgid_plural "{n} crates"
-msgstr[0] ""
+msgstr[0] "{n} 個のクレート"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=71a258b0e8cecd05 note=b731148ea6cb920c out=bd30759b21162c6a
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a pane whose program is still running. Max 40 chars.
@@ -2921,18 +2938,18 @@ msgctxt "profile-picker"
 msgid "Default profile"
 msgstr "デフォルトプロファイル"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-16 src=e7731dbfb0883ab1 note=b8b9e2aa285787b2 out=e8f034d64070c7ef
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=e7731dbfb0883ab1 note=bc55fedcc0503a32 out=ff7a3ff345f7835e
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip while the search copy is still being built. {percent}: whole percent done, e.g. `40`. Max 50 chars.
 #: crates/tililix-gtk/src/search_spinner.rs:43
 #, rust-format
 msgid "Searching, {percent} % of the history"
-msgstr "履歴を検索しています ({percent}%)"
+msgstr "履歴を検索中 ({percent}%)"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-16 src=1df7866f17ccf944 note=56c506596ba52b79 out=70851673e3b85288
+# tililix-mt: state=machine model=command/claude date=2026-11-20 src=1df7866f17ccf944 note=004a921191622630 out=ea2f90c9df383780
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip before the first progress numbers arrive. Max 40 chars.
 #: crates/tililix-gtk/src/search_spinner.rs:47
 msgid "Searching the history…"
-msgstr "履歴を検索しています…"
+msgstr "履歴を検索中…"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=384dce1c26ec7a6a note=dd562f51a5edc726 out=08c142b1a6f55395
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
@@ -3881,11 +3898,11 @@ msgstr ""
 msgid "Terminal"
 msgstr "端末エミュレーター"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=021cde557a3dda5a note=e61f15e97e9200b6 out=b70f63eaab9ef52f
-#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. Max 80 chars.
+# tililix-mt: state=machine model=command/claude date=2026-11-21 src=bdbfe5db5084c526 note=9f8cdc7c87cc121c out=222fc152723a6bda
+#. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word. Max 80 chars.
 #: data/bi.cono.tililix.Tililix.desktop:7
-msgid "A tiling terminal emulator"
-msgstr "タイル型端末エミュレーター"
+msgid "Fast, customizable tiling terminal"
+msgstr "高速でカスタマイズ可能な分割型端末"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=724638a8f7a7097d note=1def399487190e98 out=7063c0ec9526f15d
 #. Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.
@@ -3894,6 +3911,10 @@ msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 "terminal;shell;prompt;command;commandline;tiling;端末;シェル;プロンプト;コマ"
 "ンド;コマンドライン;タイル;"
+
+# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=021cde557a3dda5a note=e61f15e97e9200b6 out=b70f63eaab9ef52f
+#~ msgid "A tiling terminal emulator"
+#~ msgstr "タイル型端末エミュレーター"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-10-20 src=bfeb107ed315ff1f note=c72cc5c5ee742e69
 #~ msgid "Lines of history kept in memory. 0 for unlimited."
