@@ -1,5 +1,7 @@
 //! Pure rules for making Tililix the system's default terminal.
 
+use sha2::{Digest, Sha256};
+
 /// Name of the generic list file, in `$XDG_CONFIG_HOME`.
 pub const LIST_FILE: &str = "xdg-terminals.list";
 /// Largest list file we read or write; bigger is refused, never truncated.
@@ -141,6 +143,212 @@ pub fn exec_matches(exec: &str, exe: &str) -> bool {
     let wanted = basename(exe.trim());
     let first = exec.split_whitespace().next().unwrap_or("");
     !wanted.is_empty() && basename(first) == wanted
+}
+
+const STATE_HEADER: &str = "tililix-default-terminal 1";
+/// Footer of the state file: a file cut anywhere lacks it and decodes to nothing.
+const STATE_FOOTER: &str = "end\n";
+/// Upper bound on a whole state file; list files alone cannot exceed it for any plausible desktop.
+const MAX_STATE_BYTES: usize = 4 * 1024 * 1024;
+
+/// SHA-256 of `bytes`.
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&Sha256::digest(bytes));
+    out
+}
+
+/// A value a backend held before we changed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prior {
+    /// The key did not exist; restoring deletes it.
+    Unset,
+    /// The key held this value; restoring writes it back.
+    Value(String),
+}
+
+/// What one list file held before we wrote it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPrior {
+    /// One of [`list_file_names`]; decoded names are re-validated.
+    pub name: String,
+    /// The original bytes, `None` when the file did not exist.
+    pub original: Option<Vec<u8>>,
+    /// SHA-256 of the bytes we wrote, to tell an untouched file from an edited one.
+    pub written_sha256: [u8; 32],
+}
+
+/// Everything needed to put the previous default back; persisted in the state file.
+///
+/// A backend that was not written has `None` fields (or no `lists`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct State {
+    pub lists: Vec<ListPrior>,
+    pub kde_service: Option<Prior>,
+    pub kde_application: Option<Prior>,
+    pub cinnamon_exec: Option<Prior>,
+    pub cinnamon_exec_arg: Option<Prior>,
+}
+
+/// Whether `name` is [`LIST_FILE`] or `<lowercase safe token>-xdg-terminals.list`.
+fn valid_list_name(name: &str) -> bool {
+    name == LIST_FILE
+        || name.strip_suffix(LIST_SUFFIX).is_some_and(|token| {
+            valid_token(token) && !token.bytes().any(|b| b.is_ascii_uppercase())
+        })
+}
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Lowercase hex to bytes; uppercase, odd length or any other character is `None`.
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?))
+        .collect()
+}
+
+/// `unset`, `value:<v>`, or `invalid` when `<v>` would not survive a read back.
+fn prior_text(prior: &Prior) -> String {
+    match prior {
+        Prior::Unset => "unset".to_owned(),
+        Prior::Value(v) if valid_value(v) => format!("value:{v}"),
+        Prior::Value(_) => "invalid".to_owned(),
+    }
+}
+
+fn parse_prior(text: &str) -> Option<Prior> {
+    if text == "unset" {
+        return Some(Prior::Unset);
+    }
+    text.strip_prefix("value:")
+        .filter(|v| valid_value(v))
+        .map(|v| Prior::Value(v.to_owned()))
+}
+
+/// Stores `text` in `slot`; a second value for the same key is malformed.
+fn set_prior(slot: &mut Option<Prior>, text: &str) -> Option<()> {
+    if slot.is_some() {
+        return None;
+    }
+    *slot = Some(parse_prior(text)?);
+    Some(())
+}
+
+/// `<name> <original> <sha256 hex>`; the original is `-` (absent) or `x` plus hex.
+fn parse_list(text: &str) -> Option<ListPrior> {
+    let mut parts = text.split(' ');
+    let (name, original, sha) = (parts.next()?, parts.next()?, parts.next()?);
+    if parts.next().is_some() || !valid_list_name(name) {
+        return None;
+    }
+    let original = if original == "-" {
+        None
+    } else {
+        let hex = original.strip_prefix('x')?;
+        if hex.len() > 2 * MAX_LIST_BYTES {
+            return None;
+        }
+        Some(from_hex(hex)?)
+    };
+    let mut written_sha256 = [0u8; 32];
+    if sha.len() != 64 {
+        return None;
+    }
+    written_sha256.copy_from_slice(&from_hex(sha)?);
+    Some(ListPrior {
+        name: name.to_owned(),
+        original,
+        written_sha256,
+    })
+}
+
+impl State {
+    /// Line-based `key=value` text: header `tililix-default-terminal 1`, one line per saved value or list file, footer `end`.
+    ///
+    /// List bytes are hex-encoded. A value failing [`valid_value`] or a name failing the list-name
+    /// rule is written as `invalid`, which [`State::decode`] refuses: a hostile prior can neither
+    /// inject lines nor round-trip.
+    pub fn encode(&self) -> String {
+        let mut out = format!("{STATE_HEADER}\n");
+        for (key, prior) in [
+            ("kde_service", &self.kde_service),
+            ("kde_application", &self.kde_application),
+            ("cinnamon_exec", &self.cinnamon_exec),
+            ("cinnamon_exec_arg", &self.cinnamon_exec_arg),
+        ] {
+            if let Some(prior) = prior {
+                out.push_str(&format!("{key}={}\n", prior_text(prior)));
+            }
+        }
+        for list in &self.lists {
+            if !valid_list_name(&list.name) {
+                out.push_str("list=invalid\n");
+                continue;
+            }
+            let original = match &list.original {
+                None => "-".to_owned(),
+                Some(bytes) => format!("x{}", to_hex(bytes)),
+            };
+            out.push_str(&format!(
+                "list={} {original} {}\n",
+                list.name,
+                to_hex(&list.written_sha256)
+            ));
+        }
+        out.push_str(STATE_FOOTER);
+        out
+    }
+
+    /// The state `text` encodes, or `None` for anything malformed.
+    ///
+    /// Strict: wrong version, missing footer (a truncated file), unknown or duplicate key, a
+    /// value failing [`valid_value`], bad or uppercase hex, a list over [`MAX_LIST_BYTES`], an
+    /// unsafe list name, a carriage return, or an oversized file all mean no state.
+    pub fn decode(text: &str) -> Option<State> {
+        if text.len() > MAX_STATE_BYTES || text.contains('\r') {
+            return None;
+        }
+        let rest = text.strip_prefix(STATE_HEADER)?.strip_prefix('\n')?;
+        let body = rest.strip_suffix(STATE_FOOTER)?;
+        if !(body.is_empty() || body.ends_with('\n')) {
+            return None;
+        }
+        let mut state = State::default();
+        for line in body.split_terminator('\n') {
+            let (key, value) = line.split_once('=')?;
+            match key {
+                "kde_service" => set_prior(&mut state.kde_service, value)?,
+                "kde_application" => set_prior(&mut state.kde_application, value)?,
+                "cinnamon_exec" => set_prior(&mut state.cinnamon_exec, value)?,
+                "cinnamon_exec_arg" => set_prior(&mut state.cinnamon_exec_arg, value)?,
+                "list" => {
+                    let list = parse_list(value)?;
+                    if state.lists.iter().any(|l| l.name == list.name) {
+                        return None;
+                    }
+                    state.lists.push(list);
+                }
+                _ => return None,
+            }
+        }
+        Some(state)
+    }
+
+    /// [`State::decode`] for bytes read from disk; non-UTF-8 is no state.
+    pub fn decode_bytes(bytes: &[u8]) -> Option<State> {
+        std::str::from_utf8(bytes).ok().and_then(State::decode)
+    }
 }
 
 #[cfg(test)]
@@ -365,5 +573,152 @@ mod tests {
         assert!(!exec_matches("tililix", ""));
         assert!(!exec_matches("tililix", "/opt/"), "empty basename never matches");
         assert!(!exec_matches("/", "/"));
+    }
+
+    fn sample() -> State {
+        State {
+            lists: vec![
+                ListPrior {
+                    name: LIST_FILE.into(),
+                    original: Some(b"# keep\n-foo.desktop\n".to_vec()),
+                    written_sha256: sha256(b"ID\n# keep\n"),
+                },
+                ListPrior {
+                    name: "gnome-xdg-terminals.list".into(),
+                    original: None,
+                    written_sha256: sha256(b"ID\n"),
+                },
+                ListPrior {
+                    name: "kde-xdg-terminals.list".into(),
+                    original: Some(Vec::new()),
+                    written_sha256: sha256(b"ID\n"),
+                },
+            ],
+            kde_service: Some(Prior::Value("org.kde.konsole.desktop".into())),
+            kde_application: Some(Prior::Unset),
+            cinnamon_exec: Some(Prior::Value("gnome-terminal".into())),
+            cinnamon_exec_arg: Some(Prior::Value("-x".into())),
+        }
+    }
+
+    #[test]
+    fn state_round_trips() {
+        for state in [State::default(), sample()] {
+            assert_eq!(State::decode(&state.encode()), Some(state.clone()));
+        }
+        let binary = State {
+            lists: vec![ListPrior {
+                name: LIST_FILE.into(),
+                original: Some(vec![0, 255, 10, 13, 0xc3, 0x28]),
+                written_sha256: [7; 32],
+            }],
+            ..State::default()
+        };
+        assert_eq!(State::decode(&binary.encode()), Some(binary.clone()));
+        let empty_value = State {
+            kde_service: Some(Prior::Value(String::new())),
+            ..State::default()
+        };
+        assert_eq!(State::decode(&empty_value.encode()), Some(empty_value.clone()));
+    }
+
+    #[test]
+    fn a_list_of_exactly_the_cap_round_trips_and_one_more_byte_is_refused() {
+        let with_size = |n: usize| State {
+            lists: vec![ListPrior {
+                name: LIST_FILE.into(),
+                original: Some(vec![b'a'; n]),
+                written_sha256: [1; 32],
+            }],
+            ..State::default()
+        };
+        let at_cap = with_size(MAX_LIST_BYTES);
+        assert_eq!(State::decode(&at_cap.encode()), Some(at_cap.clone()));
+        assert_eq!(State::decode(&with_size(MAX_LIST_BYTES + 1).encode()), None);
+    }
+
+    #[test]
+    fn a_truncated_state_file_is_no_state() {
+        let encoded = sample().encode();
+        assert!(encoded.is_ascii());
+        for cut in 0..encoded.len() {
+            assert_eq!(State::decode(&encoded[..cut]), None, "cut at {cut}");
+        }
+    }
+
+    #[test]
+    fn malformed_state_is_no_state() {
+        let good = sample().encode();
+        let bad: Vec<(&str, String)> = vec![
+            ("empty", String::new()),
+            ("future version", good.replace("tililix-default-terminal 1", "tililix-default-terminal 2")),
+            ("no header", good.replace("tililix-default-terminal 1\n", "")),
+            ("unknown key", good.replace("kde_service=", "kde_server=")),
+            ("duplicate key", good.replace("end\n", "kde_service=unset\nend\n")),
+            ("no equals", good.replace("end\n", "kde_service\nend\n")),
+            ("blank line", good.replace("end\n", "\nend\n")),
+            ("carriage return", good.replace('\n', "\r\n")),
+            ("trailing data", format!("{good}kde_service=unset\n")),
+            ("control char", good.replace("gnome-terminal", "gnome\u{7}terminal")),
+            ("long value", good.replace("gnome-terminal", &"a".repeat(257))),
+            ("bad prior tag", good.replace("value:-x", "val:-x")),
+            ("duplicate list", format!("{}{}", &good[..good.len() - 4], &good[good.find("list=").unwrap()..])),
+        ];
+        for (what, text) in bad {
+            assert_eq!(State::decode(&text), None, "{what}");
+        }
+        let sha = "0".repeat(64);
+        let list = |fields: &str| format!("tililix-default-terminal 1\nlist={fields}\nend\n");
+        assert!(State::decode(&list(&format!("xdg-terminals.list - {sha}"))).is_some());
+        for fields in [
+            format!("xdg-terminals.list - {}", "0".repeat(63)),
+            format!("xdg-terminals.list - {}", "0".repeat(66)),
+            format!("xdg-terminals.list - {}", "G".repeat(64)),
+            format!("xdg-terminals.list - {}", "A".repeat(64)),
+            format!("xdg-terminals.list xabc {sha}"),
+            format!("xdg-terminals.list xAB {sha}"),
+            format!("xdg-terminals.list xzz {sha}"),
+            format!("xdg-terminals.list x {sha} extra"),
+            format!("xdg-terminals.list  {sha}"),
+            format!("xdg-terminals.list {sha}"),
+            format!("../evil-xdg-terminals.list - {sha}"),
+            format!("Evil-xdg-terminals.list - {sha}"),
+            format!("a/b-xdg-terminals.list - {sha}"),
+            format!("-xdg-terminals.list - {sha}"),
+            format!("other.list - {sha}"),
+            format!("{}-xdg-terminals.list - {sha}", "a".repeat(65)),
+            "invalid".to_owned(),
+        ] {
+            assert_eq!(State::decode(&list(&fields)), None, "{fields}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_prior_cannot_inject_lines_into_the_state_file() {
+        let value = State {
+            kde_service: Some(Prior::Value("a\nkde_application=unset".into())),
+            ..State::default()
+        };
+        assert_eq!(State::decode(&value.encode()), None);
+        let name = State {
+            lists: vec![ListPrior {
+                name: "x\nkde_service=unset".into(),
+                original: None,
+                written_sha256: [0; 32],
+            }],
+            ..State::default()
+        };
+        assert_eq!(State::decode(&name.encode()), None);
+    }
+
+    #[test]
+    fn non_utf8_state_bytes_are_no_state() {
+        let encoded = sample().encode();
+        assert_eq!(State::decode_bytes(encoded.as_bytes()), Some(sample()));
+        let mut bytes = encoded.into_bytes();
+        bytes.splice(0..0, [0xff, 0xfe]);
+        assert_eq!(State::decode_bytes(&bytes), None);
+        assert_eq!(State::decode_bytes(b"\xff"), None);
+        assert_eq!(State::decode_bytes(b""), None);
     }
 }
