@@ -1,8 +1,8 @@
-# Maintainer: Conobi <Conobi@users.noreply.github.com>
+# Maintainer: Conobi <contact@cono.bi>
 pkgname=tililix-bin
 pkgver=@VERSION@
 pkgrel=1
-pkgdesc='A tiling terminal emulator (prebuilt)'
+pkgdesc='Fast, customizable tiling terminal (prebuilt)'
 arch=(x86_64)
 url='https://github.com/Conobi/tililix'
 license=(MIT)

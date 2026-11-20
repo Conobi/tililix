@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "GTK4/libadwaita terminal emulator application"
+description = "Fast, customizable tiling terminal"
 build = "build.rs"
 
 [[bin]]
@@ -80,7 +80,7 @@ harness = false
 
 [package.metadata.deb]
 name = "tililix"
-maintainer = "Conobi <Conobi@users.noreply.github.com>"
+maintainer = "Conobi <contact@cono.bi>"
 copyright = "2026, Tililix Contributors"
 license-file = ["../../LICENSE", "0"]
 section = "x11"
@@ -89,8 +89,25 @@ revision = ""
 depends = "$auto, libegl1"
 recommends = "libcanberra0"
 extended-description = """\
-Tililix splits a window into panes, groups windows into tabs and draws \
-with OpenGL. Terminal emulation comes from libghostty-vt."""
+Tililix is a customizable terminal emulator with a simple native GTK4
+interface, built on libghostty-vt and in the lineage of Tilix. It aims to
+give you everything a modern terminal offers while following GNOME's design
+principles, so you can set it up without reading documentation.
+
+It lets you:
+ - split windows into panes with a simple tiling workflow;
+ - tell panes apart with context colours;
+ - use a different profile in each pane, even within one tab, and zoom
+   any pane;
+ - change themes, fonts, ligatures and notification sounds from the
+   settings;
+ - customize the rendering with your own shaders;
+ - script everything from the command line.
+
+Tililix supports the Kitty graphics protocol (animated images included),
+clickable links, notifications, progress bars and the clipboard. Its
+scrollback is compressed in memory and stays searchable even at 10 million
+lines."""
 # The staged tree (deb.sh) provides everything but the binary: desktop entry,
 # metainfo, icons, catalogues, terminfo and notices under usr/share.
 assets = [
@@ -101,7 +118,7 @@ assets = [
 [package.metadata.generate-rpm]
 name = "tililix"
 license = "MIT"
-summary = "A tiling terminal emulator"
+summary = "Fast, customizable tiling terminal"
 url = "https://github.com/Conobi/tililix"
 release = "1"
 auto-req = "auto"

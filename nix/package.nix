@@ -82,7 +82,7 @@ rustPlatform.buildRustPackage {
   '';
 
   meta = {
-    description = "A tiling terminal emulator";
+    description = "Fast, customizable tiling terminal";
     homepage = "https://github.com/Conobi/tililix";
     license = lib.licenses.mit;
     mainProgram = "tililix";

@@ -4,20 +4,22 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Tililix</name>
-  <summary>A tiling terminal emulator</summary>
+  <summary>Fast, customizable tiling terminal</summary>
   <developer id="bi.cono">
     <name>Tililix Contributors</name>
   </developer>
   <description>
-    <p>Tililix is a terminal emulator that tiles. Split a window into panes, group windows into tabs and drag panes between windows.</p>
-    <p>Terminal emulation comes from libghostty-vt, the library behind Ghostty. Drawing is done with OpenGL.</p>
+    <p>Tililix is a customizable terminal emulator with a simple native GTK4 interface, built on libghostty-vt and in the lineage of Tilix. It aims to give you everything a modern terminal offers while following GNOME's design principles, so you can set it up without reading documentation.</p>
+    <p>It lets you:</p>
     <ul>
-      <li>Ligatures and fallback fonts through Pango</li>
-      <li>Kitty graphics protocol, including animated images</li>
-      <li>Scrollback compressed in memory and searchable in full</li>
-      <li>Animated shader backgrounds</li>
-      <li>Translated into more than forty languages</li>
+      <li>Split windows into panes with a simple tiling workflow</li>
+      <li>Tell panes apart with context colours</li>
+      <li>Use a different profile in each pane, even within one tab, and zoom any pane</li>
+      <li>Change themes, fonts, ligatures and notification sounds from the settings</li>
+      <li>Customize the rendering with your own shaders</li>
+      <li>Script everything from the command line</li>
     </ul>
+    <p>Tililix supports the Kitty graphics protocol (animated images included), clickable links, notifications, progress bars and the clipboard. Its scrollback is compressed in memory and stays searchable even at 10 million lines.</p>
   </description>
   <launchable type="desktop-id">bi.cono.tililix.Tililix.desktop</launchable>
   <provides>
