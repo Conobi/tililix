@@ -86,6 +86,21 @@ pub(crate) fn spawn_reaped(cmd: &mut std::process::Command) -> std::io::Result<u
     Ok(pid)
 }
 
+/// A `gio::Subprocess` launcher for a program whose standard output is read back: stdout piped,
+/// stderr dropped, stdin `/dev/null`, and the user's own `GDK_DEBUG`, as [`child_restores`] says.
+pub(crate) fn subprocess_launcher() -> gio::SubprocessLauncher {
+    let launcher = gio::SubprocessLauncher::new(
+        gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE,
+    );
+    for restore in child_restores() {
+        match restore.original {
+            Some(value) => launcher.setenv(restore.key, value, true),
+            None => launcher.unsetenv(restore.key),
+        }
+    }
+    launcher
+}
+
 /// A launch context on `display` whose children get the user's own
 /// `GDK_DEBUG`, as [`child_restores`] says. Main thread.
 #[cfg_attr(test, allow(dead_code))]
@@ -314,6 +329,36 @@ mod tests {
             file: "launcher_env.rs",
             line: ".launch_uris(&[uri],",
             proof: Proof::Near("Some(&launch_context(display))"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "-> gio::SubprocessLauncher {",
+            proof: Proof::Near("child_restores()"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "gio::SubprocessLauncher::new(",
+            proof: Proof::Near("child_restores()"),
+        },
+        Reviewed {
+            file: "launcher_env.rs",
+            line: "gio::SubprocessFlags::STDOUT_PIPE",
+            proof: Proof::Near("child_restores()"),
+        },
+        Reviewed {
+            file: "default_terminal/env.rs",
+            line: "fn find_app_info(",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
+            file: "default_terminal/env.rs",
+            line: "gio::AppInfo::all()",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
+            file: "default_terminal/mod.rs",
+            line: "AppInfoExt::display_name(",
+            proof: Proof::NoLaunch,
         },
         Reviewed {
             file: "launcher_env.rs",
@@ -615,6 +660,25 @@ mod tests {
                 after_name.split(' ').next().map(str::to_owned)
             })
             .unwrap_or_else(|| "gone".to_owned())
+    }
+
+    #[test]
+    fn a_subprocess_launcher_child_sees_the_users_gdk_debug() {
+        let launcher = subprocess_launcher();
+        let child = launcher
+            .spawn(&[
+                OsStr::new("/bin/sh"),
+                OsStr::new("-c"),
+                OsStr::new("printf %s \"${GDK_DEBUG-unset}\""),
+            ])
+            .expect("spawn sh");
+        let (out, _) = child
+            .communicate_utf8(None, gio::Cancellable::NONE)
+            .expect("communicate");
+        let expected = original()
+            .map(|v| v.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "unset".to_owned());
+        assert_eq!(out.expect("stdout").as_str(), expected);
     }
 
     #[test]
