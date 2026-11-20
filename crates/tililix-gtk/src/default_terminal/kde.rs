@@ -14,6 +14,7 @@ use super::{Backend, BackendStatus, Error};
 pub(crate) struct Kde;
 
 const FILE: &str = "kdeglobals";
+// i18n-ignore: kdeglobals group key
 const GROUP: &str = "General";
 const SERVICE: &str = "TerminalService";
 const APPLICATION: &str = "TerminalApplication";

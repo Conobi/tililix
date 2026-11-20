@@ -20,7 +20,7 @@ fn offer_for_with(status: &Status, resolve: impl Fn(&str) -> Option<String>) -> 
     }
     let current = match status.other_name_with(resolve) {
         Some(name) => gettext_f(
-            // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default now. Max 50 chars. {name}: that terminal's name, e.g. `Ptyxis`, never translated.
+            // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default now. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
             "{name} is the default terminal now",
             &[("name", &user_text(&name))],
         ),
@@ -28,7 +28,7 @@ fn offer_for_with(status: &Status, resolve: impl Fn(&str) -> Option<String>) -> 
         None => gettext("Another terminal is the default now"),
     };
     Some(if status.shortcut_follows {
-        // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once the box is ticked. Max 50 chars. `Ctrl+Alt+T` is the key combination and is not translated.
+        // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once the box is ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
         format!("{current}\n{}", gettext("Ctrl+Alt+T will open Tililix too"))
     } else {
         current
@@ -63,7 +63,7 @@ impl Offer {
     /// A hidden, unticked offer. The list follows `AdwStyleManager:dark` for as long as it
     /// lives, since GTK 4.16 has no CSS query for the style.
     pub(crate) fn new() -> Self {
-        // Translators: [checkbox] First-run setup › Last step. Ticked, Start Using Tililix also makes Tililix the system's default terminal. Max 40 chars.
+        // Translators: [check-label] First-run setup › Last step. Ticked, Start Using Tililix also makes Tililix the system's default terminal. Max 40 chars.
         let title = gettext("Make Tililix my default terminal");
         let check = gtk4::CheckButton::builder()
             .valign(gtk4::Align::Center)

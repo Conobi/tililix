@@ -154,8 +154,8 @@ impl Error {
             Error::Verify(_) => gettext("The system did not pick Tililix as the default"),
             // Translators: [toast] Preferences › General › Default Terminal. A system tool did not answer in time. Max 60 chars.
             Error::Timeout => gettext("A system tool did not answer in time"),
-            // Translators: [toast] Preferences › General › Default Terminal. A change failed and going back also failed. Max 60 chars.
             Error::RollbackIncomplete => {
+                // Translators: [toast] Preferences › General › Default Terminal. A change failed and going back also failed. Max 60 chars.
                 gettext("The previous default terminal could not be fully restored")
             }
         }

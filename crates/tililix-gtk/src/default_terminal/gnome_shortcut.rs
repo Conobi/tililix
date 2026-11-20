@@ -6,6 +6,7 @@
 use gio::prelude::*;
 use glib::translate::IntoGlib;
 use tililix_core::default_terminal::State;
+use tililix_i18n::pgettext;
 
 use super::env::Env;
 use super::{Backend, BackendStatus, Error};
@@ -25,9 +26,15 @@ const LIST_KEY: &str = "custom-keybindings";
 const TERMINAL_KEY: &str = "terminal";
 /// Our own slot: a fixed path makes detection and undo exact and leaves `customN` alone.
 const SLOT_PATH: &str = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/tililix/";
-const NAME: &str = "Terminal";
 const COMMAND: &str = "xdg-terminal-exec";
 const BINDING: &str = "<Control><Alt>t";
+
+/// The slot's name in GNOME Settings, translated when written. Never used to recognise the slot
+/// (only command and binding do), so a later language change leaves it ours.
+fn shortcut_name() -> String {
+    // Translators: [label] GNOME Settings › Keyboard › Custom Shortcuts. Name of the shortcut that opens the default terminal. Max 30 chars.
+    pgettext("gnome-shortcut", "Terminal")
+}
 
 /// A parsed accelerator: lowercase keyval and the modifier bits that matter.
 pub(super) type Accel = (u32, u32);
@@ -257,7 +264,8 @@ impl Gnome {
         }
         let slot = self.slot();
         let io = |e: glib::BoolError| Error::Io(e.to_string());
-        slot.set_string("name", NAME).map_err(io)?;
+        let name = shortcut_name();
+        slot.set_string("name", &name).map_err(io)?;
         slot.set_string("command", COMMAND).map_err(io)?;
         slot.set_string("binding", BINDING).map_err(io)?;
         if !listed {
@@ -266,7 +274,7 @@ impl Gnome {
             self.media.set_strv(LIST_KEY, refs).map_err(io)?;
         }
         gio::Settings::sync();
-        let stuck = self.listed() == list && slot.string("name") == NAME && self.slot_is_ours();
+        let stuck = self.listed() == list && slot.string("name") == name && self.slot_is_ours();
         if stuck {
             Ok(())
         } else {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use libadwaita as adw;
-use tililix_i18n::gettext;
+use tililix_i18n::{gettext, pgettext};
 
 use super::{make_default, restore, status as read_status, Env, Status};
 
@@ -41,11 +41,11 @@ fn preferences_presentation(status: &Status) -> Presentation {
 
 fn action_label(action: Action) -> String {
     match action {
-        // Translators: [button-label] Preferences › General › Default Terminal. Makes Tililix the system's default terminal. Max 25 chars.
+        // Translators: [button] Preferences › General › Default Terminal. Makes Tililix the system's default terminal. Max 25 chars.
         Action::Use => gettext("Use Tililix"),
-        // Translators: [button-label] Preferences › General › Default Terminal. Puts back the terminal that was the default before Tililix. Max 25 chars.
+        // Translators: [button] Preferences › General › Default Terminal. Puts back the terminal that was the default before Tililix. Max 25 chars.
         Action::RestorePrevious => gettext("Restore Previous"),
-        // Translators: [button-label] Preferences › General › Default Terminal. Removes Tililix as the default so the system's own default applies again. Max 25 chars.
+        // Translators: [button] Preferences › General › Default Terminal. Removes Tililix as the default so the system's own default applies again. Max 25 chars.
         Action::RestoreDefault => gettext("Restore Default"),
     }
 }
@@ -116,7 +116,7 @@ impl Controller {
 pub(crate) fn row(env: Rc<Env>, toast: Rc<dyn Fn(adw::Toast)>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         // Translators: [row-title] Preferences › General › Default Terminal. Names the terminal that other programs open. Max 30 chars.
-        .title(gettext("Default Terminal"))
+        .title(pgettext("default-terminal-row", "Default Terminal"))
         .use_markup(false)
         .visible(false)
         .build();
