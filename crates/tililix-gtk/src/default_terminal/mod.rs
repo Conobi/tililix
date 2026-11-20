@@ -4,6 +4,7 @@
 //! writes, the state file and the make-default/restore sequences with rollback.
 
 mod env;
+mod row;
 mod run;
 mod state_file;
 mod xdg;
@@ -14,6 +15,7 @@ pub(crate) mod test_support;
 mod tests;
 
 pub(crate) use env::Env;
+pub(crate) use row::{row, RowMode};
 
 use tililix_core::default_terminal::State;
 use tililix_i18n::gettext;
@@ -55,7 +57,8 @@ impl Status {
     /// The name of the terminal that is the default instead, for a row subtitle.
     pub(crate) fn display_name(&self) -> String {
         self.display_name_with(|id| {
-            env::find_app_info(id).map(|info| gio::prelude::AppInfoExt::display_name(&info).to_string())
+            env::find_app_info(id)
+                .map(|info| gio::prelude::AppInfoExt::display_name(&info).to_string())
         })
     }
 
@@ -298,7 +301,10 @@ mod unit_tests {
     #[test]
     fn support_and_default_follow_the_available_backends() {
         assert!(!status(&[]).supported());
-        assert!(!status(&[]).is_default(), "nothing available is not default");
+        assert!(
+            !status(&[]).is_default(),
+            "nothing available is not default"
+        );
         assert!(status(&[(true, None)]).is_default());
         assert!(!status(&[(true, None), (false, None)]).is_default());
     }
@@ -307,7 +313,10 @@ mod unit_tests {
     fn the_display_name_is_the_first_other_terminal_resolved() {
         let ptyxis = status(&[(true, None), (false, Some("org.gnome.Ptyxis.desktop"))]);
         assert_eq!(ptyxis.display_name_with(resolve), "Ptyxis");
-        assert_eq!(status(&[(true, None)]).display_name_with(resolve), "Tililix");
+        assert_eq!(
+            status(&[(true, None)]).display_name_with(resolve),
+            "Tililix"
+        );
         for id in [None, Some("unknown.desktop"), Some("empty.desktop")] {
             assert_eq!(
                 status(&[(false, id)]).display_name_with(resolve),
