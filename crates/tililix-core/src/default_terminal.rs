@@ -81,6 +81,44 @@ pub fn list_file_names(tokens: &[String]) -> Vec<String> {
     names
 }
 
+/// Whether a list-file line names `desktop_id`: trimmed, optional `+`/`-` prefix, optional `:action` suffix.
+///
+/// An empty `desktop_id` names nothing, so blank lines are never matched.
+pub fn names_entry(line: &str, desktop_id: &str) -> bool {
+    if desktop_id.is_empty() {
+        return false;
+    }
+    let trimmed = line.trim();
+    let entry = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+    entry.split(':').next() == Some(desktop_id)
+}
+
+/// `text` without the lines that name `desktop_id`; every other byte is kept as is.
+pub fn remove_entry(text: &str, desktop_id: &str) -> String {
+    text.split_inclusive('\n')
+        .filter(|line| !names_entry(line, desktop_id))
+        .collect()
+}
+
+/// `text` with `desktop_id` as its first line and every other line kept in order.
+///
+/// Any earlier mention (`+`, `-`, `:action`) is dropped first. The new line uses the file's
+/// line ending (CRLF when the text has one) and the file's trailing-newline state is kept,
+/// so applying it twice changes nothing.
+pub fn make_first(text: &str, desktop_id: &str) -> String {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut out = String::with_capacity(text.len() + desktop_id.len() + 2);
+    out.push_str(desktop_id);
+    out.push_str(eol);
+    out.push_str(&remove_entry(text, desktop_id));
+    if !text.is_empty() && !text.ends_with('\n') {
+        if let Some(kept) = out.strip_suffix(eol).map(str::len) {
+            out.truncate(kept);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -164,5 +202,105 @@ mod tests {
             ["xdg-terminals.list", "ok-xdg-terminals.list"],
             "unsafe tokens never reach a file name"
         );
+    }
+
+    const ID: &str = "bi.cono.tililix.Tililix.desktop";
+
+    #[test]
+    fn a_line_names_an_entry_through_prefixes_and_actions() {
+        for line in [
+            ID,
+            "  bi.cono.tililix.Tililix.desktop  ",
+            "+bi.cono.tililix.Tililix.desktop",
+            "-bi.cono.tililix.Tililix.desktop",
+            "bi.cono.tililix.Tililix.desktop:new-window",
+            "+bi.cono.tililix.Tililix.desktop:new-window\r\n",
+            "bi.cono.tililix.Tililix.desktop\r",
+        ] {
+            assert!(names_entry(line, ID), "{line:?}");
+        }
+        for line in [
+            "",
+            "   ",
+            "# bi.cono.tililix.Tililix.desktop",
+            "other.bi.cono.tililix.Tililix.desktop",
+            "bi.cono.tililix.Tililix.desktop.bak",
+            "bi.cono.tililix.Tililix",
+            "--bi.cono.tililix.Tililix.desktop",
+            "x:bi.cono.tililix.Tililix.desktop",
+            "org.gnome.Ptyxis.desktop",
+        ] {
+            assert!(!names_entry(line, ID), "{line:?}");
+        }
+        assert!(!names_entry("", ""), "an empty id names nothing, not blank lines");
+        assert!(!names_entry("a.desktop", ""));
+    }
+
+    #[test]
+    fn make_first_prepends_and_keeps_everything_else() {
+        let cases: [(&str, &str); 16] = [
+            ("", "ID\n"),
+            ("foo.desktop\n", "ID\nfoo.desktop\n"),
+            ("foo.desktop", "ID\nfoo.desktop"),
+            ("# c\n\nfoo.desktop\n", "ID\n# c\n\nfoo.desktop\n"),
+            ("# only a comment\n", "ID\n# only a comment\n"),
+            ("\n\n", "ID\n\n\n"),
+            ("foo.desktop\nID\nbar.desktop\n", "ID\nfoo.desktop\nbar.desktop\n"),
+            ("foo.desktop\nID", "ID\nfoo.desktop"),
+            ("ID", "ID"),
+            ("ID\nID\n", "ID\n"),
+            ("-ID\nfoo.desktop\n", "ID\nfoo.desktop\n"),
+            ("+ID\n", "ID\n"),
+            ("ID:new-window\nfoo.desktop\n", "ID\nfoo.desktop\n"),
+            ("+a.desktop\n-b.desktop\n", "ID\n+a.desktop\n-b.desktop\n"),
+            ("# c\r\nfoo.desktop\r\n", "ID\r\n# c\r\nfoo.desktop\r\n"),
+            ("a.desktop\r\nID", "ID\r\na.desktop"),
+        ];
+        for (input, want) in cases {
+            let input = input.replace("ID", ID);
+            let want = want.replace("ID", ID);
+            assert_eq!(make_first(&input, ID), want, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn make_first_never_touches_look_alikes() {
+        let text = format!("# {ID}\nother.{ID}\n{ID}.bak\n");
+        assert_eq!(make_first(&text, ID), format!("{ID}\n{text}"));
+    }
+
+    #[test]
+    fn make_first_is_idempotent() {
+        for input in [
+            "",
+            "a.desktop\n",
+            "a.desktop",
+            "# c\r\na.desktop\r\n",
+            "a\nBID\r\nb\n",
+            "-BID\n\n\n+BID:x",
+            "BID",
+        ] {
+            let input = input.replace("BID", ID);
+            let once = make_first(&input, ID);
+            assert_eq!(make_first(&once, ID), once, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn remove_entry_drops_every_line_naming_it_and_nothing_else() {
+        let text = format!("# c\r\n{ID}\r\nfoo.desktop\r\n-{ID}\r\n{ID}:new-window\r\nbar");
+        assert_eq!(remove_entry(&text, ID), "# c\r\nfoo.desktop\r\nbar");
+        for untouched in ["", "a.desktop", "a\r\nb\n\n", "# x\n+y.desktop\n-z.desktop"] {
+            assert_eq!(remove_entry(untouched, ID), untouched);
+        }
+        assert_eq!(remove_entry(&format!("{ID}\n"), ID), "");
+    }
+
+    #[test]
+    fn make_first_then_remove_entry_restores_the_original_when_it_named_nothing() {
+        for original in ["", "a.desktop\n", "# c\r\n\r\nb.desktop", "-x.desktop\n"] {
+            let written = make_first(original, ID);
+            assert_eq!(remove_entry(&written, ID), original, "{original:?}");
+        }
     }
 }
