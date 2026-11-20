@@ -15,6 +15,7 @@ mod tests;
 
 pub(crate) use env::Env;
 
+use tililix_core::default_terminal::State;
 use tililix_i18n::gettext;
 
 /// A place the default terminal is recorded, in write order. Plan 4 adds `Kde` and `Cinnamon`.
@@ -114,6 +115,157 @@ impl Error {
                 gettext("The previous default terminal could not be fully restored")
             }
         }
+    }
+}
+
+/// The available backends, dispatched by `match` (no `dyn`). Plan 4 adds `Kde` and
+/// `Cinnamon`; each variant's arms below then grow with it.
+enum BackendIo {
+    Xdg(xdg::Xdg),
+}
+
+impl BackendIo {
+    /// Every backend this build knows, in write order.
+    fn all() -> Vec<BackendIo> {
+        vec![BackendIo::Xdg(xdg::Xdg)]
+    }
+
+    /// `None` when the backend does not apply on this system.
+    async fn probe(&self, env: &Env) -> Option<BackendStatus> {
+        match self {
+            BackendIo::Xdg(_) => xdg::Xdg::probe(env).await,
+        }
+    }
+
+    /// Records what [`BackendIo::apply`] is about to replace; writes nothing.
+    async fn capture(&self, env: &Env, state: &mut State) -> Result<(), Error> {
+        match self {
+            BackendIo::Xdg(_) => xdg::Xdg::capture(env, state).await,
+        }
+    }
+
+    /// Makes Tililix the default here and verifies it.
+    async fn apply(&self, env: &Env) -> Result<(), Error> {
+        match self {
+            BackendIo::Xdg(_) => xdg::Xdg::apply(env).await,
+        }
+    }
+
+    /// Puts back what `state` captured.
+    async fn rollback(&self, env: &Env, state: &State) -> Result<(), Error> {
+        match self {
+            BackendIo::Xdg(_) => xdg::Xdg::rollback(env, state).await,
+        }
+    }
+
+    /// Restore with no state file: drop our entry without knowing what came before.
+    async fn restore_default(&self, env: &Env) -> Result<(), Error> {
+        match self {
+            BackendIo::Xdg(_) => xdg::Xdg::restore_default(env).await,
+        }
+    }
+}
+
+/// The backends available here with their current status, in write order; empty when Tililix
+/// has no usable identity.
+async fn available(env: &Env) -> Vec<(BackendIo, BackendStatus)> {
+    let mut found = Vec::new();
+    if env.usable() {
+        for io in BackendIo::all() {
+            if let Some(status) = io.probe(env).await {
+                found.push((io, status));
+            }
+        }
+    }
+    found
+}
+
+fn unsupported() -> Error {
+    Error::Io("no default-terminal backend is available".to_owned())
+}
+
+/// Reads every backend and whether a state file exists.
+pub(crate) async fn status(env: &Env) -> Status {
+    Status {
+        backends: available(env).await.into_iter().map(|(_, s)| s).collect(),
+        has_state: state_file::load(env).is_some(),
+    }
+}
+
+/// Makes Tililix the default on every available backend. Does nothing when it already is, so
+/// the oldest real previous state is kept. Otherwise: capture, save the state file (failure
+/// aborts with nothing changed), apply in order with verification; a failing step rolls back
+/// the steps taken so far (itself included) in reverse and deletes the state file, or keeps it
+/// and answers [`Error::RollbackIncomplete`] if a rollback also failed.
+pub(crate) async fn make_default(env: &Env) -> Result<(), Error> {
+    let backends = available(env).await;
+    if backends.is_empty() {
+        return Err(unsupported());
+    }
+    if backends.iter().all(|(_, status)| status.is_tililix) {
+        return Ok(());
+    }
+    let mut state = State::default();
+    for (io, _) in &backends {
+        io.capture(env, &mut state).await?;
+    }
+    state_file::save(env, &state).map_err(Error::io)?;
+    for (index, (io, _)) in backends.iter().enumerate() {
+        if let Err(cause) = io.apply(env).await {
+            return Err(unwind(env, &backends[..=index], &state, cause).await);
+        }
+    }
+    Ok(())
+}
+
+/// Rolls `applied` back in reverse. The cause is returned once everything is back and the
+/// state file is gone; a rollback that fails keeps the state file.
+async fn unwind(
+    env: &Env,
+    applied: &[(BackendIo, BackendStatus)],
+    state: &State,
+    cause: Error,
+) -> Error {
+    let mut incomplete = false;
+    for (io, _) in applied.iter().rev() {
+        if let Err(error) = io.rollback(env, state).await {
+            log::warn!("rollback failed: {error:?}");
+            incomplete = true;
+        }
+    }
+    if incomplete {
+        return Error::RollbackIncomplete;
+    }
+    if let Err(error) = state_file::delete(env) {
+        log::warn!("could not delete the default-terminal state: {error}");
+    }
+    cause
+}
+
+/// Puts the previous default back: from the state file when there is one, else by dropping
+/// Tililix's own entries. Backends run in reverse write order and a failing one does not stop
+/// the others; the state file is deleted only if all succeeded, else the first failure is
+/// returned.
+pub(crate) async fn restore(env: &Env) -> Result<(), Error> {
+    let backends = available(env).await;
+    if backends.is_empty() {
+        return Err(unsupported());
+    }
+    let state = state_file::load(env);
+    let mut first = None;
+    for (io, _) in backends.iter().rev() {
+        let outcome = match &state {
+            Some(state) => io.rollback(env, state).await,
+            None => io.restore_default(env).await,
+        };
+        if let Err(error) = outcome {
+            log::warn!("restore failed: {error:?}");
+            first.get_or_insert(error);
+        }
+    }
+    match first {
+        Some(error) => Err(error),
+        None => state_file::delete(env).map_err(Error::io),
     }
 }
 
