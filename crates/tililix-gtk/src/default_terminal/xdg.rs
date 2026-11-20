@@ -8,7 +8,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use tililix_core::default_terminal::{
-    list_file_names, make_first, print_id_matches, ListPrior, State, MAX_LIST_BYTES,
+    list_file_names, list_restore, make_first, print_id_matches, remove_entry, ListPrior,
+    ListRestore, State, MAX_LIST_BYTES,
 };
 
 use super::run::{run, RunOutput};
@@ -165,6 +166,72 @@ impl Xdg {
             Err(Error::Verify(Backend::Xdg))
         }
     }
+
+    /// Undoes [`Xdg::apply`] from the captured `state`, per list file, continuing past a
+    /// failing one and returning the first error. A file whose bytes are exactly what we wrote
+    /// gets its original back (or is deleted if it did not exist); a file the user edited since
+    /// loses only our line; a file still equal to its original is left alone (the write never
+    /// happened). A name outside the current computed set, or a symlink, is an error.
+    pub(super) async fn rollback(env: &Env, state: &State) -> Result<(), Error> {
+        let allowed = names(env);
+        let mut first = None;
+        for prior in &state.lists {
+            if let Err(error) = restore_list(env, &allowed, prior) {
+                log::warn!("restoring {} failed: {error:?}", prior.name);
+                first.get_or_insert(error);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Restore with no state file (for example the user put Tililix first by hand): removes our
+    /// line from every list file that exists; nothing is created or deleted.
+    pub(super) async fn restore_default(env: &Env) -> Result<(), Error> {
+        let id = env.desktop_id();
+        let mut first = None;
+        for name in names(env) {
+            let outcome = read_list(&env.config_home.join(&name)).and_then(|current| {
+                let Some(file) = current else { return Ok(()) };
+                let cleaned = remove_entry(&file.text, &id);
+                if cleaned == file.text {
+                    return Ok(());
+                }
+                write_list(env, &name, cleaned.as_bytes(), file.mode)
+            });
+            if let Err(error) = outcome {
+                log::warn!("clearing {name} failed: {error:?}");
+                first.get_or_insert(error);
+            }
+        }
+        first.map_or(Ok(()), Err)
+    }
+}
+
+/// One list file of [`Xdg::rollback`].
+fn restore_list(env: &Env, allowed: &[String], prior: &ListPrior) -> Result<(), Error> {
+    if !allowed.contains(&prior.name) {
+        return Err(Error::Io(format!(
+            "unexpected list file name {:?}",
+            prior.name
+        )));
+    }
+    let Some(current) = read_list(&env.config_home.join(&prior.name))? else {
+        return Ok(());
+    };
+    if prior.original.as_deref() == Some(current.text.as_bytes()) {
+        return Ok(());
+    }
+    match list_restore(current.text.as_bytes(), prior) {
+        ListRestore::Write(bytes) => write_list(env, &prior.name, &bytes, current.mode),
+        ListRestore::Delete => match std::fs::remove_file(env.config_home.join(&prior.name)) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(Error::io(error)),
+            _ => Ok(()),
+        },
+        ListRestore::RemoveEntry => {
+            let cleaned = remove_entry(&current.text, &env.desktop_id());
+            write_list(env, &prior.name, cleaned.as_bytes(), current.mode)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -178,7 +245,10 @@ mod tests {
     fn read_list_refuses_symlinks_large_files_binary_and_non_regular_files() {
         let sandbox = Sandbox::new("xdg-read", "");
         let path = sandbox.config("xdg-terminals.list");
-        assert_eq!(read_list(&path).expect("absent is fine").map(|f| f.text), None);
+        assert_eq!(
+            read_list(&path).expect("absent is fine").map(|f| f.text),
+            None
+        );
 
         std::fs::write(&path, "a.desktop\n").expect("write");
         let file = read_list(&path).expect("read").expect("present");
@@ -218,7 +288,11 @@ mod tests {
         let mut unusable = Sandbox::new("xdg-probe-unusable", "");
         unusable.install_fixed(&format!("{TEST_ID}.desktop"));
         unusable.env.exe = None;
-        assert_eq!(block_on(Xdg::probe(&unusable.env)), None, "no desktop entry");
+        assert_eq!(
+            block_on(Xdg::probe(&unusable.env)),
+            None,
+            "no desktop entry"
+        );
     }
 
     #[test]
@@ -270,7 +344,10 @@ mod tests {
             state.lists[0].original.as_deref(),
             Some(&b"# mine\r\n-x.desktop\r\n"[..])
         );
-        assert_eq!(state.lists[1].original, None, "absent files are recorded as absent");
+        assert_eq!(
+            state.lists[1].original, None,
+            "absent files are recorded as absent"
+        );
         let written = tililix_core::default_terminal::make_first(
             "# mine\r\n-x.desktop\r\n",
             &sandbox.env.desktop_id(),
@@ -335,9 +412,128 @@ mod tests {
         symlink(&target, sandbox.config("xdg-terminals.list")).expect("symlink");
         assert_eq!(block_on(Xdg::apply(&sandbox.env)), Err(Error::Symlinked));
         assert_eq!(std::fs::read(&target).expect("read"), b"managed.desktop\n");
-        assert!(std::fs::symlink_metadata(sandbox.config("xdg-terminals.list"))
-            .expect("lstat")
-            .file_type()
-            .is_symlink());
+        assert!(
+            std::fs::symlink_metadata(sandbox.config("xdg-terminals.list"))
+                .expect("lstat")
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    /// Capture, then apply with a fake that reads the lists back.
+    fn applied(sandbox: &Sandbox) -> State {
+        let mut state = State::default();
+        block_on(Xdg::capture(&sandbox.env, &mut state)).expect("captured");
+        sandbox.install_list_reader();
+        block_on(Xdg::apply(&sandbox.env)).expect("applied");
+        state
+    }
+
+    #[test]
+    fn rollback_puts_back_the_exact_bytes_and_deletes_files_it_created() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-rollback", "GNOME");
+        let original = b"# mine\r\n-x.desktop\r\nlast.desktop".to_vec();
+        sandbox.write_config("xdg-terminals.list", &original);
+        let state = applied(&sandbox);
+        block_on(Xdg::rollback(&sandbox.env, &state)).expect("rolled back");
+        assert_eq!(sandbox.read_config("xdg-terminals.list"), Some(original));
+        assert_eq!(
+            sandbox.read_config("gnome-xdg-terminals.list"),
+            None,
+            "created, so deleted"
+        );
+    }
+
+    #[test]
+    fn rollback_after_an_external_edit_removes_only_our_line() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-rollback-edit", "");
+        sandbox.write_config("xdg-terminals.list", b"keep.desktop\n");
+        let state = applied(&sandbox);
+        let mut edited = sandbox.read_config("xdg-terminals.list").expect("list");
+        edited.extend_from_slice(b"added.desktop\n");
+        sandbox.write_config("xdg-terminals.list", &edited);
+        block_on(Xdg::rollback(&sandbox.env, &state)).expect("rolled back");
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(b"keep.desktop\nadded.desktop\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn rollback_leaves_a_list_alone_that_was_never_written() {
+        let sandbox = Sandbox::new("xdg-rollback-untouched", "");
+        let original = format!("a.desktop\n{}\n", sandbox.env.desktop_id());
+        sandbox.write_config("xdg-terminals.list", original.as_bytes());
+        let state = State {
+            lists: vec![ListPrior {
+                name: "xdg-terminals.list".into(),
+                original: Some(original.clone().into_bytes()),
+                written_sha256: [0; 32],
+            }],
+            ..State::default()
+        };
+        block_on(Xdg::rollback(&sandbox.env, &state)).expect("nothing to do");
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(original.into_bytes()),
+            "the user's own line for us stays"
+        );
+    }
+
+    #[test]
+    fn rollback_refuses_names_outside_the_computed_set_and_symlinks() {
+        let sandbox = Sandbox::new("xdg-rollback-hostile", "");
+        let prior = |name: &str| State {
+            lists: vec![ListPrior {
+                name: name.into(),
+                original: None,
+                written_sha256: [0; 32],
+            }],
+            ..State::default()
+        };
+        for name in ["../escape", "other-xdg-terminals.list", "a/b"] {
+            assert!(
+                matches!(
+                    block_on(Xdg::rollback(&sandbox.env, &prior(name))),
+                    Err(Error::Io(_))
+                ),
+                "{name}"
+            );
+        }
+        let target = sandbox.root.join("managed");
+        std::fs::write(&target, "x.desktop\n").expect("write");
+        symlink(&target, sandbox.config("xdg-terminals.list")).expect("symlink");
+        assert_eq!(
+            block_on(Xdg::rollback(&sandbox.env, &prior("xdg-terminals.list"))),
+            Err(Error::Symlinked)
+        );
+        assert_eq!(std::fs::read(&target).expect("read"), b"x.desktop\n");
+    }
+
+    #[test]
+    fn restore_default_removes_our_line_from_every_list_and_changes_nothing_else() {
+        let sandbox = Sandbox::new("xdg-restore-default", "GNOME");
+        let id = sandbox.env.desktop_id();
+        sandbox.write_config(
+            "xdg-terminals.list",
+            format!("{id}\n# c\nb.desktop\n").as_bytes(),
+        );
+        sandbox.write_config("gnome-xdg-terminals.list", b"c.desktop\n");
+        block_on(Xdg::restore_default(&sandbox.env)).expect("restored");
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(b"# c\nb.desktop\n".to_vec())
+        );
+        assert_eq!(
+            sandbox.read_config("gnome-xdg-terminals.list"),
+            Some(b"c.desktop\n".to_vec())
+        );
+        assert_eq!(
+            sandbox.read_config("ubuntu-xdg-terminals.list"),
+            None,
+            "none created"
+        );
     }
 }
