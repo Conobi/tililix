@@ -7,6 +7,7 @@ mod cinnamon;
 mod env;
 mod exec_lookup;
 mod kde;
+pub(crate) mod offer;
 mod row;
 mod run;
 mod state_file;
@@ -20,7 +21,10 @@ pub(crate) mod test_support;
 mod tests;
 
 pub(crate) use env::Env;
-pub(crate) use row::{row, RowMode};
+#[cfg(test)]
+pub(crate) use offer::CHECK_NAME;
+pub(crate) use offer::{reveal, Offer};
+pub(crate) use row::row;
 
 use tililix_core::default_terminal::State;
 use tililix_i18n::gettext;
@@ -73,17 +77,28 @@ impl Status {
     /// point at Tililix, its id resolved; "Another terminal" when that fails, "Tililix" when
     /// none differs.
     fn display_name_with(&self, resolve: impl Fn(&str) -> Option<String>) -> String {
-        let Some(other) = self.backends.iter().find(|b| !b.is_tililix) else {
+        if self.backends.iter().all(|b| b.is_tililix) {
             // Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when Tililix is the default terminal. Max 30 chars.
             return gettext("Tililix");
-        };
-        other
+        }
+        self.other_name_with(resolve)
+            // Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when the name of the current default terminal cannot be found. Max 30 chars.
+            .unwrap_or_else(|| gettext("Another terminal"))
+    }
+
+    /// The resolved name of the terminal that is the default instead of Tililix (the first
+    /// backend that does not point at it), `None` when it cannot be named.
+    pub(crate) fn other_name_with(
+        &self,
+        resolve: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        self.backends
+            .iter()
+            .find(|b| !b.is_tililix)?
             .current_id
             .as_deref()
             .and_then(resolve)
             .filter(|name| !name.is_empty())
-            // Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when the name of the current default terminal cannot be found. Max 30 chars.
-            .unwrap_or_else(|| gettext("Another terminal"))
     }
 }
 

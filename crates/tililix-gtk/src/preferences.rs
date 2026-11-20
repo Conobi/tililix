@@ -2341,8 +2341,7 @@ fn build_default_terminal_group(
         .title(glib::markup_escape_text(&gettext("Default Terminal")).as_str())
         .visible(false)
         .build();
-    let row =
-        crate::default_terminal::row(crate::default_terminal::RowMode::Preferences, env, toast);
+    let row = crate::default_terminal::row(env, toast);
     row.bind_property("visible", &group, "visible")
         .sync_create()
         .build();

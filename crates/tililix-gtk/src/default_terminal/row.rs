@@ -1,6 +1,4 @@
-//! The "Default Terminal" action row. A [`RowMode`] picks where it is shown; today only the
-//! Preferences mode exists, and the first-run Ready page mode is added by the first-run setup
-//! (its match arm in [`row`] is the one place to replace).
+//! The "Default Terminal" action row of the Preferences General page.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -10,16 +8,6 @@ use libadwaita as adw;
 use tililix_i18n::gettext;
 
 use super::{make_default, restore, status as read_status, Env, Status};
-
-/// Where a row is shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RowMode {
-    /// The General page of Preferences: always shows the current state and the way back.
-    Preferences,
-    /// The setup's Ready page. Not built here yet: [`row`] returns an inert hidden row.
-    #[allow(dead_code)]
-    FirstRun,
-}
 
 /// What the row's button does when clicked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,16 +111,9 @@ impl Controller {
     }
 }
 
-/// The "Default Terminal" row for `mode`, hidden until the system's state is read and while
+/// The Preferences "Default Terminal" row, hidden until the system's state is read and while
 /// unsupported. Clicks are immediate actions; failures go to `toast`.
-pub(crate) fn row(mode: RowMode, env: Rc<Env>, toast: Rc<dyn Fn(adw::Toast)>) -> adw::ActionRow {
-    match mode {
-        RowMode::Preferences => preferences_row(env, toast),
-        RowMode::FirstRun => adw::ActionRow::builder().visible(false).build(),
-    }
-}
-
-fn preferences_row(env: Rc<Env>, toast: Rc<dyn Fn(adw::Toast)>) -> adw::ActionRow {
+pub(crate) fn row(env: Rc<Env>, toast: Rc<dyn Fn(adw::Toast)>) -> adw::ActionRow {
     let row = adw::ActionRow::builder()
         // Translators: [row-title] Preferences › General › Default Terminal. Names the terminal that other programs open. Max 30 chars.
         .title(gettext("Default Terminal"))

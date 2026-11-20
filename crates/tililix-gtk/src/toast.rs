@@ -428,6 +428,30 @@ impl ToastWidget {
         &self.0.revealer
     }
 
+    /// Puts a flat `label` button between the text and the close button. A click dismisses
+    /// the toast, then runs `on_click` once. `label` is plain text.
+    pub(crate) fn add_action(&self, label: &str, on_click: impl FnOnce() + 'static) {
+        let Some(alert) = self.0.revealer.child().and_downcast::<gtk4::Box>() else {
+            return;
+        };
+        let action = gtk4::Button::with_label(label);
+        action.set_valign(gtk4::Align::Center);
+        action.set_focus_on_click(false);
+        action.add_css_class("flat");
+        action.add_css_class("tililix-toast-action");
+        let on_click = RefCell::new(Some(on_click));
+        let weak = Rc::downgrade(&self.0);
+        action.connect_clicked(move |_| {
+            if let Some(inner) = weak.upgrade() {
+                Self(inner).dismiss();
+            }
+            if let Some(f) = on_click.take() {
+                f();
+            }
+        });
+        alert.insert_child_after(&action, alert.first_child().as_ref());
+    }
+
     /// Repaints the toast in `colors`, keeping its origin dot. A no-op when
     /// they are unchanged.
     pub(crate) fn set_colors(&self, colors: ToastColors) {

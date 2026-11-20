@@ -22,6 +22,7 @@ use tililix_core::profile::library_entry_text;
 use tililix_core::{ColorScheme, Profile, ShaderPath, ThemeLibrary, DEFAULT_SCHEME};
 
 use crate::application::Application;
+use crate::bidi::user_text;
 use crate::preferences::FontChoice;
 use crate::window::Window;
 use tililix_i18n::{gettext, gettext_noop, pgettext, Lang};
@@ -33,6 +34,24 @@ const DIALOG_SIZE: (i32, i32) = (480, 520);
 /// Each step's side margin, logical px: every step's content sits on one column this far
 /// from both sides of the dialog.
 const SIDE_MARGIN: i32 = 30;
+/// Inner side padding of a Ready tile, logical px: libadwaita's own row padding, so the
+/// tiles, the default terminal row and the footnote share one inner left edge.
+const READY_PADDING: i32 = 12;
+/// Inner top and bottom padding of a Ready tile, logical px.
+const READY_TILE_VPAD: i32 = 6;
+/// Gap between a tile's icon and its name, logical px.
+const READY_ICON_GAP: i32 = 6;
+/// Gaps between the Ready step's blocks, logical px, all multiples of 6 (GNOME HIG).
+/// Tile grid to footnote.
+const READY_GAP_NOTE: i32 = 12;
+/// Footnote to the default terminal row, that row (or the footnote) to Start, and Start to the
+/// carousel's dots.
+const READY_GAP_BLOCK: i32 = 18;
+/// Margin above the carousel's dots, logical px.
+const DOTS_MARGIN_TOP: i32 = 6;
+/// Space libadwaita keeps above the selected dot inside the indicator
+/// (`DOTS_MARGIN` in `adw-carousel-indicator-dots.c`).
+const DOTS_INNER_TOP: i32 = 6;
 /// Width of a theme card's preview, logical px: three cards and their padding fit the column.
 const PREVIEW_WIDTH: i32 = 108;
 /// Width of a theme card, so the 3×3 grid's columns line up on the step's column.
@@ -73,7 +92,8 @@ const MORE_THEMES_TAG: &str = "more-themes";
 const BACK_ICON: &str = "tililix-back-symbolic";
 const GO_NEXT_ICON: &str = "tililix-go-next-symbolic";
 const SHADER_ICON: &str = "tililix-shader-symbolic";
-const CHECK_ICON: &str = "tililix-check-symbolic";
+const CHECK_ICON: &str = "tililix-circle-check-symbolic";
+const EXTERNAL_LINK_ICON: &str = "tililix-external-link-symbolic";
 const SPLIT_RIGHT_ICON: &str = "tililix-dock-to-left-symbolic";
 const SPLIT_DOWN_ICON: &str = "tililix-dock-to-bottom-symbolic";
 const NEW_TAB_ICON: &str = "tililix-new-window-symbolic";
@@ -244,6 +264,11 @@ struct Session {
     look: Cell<FirstRunLook>,
     /// The Look step's accent chips, redrawn when the draft's theme changes.
     accent: RefCell<Option<crate::preferences::AccentChips>>,
+    /// What the Ready page's default terminal checkbox reads and what Start writes; built
+    /// once per setup.
+    default_terminal: Rc<crate::default_terminal::Env>,
+    /// Ready's "Make Tililix my default terminal": hidden until the system has been read.
+    default_offer: crate::default_terminal::Offer,
 }
 
 thread_local! {
@@ -346,7 +371,15 @@ impl Session {
         self.app.hold_config_writes(false);
         self.stage.set(Stage::Closed);
         self.detach();
+        let make_default = self.default_offer.check.is_active();
         self.dialog.force_close();
+        if make_default {
+            make_default_terminal(
+                self.app.clone(),
+                self.window.clone(),
+                Rc::clone(&self.default_terminal),
+            );
+        }
     }
 
     /// Scrolls to step `index` and sets the header for it: on the editing steps the back
@@ -535,8 +568,18 @@ impl Session {
     }
 }
 
-/// Shows the setup over `window`.
+/// Shows the setup over `window`, reading the system's default terminal from the process
+/// environment.
 pub(crate) fn present(app: &Application, window: &Window) {
+    present_with(
+        app,
+        window,
+        Rc::new(crate::default_terminal::Env::from_process()),
+    );
+}
+
+/// [`present`] with an explicit default-terminal environment; tests point it at a temp dir.
+fn present_with(app: &Application, window: &Window, env: Rc<crate::default_terminal::Env>) {
     let config = app.config();
     let draft = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
         .0
@@ -617,6 +660,8 @@ pub(crate) fn present(app: &Application, window: &Window) {
         theme_cards: RefCell::default(),
         look: Cell::new(FirstRunLook::default()),
         accent: RefCell::default(),
+        default_terminal: env,
+        default_offer: crate::default_terminal::Offer::new(),
     });
     install_css(&dialog);
     for step in &session.steps {
@@ -659,7 +704,7 @@ pub(crate) fn present(app: &Application, window: &Window) {
     header.pack_end(&header_skip);
     let dots = adw::CarouselIndicatorDots::builder()
         .carousel(&carousel)
-        .margin_top(6)
+        .margin_top(DOTS_MARGIN_TOP)
         .margin_bottom(12)
         .build();
     let toolbar = adw::ToolbarView::new();
@@ -694,11 +739,78 @@ pub(crate) fn present(app: &Application, window: &Window) {
     app.hold_config_writes(true);
     OPEN.with(|open| *open.borrow_mut() = Some(Rc::clone(&session)));
     dialog.present(Some(window));
+    // The read is off the main thread; the checkbox appears in place when it says it applies.
+    let env = Rc::clone(&session.default_terminal);
+    let row = session.default_offer.row.downgrade();
+    glib::spawn_future_local(async move {
+        crate::default_terminal::reveal(&env, row).await;
+    });
+}
+
+/// After Start with the checkbox ticked and the dialog gone: makes Tililix the default
+/// terminal and tells the main window. Success is a toast with Undo, failure a toast with the
+/// reason. Holds `env` and a weak `window`, so it outlives the dialog and never keeps the
+/// window alive.
+fn make_default_terminal(
+    app: Application,
+    window: glib::WeakRef<Window>,
+    env: Rc<crate::default_terminal::Env>,
+) {
+    glib::spawn_future_local(async move {
+        let outcome = crate::default_terminal::make_default(&env).await;
+        let Some(main) = window.upgrade() else {
+            return;
+        };
+        match outcome {
+            Ok(()) => {
+                let toast = show_toast(
+                    &app,
+                    &main,
+                    // Translators: [toast] Terminal window › Notification after the First-run setup. Tililix was just made the default terminal; an Undo button follows. Max 40 chars.
+                    &gettext("Tililix is now your default terminal"),
+                    "",
+                );
+                if let Some(toast) = toast {
+                    toast.add_action(
+                        // Translators: [button] Terminal window › Notification after the First-run setup. Puts the previous default terminal back. Max 15 chars.
+                        &gettext("Undo"),
+                        move || undo_default_terminal(app, window, env),
+                    );
+                }
+            }
+            Err(error) => {
+                log::warn!("default terminal: {error:?}");
+                show_toast(&app, &main, &error.message(), "");
+            }
+        }
+    });
+}
+
+/// Undo on the success toast: puts the previous default back; a failure is a toast with the
+/// reason.
+fn undo_default_terminal(
+    app: Application,
+    window: glib::WeakRef<Window>,
+    env: Rc<crate::default_terminal::Env>,
+) {
+    glib::spawn_future_local(async move {
+        if let Err(error) = crate::default_terminal::restore(&env).await {
+            log::warn!("default terminal: {error:?}");
+            if let Some(main) = window.upgrade() {
+                show_toast(&app, &main, &error.message(), "");
+            }
+        }
+    });
 }
 
 /// Shows `title` (and `body` when not empty) as a toast over `window`, placed like every
 /// window toast; no pane sent it, so a click only dismisses it.
-fn show_toast(app: &Application, window: &Window, title: &str, body: &str) {
+fn show_toast(
+    app: &Application,
+    window: &Window,
+    title: &str,
+    body: &str,
+) -> Option<crate::toast::ToastWidget> {
     let content = crate::toast::ToastContent {
         origin: "",
         dot: None,
@@ -707,7 +819,7 @@ fn show_toast(app: &Application, window: &Window, title: &str, body: &str) {
         body,
         target: None,
     };
-    window.show_toast(&content, app.notifications_global().toast_position);
+    window.show_toast(&content, app.notifications_global().toast_position)
 }
 
 /// Why the setup could not create `config.toml`.
@@ -741,7 +853,7 @@ fn write_config(text: &str) -> Result<(), WriteError> {
 /// `action`'s current binding as keycaps, or a dim "No shortcut" while it has none.
 fn shortcut_widget(action: &str) -> gtk4::Widget {
     match crate::keybinds::display_combo(action) {
-        Some(combo) => crate::kbd::Kbd::new(&combo).upcast(),
+        Some(combo) => crate::kbd::Kbd::tight(&combo).upcast(),
         None => {
             // Translators: [label] First-run setup › Last step › Shortcut tile. Shown instead of keys when the action has no shortcut. Max 20 chars.
             let label = gtk4::Label::new(Some(&gettext("No shortcut")));
@@ -753,7 +865,15 @@ fn shortcut_widget(action: &str) -> gtk4::Widget {
 
 /// The setup's own style: a theme card's highlight keeps the same padding on every side.
 const SETUP_CSS: &str = "button.first-run-card { padding: 4px; } \
-                         .first-run-preview { border-radius: 6px; }";
+                         .first-run-preview { border-radius: 6px; } \
+                         list.first-run-inset > row { padding: 0; } \
+                         list.first-run-inset > row > box.header { min-height: 0; } \
+                         list.first-run-inset > row > box.header > box.title { \
+                         margin-top: 12px; margin-bottom: 12px; } \
+                         list.first-run-inset checkbutton { padding: 0; } \
+                         list.first-run-inset-dark { background-color: \
+                         color-mix(in srgb, var(--dialog-bg-color, var(--window-bg-color)) 80%, black); } \
+                         button.first-run-link { padding: 0; min-height: 0; min-width: 0; }";
 
 /// Loads [`SETUP_CSS`] on `dialog`'s display, once per process.
 fn install_css(dialog: &adw::Dialog) {
@@ -1162,7 +1282,7 @@ fn welcome_step(session: &Rc<Session>) -> gtk4::Box {
 }
 
 /// The Ready step's tiles: icon, action (a msgid: translate at use), and the action whose
-/// current binding shows as keycaps. Switch panes shows the pane.focus-* family
+/// current binding shows as keycaps. Move focus shows the pane.focus-* family
 /// ([`switch_panes_keys`]).
 const READY_TILES: [(&str, &str, &str); 6] = [
     (
@@ -1186,7 +1306,7 @@ const READY_TILES: [(&str, &str, &str); 6] = [
     (
         SWITCH_PANES_ICON,
         // Translators: [label] First-run setup › Last step › Shortcut tile. Moves the focus to the pane beside, with the arrow keys. Max 25 chars.
-        gettext_noop("Switch panes"),
+        gettext_noop("Move focus"),
         "pane.focus-left",
     ),
     (
@@ -1213,7 +1333,7 @@ fn ready_tiles() -> Vec<(&'static str, &'static str, &'static str)> {
         .collect()
 }
 
-/// Switch panes' keycaps: the modifiers the four pane.focus-* actions share, then "Arrows".
+/// Move focus' keycaps: the modifiers the four pane.focus-* actions share, then the four arrow glyphs.
 /// When they do not share them (a rebind), Focus Left's own keycaps.
 fn switch_panes_keys() -> gtk4::Widget {
     let combos: Vec<_> = ["left", "right", "up", "down"]
@@ -1223,17 +1343,35 @@ fn switch_panes_keys() -> gtk4::Widget {
     let Some(left) = combos.first() else {
         return shortcut_widget("pane.focus-left");
     };
-    let kbd = crate::kbd::Kbd::new(left);
+    let kbd = crate::kbd::Kbd::tight(left);
     if combos.len() == 4 && combos.iter().all(|c| c.mods == left.mods) {
-        // Translators: [label] First-run setup › Last step › Switch panes tile. A keycap that stands for the four arrow keys. Max 12 chars.
-        kbd.set_key_text(&gettext("Arrows"));
+        // Glyphs, not a word: the same on every language and as narrow as a letter key.
+        kbd.set_key_text("\u{2190}\u{2192}\u{2191}\u{2193}");
     }
     kbd.upcast()
 }
 
-/// Step 5: a large check over "You're all set", the shortcut tiles in two columns, one line
-/// on the themes and shaders folder with an Open folder link, and Start Using Tililix,
-/// centred, which closes the dialog.
+/// `path` with a leading `home` folder written `~`: `~` itself, `~/rest` below it, the path
+/// unchanged elsewhere (and when `home` is missing or the root, where `~` would say nothing).
+fn abbreviate_home(path: &Path, home: Option<&Path>) -> String {
+    let home = home.filter(|home| home.has_root() && home.parent().is_some());
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// The folder of settings, themes and shaders as the Ready page shows it: home-abbreviated,
+/// cleaned for display. The full path is the label's tooltip.
+fn storage_path(dir: &Path) -> String {
+    user_text(&abbreviate_home(dir, dirs::home_dir().as_deref()))
+}
+
+/// Last step: a large check over "You're all set", the shortcut tiles in two columns, one line
+/// on where settings, themes and shaders are stored with an Open Folder link, the default terminal checkbox
+/// when Tililix can become the default, and Start Using Tililix, centred, which closes the
+/// dialog.
 fn ready_step(session: &Rc<Session>) -> gtk4::Box {
     let page = step_page(
         // Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
@@ -1243,13 +1381,24 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
     );
     let check = gtk4::Image::builder()
         .icon_name(CHECK_ICON)
-        .pixel_size(40)
+        .pixel_size(32)
         .build();
-    check.add_css_class("success");
+    check.add_css_class("accent");
     page.prepend(&check);
+    // Gaps are margins (the page's own spacing is 0), each the space above its block.
+    page.set_spacing(0);
+    // Anchored to the dots: the 18 below Start stays 18 whether or not the row is shown.
+    page.set_valign(gtk4::Align::End);
+    if let Some(heading) = check.next_sibling() {
+        heading.set_margin_top(READY_GAP_NOTE);
+        heading.set_margin_bottom(READY_GAP_NOTE);
+        if let Some(heading) = heading.downcast_ref::<gtk4::Box>() {
+            heading.set_spacing(6);
+        }
+    }
     let tiles = gtk4::Grid::builder()
-        .row_spacing(8)
-        .column_spacing(8)
+        .row_spacing(6)
+        .column_spacing(6)
         .column_homogeneous(true)
         .build();
     for (index, (icon, label, action)) in (0..).zip(ready_tiles()) {
@@ -1258,50 +1407,81 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
         } else {
             shortcut_widget(action)
         };
-        keys.set_halign(gtk4::Align::Start);
-        let text = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(4)
-            .build();
+        let text = gtk4::Box::builder().spacing(6).build();
         text.append(
             &gtk4::Label::builder()
                 .label(gettext(label))
+                // A longer translation may be cut: the tooltip keeps the whole name.
+                .tooltip_text(gettext(label))
                 .use_markup(false)
                 .xalign(0.0)
+                .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .build(),
         );
+        keys.set_halign(gtk4::Align::End);
         text.append(&keys);
         let tile = gtk4::Box::builder()
-            .spacing(10)
+            .spacing(READY_ICON_GAP)
             .css_classes(["card"])
             .build();
         let image = gtk4::Image::from_icon_name(icon);
-        image.set_margin_start(10);
+        image.set_margin_start(READY_PADDING);
         tile.append(&image);
-        text.set_margin_top(6);
-        text.set_margin_bottom(6);
-        text.set_margin_end(10);
+        text.set_margin_top(READY_TILE_VPAD);
+        text.set_margin_bottom(READY_TILE_VPAD);
+        text.set_margin_end(READY_PADDING);
+        text.set_hexpand(true);
         tile.append(&text);
         tiles.attach(&tile, index % 2, index / 2, 1, 1);
     }
     page.append(&tiles);
+    // Quiet footnote: two dim caption lines on the column's left edge; the link is the only
+    // element that is not dim.
     let folder = gtk4::Box::builder()
-        .spacing(6)
-        .halign(gtk4::Align::Center)
-        .margin_top(6)
+        .orientation(gtk4::Orientation::Vertical)
+        .margin_top(READY_GAP_NOTE)
+        .margin_start(READY_PADDING)
+        .margin_end(READY_PADDING)
         .build();
     folder.append(
         &gtk4::Label::builder()
-            // Translators: [label] First-run setup › Last step. Followed by the “Open folder” link. Max 50 chars.
-            .label(gettext("Your themes and shaders live in a folder."))
+            // Translators: [label] First-run setup › Last step. Says what lives in the folder whose path is shown on the next line, so it ends without punctuation. Max 50 chars.
+            .label(gettext("Settings, themes and shaders are in"))
             .use_markup(false)
-            .wrap(true)
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::End)
+            .css_classes(["caption", "dim-label"])
             .build(),
     );
+    let place = gtk4::Box::builder().build();
+    let config_dir = crate::config_watcher::config_dir();
+    place.append(
+        &gtk4::Label::builder()
+            .label(storage_path(&config_dir))
+            .tooltip_text(user_text(&config_dir.display().to_string()))
+            .use_markup(false)
+            .xalign(0.0)
+            .ellipsize(gtk4::pango::EllipsizeMode::Middle)
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
+    place.append(
+        &gtk4::Label::builder()
+            .label(" \u{b7} ")
+            .css_classes(["caption", "dim-label"])
+            .build(),
+    );
+    let open_content = gtk4::Box::builder().spacing(4).build();
+    open_content.append(&gtk4::Label::new(Some(
+        // Translators: [button] First-run setup › Last step. A link that opens the folder of settings, themes and shaders in the file manager. Max 20 chars.
+        &gettext("Open Folder"),
+    )));
+    open_content.append(&gtk4::Image::from_icon_name(EXTERNAL_LINK_ICON));
     let open = gtk4::Button::builder()
-        // Translators: [button] First-run setup › Last step. A link that opens the folder of themes and shaders in the file manager. Max 20 chars.
-        .label(gettext("Open folder"))
-        .css_classes(["link", "flat"])
+        .child(&open_content)
+        .css_classes(["link", "flat", "caption", "first-run-link"])
+        .valign(gtk4::Align::Center)
         .build();
     let weak = Rc::downgrade(session);
     open.connect_clicked(move |_| {
@@ -1318,9 +1498,17 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
             }
         }
     });
-    folder.append(&open);
+    place.append(&open);
+    folder.append(&place);
     page.append(&folder);
-    session.start.set_margin_top(6);
+    let offer = &session.default_offer;
+    offer.list.set_margin_top(READY_GAP_BLOCK);
+    page.append(&offer.list);
+    session.start.set_margin_top(READY_GAP_BLOCK);
+    // The visible gap to the dots counts the space above them and above their selected dot.
+    session
+        .start
+        .set_margin_bottom(READY_GAP_BLOCK - DOTS_MARGIN_TOP - DOTS_INNER_TOP);
     page.append(&session.start);
     page
 }
@@ -1636,13 +1824,863 @@ mod tests {
         crate::presenter::test_support::pump_for(Duration::from_millis(600));
     }
 
-    /// Presents the setup and waits until it is on screen and laid out.
-    fn open_setup(app: &Application, window: &Window) {
-        present(app, window);
+    /// An `Env` with no program on its `PATH`: no backend is available, so the Ready row stays
+    /// hidden and nothing on the machine is probed.
+    fn no_backend_env() -> Rc<crate::default_terminal::Env> {
+        // The sandbox's tree is removed on drop; its `PATH` entry then names nothing, which is
+        // exactly "no program on PATH".
+        let sandbox =
+            crate::default_terminal::test_support::Sandbox::new("first-run-none", "GNOME");
+        Rc::new(sandbox.env.clone())
+    }
+
+    /// [`open_setup`] with `env` as the setup's default-terminal environment.
+    fn open_setup_with(app: &Application, window: &Window, env: Rc<crate::default_terminal::Env>) {
+        present_with(app, window, env);
         wait_for("the setup to show", || {
             setup_dialog(window).is_some_and(|d| d.is_mapped() && stepper(&d).height() > 0)
         });
         settle();
+    }
+
+    /// Presents the setup with no default-terminal backend and waits until it is on screen
+    /// and laid out.
+    fn open_setup(app: &Application, window: &Window) {
+        open_setup_with(app, window, no_backend_env());
+    }
+
+    use crate::default_terminal::test_support::{Sandbox, TEST_ID as FAKE_APP_ID};
+
+    /// How the fake `xdg-terminal-exec` answers `--print-id`.
+    #[derive(Clone, Copy)]
+    enum FakeXdg {
+        /// First effective line of the config home's `xdg-terminals.list`, else nothing
+        /// (`Sandbox::install_list_reader`).
+        Honest,
+        /// Always `other.desktop`, so a write never verifies (`Sandbox::install_fixed`).
+        Stubborn,
+        /// No program on `PATH`: the desktop is unsupported.
+        Missing,
+    }
+
+    /// A default-terminal [`Sandbox`] standing in for the user's config, state and `PATH`.
+    struct FakeDesktop {
+        /// Kept alive: dropping it removes the tree.
+        _sandbox: Sandbox,
+        env: Rc<crate::default_terminal::Env>,
+        list: std::path::PathBuf,
+        state_file: std::path::PathBuf,
+    }
+
+    /// Builds a [`FakeDesktop`] named `tag` (desktop `GNOME`); `seed` is the initial content of
+    /// its terminal list.
+    fn fake_desktop(tag: &str, kind: FakeXdg, seed: Option<&str>) -> FakeDesktop {
+        let sandbox = Sandbox::new(&format!("first-run-{tag}"), "GNOME");
+        if let Some(seed) = seed {
+            sandbox.write_config("xdg-terminals.list", seed.as_bytes());
+        }
+        match kind {
+            FakeXdg::Missing => {}
+            FakeXdg::Stubborn => sandbox.install_fixed("other.desktop"),
+            FakeXdg::Honest => sandbox.install_list_reader(),
+        }
+        FakeDesktop {
+            env: Rc::new(sandbox.env.clone()),
+            list: sandbox.config("xdg-terminals.list"),
+            state_file: sandbox.root.join("state/tililix/default-terminal"),
+            _sandbox: sandbox,
+        }
+    }
+
+    const CHECK_LABEL: &str = "Make Tililix my default terminal";
+    const DONE_TOAST: &str = "Tililix is now your default terminal";
+
+    /// The default terminal checkbox on the Ready page.
+    fn default_checkbox(dialog: &adw::Dialog) -> gtk4::CheckButton {
+        descendants::<gtk4::CheckButton>(dialog.upcast_ref())
+            .into_iter()
+            .find(|check| check.widget_name() == crate::default_terminal::CHECK_NAME)
+            .expect("the default terminal checkbox")
+    }
+
+    /// The boxed list that holds `check`'s row.
+    fn offer_list(check: &gtk4::CheckButton) -> gtk4::ListBox {
+        check
+            .ancestor(gtk4::ListBox::static_type())
+            .and_downcast::<gtk4::ListBox>()
+            .expect("the offer's boxed list")
+    }
+
+    /// Lets the status read finish, then asserts the checkbox stayed hidden.
+    fn assert_checkbox_stays_hidden(dialog: &adw::Dialog, why: &str) {
+        crate::presenter::test_support::pump_for(Duration::from_millis(500));
+        let check = default_checkbox(dialog);
+        assert!(!check.is_visible(), "{why}: no checkbox");
+        assert!(
+            !offer_list(&check).is_visible(),
+            "{why}: no empty list either"
+        );
+    }
+
+    /// Ticks the visible checkbox, walks to Start and presses it; the dialog is gone after.
+    fn start_with_default_ticked(dialog: &adw::Dialog) -> gtk4::CheckButton {
+        let check = default_checkbox(dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        check.set_active(true);
+        finish(dialog);
+        check
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_default_terminal_checkbox_is_hidden_without_a_backend"]
+    fn first_run_default_terminal_checkbox_is_hidden_without_a_backend() {
+        let (app, window, _) = open_app("dt-unsupported");
+        let fake = fake_desktop("unsupported", FakeXdg::Missing, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        assert_checkbox_stays_hidden(&dialog, "unsupported");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_default_terminal_checkbox_is_hidden_when_already_default"]
+    fn first_run_default_terminal_checkbox_is_hidden_when_already_default() {
+        let (app, window, _) = open_app("dt-already");
+        let seed = format!("{FAKE_APP_ID}.desktop\n");
+        let fake = fake_desktop("already", FakeXdg::Honest, Some(&seed));
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        assert_checkbox_stays_hidden(&dialog, "already default");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_default_terminal_checkbox_shows_unticked_above_start"]
+    fn first_run_default_terminal_checkbox_shows_unticked_above_start() {
+        let (app, window, _) = open_app("dt-offer");
+        let fake = fake_desktop("offer", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        assert!(!check.is_active(), "never pre-ticked");
+        assert_eq!(check.tooltip_text(), None, "no tooltip");
+        let list = offer_list(&check);
+        assert!(list.has_css_class("boxed-list"), "a boxed list");
+        assert!(shows_text(&list, CHECK_LABEL), "the first line");
+        assert!(
+            shows_text(&list, "Another terminal is the default now"),
+            "the second line names the current default"
+        );
+        let line = descendants::<gtk4::Label>(list.upcast_ref())
+            .into_iter()
+            .find(|l| l.label().ends_with("is the default now"))
+            .expect("the second line");
+        assert!(line.has_css_class("subtitle"), "the row's dim subtitle");
+        let row = check
+            .ancestor(adw::ActionRow::static_type())
+            .and_downcast::<adw::ActionRow>()
+            .expect("an action row");
+        assert_eq!(row.activatable_widget().as_ref(), Some(check.upcast_ref()));
+        adw::prelude::ActionRowExt::activate(&row);
+        assert!(check.is_active(), "the whole row toggles the check");
+        adw::prelude::ActionRowExt::activate(&row);
+        assert!(!check.is_active(), "and back");
+        let start = button_labelled(&dialog, "Start Using Tililix");
+        assert_eq!(
+            list.next_sibling().as_ref(),
+            Some(start.upcast_ref()),
+            "directly above Start"
+        );
+        let ready = list.parent().expect("the Ready page");
+        let tiles = descendants::<gtk4::Grid>(&ready)
+            .into_iter()
+            .next()
+            .expect("the tile grid");
+        let bounds = |w: &gtk4::Widget| w.compute_bounds(&ready).expect("laid out");
+        assert_eq!(
+            (
+                bounds(list.upcast_ref()).x(),
+                bounds(list.upcast_ref()).width()
+            ),
+            (
+                bounds(tiles.upcast_ref()).x(),
+                bounds(tiles.upcast_ref()).width()
+            ),
+            "the list is as wide as the tile grid"
+        );
+        check.set_active(true);
+        settle();
+        assert!(!fake.list.exists(), "ticking writes nothing");
+        assert!(!fake.state_file.exists(), "ticking writes no state");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_start_unticked_writes_no_default_terminal"]
+    fn first_run_start_unticked_writes_no_default_terminal() {
+        let (app, window, _) = open_app("dt-no-write");
+        let fake = fake_desktop("no-write", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        finish(&dialog);
+        wait_no_write();
+        assert!(!fake.list.exists(), "no terminal list written");
+        assert!(!fake.state_file.exists(), "no state file written");
+        assert!(!shows_text(&window, DONE_TOAST), "no toast");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_skip_with_the_box_ticked_writes_no_default_terminal"]
+    fn first_run_skip_with_the_box_ticked_writes_no_default_terminal() {
+        let (app, window, _) = open_app("dt-skip");
+        let fake = fake_desktop("skip", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        check.set_active(true);
+        button_labelled(&dialog, "Customize quickly").emit_clicked();
+        wait_step(&stepper(&dialog), 1);
+        skip_setup(&window, &dialog);
+        wait_no_write();
+        assert!(!fake.list.exists(), "no terminal list written");
+        assert!(!fake.state_file.exists(), "no state file written");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_start_ticked_makes_the_default_and_undo_restores"]
+    fn first_run_start_ticked_makes_the_default_and_undo_restores() {
+        let (app, window, _) = open_app("dt-use");
+        let fake = fake_desktop("use", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        start_with_default_ticked(&dialog);
+        wait_for("the success toast", || shows_text(&window, DONE_TOAST));
+        let written = std::fs::read_to_string(&fake.list).expect("the list");
+        assert!(
+            written.starts_with(&format!("{FAKE_APP_ID}.desktop")),
+            "Tililix first: {written:?}"
+        );
+        button_labelled(&window, "Undo").emit_clicked();
+        wait_for("the list to go", || !fake.list.exists());
+        assert!(!fake.state_file.exists(), "the state is spent");
+        wait_for("Undo to dismiss its toast", || {
+            !descendants::<gtk4::Button>(window.upcast_ref())
+                .iter()
+                .any(|b| b.label().as_deref() == Some("Undo"))
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_failed_default_terminal_toasts_the_reason"]
+    fn first_run_failed_default_terminal_toasts_the_reason() {
+        let (app, window, _) = open_app("dt-fail");
+        let seed = "# mine\nother.desktop\n";
+        let fake = fake_desktop("fail", FakeXdg::Stubborn, Some(seed));
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        start_with_default_ticked(&dialog);
+        let message =
+            crate::default_terminal::Error::Verify(crate::default_terminal::Backend::Xdg).message();
+        wait_for("the failure toast", || shows_text(&window, &message));
+        assert!(!shows_text(&window, DONE_TOAST), "not a success");
+        assert_eq!(
+            std::fs::read_to_string(&fake.list).expect("the list"),
+            seed,
+            "rolled back to the original bytes"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_failed_undo_toasts_the_reason"]
+    fn first_run_failed_undo_toasts_the_reason() {
+        let (app, window, _) = open_app("dt-undo-fail");
+        let fake = fake_desktop("undo-fail", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        start_with_default_ticked(&dialog);
+        wait_for("the success toast", || shows_text(&window, DONE_TOAST));
+        // Another program turns the list into a symbolic link before Undo.
+        let elsewhere = fake.list.with_file_name("elsewhere.list");
+        std::fs::rename(&fake.list, &elsewhere).expect("move the list");
+        std::os::unix::fs::symlink(&elsewhere, &fake.list).expect("link the list");
+        button_labelled(&window, "Undo").emit_clicked();
+        let message = crate::default_terminal::Error::Symlinked.message();
+        wait_for("the failure toast", || shows_text(&window, &message));
+    }
+
+    /// Runs `f` with `$HOME` set to `home`, so the storage line writes paths below it as `~`.
+    fn with_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
+        let previous = std::env::var_os("HOME");
+        std::env::set_var("HOME", home);
+        let result = f();
+        match previous {
+            Some(previous) => std::env::set_var("HOME", previous),
+            None => std::env::remove_var("HOME"),
+        }
+        result
+    }
+
+    /// The Ready page's Open Folder link: a button whose content is that label and an icon.
+    fn open_folder_button(ready: &impl IsA<gtk4::Widget>) -> Option<gtk4::Button> {
+        descendants::<gtk4::Button>(ready.upcast_ref())
+            .into_iter()
+            .find(|b| shows_text(b, "Open Folder"))
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_names_the_folder_with_home_abbreviated"]
+    fn first_run_ready_names_the_folder_with_home_abbreviated() {
+        let (app, window, config_dir) = open_app("storage");
+        // The test config home sits in the temp dir: make that the home.
+        let home = std::env::temp_dir();
+        with_home(&home, || open_setup(&app, &window));
+        let dialog = setup_dialog(&window).expect("the setup");
+        let carousel = stepper(&dialog);
+        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        let relative = config_dir.strip_prefix(&home).expect("under the temp dir");
+        let path = format!("~/{}", relative.display());
+        let sentence = descendants::<gtk4::Label>(ready.upcast_ref())
+            .into_iter()
+            .find(|l| l.label() == "Settings, themes and shaders are in")
+            .expect("the storage sentence, without the path");
+        let label = descendants::<gtk4::Label>(ready.upcast_ref())
+            .into_iter()
+            .find(|l| l.label() == path)
+            .expect("the path on its own line");
+        assert!(!label.wraps() && !label.uses_markup());
+        assert_eq!(
+            label.ellipsize(),
+            gtk4::pango::EllipsizeMode::Middle,
+            "a long path is cut in the middle"
+        );
+        assert_eq!(
+            label.tooltip_text().as_deref(),
+            Some(config_dir.to_str().expect("a UTF-8 path")),
+            "the full path as the tooltip"
+        );
+        let open = open_folder_button(&ready).expect("the Open Folder link");
+        let top = |w: &gtk4::Widget| w.compute_bounds(&ready).expect("laid out").y();
+        assert!(
+            top(sentence.upcast_ref()) < top(label.upcast_ref()),
+            "the sentence is above the path"
+        );
+        assert_eq!(
+            label.parent(),
+            open.parent(),
+            "the path and the link share one row"
+        );
+        for line in [&sentence, &label] {
+            assert!(
+                line.has_css_class("caption") && line.has_css_class("dim-label"),
+                "the footnote is a dim caption"
+            );
+            assert_eq!(line.xalign(), 0.0, "left-aligned");
+        }
+        assert!(open.has_css_class("caption"), "the link is caption-sized");
+        assert!(!open.has_css_class("dim-label"), "the link is not dim");
+        let tiles = descendants::<gtk4::Grid>(ready.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the tile grid");
+        let left = |w: &gtk4::Widget| w.compute_bounds(&ready).expect("laid out").x();
+        assert_eq!(
+            left(sentence.upcast_ref()),
+            left(tiles.upcast_ref()) + READY_PADDING as f32,
+            "the footnote starts on the tiles' inner left edge"
+        );
+        assert!(open.has_css_class("link"));
+        let icon = descendants::<gtk4::Image>(open.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the link's icon");
+        assert_eq!(
+            icon.icon_name().as_deref(),
+            Some(EXTERNAL_LINK_ICON),
+            "the external-link icon"
+        );
+        let x = |w: &gtk4::Widget| w.compute_bounds(&ready).expect("laid out").x();
+        let text = descendants::<gtk4::Label>(open.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the link's label");
+        assert!(
+            x(text.upcast_ref()) < x(icon.upcast_ref()),
+            "the icon is to the right"
+        );
+    }
+
+    #[test]
+    fn home_is_written_as_a_tilde_only_when_the_path_is_below_it() {
+        let home = Some(Path::new("/export/ana"));
+        let shown = |path: &str, home| abbreviate_home(Path::new(path), home);
+        assert_eq!(
+            shown("/export/ana/.config/tililix", home),
+            "~/.config/tililix"
+        );
+        assert_eq!(shown("/export/ana", home), "~");
+        assert_eq!(shown("/export/ana/", home), "~");
+        assert_eq!(
+            shown("/export/anabel/.config", home),
+            "/export/anabel/.config"
+        );
+        assert_eq!(shown("/srv/conf/tililix", home), "/srv/conf/tililix");
+        assert_eq!(shown("/etc/tililix", None), "/etc/tililix");
+        assert_eq!(shown("/etc/tililix", Some(Path::new("/"))), "/etc/tililix");
+        assert_eq!(shown("/etc/tililix", Some(Path::new(""))), "/etc/tililix");
+        assert_eq!(shown("/export/ana/../etc", home), "~/../etc");
+    }
+
+    #[test]
+    fn a_hostile_folder_name_is_text_in_the_storage_path() {
+        let line = storage_path(Path::new("/srv/<b>x</b>\u{1b}[31m\u{202E}"));
+        assert!(line.contains("<b>x</b>"), "kept as plain text: {line:?}");
+        assert!(!line.contains(['\u{1b}', '\u{202E}']), "{line:?}");
+    }
+
+    /// Every step in a dialog with the checkbox shown: the dialog keeps `DIALOG_SIZE` and no
+    /// page needs more than the carousel gives it. `config_home` is where the config folder
+    /// sits: a long one must not make the Ready page taller.
+    fn assert_every_page_fits(tag: &str, long_config_home: Option<&str>) {
+        let (app, window, mut config_dir) = open_app(tag);
+        if let Some(long) = long_config_home {
+            let long = std::env::temp_dir().join(long);
+            std::env::set_var("XDG_CONFIG_HOME", &long);
+            config_dir = long.join("tililix");
+        }
+        // Shaders, so the Effects step is among the pages measured.
+        let shaders = config_dir.join("shaders");
+        std::fs::create_dir_all(&shaders).expect("the shaders folder");
+        for n in 0..9 {
+            std::fs::write(
+                shaders.join(format!("s{n}.glsl")),
+                "// A long description of an effect\n",
+            )
+            .expect("a shader");
+        }
+        let fake = fake_desktop(tag, FakeXdg::Honest, None);
+        // A usual home: the folder reads `~/tililix`, as `~/.config/tililix` would.
+        let home = std::env::temp_dir();
+        with_home(&home, || open_setup_with(&app, &window, fake.env.clone()));
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        let carousel = stepper(&dialog);
+        assert_eq!(carousel.n_pages(), 6, "all six steps");
+        let content = dialog.child().expect("the dialog's content");
+        let session = OPEN
+            .with(|open| open.borrow().clone())
+            .expect("the open setup");
+        let mut too_tall = Vec::new();
+        for index in 0..carousel.n_pages() {
+            session.show(index as usize);
+            wait_step(&carousel, index);
+            let page = carousel.nth_page(index);
+            let (natural, _, _, _) = page.measure(gtk4::Orientation::Vertical, page.width());
+            let bottom = page
+                .last_child()
+                .and_then(|last| last.compute_bounds(&page))
+                .map_or(0.0, |b| b.y() + b.height());
+            eprintln!(
+                "FIT {tag} page {index}: natural {natural} px at width {}, page {} px, last child ends at {bottom}, carousel {} px, dialog content {} px",
+                page.width(),
+                page.height(),
+                carousel.height(),
+                content.height(),
+            );
+            // The Ready page is held to its whole measured height; the others to their content,
+            // since a bottom margin is allowed to be cut.
+            let needed = if index == carousel.n_pages() - 1 {
+                natural
+            } else {
+                bottom.ceil() as i32
+            };
+            if needed > carousel.height() {
+                too_tall.push((index, needed));
+            }
+            // The measured allocation: a page taller than the dialog would grow it.
+            assert_eq!(
+                content.height(),
+                DIALOG_SIZE.1,
+                "page {index}: the dialog keeps its size"
+            );
+        }
+        assert!(too_tall.is_empty(), "pages over the carousel: {too_tall:?}");
+        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        let open = open_folder_button(&ready).expect("the Open Folder link");
+        assert!(open.width() > 0, "the link stays allocated");
+        let row = open.parent().expect("the path row");
+        let bounds = open.compute_bounds(&row).expect("laid out");
+        assert!(
+            bounds.x() + bounds.width() <= row.width() as f32,
+            "the link stays inside the row"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_keeps_its_size_on_every_page_with_the_checkbox"]
+    fn first_run_dialog_keeps_its_size_on_every_page_with_the_checkbox() {
+        assert_every_page_fits("dt-fit", None);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_keeps_its_size_with_a_long_config_path"]
+    fn first_run_dialog_keeps_its_size_with_a_long_config_path() {
+        assert_every_page_fits(
+            "dt-fit-long",
+            Some("a-very-long-folder-name/for-the-test/with-several/nested-levels/below-it"),
+        );
+    }
+
+    /// Where the Ready page's blocks sit, from the real allocations, logical px. `x` values
+    /// are relative to the page's column, `y` values to the dialog content.
+    #[derive(Debug)]
+    struct ReadyLayout {
+        left_margin: f32,
+        right_margin: f32,
+        tile_icon_x: f32,
+        check_x: f32,
+        footnote_x: f32,
+        tile_pad: [f32; 4],
+        icon_gap: f32,
+        tile_h: f32,
+        row_check_pad: [f32; 4],
+        row_h: f32,
+        gap_tiles_note: f32,
+        gap_note_list: f32,
+        gap_list_start: f32,
+        gap_start_dots: f32,
+        /// Each tile name with the width it wants, the width it got and whether it is cut.
+        names: Vec<(String, i32, i32, bool)>,
+        natural: i32,
+        carousel: i32,
+    }
+
+    /// Opens the setup with the offer visible on the Ready step and measures it.
+    fn measure_ready(tag: &str, long_config_home: Option<&str>) -> ReadyLayout {
+        let (app, window, mut config_dir) = open_app(tag);
+        if let Some(long) = long_config_home {
+            let long = std::env::temp_dir().join(long);
+            std::env::set_var("XDG_CONFIG_HOME", &long);
+            config_dir = long.join("tililix");
+        }
+        let _ = config_dir;
+        let fake = fake_desktop(tag, FakeXdg::Honest, None);
+        // A usual home: the folder reads `~/tililix`, as `~/.config/tililix` would.
+        let home = std::env::temp_dir();
+        with_home(&home, || open_setup_with(&app, &window, fake.env.clone()));
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        let carousel = stepper(&dialog);
+        let index = carousel.n_pages() - 1;
+        let session = OPEN
+            .with(|open| open.borrow().clone())
+            .expect("the open setup");
+        session.show(index as usize);
+        wait_step(&carousel, index);
+        // Exactly at rest: the page's x is the margin only then.
+        wait_for("the carousel to stop", || {
+            (carousel.position() - f64::from(index)).abs() < 1e-6
+        });
+        settle();
+        let content = dialog.child().expect("the dialog's content");
+        let ready = carousel.nth_page(index);
+        let at = |w: &gtk4::Widget, root: &gtk4::Widget| w.compute_bounds(root).expect("laid out");
+        let page = at(ready.upcast_ref(), carousel.upcast_ref());
+        let tiles = descendants::<gtk4::Grid>(ready.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the tile grid");
+        let tile = tiles.first_child().expect("a tile");
+        let icon = descendants::<gtk4::Image>(tile.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("a tile's icon");
+        let tile_box = at(&tile, ready.upcast_ref());
+        let icon_box = at(icon.upcast_ref(), ready.upcast_ref());
+        let text = icon.next_sibling().expect("the tile's text row");
+        let text_box = at(&text, ready.upcast_ref());
+        let tile_pad = [
+            icon_box.x() - tile_box.x(),
+            text_box.y() - tile_box.y(),
+            tile_box.x() + tile_box.width() - (text_box.x() + text_box.width()),
+            tile_box.y() + tile_box.height() - (text_box.y() + text_box.height()),
+        ];
+        // The check's drawn edge: its node's allocation plus that node's own CSS margin.
+        let indicator = check.first_child().expect("the check's indicator node");
+        #[allow(deprecated)]
+        let margin = indicator.style_context().margin();
+        let indicator_box = at(&indicator, ready.upcast_ref());
+        let check_x = indicator_box.x() + f32::from(margin.left());
+        let check_y = indicator_box.y() + f32::from(margin.top());
+        let list = offer_list(&check);
+        let list_box = at(list.upcast_ref(), ready.upcast_ref());
+        let row_check_pad = [
+            check_x - list_box.x(),
+            check_y - list_box.y(),
+            list_box.x() + list_box.width() - (indicator_box.x() + indicator_box.width()),
+            list_box.y() + list_box.height() - (check_y + indicator_box.height()),
+        ];
+        let sentence = descendants::<gtk4::Label>(ready.upcast_ref())
+            .into_iter()
+            .find(|l| l.label() == "Settings, themes and shaders are in")
+            .expect("the footnote");
+        let note = at(sentence.upcast_ref(), ready.upcast_ref());
+        let note_box = sentence.parent().expect("the footnote block");
+        let note_block = at(&note_box, content.upcast_ref());
+        let start = button_labelled(&dialog, "Start Using Tililix");
+        let start_box = at(start.upcast_ref(), content.upcast_ref());
+        let tiles_box = at(tiles.upcast_ref(), content.upcast_ref());
+        let list_in_content = at(list.upcast_ref(), content.upcast_ref());
+        let dots = descendants::<adw::CarouselIndicatorDots>(content.upcast_ref())
+            .into_iter()
+            .next()
+            .expect("the dots");
+        let dots_box = at(dots.upcast_ref(), content.upcast_ref());
+        // The tile names are the labels that have a sibling keys widget.
+        let names = descendants::<gtk4::Label>(tiles.upcast_ref())
+            .into_iter()
+            .filter(|l| l.hexpands())
+            .map(|l| {
+                let wanted = l.create_pango_layout(Some(&l.label())).pixel_size().0;
+                (
+                    l.label().to_string(),
+                    wanted,
+                    l.width(),
+                    l.layout().is_ellipsized(),
+                )
+            })
+            .collect();
+        let (natural, _, _, _) = ready.measure(gtk4::Orientation::Vertical, ready.width());
+        ReadyLayout {
+            left_margin: page.x(),
+            right_margin: carousel.width() as f32 - page.x() - page.width(),
+            tile_icon_x: icon_box.x(),
+            check_x,
+            footnote_x: note.x(),
+            tile_pad,
+            icon_gap: text_box.x() - (icon_box.x() + icon_box.width()),
+            tile_h: tile_box.height(),
+            row_check_pad,
+            row_h: list_box.height(),
+            gap_tiles_note: note_block.y() - (tiles_box.y() + tiles_box.height()),
+            gap_note_list: list_in_content.y() - (note_block.y() + note_block.height()),
+            gap_list_start: start_box.y() - (list_in_content.y() + list_in_content.height()),
+            gap_start_dots: dots_box.y() + DOTS_INNER_TOP as f32
+                - (start_box.y() + start_box.height()),
+            names,
+            natural,
+            carousel: carousel.height(),
+        }
+    }
+
+    /// Prints `layout` as one `READY` table and asserts the spacing rules on it.
+    fn assert_ready_rules(tag: &str, l: &ReadyLayout) {
+        let font = gtk4::Settings::default().and_then(|s| s.gtk_font_name());
+        let line = format!("READY {tag} font {font:?}: {l:?}\n");
+        eprint!("{line}");
+        // `TILILIX_TEST_REPORT` collects the table of a passing run too.
+        if let Some(path) = std::env::var_os("TILILIX_TEST_REPORT") {
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .expect("the report file");
+            file.write_all(line.as_bytes()).expect("the report");
+        }
+        let close = |what: &str, got: f32, want: f32| {
+            assert!(
+                (got - want).abs() <= 1.0,
+                "{tag}: {what} is {got}, the rule says {want}"
+            );
+        };
+        close("left side margin", l.left_margin, SIDE_MARGIN as f32);
+        close("right side margin", l.right_margin, SIDE_MARGIN as f32);
+        close("check x vs tile icon x", l.check_x, l.tile_icon_x);
+        close("footnote x vs tile icon x", l.footnote_x, l.tile_icon_x);
+        close("tile icon inner edge", l.tile_icon_x, READY_PADDING as f32);
+        let want = [
+            READY_PADDING,
+            READY_TILE_VPAD,
+            READY_PADDING,
+            READY_TILE_VPAD,
+        ];
+        for ((side, pad), want) in ["left", "top", "right", "bottom"]
+            .iter()
+            .zip(l.tile_pad)
+            .zip(want)
+        {
+            close(&format!("tile {side} padding"), pad, want as f32);
+        }
+        close("tile icon to name", l.icon_gap, READY_ICON_GAP as f32);
+        close(
+            "check left inset in the row",
+            l.row_check_pad[0],
+            READY_PADDING as f32,
+        );
+        close(
+            "check right inset vs left",
+            l.row_check_pad[0],
+            l.tile_icon_x,
+        );
+        assert!(l.tile_h > 0.0 && l.row_h > 0.0);
+        close("tiles to footnote", l.gap_tiles_note, READY_GAP_NOTE as f32);
+        close(
+            "footnote to the row",
+            l.gap_note_list,
+            READY_GAP_BLOCK as f32,
+        );
+        close("the row to Start", l.gap_list_start, READY_GAP_BLOCK as f32);
+        close("Start to the dots", l.gap_start_dots, l.gap_list_start);
+        // Tile names fit when the UI font is a proportional one (`TILILIX_TEST_GTK_FONT`): the
+        // bundled test fonts are all monospace and far wider.
+        if std::env::var_os("TILILIX_TEST_GTK_FONT").is_some() {
+            let cut: Vec<_> = l.names.iter().filter(|(.., cut)| *cut).collect();
+            assert!(cut.is_empty(), "{tag}: cut tile names {cut:?}");
+        }
+        assert!(
+            l.natural <= l.carousel,
+            "{tag}: Ready needs {}, has {}",
+            l.natural,
+            l.carousel
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_page_follows_the_spacing_rules"]
+    fn first_run_ready_page_follows_the_spacing_rules() {
+        let layout = measure_ready("rules", None);
+        assert_ready_rules("rules", &layout);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_page_follows_the_spacing_rules_with_a_long_path"]
+    fn first_run_ready_page_follows_the_spacing_rules_with_a_long_path() {
+        let layout = measure_ready(
+            "rules-long",
+            Some("a-very-long-folder-name/for-the-test/with-several/nested-levels/below-it"),
+        );
+        assert_ready_rules("rules-long", &layout);
+    }
+
+    /// The colour of the pixel at (`x`, `y`) of `window` as it is painted, 0..=255 RGB.
+    fn painted_pixel(window: &Window, x: f32, y: f32) -> [u8; 3] {
+        use gtk4::graphene;
+        let (width, height) = (window.width() as f32, window.height() as f32);
+        let paintable = gtk4::WidgetPaintable::new(Some(window));
+        let snapshot = gtk4::Snapshot::new();
+        paintable.snapshot(
+            snapshot.upcast_ref::<gdk4::Snapshot>(),
+            f64::from(width),
+            f64::from(height),
+        );
+        let node = snapshot.to_node().expect("a render node");
+        let renderer = window
+            .native()
+            .and_then(|native| native.renderer())
+            .expect("the window's renderer");
+        let texture =
+            renderer.render_texture(&node, Some(&graphene::Rect::new(0.0, 0.0, width, height)));
+        let mut downloader = gdk4::TextureDownloader::new(&texture);
+        downloader.set_format(gdk4::MemoryFormat::R8g8b8a8Premultiplied);
+        let (bytes, stride) = downloader.download_bytes();
+        let at = y as usize * stride + x as usize * 4;
+        [bytes[at], bytes[at + 1], bytes[at + 2]]
+    }
+
+    /// Relative luminance, 0..=1, of an sRGB colour.
+    fn luminance([r, g, b]: [u8; 3]) -> f32 {
+        let lin = |c: u8| {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_offer_list_is_darker_in_dark_and_lighter_in_light"]
+    fn first_run_offer_list_is_darker_in_dark_and_lighter_in_light() {
+        let (app, window, _) = open_app("inset-colour");
+        let fake = fake_desktop("inset-colour", FakeXdg::Honest, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        let check = default_checkbox(&dialog);
+        wait_for("the checkbox to appear", || check.is_visible());
+        let carousel = stepper(&dialog);
+        let index = carousel.n_pages() - 1;
+        let session = OPEN
+            .with(|open| open.borrow().clone())
+            .expect("the open setup");
+        session.show(index as usize);
+        wait_step(&carousel, index);
+        wait_for("the carousel to stop", || {
+            (carousel.position() - f64::from(index)).abs() < 1e-6
+        });
+        let list = offer_list(&check);
+        let themes = app.themes();
+        let light_slug = LIGHT_THEMES
+            .iter()
+            .find(|slug| themes.get(slug).is_some())
+            .expect("a shipped light theme");
+        for (slug, dark) in [("dracula", true), (*light_slug, false)] {
+            // The dialog's palette follows the chosen theme, and so does the desktop style.
+            pick_theme(slug);
+            // The application derives this from the default profile's theme; a test
+            // application has not started up, so do the same here.
+            adw::StyleManager::default().set_color_scheme(if dark {
+                adw::ColorScheme::ForceDark
+            } else {
+                adw::ColorScheme::ForceLight
+            });
+            settle();
+            session.show(index as usize);
+            wait_step(&carousel, index);
+            wait_for("the carousel to stop", || {
+                (carousel.position() - f64::from(index)).abs() < 1e-6
+            });
+            crate::presenter::test_support::pump_for(Duration::from_millis(500));
+            assert_eq!(
+                list.has_css_class(crate::default_terminal::offer::DARK_CLASS),
+                dark,
+                "the list follows the style live"
+            );
+            let bounds = list.compute_bounds(&window).expect("laid out");
+            let inside = painted_pixel(
+                &window,
+                bounds.x() + bounds.width() - 6.0,
+                bounds.y() + bounds.height() / 2.0,
+            );
+            let outside =
+                painted_pixel(&window, bounds.x() + bounds.width() / 2.0, bounds.y() - 9.0);
+            let line = format!(
+                "COLOUR {} list {inside:?} (lum {:.4}) dialog {outside:?} (lum {:.4})\n",
+                if dark { "dark" } else { "light" },
+                luminance(inside),
+                luminance(outside)
+            );
+            eprint!("{line}");
+            if let Some(path) = std::env::var_os("TILILIX_TEST_REPORT") {
+                use std::io::Write;
+                let mut file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .expect("the report file");
+                file.write_all(line.as_bytes()).expect("the report");
+            }
+            let (list_lum, dialog_lum) = (luminance(inside), luminance(outside));
+            if dark {
+                assert!(list_lum < dialog_lum, "darker than the dialog in dark");
+            } else {
+                assert!(list_lum > dialog_lum, "lighter than the dialog in light");
+            }
+        }
     }
 
     /// Waits for the carousel to rest on `index`.
@@ -1684,6 +2722,12 @@ mod tests {
     fn open_app(tag: &str) -> (Application, Window, std::path::PathBuf) {
         crate::test_display::init_test_display_with_test_fonts();
         libadwaita::init().expect("adw init");
+        // Fit measurements: `TILILIX_TEST_GTK_FONT` stands in for the desktop's UI font.
+        if let Ok(font) = std::env::var("TILILIX_TEST_GTK_FONT") {
+            gtk4::Settings::default()
+                .expect("the display's settings")
+                .set_gtk_font_name(Some(&font));
+        }
         let home =
             std::env::temp_dir().join(format!("tililix-first-run-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
@@ -2266,7 +3310,7 @@ mod tests {
                 "Split right",
                 "Split down",
                 "New tab",
-                "Switch panes",
+                "Move focus",
                 "Search",
                 "Close pane"
             ],
@@ -2281,23 +3325,30 @@ mod tests {
             "current bindings as keycaps"
         );
         assert!(
-            shows_text(&ready, "Arrows"),
-            "Switch panes: the modifiers, then the arrows"
+            shows_text(&ready, "\u{2190}\u{2192}\u{2191}\u{2193}"),
+            "Move focus: the modifiers, then the arrows"
         );
         assert!(
             !shows_text(&ready, "Preferences: main menu"),
             "no Preferences hint"
         );
-        assert!(shows_text(
-            &ready,
-            "Your themes and shaders live in a folder."
-        ));
-        button_labelled(&ready, "Open folder");
+        assert!(
+            descendants::<gtk4::Label>(&ready)
+                .iter()
+                .any(|l| l.label() == "Settings, themes and shaders are in"),
+            "the storage line"
+        );
+        assert!(open_folder_button(&ready).is_some(), "the Open Folder link");
         assert!(
             descendants::<gtk4::Image>(&ready)
                 .iter()
-                .any(|i| i.icon_name().as_deref() == Some(CHECK_ICON)),
-            "the large check"
+                .any(
+                    |i| i.icon_name().as_deref() == Some("tililix-circle-check-symbolic")
+                        && i.pixel_size() == 32
+                        && i.has_css_class("accent")
+                        && !i.has_css_class("success")
+                ),
+            "the large Tabler circle-check, in the accent colour"
         );
         assert!(
             button_with_tooltip(&dialog, "Back").is_visible(),
@@ -2812,6 +3863,7 @@ mod tests {
             GO_NEXT_ICON,
             SHADER_ICON,
             CHECK_ICON,
+            EXTERNAL_LINK_ICON,
             SPLIT_RIGHT_ICON,
             SPLIT_DOWN_ICON,
             NEW_TAB_ICON,
@@ -2868,8 +3920,8 @@ mod tests {
                 .iter()
                 .any(|l| l.label().starts_with("Koi pond"))
         });
-        let room = carousel.width() - 2 * SIDE_MARGIN;
         for index in 1..carousel.n_pages() {
+            let room = carousel.width() - 2 * SIDE_MARGIN;
             let page = carousel.nth_page(index);
             let (minimum, ..) = page.measure(gtk4::Orientation::Horizontal, -1);
             // The measure counts the margins: the column and both margins fit the dialog.
@@ -2885,6 +3937,10 @@ mod tests {
             );
             let mut child = page.first_child();
             while let Some(widget) = child {
+                if !widget.is_visible() {
+                    child = widget.next_sibling();
+                    continue;
+                }
                 let bounds = widget.compute_bounds(&page).expect("inside its step");
                 assert!(
                     bounds.x() >= 0.0 && bounds.x() + bounds.width() <= page.width() as f32,
