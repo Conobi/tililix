@@ -119,6 +119,30 @@ pub fn make_first(text: &str, desktop_id: &str) -> String {
     out
 }
 
+/// Whether the first line of `xdg-terminal-exec --print-id` (trimmed, `:action` stripped) is `desktop_id`.
+pub fn print_id_matches(print_id_output: &str, desktop_id: &str) -> bool {
+    if desktop_id.is_empty() {
+        return false;
+    }
+    let first = print_id_output.lines().next().unwrap_or("").trim();
+    first.split(':').next() == Some(desktop_id)
+}
+
+/// Last path component of `path`.
+fn basename(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Whether the program in `exec` (its first word) has the same basename as `exe`.
+///
+/// Cinnamon stores a command line, the desktop entry an executable; both name the same
+/// program with or without a directory. An empty basename never matches.
+pub fn exec_matches(exec: &str, exe: &str) -> bool {
+    let wanted = basename(exe.trim());
+    let first = exec.split_whitespace().next().unwrap_or("");
+    !wanted.is_empty() && basename(first) == wanted
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -302,5 +326,44 @@ mod tests {
             let written = make_first(original, ID);
             assert_eq!(remove_entry(&written, ID), original, "{original:?}");
         }
+    }
+
+    #[test]
+    fn print_id_reports_us_only_on_its_first_line() {
+        for out in [
+            "bi.cono.tililix.Tililix.desktop\n",
+            "bi.cono.tililix.Tililix.desktop",
+            "  bi.cono.tililix.Tililix.desktop \r\n",
+            "bi.cono.tililix.Tililix.desktop:new-window\n",
+            "bi.cono.tililix.Tililix.desktop\nsecond line\n",
+        ] {
+            assert!(print_id_matches(out, ID), "{out:?}");
+        }
+        for out in [
+            "",
+            "\n",
+            "\nbi.cono.tililix.Tililix.desktop\n",
+            "org.gnome.Ptyxis.desktop\nbi.cono.tililix.Tililix.desktop\n",
+            "bi.cono.tililix.Tililix.desktop.bak\n",
+            "x bi.cono.tililix.Tililix.desktop\n",
+        ] {
+            assert!(!print_id_matches(out, ID), "{out:?}");
+        }
+        assert!(!print_id_matches("\n", ""));
+    }
+
+    #[test]
+    fn exec_matches_compares_the_program_basename() {
+        assert!(exec_matches("tililix", "tililix"));
+        assert!(exec_matches("/usr/bin/tililix --flag", "tililix"));
+        assert!(exec_matches("tililix", "/opt/t/tililix"));
+        assert!(exec_matches("  /a/tililix  ", "/b/tililix"));
+        assert!(!exec_matches("tililix-nightly", "tililix"));
+        assert!(!exec_matches("xtililix", "tililix"));
+        assert!(!exec_matches("gnome-terminal", "tililix"));
+        assert!(!exec_matches("", "tililix"));
+        assert!(!exec_matches("tililix", ""));
+        assert!(!exec_matches("tililix", "/opt/"), "empty basename never matches");
+        assert!(!exec_matches("/", "/"));
     }
 }
