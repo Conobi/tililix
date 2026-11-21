@@ -217,11 +217,13 @@ pub(crate) async fn status(env: &Env) -> Status {
     }
 }
 
-/// Makes Tililix the default on every available backend. Does nothing when it already is, so
-/// the oldest real previous state is kept. Otherwise: capture, save the state file (failure
-/// aborts with nothing changed), apply in order with verification; a failing step rolls back
-/// the steps taken so far (itself included) in reverse and deletes the state file, or keeps it
-/// and answers [`Error::RollbackIncomplete`] if a rollback also failed.
+/// Makes Tililix the default on every available backend. Does nothing when it already is.
+/// Otherwise: capture this attempt's starting point, merge it into the existing state file (an
+/// existing entry always wins, so the oldest real previous state survives) and save the merge
+/// (failure aborts with nothing changed), then apply in order with verification. A failing
+/// step rolls the steps taken so far (itself included) back in reverse to the captured
+/// starting point and puts the state file back as it was before the attempt; if a rollback
+/// also fails the merged state file is kept and [`Error::RollbackIncomplete`] is answered.
 pub(crate) async fn make_default(env: &Env) -> Result<(), Error> {
     let backends = available(env).await;
     if backends.is_empty() {
@@ -230,30 +232,38 @@ pub(crate) async fn make_default(env: &Env) -> Result<(), Error> {
     if backends.iter().all(|(_, status)| status.is_tililix) {
         return Ok(());
     }
-    let mut state = State::default();
+    let mut attempt = State::default();
     for (io, _) in &backends {
-        io.capture(env, &mut state).await?;
+        io.capture(env, &mut attempt).await?;
     }
-    state_file::save(env, &state).map_err(Error::io)?;
+    let before = state_file::read_raw(env);
+    let mut merged = before
+        .as_deref()
+        .and_then(State::decode_bytes)
+        .unwrap_or_default();
+    merged.merge_missing(&attempt);
+    state_file::save(env, &merged).map_err(Error::io)?;
     for (index, (io, _)) in backends.iter().enumerate() {
         if let Err(cause) = io.apply(env).await {
-            return Err(unwind(env, &backends[..=index], &state, cause).await);
+            return Err(unwind(env, &backends[..=index], &attempt, before, cause).await);
         }
     }
     Ok(())
 }
 
-/// Rolls `applied` back in reverse. The cause is returned once everything is back and the
-/// state file is gone; a rollback that fails keeps the state file.
+/// Rolls `applied` back in reverse to `attempt`. Once everything is back the state file
+/// returns to `before` (deleted when there was none) and the cause is returned; a rollback
+/// that fails keeps the merged state file instead.
 async fn unwind(
     env: &Env,
     applied: &[(BackendIo, BackendStatus)],
-    state: &State,
+    attempt: &State,
+    before: Option<Vec<u8>>,
     cause: Error,
 ) -> Error {
     let mut incomplete = false;
     for (io, _) in applied.iter().rev() {
-        if let Err(error) = io.rollback(env, state).await {
+        if let Err(error) = io.rollback(env, attempt).await {
             log::warn!("rollback failed: {error:?}");
             incomplete = true;
         }
@@ -261,8 +271,12 @@ async fn unwind(
     if incomplete {
         return Error::RollbackIncomplete;
     }
-    if let Err(error) = state_file::delete(env) {
-        log::warn!("could not delete the default-terminal state: {error}");
+    let put_back = match before {
+        Some(bytes) => state_file::save_bytes(env, &bytes),
+        None => state_file::delete(env),
+    };
+    if let Err(error) = put_back {
+        log::warn!("could not put the default-terminal state back: {error}");
     }
     cause
 }

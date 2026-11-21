@@ -258,9 +258,15 @@ exit 0
         );
     }
 
-    /// Sets a KDE key in the fake store.
+    /// Sets a KDE key in the fake store, replacing any earlier value.
     pub(crate) fn put(&self, key: &str, value: &str) {
-        let mut text = self.store_text();
+        let prefix = format!("{key}=");
+        let mut text: String = self
+            .store_text()
+            .lines()
+            .filter(|line| !line.starts_with(&prefix))
+            .map(|line| format!("{line}\n"))
+            .collect();
         text.push_str(&format!("{key}={value}\n"));
         std::fs::write(self.store(), text).expect("store write");
     }
@@ -281,7 +287,7 @@ exit 0
         std::fs::read_to_string(self.log_path()).unwrap_or_default()
     }
 
-    /// The state file path plan 2's `state_file` uses.
+    /// Where the make-default sequence keeps its state file.
     pub(crate) fn state_file(&self) -> PathBuf {
         super::state_file::path(&self.env)
     }

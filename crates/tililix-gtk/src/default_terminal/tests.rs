@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::{symlink, PermissionsExt};
 
-use super::test_support::{block_on, serial, Sandbox, TEST_ID};
+use super::test_support::{block_on, serial, KWrite, Sandbox, TEST_ID};
 use super::*;
 
 const LIST: &str = "xdg-terminals.list";
@@ -228,4 +228,90 @@ fn without_a_usable_identity_nothing_is_supported_and_nothing_is_written() {
     ));
     assert!(matches!(block_on(restore(&sandbox.env)), Err(Error::Io(_))));
     assert_eq!(sandbox.read_config(LIST), None);
+}
+
+/// Tililix first, then something else put the previous default back behind its back.
+#[test]
+fn a_second_use_tililix_after_an_external_revert_keeps_the_oldest_state() {
+    let _serial = serial();
+    let sandbox = Sandbox::new_kde("revert", "KDE");
+    sandbox.install_list_reader();
+    sandbox.write_config(LIST, b"keep.desktop\n");
+    sandbox.put("TerminalService", "org.kde.konsole.desktop");
+    block_on(make_default(&sandbox.env)).expect("first");
+    // KDE changes back; xdg still lists Tililix first.
+    sandbox.put("TerminalService", "org.kde.konsole.desktop");
+    assert!(!status_of(&sandbox).is_default());
+    block_on(make_default(&sandbox.env)).expect("second");
+    assert!(status_of(&sandbox).is_default());
+    block_on(restore(&sandbox.env)).expect("restored");
+    assert_eq!(sandbox.read_config(LIST), Some(b"keep.desktop\n".to_vec()));
+    assert_eq!(
+        sandbox.get("TerminalService").as_deref(),
+        Some("org.kde.konsole.desktop")
+    );
+    assert!(!status_of(&sandbox).has_state);
+}
+
+#[test]
+fn a_failed_second_attempt_leaves_the_old_state_file_byte_identical() {
+    let _serial = serial();
+    let sandbox = Sandbox::new_kde("second-fails", "KDE");
+    sandbox.install_list_reader();
+    sandbox.write_config(LIST, b"keep.desktop\n");
+    sandbox.put("TerminalService", "org.kde.konsole.desktop");
+    block_on(make_default(&sandbox.env)).expect("first");
+    let old = std::fs::read(sandbox.state_file()).expect("state");
+    sandbox.put("TerminalService", "org.kde.konsole.desktop");
+    sandbox.put("TerminalApplication", "konsole");
+    sandbox.set_kwrite(KWrite::IgnoreKey("TerminalApplication"));
+    assert_eq!(
+        block_on(make_default(&sandbox.env)),
+        Err(Error::Verify(Backend::Kde))
+    );
+    assert_eq!(std::fs::read(sandbox.state_file()).expect("state"), old);
+    assert_eq!(
+        sandbox.get("TerminalService").as_deref(),
+        Some("org.kde.konsole.desktop"),
+        "KDE back to its value from just before the attempt"
+    );
+}
+
+#[test]
+fn a_failed_first_attempt_with_kde_leaves_no_state_file() {
+    let _serial = serial();
+    let sandbox = Sandbox::new_kde("first-fails", "KDE");
+    sandbox.install_list_reader();
+    sandbox.set_kwrite(KWrite::IgnoreKey("TerminalApplication"));
+    assert!(block_on(make_default(&sandbox.env)).is_err());
+    assert!(!sandbox.state_file().exists());
+}
+
+#[test]
+fn a_state_kept_after_a_failed_rollback_is_not_overwritten() {
+    let _serial = serial();
+    let sandbox = Sandbox::new("kept-state", "");
+    if !sandbox.read_only_is_enforced() {
+        println!("SKIPPED: read-only directories are not enforced here (running as root?)");
+        return;
+    }
+    sandbox.install_locker();
+    sandbox.write_config(LIST, b"keep.desktop\n");
+    assert_eq!(
+        block_on(make_default(&sandbox.env)),
+        Err(Error::RollbackIncomplete)
+    );
+    let kept = std::fs::read(sandbox.state_file()).expect("state kept");
+    // Our edit stays in the list; a second click captures a list that already names us.
+    std::fs::set_permissions(
+        sandbox.root.join("config"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .expect("unlock");
+    sandbox.install_fixed(OTHER);
+    let _ = block_on(make_default(&sandbox.env));
+    assert_eq!(std::fs::read(sandbox.state_file()).expect("state"), kept);
+    sandbox.install_list_reader();
+    block_on(restore(&sandbox.env)).expect("restored");
+    assert_eq!(sandbox.read_config(LIST), Some(b"keep.desktop\n".to_vec()));
 }
