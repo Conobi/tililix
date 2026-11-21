@@ -8,8 +8,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use tililix_core::default_terminal::{
-    list_file_names, list_restore, make_first, print_id_matches, remove_entry, ListPrior,
-    ListRestore, State, MAX_LIST_BYTES,
+    list_file_names, list_restore, make_first, print_id_matches, remove_entry, remove_first_entry,
+    ListPrior, ListRestore, State, MAX_LIST_BYTES,
 };
 
 use super::run::{run, RunOutput};
@@ -228,7 +228,7 @@ fn restore_list(env: &Env, allowed: &[String], prior: &ListPrior) -> Result<(), 
             _ => Ok(()),
         },
         ListRestore::RemoveEntry => {
-            let cleaned = remove_entry(&current.text, &env.desktop_id());
+            let cleaned = remove_first_entry(&current.text, &env.desktop_id());
             write_list(env, &prior.name, cleaned.as_bytes(), current.mode)
         }
     }
@@ -458,6 +458,29 @@ mod tests {
         assert_eq!(
             sandbox.read_config("xdg-terminals.list"),
             Some(b"keep.desktop\nadded.desktop\n".to_vec())
+        );
+    }
+
+    #[test]
+    fn rollback_of_an_edited_list_keeps_the_users_later_lines_naming_us() {
+        let sandbox = Sandbox::new("xdg-rollback-later", "");
+        let id = sandbox.env.desktop_id();
+        let state = State {
+            lists: vec![ListPrior {
+                name: "xdg-terminals.list".into(),
+                original: Some(b"keep.desktop\n".to_vec()),
+                written_sha256: [9; 32],
+            }],
+            ..State::default()
+        };
+        sandbox.write_config(
+            "xdg-terminals.list",
+            format!("{id}\nkeep.desktop\n-{id}:x\n").as_bytes(),
+        );
+        block_on(Xdg::rollback(&sandbox.env, &state)).expect("rolled back");
+        assert_eq!(
+            sandbox.read_config("xdg-terminals.list"),
+            Some(format!("keep.desktop\n-{id}:x\n").into_bytes())
         );
     }
 

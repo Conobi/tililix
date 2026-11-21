@@ -102,6 +102,19 @@ pub fn remove_entry(text: &str, desktop_id: &str) -> String {
         .collect()
 }
 
+/// `text` without its first line that names `desktop_id`; later mentions (a user's own `-id`
+/// or `+id`) and every other byte are kept as is.
+pub fn remove_first_entry(text: &str, desktop_id: &str) -> String {
+    let mut removed = false;
+    text.split_inclusive('\n')
+        .filter(|line| {
+            let ours = !removed && names_entry(line, desktop_id);
+            removed |= ours;
+            !ours
+        })
+        .collect()
+}
+
 /// `text` with `desktop_id` as its first line and every other line kept in order.
 ///
 /// Any earlier mention (`+`, `-`, `:action`) is dropped first. The new line uses the file's
@@ -274,6 +287,28 @@ fn parse_list(text: &str) -> Option<ListPrior> {
 }
 
 impl State {
+    /// Adds what `other` captured and `self` lacks: backends whose fields are `None` here and
+    /// list files whose name is missing here. Everything already in `self` is kept, so the
+    /// oldest recorded previous state wins.
+    pub fn merge_missing(&mut self, other: &State) {
+        for prior in &other.lists {
+            if !self.lists.iter().any(|kept| kept.name == prior.name) {
+                self.lists.push(prior.clone());
+            }
+        }
+        let slots = [
+            (&mut self.kde_service, &other.kde_service),
+            (&mut self.kde_application, &other.kde_application),
+            (&mut self.cinnamon_exec, &other.cinnamon_exec),
+            (&mut self.cinnamon_exec_arg, &other.cinnamon_exec_arg),
+        ];
+        for (mine, theirs) in slots {
+            if mine.is_none() {
+                mine.clone_from(theirs);
+            }
+        }
+    }
+
     /// Line-based `key=value` text: header `tililix-default-terminal 1`, one line per saved value or list file, footer `end`.
     ///
     /// List bytes are hex-encoded. A value failing [`valid_value`] or a name failing the list-name
@@ -358,7 +393,7 @@ pub enum ListRestore {
     Write(Vec<u8>),
     /// The file did not exist before us: delete it.
     Delete,
-    /// Someone edited it since: apply [`remove_entry`] and keep their changes.
+    /// Someone edited it since: apply [`remove_first_entry`] and keep their changes.
     RemoveEntry,
 }
 
@@ -548,6 +583,55 @@ mod tests {
             assert_eq!(remove_entry(untouched, ID), untouched);
         }
         assert_eq!(remove_entry(&format!("{ID}\n"), ID), "");
+    }
+
+    #[test]
+    fn remove_first_entry_drops_only_the_first_line_naming_it() {
+        let text = format!("{ID}\r\nfoo.desktop\r\n-{ID}\r\n+{ID}:x\r\nbar");
+        assert_eq!(
+            remove_first_entry(&text, ID),
+            format!("foo.desktop\r\n-{ID}\r\n+{ID}:x\r\nbar")
+        );
+        assert_eq!(remove_first_entry(&format!("a\n{ID}"), ID), "a\n");
+        for untouched in ["", "a.desktop", "a\r\nb\n\n"] {
+            assert_eq!(remove_first_entry(untouched, ID), untouched);
+        }
+    }
+
+    #[test]
+    fn merge_missing_keeps_what_is_there_and_adds_the_rest() {
+        let list = |name: &str, byte: u8| ListPrior {
+            name: name.into(),
+            original: None,
+            written_sha256: [byte; 32],
+        };
+        let mut old = State {
+            lists: vec![list("xdg-terminals.list", 1)],
+            kde_service: Some(Prior::Value("old".into())),
+            ..State::default()
+        };
+        let fresh = State {
+            lists: vec![
+                list("xdg-terminals.list", 2),
+                list("gnome-xdg-terminals.list", 2),
+            ],
+            kde_service: Some(Prior::Unset),
+            kde_application: Some(Prior::Unset),
+            cinnamon_exec: Some(Prior::Unset),
+            cinnamon_exec_arg: None,
+        };
+        old.merge_missing(&fresh);
+        assert_eq!(
+            old.lists,
+            [
+                list("xdg-terminals.list", 1),
+                list("gnome-xdg-terminals.list", 2)
+            ]
+        );
+        assert_eq!(old.kde_service, Some(Prior::Value("old".into())));
+        assert_eq!(old.kde_application, Some(Prior::Unset));
+        assert_eq!(old.cinnamon_exec, Some(Prior::Unset));
+        assert_eq!(old.cinnamon_exec_arg, None);
     }
 
     #[test]
