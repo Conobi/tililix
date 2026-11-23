@@ -56,6 +56,7 @@ impl Sandbox {
             app_id: TEST_ID.to_owned(),
             exe: Some(PathBuf::from("/usr/bin/tililix")),
             run_timeout: Duration::from_secs(5),
+            system_settings: false,
         };
         assert!(
             [&env.config_home, &env.state_home]
@@ -290,5 +291,52 @@ exit 0
     /// Where the make-default sequence keeps its state file.
     pub(crate) fn state_file(&self) -> PathBuf {
         super::state_file::path(&self.env)
+    }
+}
+
+/// A stand-in for GTK's accelerator parser, which needs a display: `<Primary>`, `<Control>` and
+/// `<Ctrl>` are one modifier, the key is lowercased, and text without a key is `None`.
+pub(crate) fn fake_parse(text: &str) -> Option<(u32, u32)> {
+    let mut mods = 0;
+    let mut rest = text.trim();
+    while let Some(tail) = rest.strip_prefix('<') {
+        let (name, after) = tail.split_once('>')?;
+        mods |= match name.to_ascii_lowercase().as_str() {
+            "primary" | "control" | "ctrl" => 0x4,
+            "alt" => 0x8,
+            "shift" => 0x1,
+            "super" => 0x4000000,
+            _ => return None,
+        };
+        rest = after;
+    }
+    let mut chars = rest.chars();
+    let key = chars.next()?.to_ascii_lowercase();
+    chars.next().is_none().then(|| (u32::from(key), mods))
+}
+
+thread_local! {
+    static SHORTCUT_LINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this thread asked for the Ctrl+Alt+T line whatever the system says.
+pub(crate) fn shortcut_line_forced() -> bool {
+    SHORTCUT_LINE.with(std::cell::Cell::get)
+}
+
+/// Shows the Ctrl+Alt+T line on this thread until dropped, so a fit test measures the row at
+/// its tallest.
+pub(crate) struct ForcedShortcutLine;
+
+impl ForcedShortcutLine {
+    pub(crate) fn new() -> Self {
+        SHORTCUT_LINE.with(|flag| flag.set(true));
+        Self
+    }
+}
+
+impl Drop for ForcedShortcutLine {
+    fn drop(&mut self) {
+        SHORTCUT_LINE.with(|flag| flag.set(false));
     }
 }

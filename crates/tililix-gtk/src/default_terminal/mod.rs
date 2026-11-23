@@ -6,6 +6,7 @@
 mod cinnamon;
 mod env;
 mod exec_lookup;
+mod gnome_shortcut;
 mod kde;
 pub(crate) mod offer;
 mod row;
@@ -35,6 +36,8 @@ pub(crate) enum Backend {
     Xdg,
     Kde,
     Cinnamon,
+    /// GNOME's Ctrl+Alt+T; written last, and never counted in [`Status`].
+    GnomeShortcut,
 }
 
 /// What one available backend currently says.
@@ -52,9 +55,25 @@ pub(crate) struct Status {
     /// Available backends only, in [`Backend`] order.
     pub backends: Vec<BackendStatus>,
     pub has_state: bool,
+    /// Ctrl+Alt+T will open the default terminal once Tililix is it: the GNOME shortcut can be
+    /// written, or the desktop's own terminal key already follows the default.
+    pub shortcut_follows: bool,
 }
 
 impl Status {
+    /// The status of `found`, the shortcut backend left out: it never counts as support or as
+    /// "Tililix is the default", since the shortcut follows the default terminal anyway.
+    fn from_probes(found: Vec<BackendStatus>, shortcut_follows: bool, has_state: bool) -> Status {
+        Status {
+            backends: found
+                .into_iter()
+                .filter(|s| s.backend != Backend::GnomeShortcut)
+                .collect(),
+            has_state,
+            shortcut_follows,
+        }
+    }
+
     /// At least one backend is available; otherwise the rows stay hidden.
     pub(crate) fn supported(&self) -> bool {
         !self.backends.is_empty()
@@ -148,6 +167,7 @@ enum BackendIo {
     Xdg(xdg::Xdg),
     Kde(kde::Kde),
     Cinnamon(cinnamon::Cinnamon),
+    GnomeShortcut,
 }
 
 impl BackendIo {
@@ -157,15 +177,25 @@ impl BackendIo {
             BackendIo::Xdg(xdg::Xdg),
             BackendIo::Kde(kde::Kde),
             BackendIo::Cinnamon(cinnamon::Cinnamon),
+            BackendIo::GnomeShortcut,
         ]
     }
 
-    /// `None` when the backend does not apply on this system.
-    async fn probe(&self, env: &Env) -> Option<BackendStatus> {
+    /// `None` when the backend does not apply on this system; `found` holds the backends
+    /// probed before this one.
+    async fn probe(
+        &self,
+        env: &Env,
+        found: &[(BackendIo, BackendStatus)],
+    ) -> Option<BackendStatus> {
         match self {
             BackendIo::Xdg(_) => xdg::Xdg::probe(env).await,
             BackendIo::Kde(_) => kde::probe(env).await,
             BackendIo::Cinnamon(_) => cinnamon::probe(env).await,
+            BackendIo::GnomeShortcut => {
+                let xdg = found.iter().any(|(_, s)| s.backend == Backend::Xdg);
+                gnome_shortcut::probe(env, xdg).await
+            }
         }
     }
 
@@ -175,6 +205,7 @@ impl BackendIo {
             BackendIo::Xdg(_) => xdg::Xdg::capture(env, state).await,
             BackendIo::Kde(_) => kde::capture(env, state).await,
             BackendIo::Cinnamon(_) => cinnamon::capture(env, state).await,
+            BackendIo::GnomeShortcut => gnome_shortcut::capture(env, state).await,
         }
     }
 
@@ -184,6 +215,7 @@ impl BackendIo {
             BackendIo::Xdg(_) => xdg::Xdg::apply(env).await,
             BackendIo::Kde(_) => kde::apply(env).await,
             BackendIo::Cinnamon(_) => cinnamon::apply(env).await,
+            BackendIo::GnomeShortcut => gnome_shortcut::apply(env).await,
         }
     }
 
@@ -193,6 +225,7 @@ impl BackendIo {
             BackendIo::Xdg(_) => xdg::Xdg::rollback(env, state).await,
             BackendIo::Kde(_) => kde::rollback(env, state).await,
             BackendIo::Cinnamon(_) => cinnamon::rollback(env, state).await,
+            BackendIo::GnomeShortcut => gnome_shortcut::rollback(env, state).await,
         }
     }
 
@@ -202,6 +235,7 @@ impl BackendIo {
             BackendIo::Xdg(_) => xdg::Xdg::restore_default(env).await,
             BackendIo::Kde(_) => kde::restore_default(env).await,
             BackendIo::Cinnamon(_) => cinnamon::restore_default(env).await,
+            BackendIo::GnomeShortcut => gnome_shortcut::restore_default(env).await,
         }
     }
 }
@@ -212,7 +246,7 @@ async fn available(env: &Env) -> Vec<(BackendIo, BackendStatus)> {
     let mut found = Vec::new();
     if env.usable() {
         for io in BackendIo::all() {
-            if let Some(status) = io.probe(env).await {
+            if let Some(status) = io.probe(env, &found).await {
                 found.push((io, status));
             }
         }
@@ -224,15 +258,27 @@ fn unsupported() -> Error {
     Error::Io("no default-terminal backend is available".to_owned())
 }
 
-/// Reads every backend and whether a state file exists.
-pub(crate) async fn status(env: &Env) -> Status {
-    Status {
-        backends: available(env).await.into_iter().map(|(_, s)| s).collect(),
-        has_state: state_file::load(env).is_some(),
-    }
+/// Tests only: the Ctrl+Alt+T line forced on; never in a real build.
+fn shortcut_line_forced() -> bool {
+    #[cfg(test)]
+    return test_support::shortcut_line_forced();
+    #[cfg(not(test))]
+    false
 }
 
-/// Makes Tililix the default on every available backend. Does nothing when it already is.
+/// Reads every backend and whether a state file exists.
+pub(crate) async fn status(env: &Env) -> Status {
+    let found: Vec<BackendStatus> = available(env).await.into_iter().map(|(_, s)| s).collect();
+    let has = |backend| found.iter().any(|s| s.backend == backend);
+    let desktop_follows = env.system_settings
+        && ((has(Backend::Xdg) && gnome_shortcut::follows_on_ubuntu(env))
+            || (has(Backend::Cinnamon) && cinnamon::terminal_shortcut_follows()));
+    let follows = has(Backend::GnomeShortcut) || desktop_follows || shortcut_line_forced();
+    Status::from_probes(found, follows, state_file::load(env).is_some())
+}
+
+/// Makes Tililix the default on every available backend, the GNOME shortcut last. Does nothing
+/// when every backend but the shortcut already names it.
 /// Otherwise: capture this attempt's starting point, merge it into the existing state file (an
 /// existing entry always wins, so the oldest real previous state survives) and save the merge
 /// (failure aborts with nothing changed), then apply in order with verification. A failing
@@ -241,10 +287,15 @@ pub(crate) async fn status(env: &Env) -> Status {
 /// also fails the merged state file is kept and [`Error::RollbackIncomplete`] is answered.
 pub(crate) async fn make_default(env: &Env) -> Result<(), Error> {
     let backends = available(env).await;
-    if backends.is_empty() {
+    let counted = || {
+        backends
+            .iter()
+            .filter(|(_, status)| status.backend != Backend::GnomeShortcut)
+    };
+    if counted().next().is_none() {
         return Err(unsupported());
     }
-    if backends.iter().all(|(_, status)| status.is_tililix) {
+    if counted().all(|(_, status)| status.is_tililix) {
         return Ok(());
     }
     let mut attempt = State::default();
@@ -296,12 +347,34 @@ async fn unwind(
     cause
 }
 
+/// `backends` plus the GNOME shortcut when `installed` and it is not there yet. Restore always
+/// consults our slot, even when `xdg-terminal-exec` is gone or the desktop changed, so the slot
+/// never outlives the command it runs.
+fn with_shortcut_for_restore(
+    mut backends: Vec<(BackendIo, BackendStatus)>,
+    installed: bool,
+) -> Vec<(BackendIo, BackendStatus)> {
+    if installed
+        && !backends
+            .iter()
+            .any(|(_, s)| s.backend == Backend::GnomeShortcut)
+    {
+        let status = BackendStatus {
+            backend: Backend::GnomeShortcut,
+            is_tililix: false,
+            current_id: None,
+        };
+        backends.push((BackendIo::GnomeShortcut, status));
+    }
+    backends
+}
+
 /// Puts the previous default back: from the state file when there is one, else by dropping
 /// Tililix's own entries. Backends run in reverse write order and a failing one does not stop
 /// the others; the state file is deleted only if all succeeded, else the first failure is
 /// returned.
 pub(crate) async fn restore(env: &Env) -> Result<(), Error> {
-    let backends = available(env).await;
+    let backends = with_shortcut_for_restore(available(env).await, gnome_shortcut::restorable(env));
     if backends.is_empty() {
         return Err(unsupported());
     }
@@ -327,6 +400,36 @@ pub(crate) async fn restore(env: &Env) -> Result<(), Error> {
 mod unit_tests {
     use super::*;
 
+    #[test]
+    fn restore_adds_the_shortcut_when_its_schemas_exist_and_it_is_not_probed() {
+        let kinds = |backends: &[(BackendIo, BackendStatus)]| -> Vec<Backend> {
+            backends.iter().map(|(_, s)| s.backend).collect()
+        };
+        let xdg = || {
+            (
+                BackendIo::Xdg(xdg::Xdg),
+                BackendStatus {
+                    backend: Backend::Xdg,
+                    is_tililix: true,
+                    current_id: None,
+                },
+            )
+        };
+        let added = with_shortcut_for_restore(vec![xdg()], true);
+        assert_eq!(kinds(&added), [Backend::Xdg, Backend::GnomeShortcut]);
+        let twice = with_shortcut_for_restore(added, true);
+        assert_eq!(twice.len(), 2, "never listed twice");
+        assert_eq!(
+            kinds(&with_shortcut_for_restore(vec![xdg()], false)),
+            [Backend::Xdg]
+        );
+        assert_eq!(
+            kinds(&with_shortcut_for_restore(Vec::new(), true)),
+            [Backend::GnomeShortcut],
+            "even with xdg-terminal-exec gone"
+        );
+    }
+
     fn status(entries: &[(bool, Option<&str>)]) -> Status {
         Status {
             backends: entries
@@ -338,6 +441,7 @@ mod unit_tests {
                 })
                 .collect(),
             has_state: false,
+            shortcut_follows: false,
         }
     }
 
@@ -358,6 +462,33 @@ mod unit_tests {
         );
         assert!(status(&[(true, None)]).is_default());
         assert!(!status(&[(true, None), (false, None)]).is_default());
+    }
+
+    fn shortcut() -> BackendStatus {
+        BackendStatus {
+            backend: Backend::GnomeShortcut,
+            is_tililix: false,
+            current_id: None,
+        }
+    }
+
+    #[test]
+    fn the_shortcut_never_counts_as_support_default_or_name() {
+        let xdg_ours = BackendStatus {
+            backend: Backend::Xdg,
+            is_tililix: true,
+            current_id: None,
+        };
+        let only = Status::from_probes(vec![shortcut()], true, false);
+        assert!(!only.supported(), "never supported on its own");
+        assert!(only.shortcut_follows);
+        let with = Status::from_probes(vec![xdg_ours.clone(), shortcut()], true, false);
+        assert!(
+            with.is_default(),
+            "a shortcut still to write is not a blocker"
+        );
+        assert_eq!(with.backends, [xdg_ours]);
+        assert_eq!(with.display_name_with(resolve), "Tililix");
     }
 
     #[test]

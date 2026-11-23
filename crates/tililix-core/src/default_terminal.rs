@@ -201,6 +201,9 @@ pub struct State {
     pub kde_application: Option<Prior>,
     pub cinnamon_exec: Option<Prior>,
     pub cinnamon_exec_arg: Option<Prior>,
+    /// The GNOME Ctrl+Alt+T slot was absent before us and we added it; only then may restoring
+    /// remove it. `false` also means "not recorded", as in a state file from before the field.
+    pub gnome_shortcut: bool,
 }
 
 /// Whether `name` is [`LIST_FILE`] or `<lowercase safe token>-xdg-terminals.list`.
@@ -307,6 +310,7 @@ impl State {
                 mine.clone_from(theirs);
             }
         }
+        self.gnome_shortcut |= other.gnome_shortcut;
     }
 
     /// Line-based `key=value` text: header `tililix-default-terminal 1`, one line per saved value or list file, footer `end`.
@@ -325,6 +329,9 @@ impl State {
             if let Some(prior) = prior {
                 out.push_str(&format!("{key}={}\n", prior_text(prior)));
             }
+        }
+        if self.gnome_shortcut {
+            out.push_str("gnome_shortcut=added\n");
         }
         for list in &self.lists {
             if !valid_list_name(&list.name) {
@@ -367,6 +374,12 @@ impl State {
                 "kde_application" => set_prior(&mut state.kde_application, value)?,
                 "cinnamon_exec" => set_prior(&mut state.cinnamon_exec, value)?,
                 "cinnamon_exec_arg" => set_prior(&mut state.cinnamon_exec_arg, value)?,
+                "gnome_shortcut" => {
+                    if state.gnome_shortcut || value != "added" {
+                        return None;
+                    }
+                    state.gnome_shortcut = true;
+                }
                 "list" => {
                     let list = parse_list(value)?;
                     if state.lists.iter().any(|l| l.name == list.name) {
@@ -619,8 +632,12 @@ mod tests {
             kde_application: Some(Prior::Unset),
             cinnamon_exec: Some(Prior::Unset),
             cinnamon_exec_arg: None,
+            gnome_shortcut: true,
         };
         old.merge_missing(&fresh);
+        assert!(old.gnome_shortcut, "a record we lacked is added");
+        old.merge_missing(&State::default());
+        assert!(old.gnome_shortcut, "an empty attempt never clears it");
         assert_eq!(
             old.lists,
             [
@@ -707,7 +724,32 @@ mod tests {
             kde_application: Some(Prior::Unset),
             cinnamon_exec: Some(Prior::Value("gnome-terminal".into())),
             cinnamon_exec_arg: Some(Prior::Value("-x".into())),
+            gnome_shortcut: true,
         }
+    }
+
+    #[test]
+    fn a_state_file_from_before_the_shortcut_decodes_with_it_unrecorded() {
+        let old = "tililix-default-terminal 1\ncinnamon_exec=unset\nend\n";
+        let state = State::decode(old).expect("an old file still decodes");
+        assert!(!state.gnome_shortcut);
+        assert_eq!(state.cinnamon_exec, Some(Prior::Unset));
+    }
+
+    #[test]
+    fn the_shortcut_record_is_one_exact_line() {
+        let with = |line: &str| format!("tililix-default-terminal 1\n{line}end\n");
+        assert!(State::decode(&with("gnome_shortcut=added\n")).is_some_and(|s| s.gnome_shortcut));
+        for bad in [
+            "gnome_shortcut=\n",
+            "gnome_shortcut=yes\n",
+            "gnome_shortcut=added \n",
+            "gnome_shortcut=added\ngnome_shortcut=added\n",
+        ] {
+            assert_eq!(State::decode(&with(bad)), None, "{bad:?}");
+        }
+        let unrecorded = State::default().encode();
+        assert!(!unrecorded.contains("gnome_shortcut"));
     }
 
     #[test]

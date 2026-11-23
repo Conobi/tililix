@@ -24,6 +24,9 @@ pub(crate) struct Env {
     /// The program of the installed desktop entry, `None` when there is none.
     pub(crate) exe: Option<PathBuf>,
     pub(crate) run_timeout: Duration,
+    /// Whether GSettings backends may read and write the user's real settings. Tests leave it
+    /// off, so no test ever reaches dconf.
+    pub(crate) system_settings: bool,
 }
 
 /// The installed desktop entry with this id (`gio::DesktopAppInfo` lives in a separate crate
@@ -51,6 +54,7 @@ impl Env {
             app_id,
             exe,
             run_timeout: RUN_TIMEOUT,
+            system_settings: true,
         }
     }
 

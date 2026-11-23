@@ -59,6 +59,27 @@ pub(crate) async fn probe(env: &Env) -> Option<BackendStatus> {
     Some(status_with(&settings, exe_of(env), &terminal_id_for_exec))
 }
 
+const MEDIA_KEYS: &str = "org.cinnamon.desktop.keybindings.media-keys";
+/// Cinnamon's "launch terminal" key; its default is `<Primary><Alt>t`.
+const TERMINAL_KEY: &str = "terminal";
+
+/// Whether Cinnamon's own terminal key is on Ctrl+Alt+T, which runs the `exec` this backend
+/// sets, so the key opens Tililix once it is the default.
+pub(crate) fn terminal_shortcut_follows() -> bool {
+    let Some(schema) =
+        gio::SettingsSchemaSource::default().and_then(|s| s.lookup(MEDIA_KEYS, true))
+    else {
+        return false;
+    };
+    schema.path().is_some()
+        && schema.has_key(TERMINAL_KEY)
+        && super::gnome_shortcut::binds_ctrl_alt_t(
+            &gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None),
+            TERMINAL_KEY,
+            super::gnome_shortcut::parse_accel,
+        )
+}
+
 /// Tililix's executable as UTF-8, when it has one.
 fn exe_of(env: &Env) -> Option<&str> {
     env.exe.as_deref().and_then(|p| p.to_str())
@@ -191,9 +212,13 @@ mod tests {
     /// A settings object on a memory backend over a compiled copy of the schema.
     /// `None` (and a `SKIPPED:` line) when `glib-compile-schemas` is absent.
     pub(super) fn memory_settings(name: &str) -> Option<(Sandbox, gio::Settings)> {
+        memory_settings_of(name, SCHEMA, SCHEMA_XML)
+    }
+
+    /// [`memory_settings`] for any schema `id` defined by `xml`.
+    fn memory_settings_of(name: &str, id: &str, xml: &str) -> Option<(Sandbox, gio::Settings)> {
         let dir = Sandbox::new(name, "");
-        std::fs::write(dir.root.join(format!("{SCHEMA}.gschema.xml")), SCHEMA_XML)
-            .expect("schema xml");
+        std::fs::write(dir.root.join(format!("{id}.gschema.xml")), xml).expect("schema xml");
         let compiled = std::process::Command::new("glib-compile-schemas")
             .arg(&dir.root)
             .status()
@@ -205,7 +230,7 @@ mod tests {
         }
         let source = gio::SettingsSchemaSource::from_directory(&dir.root, None, false)
             .expect("schema source");
-        let schema = source.lookup(SCHEMA, false).expect("schema");
+        let schema = source.lookup(id, false).expect("schema");
         let backend = gio::memory_settings_backend_new();
         let settings = gio::Settings::new_full(&schema, Some(&backend), None);
         Some((dir, settings))
@@ -375,5 +400,37 @@ mod tests {
         assert!(rollback_with(&settings, &state).is_err());
         assert_eq!(settings.string(EXEC), "tililix", "bad value never written");
         assert!(settings.user_value(EXEC_ARG).is_none());
+    }
+
+    #[test]
+    fn the_terminal_key_follows_when_it_holds_ctrl_alt_t() {
+        use super::super::gnome_shortcut::binds_ctrl_alt_t;
+        use super::super::test_support::fake_parse;
+        let xml = r#"<schemalist>
+  <schema id="org.cinnamon.desktop.keybindings.media-keys"
+          path="/org/cinnamon/desktop/keybindings/media-keys/">
+    <key name="terminal" type="as"><default>['&lt;Primary&gt;&lt;Alt&gt;t']</default>
+      <summary>t</summary><description>t</description></key>
+  </schema>
+</schemalist>"#;
+        let Some((_dir, settings)) = memory_settings_of("cin-terminal-key", MEDIA_KEYS, xml) else {
+            return;
+        };
+        assert!(
+            binds_ctrl_alt_t(&settings, TERMINAL_KEY, fake_parse),
+            "Cinnamon's default"
+        );
+        settings
+            .set_strv(TERMINAL_KEY, ["<Super>t"])
+            .expect("rebind");
+        assert!(!binds_ctrl_alt_t(&settings, TERMINAL_KEY, fake_parse));
+        settings
+            .set_strv(TERMINAL_KEY, Vec::<&str>::new())
+            .expect("unbind");
+        assert!(!binds_ctrl_alt_t(&settings, TERMINAL_KEY, fake_parse));
+        assert!(
+            !binds_ctrl_alt_t(&settings, "no-such-key", fake_parse),
+            "a missing key is no, not an abort"
+        );
     }
 }

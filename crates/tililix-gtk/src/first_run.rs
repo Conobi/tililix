@@ -1867,6 +1867,7 @@ mod tests {
     struct FakeDesktop {
         /// Kept alive: dropping it removes the tree.
         _sandbox: Sandbox,
+        _line: crate::default_terminal::test_support::ForcedShortcutLine,
         env: Rc<crate::default_terminal::Env>,
         list: std::path::PathBuf,
         state_file: std::path::PathBuf,
@@ -1885,6 +1886,8 @@ mod tests {
             FakeXdg::Honest => sandbox.install_list_reader(),
         }
         FakeDesktop {
+            // The Ctrl+Alt+T line is part of the row's height, so every fit measure carries it.
+            _line: crate::default_terminal::test_support::ForcedShortcutLine::new(),
             env: Rc::new(sandbox.env.clone()),
             list: sandbox.config("xdg-terminals.list"),
             state_file: sandbox.root.join("state/tililix/default-terminal"),
@@ -1967,18 +1970,27 @@ mod tests {
         assert!(list.has_css_class("boxed-list"), "a boxed list");
         assert!(shows_text(&list, CHECK_LABEL), "the first line");
         assert!(
-            shows_text(&list, "Another terminal is the default now"),
+            shows_text(
+                &list,
+                "Another terminal is the default now\nCtrl+Alt+T will open Tililix too"
+            ),
             "the second line names the current default"
         );
         let line = descendants::<gtk4::Label>(list.upcast_ref())
             .into_iter()
-            .find(|l| l.label().ends_with("is the default now"))
+            .find(|l| l.label().contains("is the default now"))
             .expect("the second line");
         assert!(line.has_css_class("subtitle"), "the row's dim subtitle");
+        assert_eq!(
+            line.label(),
+            "Another terminal is the default now\nCtrl+Alt+T will open Tililix too",
+            "the shortcut line follows the default's name"
+        );
         let row = check
             .ancestor(adw::ActionRow::static_type())
             .and_downcast::<adw::ActionRow>()
             .expect("an action row");
+        assert_eq!(row.subtitle_lines(), 2, "room for the shortcut line");
         assert_eq!(row.activatable_widget().as_ref(), Some(check.upcast_ref()));
         adw::prelude::ActionRowExt::activate(&row);
         assert!(check.is_active(), "the whole row toggles the check");

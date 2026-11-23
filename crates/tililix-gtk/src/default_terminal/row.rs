@@ -155,6 +155,7 @@ mod tests {
                 current_id: None,
             }],
             has_state,
+            shortcut_follows: false,
         }
     }
 
@@ -181,6 +182,7 @@ mod tests {
         let none = Status {
             backends: Vec::new(),
             has_state: false,
+            shortcut_follows: false,
         };
         assert!(!preferences_presentation(&none).visible);
     }

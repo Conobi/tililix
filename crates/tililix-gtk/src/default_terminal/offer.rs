@@ -11,13 +11,14 @@ use crate::bidi::user_text;
 /// Widget name of the checkbox, so a test can find it without its translated label.
 pub(crate) const CHECK_NAME: &str = "default-terminal-check";
 
-/// The checkbox's second line when the offer applies (supported, Tililix not default): who is
-/// the default now. `resolve` turns a terminal id into its display name.
+/// The checkbox's subtitle when the offer applies (supported, Tililix not default): who is the
+/// default now, then, on a new line, that Ctrl+Alt+T will open Tililix too when it will.
+/// `resolve` turns a terminal id into its display name.
 fn offer_for_with(status: &Status, resolve: impl Fn(&str) -> Option<String>) -> Option<String> {
     if !status.supported() || status.is_default() {
         return None;
     }
-    Some(match status.other_name_with(resolve) {
+    let current = match status.other_name_with(resolve) {
         Some(name) => gettext_f(
             // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default now. Max 50 chars. {name}: that terminal's name, e.g. `Ptyxis`, never translated.
             "{name} is the default terminal now",
@@ -25,6 +26,12 @@ fn offer_for_with(status: &Status, resolve: impl Fn(&str) -> Option<String>) -> 
         ),
         // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal now is another program, whose name could not be found. Max 50 chars.
         None => gettext("Another terminal is the default now"),
+    };
+    Some(if status.shortcut_follows {
+        // Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once the box is ticked. Max 50 chars. `Ctrl+Alt+T` is the key combination and is not translated.
+        format!("{current}\n{}", gettext("Ctrl+Alt+T will open Tililix too"))
+    } else {
+        current
     })
 }
 
@@ -120,6 +127,7 @@ pub(crate) async fn reveal(env: &Env, row: glib::WeakRef<adw::ActionRow>) {
     let (Some(caption), Some(row)) = (offer_for(&read), row.upgrade()) else {
         return;
     };
+    row.set_subtitle_lines(caption.lines().count().max(1) as i32);
     row.set_subtitle(&caption);
     if let Some(check) = row
         .activatable_widget()
@@ -139,6 +147,7 @@ mod tests {
         Status {
             backends,
             has_state: false,
+            shortcut_follows: false,
         }
     }
 
@@ -180,6 +189,41 @@ mod tests {
             offer_for_with(&status(vec![named("gone.desktop")]), resolve).as_deref(),
             Some(other)
         );
+    }
+
+    #[test]
+    fn the_shortcut_line_follows_the_flag() {
+        let mut other = status(vec![named("org.gnome.Ptyxis.desktop")]);
+        let plain = offer_for_with(&other, resolve).expect("an offer");
+        assert!(
+            !plain.contains('\n') && !plain.contains("Ctrl+Alt+T"),
+            "{plain:?}"
+        );
+        other.shortcut_follows = true;
+        assert_eq!(
+            offer_for_with(&other, resolve).as_deref(),
+            Some("Ptyxis is the default terminal now\nCtrl+Alt+T will open Tililix too")
+        );
+        let unnamed = BackendStatus {
+            current_id: None,
+            ..xdg(false)
+        };
+        let mut unknown = status(vec![unnamed]);
+        unknown.shortcut_follows = true;
+        assert_eq!(
+            offer_for_with(&unknown, resolve).as_deref(),
+            Some("Another terminal is the default now\nCtrl+Alt+T will open Tililix too")
+        );
+    }
+
+    #[test]
+    fn no_line_at_all_when_there_is_no_offer_even_if_the_shortcut_follows() {
+        let mut ours = status(vec![xdg(true)]);
+        ours.shortcut_follows = true;
+        assert_eq!(offer_for_with(&ours, resolve), None);
+        let mut none = status(Vec::new());
+        none.shortcut_follows = true;
+        assert_eq!(offer_for_with(&none, resolve), None);
     }
 
     #[test]

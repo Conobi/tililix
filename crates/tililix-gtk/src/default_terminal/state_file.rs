@@ -91,6 +91,7 @@ mod tests {
             kde_service: Some(Prior::Value("org.kde.konsole.desktop".into())),
             kde_application: Some(Prior::Unset),
             cinnamon_exec: None,
+            gnome_shortcut: true,
             cinnamon_exec_arg: None,
         }
     }
