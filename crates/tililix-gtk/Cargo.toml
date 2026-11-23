@@ -87,7 +87,7 @@ section = "x11"
 priority = "optional"
 revision = ""
 depends = "$auto, libegl1"
-recommends = "libcanberra0"
+recommends = "libcanberra0, xdg-terminal-exec"
 extended-description = """\
 Tililix is a customizable terminal emulator with a simple native GTK4
 interface, built on libghostty-vt and in the lineage of Tilix. It aims to
@@ -132,3 +132,4 @@ mesa-libEGL = "*"
 
 [package.metadata.generate-rpm.recommends]
 libcanberra = "*"
+xdg-terminal-exec = "*"

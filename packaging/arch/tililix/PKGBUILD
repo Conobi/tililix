@@ -8,7 +8,8 @@ url='https://github.com/Conobi/tililix'
 license=(MIT)
 depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
 makedepends=(gettext ncurses python-polib rust)
-optdepends=('libcanberra: event sounds')
+optdepends=('libcanberra: event sounds'
+            'xdg-terminal-exec: set Tililix as the default terminal')
 options=(!lto !debug)
 source=("$pkgname-$pkgver-src.tar.zst::@BASE_URL@/$pkgname-$pkgver-src.tar.zst"
         "zig-x86_64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL@")

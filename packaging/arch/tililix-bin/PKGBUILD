@@ -7,7 +7,8 @@ arch=(x86_64)
 url='https://github.com/Conobi/tililix'
 license=(MIT)
 depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
-optdepends=('libcanberra: event sounds')
+optdepends=('libcanberra: event sounds'
+            'xdg-terminal-exec: set Tililix as the default terminal')
 provides=(tililix)
 conflicts=(tililix)
 options=(!debug)
