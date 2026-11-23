@@ -56,6 +56,7 @@ impl Sandbox {
             app_id: TEST_ID.to_owned(),
             exe: Some(PathBuf::from("/usr/bin/tililix")),
             run_timeout: Duration::from_secs(5),
+            flatpak_info: root.join("flatpak-info"),
             system_settings: false,
         };
         assert!(

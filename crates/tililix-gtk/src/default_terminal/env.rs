@@ -24,6 +24,8 @@ pub(crate) struct Env {
     /// The program of the installed desktop entry, `None` when there is none.
     pub(crate) exe: Option<PathBuf>,
     pub(crate) run_timeout: Duration,
+    /// `/.flatpak-info`, which exists only inside a Flatpak sandbox.
+    pub(crate) flatpak_info: PathBuf,
     /// Whether GSettings backends may read and write the user's real settings. Tests leave it
     /// off, so no test ever reaches dconf.
     pub(crate) system_settings: bool,
@@ -54,14 +56,16 @@ impl Env {
             app_id,
             exe,
             run_timeout: RUN_TIMEOUT,
+            flatpak_info: PathBuf::from("/.flatpak-info"),
             system_settings: true,
         }
     }
 
-    /// Whether Tililix has a valid identity and an installed desktop entry; without both no
-    /// backend is available.
+    /// Whether Tililix has a valid identity and an installed desktop entry, and is not
+    /// sandboxed; otherwise no backend is available. Flatpak exports the entry under the same
+    /// id, yet no backend can reach the host's settings from inside the sandbox.
     pub(crate) fn usable(&self) -> bool {
-        valid_app_id(&self.app_id) && self.exe.is_some()
+        valid_app_id(&self.app_id) && self.exe.is_some() && !self.flatpak_info.exists()
     }
 
     /// The desktop-entry id the lists and probes use.

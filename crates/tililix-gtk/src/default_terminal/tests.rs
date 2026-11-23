@@ -230,6 +230,24 @@ fn without_a_usable_identity_nothing_is_supported_and_nothing_is_written() {
     assert_eq!(sandbox.read_config(LIST), None);
 }
 
+#[test]
+fn inside_a_flatpak_sandbox_nothing_is_supported_and_nothing_is_written() {
+    let _serial = serial();
+    let sandbox = Sandbox::new("flatpak", "");
+    sandbox.install_list_reader();
+    assert!(
+        status_of(&sandbox).supported(),
+        "no flatpak-info: unchanged"
+    );
+    std::fs::write(&sandbox.env.flatpak_info, "[Application]\n").expect("flatpak-info");
+    assert!(!status_of(&sandbox).supported());
+    assert!(matches!(
+        block_on(make_default(&sandbox.env)),
+        Err(Error::Io(_))
+    ));
+    assert_eq!(sandbox.read_config(LIST), None);
+}
+
 /// Tililix first, then something else put the previous default back behind its back.
 #[test]
 fn a_second_use_tililix_after_an_external_revert_keeps_the_oldest_state() {
