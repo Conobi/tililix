@@ -276,6 +276,7 @@ check_files() {
     /usr/share/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg \
     /usr/share/icons/hicolor/symbolic/apps/bi.cono.tililix.Tililix-symbolic.svg \
     /usr/share/terminfo/x/xterm-tililix-256color \
+    /usr/share/nautilus-python/extensions/tililix.py \
     /usr/share/locale/fr/LC_MESSAGES/tililix.mo \
     "$dir/LICENSE" \
     "$dir/THIRD-PARTY-NOTICES"; do

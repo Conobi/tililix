@@ -51,6 +51,9 @@ trap 'rm -rf "$scratch"' EXIT
   --dest "$root/share/locale" --desktop "$scratch/$APP_ID.desktop"
 install -Dm644 "$scratch/$APP_ID.desktop" "$root/share/applications/$APP_ID.desktop"
 
+# GNOME Files extension (loaded by nautilus-python when it is installed).
+install -Dm644 "$ROOT/data/nautilus/tililix.py" "$root/share/nautilus-python/extensions/tililix.py"
+
 # Icons.
 for icon in scalable/apps/$APP_ID.svg symbolic/apps/$APP_ID-symbolic.svg; do
   install -Dm644 "$ROOT/data/icons/hicolor/$icon" "$root/share/icons/hicolor/$icon"
