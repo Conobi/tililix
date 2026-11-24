@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 17:46+0100\n"
-"PO-Revision-Date: 2026-11-23 16:46+0000\n"
+"POT-Creation-Date: 2026-11-24 11:31+0100\n"
+"PO-Revision-Date: 2026-11-24 10:31+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: es\n"
@@ -879,80 +879,80 @@ msgstr "Terminal"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23 src=277daf3bb7de1df4 note=175fa0c35f202d2a out=b0c6d731c9568dd0
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when Tililix is the default terminal. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:101
+#: crates/tililix-gtk/src/default_terminal/mod.rs:103
 msgid "Tililix"
 msgstr "Tililix"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23 src=2cc809e1c57aa2ab note=03367c175f452ee7 out=c62cdedf35408f96
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when the name of the current default terminal cannot be found. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:105
+#: crates/tililix-gtk/src/default_terminal/mod.rs:107
 msgid "Another terminal"
 msgstr "Otro terminal"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=7854efccdef4e06e note=24f08edd432a7b2b out=0c700a90770793a3
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:146
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=7854efccdef4e06e note=50a97c22e12730ee out=2440e0f2bed1902a
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:149
 msgid "The terminal list is managed by another program"
-msgstr "Otro programa gestiona la lista de terminales"
+msgstr "La lista de terminales la gestiona otro programa"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=899423b01de0b811 note=8c428e20f575cbac out=f745a14894493682
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file is too big to edit safely. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:148
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=899423b01de0b811 note=e58024958e51d6cf out=d69aa2b0c3f60249
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is too big to edit safely. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:151
 msgid "The terminal list is too large to edit safely"
-msgstr "No es seguro editar una lista de terminales tan grande"
+msgstr "La lista de terminales es muy grande para editar sin riesgo"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=e34ea623c4751ebe note=4d2c2bddf5244e40 out=ab538de542c25812
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file does not hold valid text. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:150
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=e34ea623c4751ebe note=04703982a15f18ef out=ab538de542c25812
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file does not hold valid text. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:153
 msgid "The terminal list is not valid text"
 msgstr "La lista de terminales no es texto válido"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=04514dff23511a7b note=600762c150f1802d out=559dfd0eeeb6d032
-#. Translators: [toast] Preferences › General › Default Terminal. Writing or reading the default terminal failed for another reason. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:152
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=04514dff23511a7b note=3aadc453479019ea out=773c566e3a554338
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. Writing or reading the default terminal failed for another reason. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:155
 msgid "The default terminal could not be changed"
-msgstr "No se ha podido cambiar el terminal predeterminado"
+msgstr "No se pudo cambiar el terminal predeterminado"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=f73a97539e6aa6b2 note=05e72531797b20d4 out=7109e2b8710adb8f
-#. Translators: [toast] Preferences › General › Default Terminal. The change was written but the system still names another terminal; it was undone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:154
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=f73a97539e6aa6b2 note=85252ae79db26f17 out=cc86fdbfd33055f0
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. The change was written but the system still names another terminal; it was undone. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:157
 msgid "The system did not pick Tililix as the default"
-msgstr "El sistema no ha elegido Tililix como predeterminado"
+msgstr "El sistema no eligió Tililix como predeterminado"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=f9ace22b0ac7d4aa note=024e3619b8e079fe out=72a927a831b12e8b
-#. Translators: [toast] Preferences › General › Default Terminal. A system tool did not answer in time. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:156
-msgid "A system tool did not answer in time"
-msgstr "Una herramienta del sistema no ha respondido a tiempo"
-
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=5486b5fd5550aed8 note=7ee33166f64ad4d3 out=1f05e0e9b37608d7
-#. Translators: [toast] Preferences › General › Default Terminal. A change failed and going back also failed. Max 60 chars.
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=f9ace22b0ac7d4aa note=1e142768b52b9451 out=8d88b683f3a0b46d
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A system tool did not answer in time. Max 60 chars.
 #: crates/tililix-gtk/src/default_terminal/mod.rs:159
+msgid "A system tool did not answer in time"
+msgstr "Una herramienta del sistema no respondió a tiempo"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=5486b5fd5550aed8 note=71e8c30aa881b997 out=f0a980eff414d303
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A change failed and going back also failed. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:162
 msgid "The previous default terminal could not be fully restored"
-msgstr "El terminal predeterminado anterior no se restauró del todo"
+msgstr "No se restauró del todo el terminal predeterminado anterior"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=e2f4416a9af46922 note=14f458a25fa10903 out=67077e10a8286faa
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default now. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:24
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=7135e0d75319ee62 note=8f6f109a9762958f out=f0b91eb7ba321f93
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default at this moment, before any change. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:23
 #, rust-format
-msgid "{name} is the default terminal now"
-msgstr "{name} es ahora el terminal predeterminado"
+msgid "{name} is currently the default terminal"
+msgstr "{name} es actualmente el terminal predeterminado"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=dca10f67d43247f3 note=43f55318b33be34f out=4ea2e007a75e191e
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal now is another program, whose name could not be found. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:28
-msgid "Another terminal is the default now"
-msgstr "Otro terminal es ahora el predeterminado"
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=b87947bae590d697 note=c9b8da172c8d9430 out=fbb1305eec7aad81
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal at this moment, before any change, is another program, whose name could not be found. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:27
+msgid "Another terminal is currently the default"
+msgstr "Otro terminal es actualmente el predeterminado"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-23 src=357bae8ea3be737b note=3230ae5305d01f4d out=c902ff5d8161a6f8
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once the box is ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:32
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=357bae8ea3be737b note=f8734204e57d79b0 out=c902ff5d8161a6f8
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once Start is pressed with the box ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:31
 msgid "Ctrl+Alt+T will open Tililix too"
 msgstr "Ctrl+Alt+T también abrirá Tililix"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23 src=96eef6c577c0ffbe note=fb893e21978823d4 out=0c532ea7e2b77c1f
 #. Translators: [check-label] First-run setup › Last step. Ticked, Start Using Tililix also makes Tililix the system's default terminal. Max 40 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:67
+#: crates/tililix-gtk/src/default_terminal/offer.rs:66
 msgid "Make Tililix my default terminal"
 msgstr "Hacer Tililix mi terminal predeterminado"
 
@@ -4048,6 +4048,15 @@ msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 "terminal;shell;prompt;command;commandline;tiling;intérprete;indicador;comando;línea "
 "de comandos;mosaico;"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-23 src=e2f4416a9af46922 note=14f458a25fa10903 out=67077e10a8286faa
+#, rust-format
+#~ msgid "{name} is the default terminal now"
+#~ msgstr "{name} es ahora el terminal predeterminado"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-23 src=dca10f67d43247f3 note=43f55318b33be34f out=4ea2e007a75e191e
+#~ msgid "Another terminal is the default now"
+#~ msgstr "Otro terminal es ahora el predeterminado"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04 src=e3159781e60bae62 note=5d68e5b6839184a8 out=6b05bf287b0d7b0f
 #~ msgid "Switch panes"

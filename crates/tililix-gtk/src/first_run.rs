@@ -1972,18 +1972,18 @@ mod tests {
         assert!(
             shows_text(
                 &list,
-                "Another terminal is the default now\nCtrl+Alt+T will open Tililix too"
+                "Another terminal is currently the default\nCtrl+Alt+T will open Tililix too"
             ),
             "the second line names the current default"
         );
         let line = descendants::<gtk4::Label>(list.upcast_ref())
             .into_iter()
-            .find(|l| l.label().contains("is the default now"))
+            .find(|l| l.label().contains("currently the default"))
             .expect("the second line");
         assert!(line.has_css_class("subtitle"), "the row's dim subtitle");
         assert_eq!(
             line.label(),
-            "Another terminal is the default now\nCtrl+Alt+T will open Tililix too",
+            "Another terminal is currently the default\nCtrl+Alt+T will open Tililix too",
             "the shortcut line follows the default's name"
         );
         let row = check

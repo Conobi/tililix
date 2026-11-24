@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-23 17:46+0100\n"
+"POT-Creation-Date: 2026-11-24 11:31+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -750,68 +750,68 @@ msgid "Terminal"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when Tililix is the default terminal. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:101
+#: crates/tililix-gtk/src/default_terminal/mod.rs:103
 msgid "Tililix"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when the name of the current default terminal cannot be found. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:105
+#: crates/tililix-gtk/src/default_terminal/mod.rs:107
 msgid "Another terminal"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:146
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:149
 msgid "The terminal list is managed by another program"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file is too big to edit safely. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:148
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is too big to edit safely. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:151
 msgid "The terminal list is too large to edit safely"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. A terminal list file does not hold valid text. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:150
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file does not hold valid text. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:153
 msgid "The terminal list is not valid text"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. Writing or reading the default terminal failed for another reason. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:152
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. Writing or reading the default terminal failed for another reason. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:155
 msgid "The default terminal could not be changed"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. The change was written but the system still names another terminal; it was undone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:154
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. The change was written but the system still names another terminal; it was undone. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:157
 msgid "The system did not pick Tililix as the default"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. A system tool did not answer in time. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:156
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A system tool did not answer in time. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:159
 msgid "A system tool did not answer in time"
 msgstr ""
 
-#. Translators: [toast] Preferences › General › Default Terminal. A change failed and going back also failed. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:159
+#. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A change failed and going back also failed. Max 60 chars.
+#: crates/tililix-gtk/src/default_terminal/mod.rs:162
 msgid "The previous default terminal could not be fully restored"
 msgstr ""
 
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default now. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:24
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default at this moment, before any change. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:23
 #, rust-format
-msgid "{name} is the default terminal now"
+msgid "{name} is currently the default terminal"
 msgstr ""
 
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal now is another program, whose name could not be found. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:28
-msgid "Another terminal is the default now"
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal at this moment, before any change, is another program, whose name could not be found. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:27
+msgid "Another terminal is currently the default"
 msgstr ""
 
-#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once the box is ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:32
+#. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once Start is pressed with the box ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
+#: crates/tililix-gtk/src/default_terminal/offer.rs:31
 msgid "Ctrl+Alt+T will open Tililix too"
 msgstr ""
 
 #. Translators: [check-label] First-run setup › Last step. Ticked, Start Using Tililix also makes Tililix the system's default terminal. Max 40 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:67
+#: crates/tililix-gtk/src/default_terminal/offer.rs:66
 msgid "Make Tililix my default terminal"
 msgstr ""
 

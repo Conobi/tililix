@@ -207,7 +207,7 @@ path = "crates/tililix-gtk/src/compositor_blur.rs"
 reason = "Wayland blur probe failures, logged only"
 
 # Default-terminal backends: errors only reach the log; the toast uses the fixed
-# translated texts of `Error::toast`.
+# translated texts of `Error::message`.
 [[allow]]
 path = "crates/tililix-gtk/src/default_terminal/cinnamon.rs"
 pattern = '^(the current value of \{key\}|Tililix has no usable executable|the Cinnamon (terminal setting is locked|schema vanished)|unsafe saved value for \{key\})'

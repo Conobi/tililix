@@ -30,6 +30,8 @@ pub(crate) use row::row;
 use tililix_core::default_terminal::State;
 use tililix_i18n::gettext;
 
+use crate::bidi::user_text;
+
 /// A place the default terminal is recorded, in write order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Backend {
@@ -118,6 +120,7 @@ impl Status {
             .as_deref()
             .and_then(resolve)
             .filter(|name| !name.is_empty())
+            .map(|name| user_text(&name))
     }
 }
 
@@ -142,20 +145,20 @@ impl Error {
     /// The text of the failure toast.
     pub(crate) fn message(&self) -> String {
         match self {
-            // Translators: [toast] Preferences › General › Default Terminal. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
             Error::Symlinked => gettext("The terminal list is managed by another program"),
-            // Translators: [toast] Preferences › General › Default Terminal. A terminal list file is too big to edit safely. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is too big to edit safely. Max 60 chars.
             Error::TooLarge => gettext("The terminal list is too large to edit safely"),
-            // Translators: [toast] Preferences › General › Default Terminal. A terminal list file does not hold valid text. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file does not hold valid text. Max 60 chars.
             Error::NotUtf8 => gettext("The terminal list is not valid text"),
-            // Translators: [toast] Preferences › General › Default Terminal. Writing or reading the default terminal failed for another reason. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. Writing or reading the default terminal failed for another reason. Max 60 chars.
             Error::Io(_) => gettext("The default terminal could not be changed"),
-            // Translators: [toast] Preferences › General › Default Terminal. The change was written but the system still names another terminal; it was undone. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. The change was written but the system still names another terminal; it was undone. Max 60 chars.
             Error::Verify(_) => gettext("The system did not pick Tililix as the default"),
-            // Translators: [toast] Preferences › General › Default Terminal. A system tool did not answer in time. Max 60 chars.
+            // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A system tool did not answer in time. Max 60 chars.
             Error::Timeout => gettext("A system tool did not answer in time"),
             Error::RollbackIncomplete => {
-                // Translators: [toast] Preferences › General › Default Terminal. A change failed and going back also failed. Max 60 chars.
+                // Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A change failed and going back also failed. Max 60 chars.
                 gettext("The previous default terminal could not be fully restored")
             }
         }
@@ -506,6 +509,13 @@ mod unit_tests {
                 "{id:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_other_terminals_name_loses_bidi_controls() {
+        let evil = status(&[(false, Some("evil.desktop"))]);
+        let name = evil.other_name_with(|_| Some("Te\u{202e}rm".into()));
+        assert_eq!(name.as_deref(), Some("Term"));
     }
 
     #[test]
