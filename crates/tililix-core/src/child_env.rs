@@ -116,8 +116,8 @@ pub struct Restore<'a> {
 /// `TILILIX_PANE`. Our values always replace inherited ones.
 ///
 /// `TERM` is chosen per spawn by the caller (whether the
-/// `xterm-tililix` entry is installed); `TERMINFO` and `TERMINFO_DIRS` are
-/// never set or removed.
+/// `xterm-tililix-256color` entry is installed); `TERMINFO` and
+/// `TERMINFO_DIRS` are never set or removed.
 /// `TERM_FEATURES` advertises OSC 52 writes only when `clipboard_write`
 /// (the `[clipboard] write` policy at spawn; the child keeps that answer).
 pub fn child_env(
@@ -216,11 +216,11 @@ mod tests {
 
     #[test]
     fn term_is_the_callers_string_and_replaces_an_inherited_one() {
-        let env = env_with_term(&[("TERM", "xterm-kitty")], None, "xterm-tililix");
-        assert_eq!(env["TERM"], "xterm-tililix");
+        let env = env_with_term(&[("TERM", "xterm-kitty")], None, "xterm-tililix-256color");
+        assert_eq!(env["TERM"], "xterm-tililix-256color");
         let raw = child_env(
             pairs(&[("TERM", "linux")]),
-            "xterm-tililix",
+            "xterm-tililix-256color",
             None,
             &[],
             true,

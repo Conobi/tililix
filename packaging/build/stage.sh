@@ -69,9 +69,9 @@ fi
 chmod 644 "$root/share/metainfo/$APP_ID.metainfo.xml"
 
 # Terminfo, compiled with extended capabilities.
-tic -x -o "$root/share/terminfo" "$ROOT/packaging/terminfo/xterm-tililix.terminfo"
-[ -f "$root/share/terminfo/x/xterm-tililix" ] ||
-  die "tic did not write share/terminfo/x/xterm-tililix"
+tic -x -o "$root/share/terminfo" "$ROOT/packaging/terminfo/xterm-tililix-256color.terminfo"
+[ -f "$root/share/terminfo/x/xterm-tililix-256color" ] ||
+  die "tic did not write share/terminfo/x/xterm-tililix-256color"
 
 # Notices.
 install -Dm644 "$ROOT/LICENSE" "$root/$licdir/LICENSE"

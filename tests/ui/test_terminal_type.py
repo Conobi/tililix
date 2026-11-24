@@ -1,4 +1,4 @@
-"""TERM seen by a pane's child: xterm-256color without the entry, xterm-tililix once it is found.
+"""TERM seen by a pane's child: xterm-256color without the entry, xterm-tililix-256color once it is found.
 
 Own instance under a private XDG_CONFIG_HOME and a private TERMINFO directory the
 test fills while the app runs: a pane opened afterwards must see the change.
@@ -59,5 +59,5 @@ def test_term_follows_the_installed_entry_at_each_spawn(term_app, tmp_path):
     app, terminfo = term_app
     assert _term_of_new_tab(app, tmp_path / "before") == "xterm-256color"
     (terminfo / "x").mkdir()
-    (terminfo / "x" / "xterm-tililix").write_bytes(b"placeholder: only its presence is probed")
-    assert _term_of_new_tab(app, tmp_path / "after") == "xterm-tililix"
+    (terminfo / "x" / "xterm-tililix-256color").write_bytes(b"placeholder: only its presence is probed")
+    assert _term_of_new_tab(app, tmp_path / "after") == "xterm-tililix-256color"

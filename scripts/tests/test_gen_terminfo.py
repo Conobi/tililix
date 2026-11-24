@@ -124,7 +124,7 @@ def test_render_is_exact_and_deterministic():
     head = [i for i, line in enumerate(lines) if not line.startswith("#")][0]
     assert all(line.startswith("# ") for line in lines[:head])
     assert commit in lines[1]
-    assert lines[head] == "xterm-tililix|Tililix terminal emulator,"
+    assert lines[head] == "xterm-tililix-256color|Tililix terminal emulator,"
     assert lines[head + 1:head + 4] == ["\tam,", "\tcolors#256,", "\tSe=\\E[0 q,"]
     assert text.endswith("\trs1=\\E]\\E\\\\\\Ec,\n")
 
@@ -159,7 +159,7 @@ def test_the_real_table_parses_whole():
 def test_the_entry_is_named_for_tililix_and_claims_no_overline():
     text = SHIPPED.read_text(encoding="utf-8")
     entry = [l for l in text.splitlines() if not l.startswith("#")]
-    assert entry[0] == "xterm-tililix|Tililix terminal emulator,"
+    assert entry[0] == "xterm-tililix-256color|Tililix terminal emulator,"
     assert not any(l.strip().startswith(("Smol", "Rmol")) for l in entry)
     assert "\tSe=\\E[0 q," in entry
 
@@ -168,7 +168,7 @@ def test_the_entry_is_named_for_tililix_and_claims_no_overline():
 def test_the_entry_compiles_with_tic_and_reads_back(tmp_path):
     subprocess.run(["tic", "-x", "-o", str(tmp_path), str(SHIPPED)], check=True, capture_output=True, text=True)
     shown = subprocess.run(
-        ["infocmp", "-x", "-A", str(tmp_path), "xterm-tililix"], check=True, capture_output=True, text=True
+        ["infocmp", "-x", "-A", str(tmp_path), "xterm-tililix-256color"], check=True, capture_output=True, text=True
     ).stdout
     for cap in ("Smulx=", "Setulc=", "Sync=", "Tc,", "Se=\\E[0 q", "kf63="):
         assert cap in shown, cap

@@ -1,8 +1,11 @@
 //! The `TERM` a pane's child gets, chosen by whether Tililix's own terminfo
 //! entry is installed.
 
-/// Name of Tililix's own terminfo entry.
-pub const TERM_TILILIX: &str = "xterm-tililix";
+/// Name of Tililix's own terminfo entry. Both halves are matched by name in
+/// the wild: Debian's and Ubuntu's stock `.bashrc` colour the prompt only for
+/// `*-256color`, and set the window title (as tmux enables its title, focus and
+/// clipboard features) only for `xterm*`.
+pub const TERM_TILILIX: &str = "xterm-tililix-256color";
 
 /// The entry every ncurses carries; a child gets it when ours is absent.
 pub const TERM_FALLBACK: &str = "xterm-256color";
@@ -22,7 +25,7 @@ mod tests {
 
     #[test]
     fn the_entry_is_used_only_when_installed() {
-        assert_eq!(term_for(true), "xterm-tililix");
+        assert_eq!(term_for(true), "xterm-tililix-256color");
         assert_eq!(term_for(false), "xterm-256color");
     }
 }

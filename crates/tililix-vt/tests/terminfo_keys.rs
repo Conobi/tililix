@@ -13,7 +13,7 @@ use tililix_vt::{
 
 const ENTRY: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../packaging/terminfo/xterm-tililix.terminfo"
+    "/../../packaging/terminfo/xterm-tililix-256color.terminfo"
 );
 
 /// Capabilities that are not keys: checked by `mouse_and_focus_capabilities_match_the_reports`.

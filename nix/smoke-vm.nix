@@ -100,7 +100,7 @@ let
         "share/metainfo/bi.cono.tililix.Tililix.metainfo.xml",
         "share/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg",
         "share/icons/hicolor/symbolic/apps/bi.cono.tililix.Tililix-symbolic.svg",
-        "share/terminfo/x/xterm-tililix",
+        "share/terminfo/x/xterm-tililix-256color",
         "share/locale/fr/LC_MESSAGES/tililix.mo",
     ]:
         machine.succeed("test -e ${tililix}/" + path)
@@ -113,7 +113,7 @@ let
         "${tililix}/share/metainfo/bi.cono.tililix.Tililix.metainfo.xml"
     )
     # TERMINFO_DIRS must reach the package's entry (spec: installing the package is enough).
-    machine.succeed(as_alice("infocmp -x xterm-tililix > /dev/null"))
+    machine.succeed(as_alice("infocmp -x xterm-tililix-256color > /dev/null"))
   '';
 
   sessionEnv = "XDG_RUNTIME_DIR=/run/user/1000 TILILIX_SMOKE_SESSION=1 SMOKE_T_FIRST=240";

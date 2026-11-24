@@ -275,7 +275,7 @@ check_files() {
     /usr/share/metainfo/bi.cono.tililix.Tililix.metainfo.xml \
     /usr/share/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg \
     /usr/share/icons/hicolor/symbolic/apps/bi.cono.tililix.Tililix-symbolic.svg \
-    /usr/share/terminfo/x/xterm-tililix \
+    /usr/share/terminfo/x/xterm-tililix-256color \
     /usr/share/locale/fr/LC_MESSAGES/tililix.mo \
     "$dir/LICENSE" \
     "$dir/THIRD-PARTY-NOTICES"; do
@@ -337,7 +337,7 @@ check_validators() {
     fail "desktop-file-validate"
   appstreamcli validate --no-net /usr/share/metainfo/bi.cono.tililix.Tililix.metainfo.xml ||
     fail "appstreamcli validate"
-  as_user infocmp -x xterm-tililix >/dev/null || fail "infocmp -x xterm-tililix"
+  as_user infocmp -x xterm-tililix-256color >/dev/null || fail "infocmp -x xterm-tililix-256color"
 }
 
 # Kills everything the smoke user runs (the display server, the compositor).
@@ -464,7 +464,7 @@ session_main() {
   [ "${TILILIX_SMOKE_SESSION:-}" = 1 ] ||
     fail "refusing to use a display: TILILIX_SMOKE_SESSION is not 1"
   command -v tililix >/dev/null 2>&1 || fail "tililix is not on PATH"
-  term_expect="${SMOKE_EXPECT_TERM:-xterm-tililix}"
+  term_expect="${SMOKE_EXPECT_TERM:-xterm-tililix-256color}"
 
   SESSION_TMP="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/tililix-smoke.XXXXXX")"
   trap session_exit EXIT

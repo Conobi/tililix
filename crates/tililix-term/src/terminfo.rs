@@ -71,8 +71,8 @@ pub fn search_dirs(env: &SearchEnv) -> Vec<PathBuf> {
 }
 
 /// Whether a regular file for `name` exists under any of `dirs`, in the
-/// first-letter layout (`x/xterm-tililix`) or the hexadecimal one some ncurses
-/// builds use (`78/xterm-tililix`). A name with a separator never matches.
+/// first-letter layout (`x/xterm-tililix-256color`) or the hexadecimal one some ncurses
+/// builds use (`78/xterm-tililix-256color`). A name with a separator never matches.
 fn has_entry(dirs: &[PathBuf], name: &str) -> bool {
     let Some(first) = name.chars().next() else {
         return false;
@@ -181,12 +181,12 @@ mod tests {
     #[test]
     fn the_first_letter_layout_and_the_hashed_layout_are_both_found() {
         let a = Scratch::new("letter");
-        a.put("x/xterm-tililix");
+        a.put("x/xterm-tililix-256color");
         let b = Scratch::new("hex");
-        b.put("78/xterm-tililix");
+        b.put("78/xterm-tililix-256color");
         for dir in [&a, &b] {
             let dirs = [dir.0.clone()];
-            assert!(has_entry(&dirs, "xterm-tililix"), "{:?}", dir.0);
+            assert!(has_entry(&dirs, "xterm-tililix-256color"), "{:?}", dir.0);
         }
     }
 
@@ -194,39 +194,40 @@ mod tests {
     fn a_missing_file_a_directory_and_a_wrong_name_are_not_an_entry() {
         let s = Scratch::new("miss");
         let dirs = [s.0.clone()];
-        assert!(!has_entry(&dirs, "xterm-tililix"));
-        std::fs::create_dir_all(s.0.join("x/xterm-tililix")).expect("a directory of that name");
+        assert!(!has_entry(&dirs, "xterm-tililix-256color"));
+        std::fs::create_dir_all(s.0.join("x/xterm-tililix-256color"))
+            .expect("a directory of that name");
         assert!(
-            !has_entry(&dirs, "xterm-tililix"),
+            !has_entry(&dirs, "xterm-tililix-256color"),
             "a directory is not an entry"
         );
         s.put("x/xterm-other");
-        assert!(!has_entry(&dirs, "xterm-tililix"));
+        assert!(!has_entry(&dirs, "xterm-tililix-256color"));
         assert!(!has_entry(&dirs, ""), "an empty name matches nothing");
     }
 
     #[test]
     fn the_entry_is_found_through_each_variable() {
         let s = Scratch::new("vars");
-        s.put("x/xterm-tililix");
+        s.put("x/xterm-tililix-256color");
         let root = s.0.to_str().expect("utf-8 temp dir");
         assert!(entry_installed(
-            "xterm-tililix",
+            "xterm-tililix-256color",
             &env(Some(root), None, None)
         ));
         assert!(entry_installed(
-            "xterm-tililix",
+            "xterm-tililix-256color",
             &env(None, None, Some(&format!("/nonexistent:{root}")))
         ));
         let home = Scratch::new("home");
-        home.put(".terminfo/x/xterm-tililix");
+        home.put(".terminfo/x/xterm-tililix-256color");
         assert!(entry_installed(
-            "xterm-tililix",
+            "xterm-tililix-256color",
             &env(None, home.0.to_str(), None)
         ));
         assert!(
             !entry_installed(
-                "xterm-tililix",
+                "xterm-tililix-256color",
                 &env(
                     Some("/nonexistent"),
                     Some("/nonexistent"),
@@ -238,16 +239,16 @@ mod tests {
 
     /// The machine running the tests may have the entry installed system-wide.
     fn system_has_it() -> bool {
-        has_entry(&SYSTEM_DIRS.map(PathBuf::from), "xterm-tililix")
+        has_entry(&SYSTEM_DIRS.map(PathBuf::from), "xterm-tililix-256color")
     }
 
     #[test]
     fn a_hostile_name_cannot_leave_the_directory() {
         let s = Scratch::new("hostile");
-        s.put("x/xterm-tililix");
+        s.put("x/xterm-tililix-256color");
         let dirs = [s.0.join("sub")];
-        assert!(!has_entry(&dirs, "../x/xterm-tililix"));
-        assert!(!has_entry(&dirs, "x/../x/xterm-tililix"));
+        assert!(!has_entry(&dirs, "../x/xterm-tililix-256color"));
+        assert!(!has_entry(&dirs, "x/../x/xterm-tililix-256color"));
     }
 
     #[test]
