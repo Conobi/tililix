@@ -125,7 +125,6 @@ pub(crate) fn row(env: Rc<Env>, toast: Rc<dyn Fn(adw::Toast)>) -> adw::ActionRow
         .valign(gtk4::Align::Center)
         .build();
     row.add_suffix(&button);
-    row.set_activatable_widget(Some(&button));
 
     let controller = Rc::new(Controller {
         env,
