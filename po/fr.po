@@ -8,7 +8,7 @@ msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
 "POT-Creation-Date: 2026-11-24 11:31+0100\n"
-"PO-Revision-Date: 2026-11-24 10:31+0000\n"
+"PO-Revision-Date: 2026-11-24 14:59+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: fr\n"
@@ -4055,6 +4055,20 @@ msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 "terminal;shell;prompt;command;commandline;tiling;invite;commande;ligne de "
 "commande;mosaïque;"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=9f13535f0a432ef8 note=efcb8ce8e5ec68ce out=e308cb026a2b7e84
+#. Translators: [menu-item] GNOME Files › folder context menu. Opens a Tililix window in the selected folder. Max 30 chars.
+#: data/nautilus/tililix.py:125
+msgctxt "files-menu"
+msgid "Open in Tililix"
+msgstr "Ouvrir dans Tililix"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-24 src=1561cb83c3c2096d note=67b086b46daae3d1 out=f365816680f0d273
+#. Translators: [menu-item] GNOME Files › empty-space context menu. Opens a Tililix window in the folder being viewed. Max 30 chars.
+#: data/nautilus/tililix.py:142
+msgctxt "files-menu"
+msgid "Open Tililix Here"
+msgstr "Ouvrir Tililix ici"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23 src=e2f4416a9af46922 note=14f458a25fa10903 out=8ba2b86fdd528085
 #, rust-format
