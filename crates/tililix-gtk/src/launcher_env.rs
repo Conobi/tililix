@@ -366,6 +366,11 @@ mod tests {
             proof: Proof::NoLaunch,
         },
         Reviewed {
+            file: "default_terminal/offer.rs",
+            line: "AppInfoExt::display_name(",
+            proof: Proof::NoLaunch,
+        },
+        Reviewed {
             file: "launcher_env.rs",
             line: "struct SchemeHandler(gio::AppInfo)",
             proof: Proof::NoLaunch,
