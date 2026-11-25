@@ -115,9 +115,21 @@ impl TerminalWidget {
     }
 
     /// Returns the most recent OSC window title, else the launched command's
-    /// name (see `Launch::title`), else empty.
+    /// name (see `Launch::title`), else empty. Never the derived title: the
+    /// shaders' Title event and its callers want only what a program sent.
     pub fn current_title(&self) -> String {
         self.imp().current_title.borrow().clone()
+    }
+
+    /// What the tab and pane header show: [`Self::current_title`], else the title derived
+    /// from the pane's process (shell directory or running program), else empty.
+    pub fn display_title(&self) -> String {
+        let sent = self.current_title();
+        if sent.is_empty() {
+            self.imp().derived_title.borrow().clone()
+        } else {
+            sent
+        }
     }
 
     /// Returns the Pango font family configured for this terminal.
