@@ -29,8 +29,8 @@ use tililix_i18n::{gettext, gettext_noop, pgettext, Lang};
 
 /// The dialog's CSS class; tests find the dialog by it.
 const CSS_CLASS: &str = "first-run";
-/// About 480×520: every step fits without scrolling, and the first window stays visible.
-const DIALOG_SIZE: (i32, i32) = (480, 520);
+/// The dialog's content width, logical px. Its height follows the step shown ([`Session::fit`]).
+const DIALOG_WIDTH: i32 = 480;
 /// Each step's side margin, logical px: every step's content sits on one column this far
 /// from both sides of the dialog.
 const SIDE_MARGIN: i32 = 30;
@@ -107,6 +107,8 @@ const FONT_PREVIEW_HEIGHT: i32 = 64;
 /// CSS class of the two lists that scroll inside their own box: the typefaces and a long
 /// shader list. Nothing else in the steps scrolls.
 const INNER_LIST_CLASS: &str = "first-run-inner-list";
+/// The scroller around each step in the carousel.
+const STEP_SCROLLER_CLASS: &str = "first-run-step";
 /// Height past which the Shaders step's list scrolls inside its box (about six rows).
 const SHADER_LIST_HEIGHT: i32 = 300;
 /// Space above and below every step's title and subtitle, logical px.
@@ -388,7 +390,8 @@ impl Session {
         let Some(&step) = self.steps.get(index) else {
             return;
         };
-        self.at.set(index);
+        // The taller of both while the pages slide; `page-changed` settles on the new one.
+        self.fit(&[self.at.replace(index), index]);
         let page = self
             .carousel
             .nth_page(u32::try_from(index).unwrap_or(u32::MAX));
@@ -404,6 +407,30 @@ impl Session {
             _ => &self.forward,
         };
         self.dialog.set_default_widget(Some(default));
+    }
+
+    /// Sets the dialog's height to the header, the tallest of `steps` and the dots, so the step
+    /// shown fills the dialog with no space reserved for another step or a hidden row.
+    fn fit(&self, steps: &[usize]) {
+        let Some(toolbar) = self.carousel.ancestor(adw::ToolbarView::static_type()) else {
+            return;
+        };
+        let natural =
+            |widget: &gtk4::Widget| widget.measure(gtk4::Orientation::Vertical, DIALOG_WIDTH).1;
+        let tallest = steps
+            .iter()
+            .filter_map(|&index| u32::try_from(index).ok())
+            .filter(|&index| index < self.carousel.n_pages())
+            .map(|index| natural(&self.carousel.nth_page(index)))
+            .max()
+            .unwrap_or(0);
+        // Once laid out, the header and dots take what they were given; before, what they ask.
+        let chrome = if self.carousel.height() > 0 {
+            toolbar.height() - self.carousel.height()
+        } else {
+            natural(&toolbar) - natural(self.carousel.upcast_ref())
+        };
+        self.dialog.set_content_height(chrome + tallest);
     }
 
     /// Ticks the card of the draft's theme, or none when that theme has no card.
@@ -588,8 +615,7 @@ fn present_with(app: &Application, window: &Window, env: Rc<crate::default_termi
     let welcome = gettext("Welcome");
     let dialog = adw::Dialog::new();
     dialog.set_title(&welcome);
-    dialog.set_content_width(DIALOG_SIZE.0);
-    dialog.set_content_height(DIALOG_SIZE.1);
+    dialog.set_content_width(DIALOG_WIDTH);
     dialog.set_can_close(false);
     dialog.add_css_class(CSS_CLASS);
     let nav = adw::NavigationView::new();
@@ -673,7 +699,18 @@ fn present_with(app: &Application, window: &Window, env: Rc<crate::default_termi
             Step::Effects => effects_step(&session, effects.clone().unwrap_or_default()),
             Step::Ready => ready_step(&session),
         };
-        carousel.append(&page);
+        // A scroller per step, so one step's minimum height never sizes the dialog on
+        // another (the carousel's minimum is its tallest page's). It only scrolls on a screen
+        // too short for the step.
+        carousel.append(
+            &gtk4::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk4::PolicyType::Never)
+                .propagate_natural_height(true)
+                .hexpand(true)
+                .css_classes([STEP_SCROLLER_CLASS])
+                .child(&page)
+                .build(),
+        );
     }
     let weak = Rc::downgrade(&session);
     back.connect_clicked(move |_| {
@@ -715,6 +752,26 @@ fn present_with(app: &Application, window: &Window, env: Rc<crate::default_termi
         &toolbar, &welcome, STEPS_TAG,
     ));
     session.show(0);
+    // Refit once styled (the first fit ran before the dialog had a root), when a slide ends,
+    // and when the default-terminal offer shows or hides.
+    let weak = Rc::downgrade(&session);
+    dialog.connect_map(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.fit(&[session.at.get()]);
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    carousel.connect_page_changed(move |_, index| {
+        if let Some(session) = weak.upgrade() {
+            session.fit(&[index as usize]);
+        }
+    });
+    let weak = Rc::downgrade(&session);
+    session.default_offer.list.connect_visible_notify(move |_| {
+        if let Some(session) = weak.upgrade() {
+            session.fit(&[session.at.get()]);
+        }
+    });
     let weak = Rc::downgrade(&session);
     dialog.connect_closed(move |_| {
         if let Some(session) = weak.upgrade() {
@@ -1387,7 +1444,7 @@ fn ready_step(session: &Rc<Session>) -> gtk4::Box {
     page.prepend(&check);
     // Gaps are margins (the page's own spacing is 0), each the space above its block.
     page.set_spacing(0);
-    // Anchored to the dots: the 18 below Start stays 18 whether or not the row is shown.
+    // Anchored to the dots: while a taller step slides away, the space stays above the check.
     page.set_valign(gtk4::Align::End);
     if let Some(heading) = check.next_sibling() {
         heading.set_margin_top(READY_GAP_NOTE);
@@ -1990,7 +2047,11 @@ mod tests {
             .ancestor(adw::ActionRow::static_type())
             .and_downcast::<adw::ActionRow>()
             .expect("an action row");
-        assert_eq!(row.subtitle_lines(), 2, "room for the shortcut line");
+        assert_eq!(
+            row.subtitle_lines(),
+            0,
+            "no line limit: the shortcut line always shows"
+        );
         assert_eq!(row.activatable_widget().as_ref(), Some(check.upcast_ref()));
         adw::prelude::ActionRowExt::activate(&row);
         assert!(check.is_active(), "the whole row toggles the check");
@@ -2149,7 +2210,7 @@ mod tests {
         with_home(&home, || open_setup(&app, &window));
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
-        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        let ready = step(&carousel, carousel.n_pages() - 1);
         let relative = config_dir.strip_prefix(&home).expect("under the temp dir");
         let path = format!("~/{}", relative.display());
         let sentence = descendants::<gtk4::Label>(ready.upcast_ref())
@@ -2250,8 +2311,26 @@ mod tests {
         assert!(!line.contains(['\u{1b}', '\u{202E}']), "{line:?}");
     }
 
-    /// Every step in a dialog with the checkbox shown: the dialog keeps `DIALOG_SIZE` and no
-    /// page needs more than the carousel gives it. `config_home` is where the config folder
+    /// Waits until the carousel's height is the natural height of the page it rests on: the
+    /// step fills the dialog, with no empty band and nothing cut.
+    fn wait_fitted(carousel: &adw::Carousel, index: u32) {
+        let page = step(carousel, index);
+        let seen = Cell::new((0, 0));
+        let fitted = pump_until(5000, || {
+            let (_, natural, _, _) = page.measure(gtk4::Orientation::Vertical, carousel.width());
+            seen.set((carousel.height(), natural));
+            carousel.height() == natural
+        });
+        assert!(
+            fitted,
+            "step {index}: carousel {} px, page natural {} px",
+            seen.get().0,
+            seen.get().1
+        );
+    }
+
+    /// Every step in a dialog with the checkbox shown: the dialog fits each step exactly and
+    /// no page needs more than the carousel gives it. `config_home` is where the config folder
     /// sits: a long one must not make the Ready page taller.
     fn assert_every_page_fits(tag: &str, long_config_home: Option<&str>) {
         let (app, window, mut config_dir) = open_app(tag);
@@ -2287,7 +2366,8 @@ mod tests {
         for index in 0..carousel.n_pages() {
             session.show(index as usize);
             wait_step(&carousel, index);
-            let page = carousel.nth_page(index);
+            wait_fitted(&carousel, index);
+            let page = step(&carousel, index);
             let (natural, _, _, _) = page.measure(gtk4::Orientation::Vertical, page.width());
             let bottom = page
                 .last_child()
@@ -2310,15 +2390,9 @@ mod tests {
             if needed > carousel.height() {
                 too_tall.push((index, needed));
             }
-            // The measured allocation: a page taller than the dialog would grow it.
-            assert_eq!(
-                content.height(),
-                DIALOG_SIZE.1,
-                "page {index}: the dialog keeps its size"
-            );
         }
         assert!(too_tall.is_empty(), "pages over the carousel: {too_tall:?}");
-        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        let ready = step(&carousel, carousel.n_pages() - 1);
         let open = open_folder_button(&ready).expect("the Open Folder link");
         assert!(open.width() > 0, "the link stays allocated");
         let row = open.parent().expect("the path row");
@@ -2330,14 +2404,35 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_keeps_its_size_on_every_page_with_the_checkbox"]
-    fn first_run_dialog_keeps_its_size_on_every_page_with_the_checkbox() {
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_fits_every_page_with_the_checkbox"]
+    fn first_run_dialog_fits_every_page_with_the_checkbox() {
         assert_every_page_fits("dt-fit", None);
     }
 
     #[test]
-    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_keeps_its_size_with_a_long_config_path"]
-    fn first_run_dialog_keeps_its_size_with_a_long_config_path() {
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_ready_step_leaves_no_gap_without_the_offer"]
+    fn first_run_ready_step_leaves_no_gap_without_the_offer() {
+        let (app, window, _) = open_app("dt-no-offer");
+        let fake = fake_desktop("dt-no-offer", FakeXdg::Missing, None);
+        open_setup_with(&app, &window, fake.env.clone());
+        let dialog = setup_dialog(&window).expect("the setup");
+        to_last_step(&dialog);
+        let carousel = stepper(&dialog);
+        let last = carousel.n_pages() - 1;
+        wait_fitted(&carousel, last);
+        assert!(!default_checkbox(&dialog).is_visible(), "no offer here");
+        let ready = step(&carousel, last);
+        let first = ready.first_child().expect("the check icon");
+        let top = first.compute_bounds(&ready).expect("laid out").y();
+        assert!(
+            top <= first.margin_top() as f32,
+            "the check sits at the top of the step, {top} px down"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_dialog_fits_with_a_long_config_path"]
+    fn first_run_dialog_fits_with_a_long_config_path() {
         assert_every_page_fits(
             "dt-fit-long",
             Some("a-very-long-folder-name/for-the-test/with-several/nested-levels/below-it"),
@@ -2397,7 +2492,7 @@ mod tests {
         });
         settle();
         let content = dialog.child().expect("the dialog's content");
-        let ready = carousel.nth_page(index);
+        let ready = step(&carousel, index);
         let at = |w: &gtk4::Widget, root: &gtk4::Widget| w.compute_bounds(root).expect("laid out");
         let page = at(ready.upcast_ref(), carousel.upcast_ref());
         let tiles = descendants::<gtk4::Grid>(ready.upcast_ref())
@@ -3126,6 +3221,17 @@ mod tests {
         settle();
     }
 
+    /// Step `index` itself, inside its scroller.
+    fn step(carousel: &adw::Carousel, index: u32) -> gtk4::Widget {
+        carousel
+            .nth_page(index)
+            .downcast::<gtk4::ScrolledWindow>()
+            .expect("a step scroller")
+            .child()
+            .and_then(|viewport| viewport.first_child())
+            .expect("the step")
+    }
+
     fn stepper(dialog: &adw::Dialog) -> adw::Carousel {
         descendants::<adw::Carousel>(dialog.upcast_ref())
             .into_iter()
@@ -3180,15 +3286,15 @@ mod tests {
     fn finish(dialog: &adw::Dialog) {
         to_last_step(dialog);
         let carousel = stepper(dialog);
-        let ready = carousel.nth_page(carousel.n_pages() - 1);
+        let ready = step(&carousel, carousel.n_pages() - 1);
         button_labelled(&ready, "Start Using Tililix").emit_clicked();
         wait_for("the setup to close", || !dialog.is_mapped());
         settle();
     }
 
     #[test]
-    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_fit_a_fixed_size_without_scrolling"]
-    fn first_run_steps_fit_a_fixed_size_without_scrolling() {
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_steps_fit_without_scrolling"]
+    fn first_run_steps_fit_without_scrolling() {
         let (app, window, config_dir) = open_app("fixed-size");
         // More shaders than the Effects step shows, so its cap is measured too.
         let shaders = config_dir.join("shaders");
@@ -3204,37 +3310,39 @@ mod tests {
         let dialog = setup_dialog(&window).expect("the setup");
         wait_for("the shader rows", || {
             shows_text(
-                &stepper(&dialog).nth_page(4),
+                &step(&stepper(&dialog), 4),
                 "A long description of an effect",
             )
         });
-        assert_eq!(
-            (dialog.content_width(), dialog.content_height()),
-            DIALOG_SIZE
-        );
-        let nav = descendants::<adw::NavigationView>(dialog.upcast_ref())
-            .into_iter()
-            .next()
-            .expect("nav");
-        let root = nav.find_page(STEPS_TAG).expect("the steps page");
-        for scroller in descendants::<gtk4::ScrolledWindow>(root.upcast_ref()) {
-            let inner =
-                std::iter::successors(Some(scroller.upcast::<gtk4::Widget>()), |w| w.parent())
-                    .any(|w| w.has_css_class(INNER_LIST_CLASS) || w.is::<gtk4::Popover>());
-            assert!(
-                inner,
-                "only the font list and a long shader list scroll (and drop-downs)"
-            );
-        }
+        assert_eq!(dialog.content_width(), DIALOG_WIDTH);
+        let session = OPEN
+            .with(|open| open.borrow().clone())
+            .expect("the open setup");
         let carousel = stepper(&dialog);
         for index in 0..carousel.n_pages() {
-            let page = carousel.nth_page(index);
-            let (minimum, _, _, _) = page.measure(gtk4::Orientation::Vertical, DIALOG_SIZE.0);
+            session.show(index as usize);
+            wait_step(&carousel, index);
+            wait_fitted(&carousel, index);
+            let shown = carousel
+                .nth_page(index)
+                .downcast::<gtk4::ScrolledWindow>()
+                .expect("a step scroller");
+            let adjustment = shown.vadjustment();
             assert!(
-                minimum <= carousel.height(),
-                "step {index} fits: {minimum} > {}",
-                carousel.height()
+                adjustment.upper() <= adjustment.page_size(),
+                "step {index} scrolls: {} over {}",
+                adjustment.upper(),
+                adjustment.page_size()
             );
+            for scroller in descendants::<gtk4::ScrolledWindow>(&step(&carousel, index)) {
+                let inner =
+                    std::iter::successors(Some(scroller.upcast::<gtk4::Widget>()), |w| w.parent())
+                        .any(|w| w.has_css_class(INNER_LIST_CLASS) || w.is::<gtk4::Popover>());
+                assert!(
+                    inner,
+                    "step {index}: only the font list and a long shader list scroll (and drop-downs)"
+                );
+            }
         }
     }
 
@@ -3314,7 +3422,7 @@ mod tests {
         let carousel = stepper(&dialog);
         let last = carousel.n_pages() - 1;
         assert!(pump_until(5000, || on_step(&carousel, last)), "Ready");
-        let ready = carousel.nth_page(last);
+        let ready = step(&carousel, last);
         let tiles: Vec<&str> = ready_tiles().iter().map(|(_, label, _)| *label).collect();
         assert_eq!(
             tiles,
@@ -3408,7 +3516,7 @@ mod tests {
             "forward again"
         );
         assert!(!file.exists(), "arriving writes nothing");
-        let ready = carousel.nth_page(last);
+        let ready = step(&carousel, last);
         button_labelled(&ready, "Start Using Tililix").emit_clicked();
         wait_for("the setup to close", || setup_dialog(&window).is_none());
         let text = std::fs::read_to_string(&file).expect("written at the end");
@@ -3454,7 +3562,7 @@ mod tests {
 
     /// The cards of the Theme step's side on screen.
     fn shown_cards(dialog: &adw::Dialog) -> Vec<gtk4::ToggleButton> {
-        let stack = descendants::<gtk4::Stack>(&stepper(dialog).nth_page(1))
+        let stack = descendants::<gtk4::Stack>(&step(&stepper(dialog), 1))
             .into_iter()
             .next()
             .expect("the two sides");
@@ -3545,7 +3653,7 @@ mod tests {
         app.set_themes_for_test(ThemeLibrary::from_schemes(themes));
         open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
-        descendants::<adw::ActionRow>(&stepper(&dialog).nth_page(1))
+        descendants::<adw::ActionRow>(&step(&stepper(&dialog), 1))
             .into_iter()
             .find(|r| r.title() == "More themes")
             .expect("the More themes row")
@@ -3606,7 +3714,7 @@ mod tests {
             "back to the grid"
         );
         assert!(
-            descendants::<gtk4::ToggleButton>(&stepper(&dialog).nth_page(1))
+            descendants::<gtk4::ToggleButton>(&step(&stepper(&dialog), 1))
                 .iter()
                 .filter(|c| c.has_css_class(CARD_CLASS))
                 .all(|c| !c.is_active()),
@@ -3627,7 +3735,7 @@ mod tests {
         let (app, window, _) = open_app("font");
         open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
-        let font = stepper(&dialog).nth_page(2);
+        let font = step(&stepper(&dialog), 2);
         let search = descendants::<gtk4::SearchEntry>(&font)
             .into_iter()
             .find(|e| e.placeholder_text().as_deref() == Some("Search fonts"))
@@ -3716,7 +3824,7 @@ mod tests {
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
         assert_eq!(carousel.n_pages(), 6, "six dots");
-        let shaders_page = carousel.nth_page(4);
+        let shaders_page = step(&carousel, 4);
         let whole = format!("<b>{long}</b>");
         assert!(
             pump_until(3000, || shows_text(&shaders_page, &whole)),
@@ -3827,7 +3935,7 @@ mod tests {
             header.has_css_class("flat"),
             "Welcome's header wears the body colour"
         );
-        let welcome = stepper(&dialog).nth_page(0);
+        let welcome = step(&stepper(&dialog), 0);
         button_labelled(&welcome, "Skip setup").emit_clicked();
         wait_for("the question", || {
             window
@@ -3928,13 +4036,13 @@ mod tests {
         let dialog = setup_dialog(&window).expect("the setup");
         let carousel = stepper(&dialog);
         wait_for("the shader row", || {
-            descendants::<gtk4::Label>(&carousel.nth_page(4))
+            descendants::<gtk4::Label>(&step(&carousel, 4))
                 .iter()
                 .any(|l| l.label().starts_with("Koi pond"))
         });
         for index in 1..carousel.n_pages() {
             let room = carousel.width() - 2 * SIDE_MARGIN;
-            let page = carousel.nth_page(index);
+            let page = step(&carousel, index);
             let (minimum, ..) = page.measure(gtk4::Orientation::Horizontal, -1);
             // The measure counts the margins: the column and both margins fit the dialog.
             assert!(
@@ -3972,7 +4080,7 @@ mod tests {
         settle();
         open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
-        let page = stepper(&dialog).nth_page(1);
+        let page = step(&stepper(&dialog), 1);
         let side = |label: &str| {
             descendants::<gtk4::ToggleButton>(&page)
                 .into_iter()
@@ -4011,7 +4119,7 @@ mod tests {
         let (app, window, config_dir) = open_app("look");
         open_setup(&app, &window);
         let dialog = setup_dialog(&window).expect("the setup");
-        let look = stepper(&dialog).nth_page(3);
+        let look = step(&stepper(&dialog), 3);
         assert!(shows_text(&look, "Look & Notifications"));
         let titles: Vec<String> = descendants::<adw::PreferencesRow>(&look)
             .iter()
