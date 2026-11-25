@@ -25,7 +25,7 @@ type Link<'a> = &'a dyn Fn(&Path, &Path) -> io::Result<()>;
 /// [`create_new`] with the link injected.
 fn create_new_with(dir: &Path, name: &str, bytes: &[u8], link: Link) -> io::Result<()> {
     let target = target(dir, name)?;
-    let temp = write_temp(dir, name, bytes)?;
+    let temp = write_temp(dir, name, bytes, None)?;
     let linked = link_or_write(link, &temp, &target, bytes);
     // After a link the temp name is a second name of the new file; after a failure or the
     // direct write, its only one.
@@ -88,8 +88,19 @@ fn write_exclusive(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Temp file in `dir`, then `rename` over `name`: a symlink there is replaced, never followed.
 /// `name` must be one plain file name (else `InvalidInput`).
 pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    replace_with(dir, name, bytes, None)
+}
+
+/// [`replace`] with the new file's permission bits set to exactly `mode` (not reduced by the
+/// umask), for files whose mode matters: private state, or a copy that keeps the original's.
+pub(crate) fn replace_mode(dir: &Path, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+    replace_with(dir, name, bytes, Some(mode))
+}
+
+/// The shared body of [`replace`] and [`replace_mode`].
+fn replace_with(dir: &Path, name: &str, bytes: &[u8], mode: Option<u32>) -> io::Result<()> {
     let target = target(dir, name)?;
-    let temp = write_temp(dir, name, bytes)?;
+    let temp = write_temp(dir, name, bytes, mode)?;
     if let Err(error) = std::fs::rename(&temp, &target) {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
@@ -112,15 +123,23 @@ fn target(dir: &Path, name: &str) -> io::Result<PathBuf> {
 }
 
 /// Writes `bytes` to a new hidden `.<name>.<uuid>.tmp` in `dir` and syncs it. The file's mode
-/// is 0666 minus the umask, like any new file. On a write failure the temp file is removed.
-fn write_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+/// is 0666 minus the umask, like any new file, unless `mode` asks for exact bits. On a write
+/// failure the temp file is removed.
+fn write_temp(dir: &Path, name: &str, bytes: &[u8], mode: Option<u32>) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     let temp = dir.join(format!(".{name}.{}.tmp", uuid::Uuid::new_v4().simple()));
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o666)
+        .mode(mode.unwrap_or(0o666))
         .open(&temp)?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+    let written = match mode {
+        Some(mode) => file.set_permissions(std::fs::Permissions::from_mode(mode)),
+        None => Ok(()),
+    }
+    .and_then(|()| file.write_all(bytes))
+    .and_then(|()| file.sync_all());
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(error);
     }
@@ -256,5 +275,34 @@ mod tests {
         assert!(names(&dir).is_empty());
         assert_eq!(names(&parent), ["inner"]);
         let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn atomic_file_replace_mode_sets_exact_permission_bits_whatever_the_umask() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("mode");
+        replace_mode(&dir, "list", b"one", 0o644).expect("created");
+        let mode = |name: &str| {
+            std::fs::metadata(dir.join(name))
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o7777
+        };
+        assert_eq!(mode("list"), 0o644);
+        replace_mode(&dir, "list", b"two", 0o600).expect("replaced");
+        assert_eq!(mode("list"), 0o600);
+        assert_eq!(std::fs::read(dir.join("list")).expect("read"), b"two");
+        std::fs::write(dir.join("theirs"), "theirs").expect("write");
+        symlink(dir.join("theirs"), dir.join("linked")).expect("symlink");
+        replace_mode(&dir, "linked", b"ours", 0o640).expect("a symlink is replaced");
+        assert_eq!(mode("linked"), 0o640);
+        assert_eq!(std::fs::read(dir.join("theirs")).expect("read"), b"theirs");
+        assert_eq!(names(&dir), ["linked", "list", "theirs"], "no temp left");
+        for bad in ["", "..", "a/b"] {
+            let error = replace_mode(&dir, bad, b"x", 0o600).expect_err(bad);
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{bad:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

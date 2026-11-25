@@ -296,6 +296,29 @@ mod tests {
     }
 
     #[test]
+    fn a_launcher_open_keeps_command_directory_and_title_over_the_wire() {
+        let mut opts = SpawnOpts {
+            argv: Some(vec![OsString::from("ls"), OsString::from("-la")]),
+            cwd: Some(PathBuf::from("relative/dir")),
+            title: Some("T".into()),
+            ..SpawnOpts::default()
+        };
+        let here = crate::cli_client::absolutize(&mut opts)
+            .expect("the test directory exists")
+            .expect("tests run in a directory");
+        let wire = crate::cli_client::encode_opts(&opts, Some(here.as_path()));
+        let (back, caller) = decode_opts(&wire, true).expect("OpenWindow takes a title");
+        assert_eq!(back.cwd, Some(here.join("relative/dir")));
+        assert_eq!(back.title.as_deref(), Some("T"));
+        assert_eq!(
+            back.argv,
+            Some(vec![OsString::from("ls"), OsString::from("-la")])
+        );
+        assert_eq!(back.profile, None);
+        assert_eq!(caller, Some(here));
+    }
+
+    #[test]
     fn a_title_where_none_applies_is_invalid() {
         let opts = SpawnOpts {
             title: Some("x".into()),

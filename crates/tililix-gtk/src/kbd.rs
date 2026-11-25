@@ -159,9 +159,20 @@ glib::wrapper! {
 impl Kbd {
     /// The keys of `combo`, built once: a rebind needs a new `Kbd`.
     pub(crate) fn new(combo: &KeyCombo) -> Self {
+        Self::build(combo, "\u{b7}", 4)
+    }
+
+    /// [`Kbd::new`] for narrow places: the `·` between keys sits in thin spaces (U+2009)
+    /// instead of the box's 4 px gaps.
+    pub(crate) fn tight(combo: &KeyCombo) -> Self {
+        Self::build(combo, "\u{2009}\u{b7}\u{2009}", 0)
+    }
+
+    /// The keys of `combo` with `separator` between them, `spacing` px apart.
+    fn build(combo: &KeyCombo, separator: &str, spacing: i32) -> Self {
         let kbd: Self = glib::Object::builder()
             .property("orientation", gtk4::Orientation::Horizontal)
-            .property("spacing", 4)
+            .property("spacing", spacing)
             .build();
         kbd.add_css_class("kbd");
         kbd.set_valign(gtk4::Align::Center);
@@ -169,7 +180,7 @@ impl Kbd {
             if index > 0 {
                 // Presentation: a screen reader hears the keys, not the dots.
                 let separator = gtk4::Label::builder()
-                    .label("\u{b7}")
+                    .label(separator)
                     .css_classes(["kbd-separator"])
                     .accessible_role(gtk4::AccessibleRole::Presentation)
                     .build();

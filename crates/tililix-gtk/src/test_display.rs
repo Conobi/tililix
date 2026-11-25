@@ -141,7 +141,10 @@ pub(crate) fn test_fonts_conf() -> std::path::PathBuf {
 /// glyphs and feature tags are the same on every machine. Must run before
 /// anything in the process touches Fontconfig.
 pub(crate) fn init_test_display_with_test_fonts() {
-    let conf = test_fonts_conf();
+    // `TILILIX_TEST_FONTCONF` points a fit measurement at another fonts.conf (a user's own
+    // fonts, read-only, with a cache elsewhere); tests that compare pixels never set it.
+    let conf = std::env::var_os("TILILIX_TEST_FONTCONF")
+        .map_or_else(test_fonts_conf, std::path::PathBuf::from);
     assert!(conf.is_file(), "missing {}", conf.display());
     std::env::set_var("FONTCONFIG_FILE", &conf);
     init_test_display();

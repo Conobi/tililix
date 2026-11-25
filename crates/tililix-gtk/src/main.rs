@@ -25,6 +25,7 @@ mod config_save;
 mod config_watcher;
 mod context_menu;
 mod cycle_keys;
+mod default_terminal;
 mod desktop_notify;
 mod desktop_sink;
 mod dialog_preview;

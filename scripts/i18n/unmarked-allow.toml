@@ -205,3 +205,38 @@ reason = "Nerd Fonts family suffixes and the other spellings of weight names: ma
 [[allow]]
 path = "crates/tililix-gtk/src/compositor_blur.rs"
 reason = "Wayland blur probe failures, logged only"
+
+# Default-terminal backends: errors only reach the log; the toast uses the fixed
+# translated texts of `Error::message`.
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/cinnamon.rs"
+pattern = '^(the current value of \{key\}|Tililix has no usable executable|the Cinnamon (terminal setting is locked|schema vanished)|unsafe saved value for \{key\})'
+reason = "backend Error::Io text: log only, the toast is fixed and translated"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/kde.rs"
+pattern = '^(kreadconfig6 |kwriteconfig6 |the current KDE terminal setting|unsafe (value|desktop id)|Tililix has no usable executable)'
+reason = "backend Error::Io text: log only, the toast is fixed and translated"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/gnome_shortcut.rs"
+pattern = '^(Ctrl\+Alt\+T is not available|the GNOME shortcut settings vanished)$'
+reason = "backend Error::Io text: log only, the toast is fixed and translated"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/xdg.rs"
+pattern = '^(\{\} is not a regular file|\{PROGRAM\} is not on PATH|unexpected list file name)'
+reason = "backend Error::Io text: log only, the toast is fixed and translated"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/mod.rs"
+pattern = '^no default-terminal backend is available$'
+reason = "Error::Io text: log only, the toast is fixed and translated"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/kde_sequence_tests.rs"
+reason = "test fixture text"
+
+[[allow]]
+path = "crates/tililix-gtk/src/default_terminal/test_support.rs"
+reason = "test fixture scripts and files"

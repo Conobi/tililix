@@ -1124,6 +1124,62 @@ mod tests {
         );
     }
 
+    /// What a desktop launcher builds from `X-TerminalArgDir`, `X-TerminalArgTitle` and `X-TerminalArgExec`.
+    #[test]
+    fn launcher_style_open_parses_directory_title_and_command() {
+        let want = Invocation::Open {
+            spawn: SpawnOpts {
+                argv: Some(os(&["cmd", "a", "b"])),
+                cwd: Some(PathBuf::from("/some/dir")),
+                title: Some("T".into()),
+                ..SpawnOpts::default()
+            },
+            no_shaders: false,
+        };
+        let spellings: [&[&str]; 4] = [
+            &["--cwd", "/some/dir", "--title", "T", "--", "cmd", "a", "b"],
+            &["--cwd=/some/dir", "--title=T", "--", "cmd", "a", "b"],
+            &["--cwd=/some/dir", "--title", "T", "-e", "cmd", "a", "b"],
+            &["--title=T", "--cwd", "/some/dir", "--", "cmd", "a", "b"],
+        ];
+        for words in spellings {
+            assert_eq!(ok(words), want, "{words:?}");
+        }
+    }
+
+    #[test]
+    fn launcher_style_open_without_a_command_is_a_plain_window() {
+        let want = Invocation::Open {
+            spawn: SpawnOpts {
+                cwd: Some(PathBuf::from("/some/dir")),
+                title: Some("T".into()),
+                ..SpawnOpts::default()
+            },
+            no_shaders: false,
+        };
+        assert_eq!(ok(&["--cwd", "/some/dir", "--title", "T"]), want);
+        assert_eq!(ok(&["--cwd=/some/dir", "--title=T"]), want);
+    }
+
+    #[test]
+    fn a_directory_that_looks_like_the_exec_flag_stays_a_value() {
+        for words in [
+            &["--cwd", "-e", "--", "x"][..],
+            &["--cwd=-e", "--", "x", "y"],
+        ] {
+            match ok(words) {
+                Invocation::Open { spawn, .. } => {
+                    assert_eq!(spawn.cwd, Some(PathBuf::from("-e")), "{words:?}");
+                    assert!(
+                        spawn.argv.as_ref().is_some_and(|a| a[0] == "x"),
+                        "{words:?}"
+                    );
+                }
+                other => panic!("{words:?}: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn an_empty_command_is_a_usage_error() {
         for words in [&["-e"][..], &["--"], &["tab", "-e"]] {
