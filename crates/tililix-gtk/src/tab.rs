@@ -2014,7 +2014,7 @@ impl TabWidget {
         // torn off into a new tab/window or grafted across tabs — carries a
         // shell that already set one, and its new header would otherwise stay on
         // the placeholder until the next update.
-        let current_title = terminal.current_title();
+        let current_title = terminal.display_title();
         if !current_title.is_empty() {
             header_label.set_text(&display_safe(&current_title));
         }
@@ -3583,7 +3583,7 @@ impl TabWidget {
         *imp.focused_title_signal.borrow_mut() = Some((obj, handler_id));
 
         // Emit current title immediately.
-        let title = self.effective_title(&terminal.current_title());
+        let title = self.effective_title(&terminal.display_title());
         self.emit_by_name::<()>("focused-title-changed", &[&title]);
     }
 
@@ -3596,7 +3596,7 @@ impl TabWidget {
             .terminals
             .borrow()
             .get(&focused)
-            .map(|t| t.current_title())
+            .map(|t| t.display_title())
             .unwrap_or_default();
         self.effective_title(&auto)
     }

@@ -70,7 +70,7 @@ impl BusyPane {
 }
 
 /// `dir` for a row: home as `~`, control characters escaped.
-fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
+pub(crate) fn shown_dir(dir: &Path, home: Option<&Path>) -> String {
     if home == Some(dir) {
         return "~".to_owned();
     }

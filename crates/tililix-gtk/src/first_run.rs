@@ -1020,9 +1020,10 @@ fn light_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
         .collect()
 }
 
-/// Step 2: a Dark | Light switch, opening on the desktop's current style, over that side's
-/// 3×3 grid of theme cards, then a More themes row. Ticking a card puts its theme in the
-/// draft, so the panes and the chrome follow at once.
+/// Step 2: a Dark | Light switch, opening on the app's own light or dark (the default
+/// profile's theme sets it, not the desktop), over that side's 3×3 grid of theme cards, then
+/// a More themes row. Ticking a card puts its theme in the draft, so the panes and the chrome
+/// follow at once.
 fn theme_step(session: &Rc<Session>) -> gtk4::Box {
     let page = step_page(
         // Translators: [label] First-run setup › Theme step › Title. Heads the step that picks the colour theme. Max 30 chars.
@@ -2967,8 +2968,7 @@ mod tests {
     }
 
     fn chrome() -> adw::ColorScheme {
-        adw::StyleManager::for_display(&gdk4::Display::default().expect("the display"))
-            .color_scheme()
+        adw::StyleManager::default().color_scheme()
     }
 
     fn draft_of(app: &Application) -> Profile {
@@ -4072,15 +4072,46 @@ mod tests {
         }
     }
 
+    /// Applies the app's scheme the way startup and every colour change do, from a default
+    /// profile using `theme` (`None`: the shipped one), then opens the setup's theme step.
+    fn open_theme_step(app: &Application, window: &Window, theme: Option<String>) -> gtk4::Widget {
+        let mut config = app.config();
+        if let Some(name) = theme {
+            let default = config.default_profile.clone();
+            config.profiles.entry(default).or_default().color_scheme = name;
+        }
+        app.apply_color_changes(&config);
+        settle();
+        assert_eq!(
+            adw::StyleManager::default().is_dark(),
+            chrome() == adw::ColorScheme::ForceDark,
+            "every reader sees the forced scheme"
+        );
+        open_setup(app, window);
+        let dialog = setup_dialog(window).expect("the setup");
+        step(&stepper(&dialog), 1)
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_opens_on_dark_for_a_dark_default_theme"]
+    fn first_run_theme_opens_on_dark_for_a_dark_default_theme() {
+        let (app, window, _) = open_app("sides-dark");
+        let page = open_theme_step(&app, &window, None);
+        assert!(adw::StyleManager::default().is_dark(), "the app is dark");
+        let dark = descendants::<gtk4::ToggleButton>(&page)
+            .into_iter()
+            .find(|b| b.label().as_deref() == Some("Dark"))
+            .expect("a Dark side");
+        assert!(dark.is_active(), "opens on Dark whatever the desktop is");
+    }
+
     #[test]
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_sides_follow_the_desktop_style"]
     fn first_run_theme_sides_follow_the_desktop_style() {
         let (app, window, _) = open_app("sides");
-        adw::StyleManager::default().set_color_scheme(adw::ColorScheme::ForceLight);
-        settle();
-        open_setup(&app, &window);
+        let light_theme = light_themes(&app.themes())[0].name.clone();
+        let page = open_theme_step(&app, &window, Some(light_theme));
         let dialog = setup_dialog(&window).expect("the setup");
-        let page = step(&stepper(&dialog), 1);
         let side = |label: &str| {
             descendants::<gtk4::ToggleButton>(&page)
                 .into_iter()
@@ -4089,7 +4120,7 @@ mod tests {
         };
         assert!(
             side("Light").is_active(),
-            "opens on the desktop's light style"
+            "a light default theme opens on Light"
         );
         let names = |cards: Vec<gtk4::ToggleButton>| {
             cards

@@ -318,13 +318,6 @@ impl super::TerminalWidget {
                 AppliedEvent::Title(title) => {
                     *self.current_title.borrow_mut() = title.clone();
                     obj.note_shader_event(ShaderEvent::Title);
-                    // Stock bash on Ubuntu/Debian/Fedora sends no OSC 7 but retitles at every
-                    // prompt: that is the cue to re-read the shell's directory.
-                    if title_rereads_directory(self.osc7_seen.get(), || {
-                        obj.foreground_job().is_some()
-                    }) {
-                        obj.note_shader_event(ShaderEvent::Directory);
-                    }
                     obj.emit_by_name::<()>("title-changed", &[&title]);
                 }
                 AppliedEvent::Progress(state) => {
@@ -348,6 +341,13 @@ impl super::TerminalWidget {
                 }
             }
         }
+        // Stock bash on Ubuntu/Debian/Fedora sends no OSC 7, and Fedora's login shell no title
+        // either: every batch of output may be a new prompt, so re-read the shell's directory.
+        // Not rate-limited on purpose: the prompt is the last wake after a `cd`.
+        if directory_follows_shell(self.osc7_seen.get(), || obj.foreground_job().is_some()) {
+            obj.note_shader_event(ShaderEvent::Directory);
+        }
+        obj.refresh_derived_title();
         // The maintainer reads the new rows (a hidden pane's pokes are spaced out by it).
         self.search_poke();
         // A frame already in flight usually copied this output: draw only for newer feeds.
@@ -466,6 +466,29 @@ impl crate::terminal_widget::TerminalWidget {
             .foreground_job()
     }
 
+    /// Re-derives the Konsole-style title (see [`derived_title`]) when no program sent one,
+    /// and emits `title-changed` only when its text changed. Runs on each output wake: it
+    /// costs one `tcgetpgrp` plus one `/proc` read, and nothing once a title was sent.
+    fn refresh_derived_title(&self) {
+        let imp = self.imp();
+        if !imp.current_title.borrow().is_empty() {
+            return;
+        }
+        let job = self.foreground_job();
+        let Some(title) = derived_title(
+            job.as_ref().map(|job| job.name.as_deref()),
+            || self.child_dir(),
+            Some(&glib::home_dir()),
+        ) else {
+            return;
+        };
+        if *imp.derived_title.borrow() == title {
+            return;
+        }
+        *imp.derived_title.borrow_mut() = title.clone();
+        self.emit_by_name::<()>("title-changed", &[&title]);
+    }
+
     /// Diverts every later PTY write to the returned receiver; the program
     /// stops receiving input. Test-only: observes what the terminal sends.
     #[cfg(test)]
@@ -499,11 +522,28 @@ impl crate::terminal_widget::TerminalWidget {
     }
 }
 
-/// Whether a title event should re-read the shell's directory: only without any OSC 7 report
-/// and with the shell at its prompt. While a job runs (vim sets a title) the event is skipped,
-/// so the last known directory stays instead of flipping to a job's or to none.
-fn title_rereads_directory(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
+/// Whether an output wake should re-read the shell's `/proc` directory: only without any
+/// OSC 7 report and with the shell at its prompt. While a job runs (vim sets a title, `make`
+/// prints) the last known directory stays instead of flipping to a job's or to none. The
+/// unchanged-path case costs one `tcgetpgrp` and one `readlink`: the shaders ignore it.
+fn directory_follows_shell(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
     !osc7_seen && !job_running()
+}
+
+/// The title for a pane no program titled, as Konsole's `%d : %n` does from `/proc`: the
+/// foreground program's name, else the idle shell's directory with home as `~`.
+///
+/// `job` is `None` at the prompt, `Some(None)` for a program whose name could not be read.
+/// `None` result: unknown, so the caller keeps the last title.
+fn derived_title(
+    job: Option<Option<&str>>,
+    shell_dir: impl FnOnce() -> Option<std::path::PathBuf>,
+    home: Option<&std::path::Path>,
+) -> Option<String> {
+    match job {
+        Some(name) => name.filter(|n| !n.is_empty()).map(str::to_owned),
+        None => shell_dir().map(|dir| crate::close_confirm::shown_dir(&dir, home)),
+    }
 }
 
 /// The directory a pane's shaders get: the OSC 7 report once the shell has ever sent one
@@ -533,14 +573,37 @@ mod shader_directory_tests {
     }
 
     #[test]
-    fn a_title_rereads_only_without_osc_7_and_at_the_prompt() {
-        assert!(super::title_rereads_directory(false, || false));
+    fn an_idle_shell_is_titled_by_its_directory_with_home_as_tilde() {
+        let home = PathBuf::from("/srv/me");
+        let title =
+            |dir: &str| super::derived_title(None, || Some(PathBuf::from(dir)), Some(&home));
+        assert_eq!(title("/srv/me").as_deref(), Some("~"));
+        assert_eq!(title("/srv/me/Projets").as_deref(), Some("~/Projets"));
+        assert_eq!(title("/srv/mexico").as_deref(), Some("/srv/mexico"));
+        assert_eq!(title("/etc").as_deref(), Some("/etc"));
+        assert_eq!(super::derived_title(None, || None, Some(&home)), None);
+    }
+
+    #[test]
+    fn a_running_program_is_titled_by_its_name_without_reading_the_directory() {
+        let never = || -> Option<PathBuf> { panic!("a job runs: no directory lookup") };
+        assert_eq!(
+            super::derived_title(Some(Some("nano")), never, None).as_deref(),
+            Some("nano")
+        );
+        assert_eq!(super::derived_title(Some(None), never, None), None);
+        assert_eq!(super::derived_title(Some(Some("")), never, None), None);
+    }
+
+    #[test]
+    fn a_wake_rereads_only_without_osc_7_and_at_the_prompt() {
+        assert!(super::directory_follows_shell(false, || false));
         assert!(
-            !super::title_rereads_directory(false, || true),
+            !super::directory_follows_shell(false, || true),
             "a job runs"
         );
         let never = || -> bool { panic!("no job lookup once OSC 7 was seen") };
-        assert!(!super::title_rereads_directory(true, never));
+        assert!(!super::directory_follows_shell(true, never));
     }
 
     #[test]

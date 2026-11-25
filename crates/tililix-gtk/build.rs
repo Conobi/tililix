@@ -7,16 +7,52 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod symbolic_icons;
+
 fn main() {
     // Compile bundled SVG icons into a GResource embedded in the binary.
     // The app icon is read from the hicolor tree that packaging installs,
     // so the embedded and installed copies cannot drift apart.
+    // The symbolic icons are compiled from normalised copies (see
+    // `symbolic_icons`); sources are searched in order, so the copies win.
+    let normalised = normalise_symbolic_icons();
     glib_build_tools::compile_resources(
-        &["resources", "../../data/icons/hicolor"],
+        &[
+            normalised.to_str().expect("OUT_DIR is UTF-8"),
+            "resources",
+            "../../data/icons/hicolor",
+        ],
         "resources/icons.gresource.xml",
         "tililix.gresource",
     );
     compile_catalogues();
+}
+
+/// Writes the normalised copy of every `resources/scalable/actions/*.svg`
+/// under `$OUT_DIR/icons/scalable/actions` and returns `$OUT_DIR/icons`.
+///
+/// The sources stay untouched. Panics, failing the build with the icon's
+/// name, on an SVG `symbolic_icons::normalise` refuses.
+fn normalise_symbolic_icons() -> PathBuf {
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let root = out_dir.join("icons");
+    let out = root.join("scalable/actions");
+    let src = Path::new("resources/scalable/actions");
+    println!("cargo:rerun-if-changed={}", src.display());
+    println!("cargo:rerun-if-changed=symbolic_icons.rs");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&out).expect("create normalised icon dir");
+    for entry in std::fs::read_dir(src).expect("read icon dir").flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "svg") {
+            continue;
+        }
+        let svg = std::fs::read_to_string(&path).expect("read icon");
+        let fixed = symbolic_icons::normalise(&svg)
+            .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+        std::fs::write(out.join(entry.file_name()), fixed).expect("write icon");
+    }
+    root
 }
 
 /// Compiles `po/*.po` and the identity `en` catalogue into `$OUT_DIR/locale`,

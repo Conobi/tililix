@@ -1,7 +1,7 @@
 //! Terminal widget tests; display-gated ones run only through scripts/gtk-test.sh.
 
 use super::*;
-use gtk4::prelude::AdjustmentExt;
+use gtk4::prelude::{AdjustmentExt, GtkWindowExt};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
@@ -416,6 +416,46 @@ fn a_wake_applies_events_in_fixed_order() {
 /// Runs the main loop for `span`.
 fn pump_for(span: Duration) {
     pump_until(span, || false);
+}
+
+/// A shell that sends no title (Fedora's login shell) is titled after its directory, then
+/// after the program it runs, and its title follows `cd`; `current_title` stays empty.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_silent_shells_title_follows_cd_and_its_program"]
+fn a_silent_shells_title_follows_cd_and_its_program() {
+    crate::test_display::init_test_display();
+    let argv: Vec<std::ffi::OsString> = ["env", "PS1=$ ", "bash", "--norc", "--noprofile"]
+        .map(Into::into)
+        .into();
+    let launch = tililix_pty::Launch::command(&argv, std::path::Path::new("/"))
+        .expect("env and bash are on PATH");
+    set_pending_launch(launch, None);
+    let pane = TerminalWidget::new();
+    // A command launch is titled by its argv[0]; a login shell, which this stands in for, is not.
+    pane.imp().current_title.borrow_mut().clear();
+    let window = gtk4::Window::new();
+    window.set_default_size(600, 400);
+    window.set_child(Some(&pane));
+    window.present();
+    wait_for("the first prompt's directory", || {
+        pane.display_title() == "/"
+    });
+
+    pane.type_keys(b"cd /tmp\n");
+    wait_for("the title to follow cd", || pane.display_title() == "/tmp");
+
+    pane.type_keys(b"sleep 4\n");
+    wait_for("the running program's name", || {
+        pane.display_title() == "sleep"
+    });
+
+    let back = pump_until(WAIT, || pane.display_title() == "/tmp");
+    assert!(
+        back,
+        "directory after the program ends, got {:?}",
+        pane.display_title()
+    );
+    assert_eq!(pane.current_title(), "", "nothing was sent by a program");
 }
 
 /// Safety-net deadline of a condition wait; only a failing test ever reaches it.
