@@ -80,6 +80,21 @@ fn default_profile_color_scheme(
     }
 }
 
+/// Forces libadwaita's light/dark mode from the default profile's theme and returns the
+/// manager it set.
+///
+/// Set on the default manager: it is a separate object from `StyleManager::for_display`, which
+/// does not propagate to it, so a reader of `default()` (the setup's theme step, the accent
+/// colour) would keep following the desktop. Setting it propagates to every display.
+fn apply_color_scheme(
+    config: &tililix_core::Config,
+    themes: &tililix_core::ThemeLibrary,
+) -> libadwaita::StyleManager {
+    let style_manager = libadwaita::StyleManager::default();
+    style_manager.set_color_scheme(default_profile_color_scheme(config, themes));
+    style_manager
+}
+
 /// `slug` as one CSS identifier fragment: ASCII letters, digits, `-`, `_` and non-ASCII
 /// characters as they are, anything else as a CSS hex escape, so a theme file name can never
 /// close a selector or start a rule of its own.
@@ -912,11 +927,7 @@ mod imp {
             let (scheme, _) =
                 tililix_core::color_scheme::resolve_color_scheme(&profile.color_scheme, &themes);
             let (bg_r, bg_g, bg_b) = scheme.background.to_f64();
-            let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(super::default_profile_color_scheme(
-                &initial_config,
-                &themes,
-            ));
+            let style_manager = super::apply_color_scheme(&initial_config, &themes);
             crate::accent::follow_system_accent(&app);
             log::info!(
                 "color scheme: {:?} (terminal luminance={:.4})",
@@ -1827,15 +1838,12 @@ impl Application {
 
     /// Reloads the display-wide chrome stylesheet (header rules of the current themes) and
     /// re-asserts libadwaita's light/dark mode from the default profile.
-    fn apply_color_changes(&self, config: &tililix_core::Config) {
+    pub(crate) fn apply_color_changes(&self, config: &tililix_core::Config) {
         let themes = self.themes();
         if let Some(css) = self.imp().chrome_css.borrow().as_ref() {
             css.load_from_string(&build_chrome_css(&themes));
         }
-        if let Some(display) = gdk4::Display::default() {
-            let style_manager = libadwaita::StyleManager::for_display(&display);
-            style_manager.set_color_scheme(default_profile_color_scheme(config, &themes));
-        }
+        apply_color_scheme(config, &themes);
     }
 
     /// Rebuilds every window's own stylesheet from that window's active tab.
