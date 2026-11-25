@@ -101,7 +101,7 @@ fn has_option(tokens: &[&str], flag: &str, value: &str) -> bool {
 #[test]
 fn xdg_terminal_exec_resolves_the_entry_through_the_list() {
     let sandbox = Sandbox::new("id");
-    let Some(out) = sandbox.run(&["--print-id"]) else {
+    let Some(out) = sandbox.run(&["--test", "--print-id"]) else {
         println!("SKIPPED: xdg-terminal-exec not installed");
         return;
     };

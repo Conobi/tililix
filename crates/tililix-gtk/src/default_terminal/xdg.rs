@@ -1,5 +1,5 @@
 //! The `xdg` backend: the user's `xdg-terminals.list` files, read back with
-//! `xdg-terminal-exec --print-id`.
+//! `xdg-terminal-exec --test --print-id`.
 
 use std::ffi::OsStr;
 use std::io::Read;
@@ -8,8 +8,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use tililix_core::default_terminal::{
-    list_file_names, list_restore, lists_entry, make_first, print_id_matches, remove_entry,
-    remove_first_entry, ListPrior, ListRestore, State, MAX_LIST_BYTES,
+    list_file_names, list_restore, lists_entry, make_first, print_id_entry, print_id_matches,
+    remove_entry, remove_first_entry, ListPrior, ListRestore, State, MAX_LIST_BYTES,
 };
 
 use super::run::{run, RunOutput};
@@ -71,12 +71,18 @@ fn read_list(path: &Path) -> Result<Option<ListFile>, Error> {
     }))
 }
 
-/// `xdg-terminal-exec --print-id`; `Err` when the program is missing or times out.
+/// `xdg-terminal-exec --test --print-id`; `Err` when the program is missing or times out.
+///
+/// `--test` comes first and is what keeps the query from opening a terminal: versions without
+/// `--print-id` (0.12.x, Debian 13) discard it as an unknown option and then run the default
+/// terminal, unless `--test` makes them only print the command. Versions that have it print the
+/// id and exit before test mode matters.
 async fn print_id(env: &Env) -> Result<RunOutput, Error> {
     let program = env
         .find_program(PROGRAM)
         .ok_or_else(|| Error::Io(format!("{PROGRAM} is not on PATH")))?;
-    run(&program, &[OsStr::new("--print-id")], env.run_timeout).await
+    let args = [OsStr::new("--test"), OsStr::new("--print-id")];
+    run(&program, &args, env.run_timeout).await
 }
 
 /// Permission bits of a list file we create.
@@ -122,8 +128,9 @@ fn listed_anywhere(env: &Env, id: &str) -> bool {
 }
 
 impl Xdg {
-    /// Available when `--print-id` exits 0 (any output, none included). Tililix is the default
-    /// when that output, minus any `:action`, names our desktop entry and a list file chooses
+    /// Available when `--print-id` exits 0 and prints a desktop entry id; a version that cannot
+    /// report its choice (no `--print-id`) is unavailable, as nothing could verify a write.
+    /// Tililix is the default when that id, minus any `:action`, is ours and a list file chooses
     /// it: with no list naming a terminal, `xdg-terminal-exec` picks any installed one (Tililix
     /// included, as on Fedora), which no shortcut or file manager follows, so the offer stays.
     pub(super) async fn probe(env: &Env) -> Option<BackendStatus> {
@@ -131,15 +138,10 @@ impl Xdg {
             return None;
         }
         let output = print_id(env).await.ok().filter(|output| output.success)?;
+        let reported = print_id_entry(&output.stdout)?;
         let id = env.desktop_id();
-        let is_tililix = print_id_matches(&output.stdout, &id) && listed_anywhere(env, &id);
-        let current = output
-            .stdout
-            .lines()
-            .next()
-            .and_then(|line| line.trim().split(':').next())
-            .filter(|current| !current.is_empty() && (is_tililix || *current != id))
-            .map(str::to_owned);
+        let is_tililix = reported == id && listed_anywhere(env, &id);
+        let current = (is_tililix || reported != id).then(|| reported.to_owned());
         Some(BackendStatus {
             backend: Backend::Xdg,
             is_tililix,
@@ -338,11 +340,32 @@ mod tests {
             status.current_id.as_deref(),
             Some("org.gnome.Ptyxis.desktop")
         );
+    }
+
+    #[test]
+    fn probe_without_print_id_support_never_launches_a_terminal() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-probe-old", "");
+        let marker = sandbox.install_without_print_id();
+        assert_eq!(block_on(Xdg::probe(&sandbox.env)), None);
+        assert!(!marker.exists(), "the probe launched a terminal");
 
         sandbox.install("exit 0");
-        let status = block_on(Xdg::probe(&sandbox.env)).expect("available with no output");
-        assert!(!status.is_tililix);
-        assert_eq!(status.current_id, None);
+        assert_eq!(block_on(Xdg::probe(&sandbox.env)), None, "no output");
+    }
+
+    #[test]
+    fn probe_with_print_id_support_does_not_need_test_mode_to_stay_quiet() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-probe-new", "");
+        sandbox.install_fixed("org.example.Other.desktop");
+        let marker = sandbox.launch_marker();
+        let status = block_on(Xdg::probe(&sandbox.env)).expect("available");
+        assert_eq!(
+            status.current_id.as_deref(),
+            Some("org.example.Other.desktop")
+        );
+        assert!(!marker.exists());
     }
 
     #[test]

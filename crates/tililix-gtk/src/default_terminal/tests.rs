@@ -118,6 +118,19 @@ fn a_symlinked_list_is_refused_before_anything_changes() {
 }
 
 #[test]
+fn an_xdg_terminal_exec_without_print_id_is_skipped_and_never_launches_a_terminal() {
+    let _serial = serial();
+    let sandbox = Sandbox::new("no-print-id", "GNOME");
+    let marker = sandbox.install_without_print_id();
+    sandbox.write_config(LIST, b"keep.desktop\n");
+    assert!(!status_of(&sandbox).supported());
+    assert!(block_on(make_default(&sandbox.env)).is_err());
+    assert!(!marker.exists(), "a terminal was launched");
+    assert_eq!(sandbox.read_config(LIST), Some(b"keep.desktop\n".to_vec()));
+    assert!(!status_of(&sandbox).has_state);
+}
+
+#[test]
 fn a_print_id_mismatch_rolls_back_and_deletes_the_state() {
     let _serial = serial();
     let sandbox = Sandbox::new("mismatch", "GNOME");

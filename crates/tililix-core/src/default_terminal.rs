@@ -142,13 +142,18 @@ pub fn make_first(text: &str, desktop_id: &str) -> String {
     out
 }
 
-/// Whether the first line of `xdg-terminal-exec --print-id` (trimmed, `:action` stripped) is `desktop_id`.
-pub fn print_id_matches(print_id_output: &str, desktop_id: &str) -> bool {
-    if desktop_id.is_empty() {
-        return false;
-    }
+/// The desktop entry id on the first line of `xdg-terminal-exec --print-id` (trimmed, `:action`
+/// stripped); `None` for anything else, such as the test-mode text of a version that has no
+/// `--print-id`. An id ends in `.desktop` and holds no whitespace.
+pub fn print_id_entry(print_id_output: &str) -> Option<&str> {
     let first = print_id_output.lines().next().unwrap_or("").trim();
-    first.split(':').next() == Some(desktop_id)
+    let id = first.split(':').next()?;
+    (id.ends_with(".desktop") && !id.contains(char::is_whitespace)).then_some(id)
+}
+
+/// Whether the first line of `xdg-terminal-exec --print-id` (see [`print_id_entry`]) is `desktop_id`.
+pub fn print_id_matches(print_id_output: &str, desktop_id: &str) -> bool {
+    !desktop_id.is_empty() && print_id_entry(print_id_output) == Some(desktop_id)
 }
 
 /// Last path component of `path`.
@@ -707,6 +712,22 @@ mod tests {
             assert!(!print_id_matches(out, ID), "{out:?}");
         }
         assert!(!print_id_matches("\n", ""));
+    }
+
+    #[test]
+    fn print_id_entry_accepts_only_a_desktop_entry_id() {
+        assert_eq!(print_id_entry("a.b.desktop:new\n"), Some("a.b.desktop"));
+        assert_eq!(print_id_entry(" a.desktop \r\nmore"), Some("a.desktop"));
+        for out in [
+            "",
+            "\n",
+            "Command and arguments:\n  >foot<\n",
+            "my terminal.desktop\n",
+            "foot\n",
+            ".desktop.bak\n",
+        ] {
+            assert_eq!(print_id_entry(out), None, "{out:?}");
+        }
     }
 
     #[test]

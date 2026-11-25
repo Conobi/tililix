@@ -92,23 +92,56 @@ impl Sandbox {
         std::fs::rename(&temp, bin.join("xdg-terminal-exec")).expect("install fake");
     }
 
+    /// Where the fakes record that they were asked to launch a terminal.
+    pub(crate) fn launch_marker(&self) -> PathBuf {
+        self.root.join("launched")
+    }
+
+    /// Shell guard of the fakes modelling 0.14.x: only a `--print-id` query is answered; any
+    /// other call would open a terminal, which is recorded in [`Sandbox::launch_marker`].
+    fn print_id_only(&self) -> String {
+        format!(
+            "case \" $* \" in *' --print-id '*) ;; *) : > '{}'; exit 2;; esac\n",
+            self.launch_marker().display()
+        )
+    }
+
+    /// A fake modelling 0.12.3, which has no `--print-id`: it discards the option, prints the
+    /// command with `--test`, and otherwise launches a terminal (recorded in the returned marker).
+    pub(crate) fn install_without_print_id(&self) -> PathBuf {
+        let marker = self.launch_marker();
+        self.install(&format!(
+            r#"test=false
+for arg in "$@"; do [ "$arg" = --test ] && test=true; done
+if [ "$test" = true ]; then
+    printf '%s\n' 'Command and arguments:'
+    printf '  >%s<\n' gnome-terminal
+    exit 0
+fi
+: > '{marker}'
+exit 0"#,
+            marker = marker.display()
+        ));
+        marker
+    }
+
     /// A fake answering `--print-id` like the real tool for one list: the first line of
-    /// `config/xdg-terminals.list` that is neither a comment, blank nor a `-` exclusion.
+    /// `config/xdg-terminals.list` that is neither a comment, blank nor a `-` exclusion; with
+    /// none, an installed terminal picked as the fallback, as the real tool does.
     pub(crate) fn install_list_reader(&self) {
         let list = self.config("xdg-terminals.list");
         self.install(&format!(
-            r#"[ "$1" = --print-id ] || exit 2
-sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e '/^-/d' -e 's/^+//' '{list}' 2>/dev/null | head -n 1
+            r#"{guard}sed -e 's/\r$//' -e '/^[[:space:]]*#/d' -e '/^[[:space:]]*$/d' -e '/^-/d' -e 's/^+//' '{list}' 2>/dev/null | head -n 1 | grep . && exit 0
+echo org.example.Fallback.desktop
 exit 0"#,
+            guard = self.print_id_only(),
             list = list.display()
         ));
     }
 
     /// A fake that always reports `id`, whatever the lists say.
     pub(crate) fn install_fixed(&self, id: &str) {
-        self.install(&format!(
-            "[ \"$1\" = --print-id ] || exit 2\necho '{id}'\nexit 0"
-        ));
+        self.install(&format!("{}echo '{id}'\nexit 0", self.print_id_only()));
     }
 
     /// A fake that never answers.
@@ -121,14 +154,14 @@ exit 0"#,
     pub(crate) fn install_locker(&self) {
         let (root, config) = (self.root.display(), self.root.join("config"));
         self.install(&format!(
-            r#"[ "$1" = --print-id ] || exit 2
-if [ -e '{root}/calls' ] && [ ! -e '{root}/locked' ]; then
+            r#"{guard}if [ -e '{root}/calls' ] && [ ! -e '{root}/locked' ]; then
     : > '{root}/locked'
     chmod 555 '{config}'
 fi
 : > '{root}/calls'
 echo org.example.Other.desktop
 exit 0"#,
+            guard = self.print_id_only(),
             config = config.display()
         ));
     }
