@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-24 15:49+0100\n"
+"POT-Creation-Date: 2026-11-24 15:51+0100\n"
 "PO-Revision-Date: 2026-11-21 12:26+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -4582,6 +4582,22 @@ msgstr "जलद, सानुकूल करण्याजोगा पट�
 #: data/bi.cono.tililix.Tililix.desktop:9
 msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr "terminal;shell;prompt;command;commandline;tiling;टर्मिनल;शेल;प्रॉम्प्ट;कमांड;कमांडलाइन;टाइलिंग;"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-24
+# src=9f13535f0a432ef8 note=efcb8ce8e5ec68ce out=010056f0b1cc88b9
+#. Translators: [menu-item] GNOME Files › folder context menu. Opens a Tililix window in the selected folder. Max 30 chars.
+#: data/nautilus/tililix.py:125
+msgctxt "files-menu"
+msgid "Open in Tililix"
+msgstr "Tililix मध्ये उघडा"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-24
+# src=1561cb83c3c2096d note=67b086b46daae3d1 out=85d2431d8271e1f4
+#. Translators: [menu-item] GNOME Files › empty-space context menu. Opens a Tililix window in the folder being viewed. Max 30 chars.
+#: data/nautilus/tililix.py:142
+msgctxt "files-menu"
+msgid "Open Tililix Here"
+msgstr "येथे Tililix उघडा"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=e3159781e60bae62 note=5d68e5b6839184a8 out=3abface2482f5fbf

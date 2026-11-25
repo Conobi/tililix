@@ -29,6 +29,7 @@ from i18nlib.files import write_atomically  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 POT = Path("po/tililix.pot")
 DESKTOP = Path("data/bi.cono.tililix.Tililix.desktop")
+NAUTILUS = Path("data/nautilus/tililix.py")
 CRATES = ["tililix-core", "tililix-render", "tililix-pty", "tililix-gtk", "tililix-i18n"]
 KEYWORDS = [
     "gettext", "pgettext:1c,2", "ngettext:1,2", "npgettext:1c,2,3",
@@ -56,7 +57,7 @@ def run(argv: list[str]) -> None:
 
 
 def build_pot(dest: Path) -> None:
-    """Extract the Rust and desktop strings into one template at `dest`."""
+    """Extract the Rust, desktop and Files-extension strings into one template at `dest`."""
     with tempfile.TemporaryDirectory() as tmp:
         rust, desktop = Path(tmp, "rust.pot"), Path(tmp, "desktop.pot")
         run([
@@ -69,7 +70,12 @@ def build_pot(dest: Path) -> None:
             "xgettext", "--language=Desktop", "-k", "-kGenericName", "-kComment",
             "-kKeywords", "--add-comments=Translators:", "-o", str(desktop), str(DESKTOP),
         ])
-        run(["msgcat", "--use-first", "-o", str(dest), str(rust), str(desktop)])
+        nautilus = Path(tmp, "nautilus.pot")
+        run([
+            "xgettext", "--language=Python", "--from-code=UTF-8", "--add-comments=Translators:",
+            "--package-name=tililix", "-kpgettext:1c,2", "-o", str(nautilus), str(NAUTILUS),
+        ])
+        run(["msgcat", "--use-first", "-o", str(dest), str(rust), str(desktop), str(nautilus)])
 
 
 def without_date(text: str) -> str:

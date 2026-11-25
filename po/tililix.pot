@@ -3346,3 +3346,15 @@ msgstr ""
 #: data/bi.cono.tililix.Tililix.desktop:9
 msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
+
+#. Translators: [menu-item] GNOME Files › folder context menu. Opens a Tililix window in the selected folder. Max 30 chars.
+#: data/nautilus/tililix.py:125
+msgctxt "files-menu"
+msgid "Open in Tililix"
+msgstr ""
+
+#. Translators: [menu-item] GNOME Files › empty-space context menu. Opens a Tililix window in the folder being viewed. Max 30 chars.
+#: data/nautilus/tililix.py:142
+msgctxt "files-menu"
+msgid "Open Tililix Here"
+msgstr ""
