@@ -64,6 +64,9 @@ mod shortcuts_window;
 mod sound_picker;
 mod subscribers;
 mod switcher_card;
+#[cfg(test)]
+#[path = "../symbolic_icons.rs"]
+mod symbolic_icons;
 mod tab;
 mod tab_bar;
 mod tab_rename;
