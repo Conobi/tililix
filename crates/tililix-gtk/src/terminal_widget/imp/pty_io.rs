@@ -318,13 +318,6 @@ impl super::TerminalWidget {
                 AppliedEvent::Title(title) => {
                     *self.current_title.borrow_mut() = title.clone();
                     obj.note_shader_event(ShaderEvent::Title);
-                    // Stock bash on Ubuntu/Debian/Fedora sends no OSC 7 but retitles at every
-                    // prompt: that is the cue to re-read the shell's directory.
-                    if title_rereads_directory(self.osc7_seen.get(), || {
-                        obj.foreground_job().is_some()
-                    }) {
-                        obj.note_shader_event(ShaderEvent::Directory);
-                    }
                     obj.emit_by_name::<()>("title-changed", &[&title]);
                 }
                 AppliedEvent::Progress(state) => {
@@ -347,6 +340,12 @@ impl super::TerminalWidget {
                     return;
                 }
             }
+        }
+        // Stock bash on Ubuntu/Debian/Fedora sends no OSC 7, and Fedora's login shell no title
+        // either: every batch of output may be a new prompt, so re-read the shell's directory.
+        // Not rate-limited on purpose: the prompt is the last wake after a `cd`.
+        if directory_follows_shell(self.osc7_seen.get(), || obj.foreground_job().is_some()) {
+            obj.note_shader_event(ShaderEvent::Directory);
         }
         // The maintainer reads the new rows (a hidden pane's pokes are spaced out by it).
         self.search_poke();
@@ -499,10 +498,11 @@ impl crate::terminal_widget::TerminalWidget {
     }
 }
 
-/// Whether a title event should re-read the shell's directory: only without any OSC 7 report
-/// and with the shell at its prompt. While a job runs (vim sets a title) the event is skipped,
-/// so the last known directory stays instead of flipping to a job's or to none.
-fn title_rereads_directory(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
+/// Whether an output wake should re-read the shell's `/proc` directory: only without any
+/// OSC 7 report and with the shell at its prompt. While a job runs (vim sets a title, `make`
+/// prints) the last known directory stays instead of flipping to a job's or to none. The
+/// unchanged-path case costs one `tcgetpgrp` and one `readlink`: the shaders ignore it.
+fn directory_follows_shell(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
     !osc7_seen && !job_running()
 }
 
@@ -533,14 +533,14 @@ mod shader_directory_tests {
     }
 
     #[test]
-    fn a_title_rereads_only_without_osc_7_and_at_the_prompt() {
-        assert!(super::title_rereads_directory(false, || false));
+    fn a_wake_rereads_only_without_osc_7_and_at_the_prompt() {
+        assert!(super::directory_follows_shell(false, || false));
         assert!(
-            !super::title_rereads_directory(false, || true),
+            !super::directory_follows_shell(false, || true),
             "a job runs"
         );
         let never = || -> bool { panic!("no job lookup once OSC 7 was seen") };
-        assert!(!super::title_rereads_directory(true, never));
+        assert!(!super::directory_follows_shell(true, never));
     }
 
     #[test]

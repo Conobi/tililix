@@ -1308,6 +1308,46 @@ mod display_tests {
         assert_eq!(pane.shader_wake_draws_for_test(), 0, "no draw asked for");
     }
 
+    /// A shell that sends neither a title nor OSC 7 (Fedora's login shell prints only OSC 8003
+    /// marks at each prompt) still moves the shaders' directory when it changes directory.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_silent_shell_directory_follows_cd"]
+    fn shader_inputs_a_silent_shell_directory_follows_cd() {
+        crate::test_display::init_test_display();
+        let argv: Vec<std::ffi::OsString> = [
+            "env",
+            "PS1=$ ",
+            "PROMPT_COMMAND=printf '\\033]8003;start=x;cwd=%s\\033\\\\' \"$PWD\"",
+            "bash",
+            "--norc",
+            "--noprofile",
+        ]
+        .map(Into::into)
+        .into();
+        let launch = tililix_pty::Launch::command(&argv, std::path::Path::new("/"))
+            .expect("env and bash are on PATH");
+        crate::terminal_widget::set_pending_launch(launch, None);
+        let pane = TerminalWidget::new();
+        let window = gtk4::Window::new();
+        window.set_default_size(600, 400);
+        window.set_child(Some(&pane));
+        window.present();
+        let tracked = || pane.shader_track().borrow().directory.text.hash;
+        wait_for("the first prompt", || tracked() == text_hash(b"/"));
+
+        pane.type_keys(b"cd /tmp\n");
+        wait_for("the shaders to see /tmp", || {
+            tracked() == text_hash(b"/tmp")
+        });
+
+        let home = std::fs::canonicalize(std::env::var_os("HOME").expect("HOME is set"))
+            .expect("HOME exists");
+        pane.type_keys(b"cd ~\n");
+        wait_for("the shaders to see home", || {
+            tracked() == text_hash(home.as_os_str().as_encoded_bytes())
+        });
+    }
+
     /// A pane whose shader runs steps once per event and draws that step.
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh shader_inputs_a_shader_pane_steps_on_an_event"]
