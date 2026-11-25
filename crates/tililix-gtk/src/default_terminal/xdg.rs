@@ -8,8 +8,8 @@ use std::path::Path;
 
 use sha2::{Digest, Sha256};
 use tililix_core::default_terminal::{
-    list_file_names, list_restore, make_first, print_id_matches, remove_entry, remove_first_entry,
-    ListPrior, ListRestore, State, MAX_LIST_BYTES,
+    list_file_names, list_restore, lists_entry, make_first, print_id_matches, remove_entry,
+    remove_first_entry, ListPrior, ListRestore, State, MAX_LIST_BYTES,
 };
 
 use super::run::{run, RunOutput};
@@ -105,24 +105,44 @@ fn write_list(env: &Env, name: &str, bytes: &[u8], mode: u32) -> Result<(), Erro
     crate::atomic_file::replace_mode(&env.config_home, name, bytes, mode).map_err(Error::io)
 }
 
+/// Whether a list file anywhere on the search path chooses `id`. Unreadable, oversized or
+/// non-UTF-8 files count as not choosing it; symlinks are followed (system lists may be links).
+fn listed_anywhere(env: &Env, id: &str) -> bool {
+    let names = names(env);
+    std::iter::once(&env.config_home)
+        .chain(&env.other_list_dirs)
+        .flat_map(|dir| names.iter().map(move |name| dir.join(name)))
+        .any(|path| {
+            let mut bytes = Vec::new();
+            std::fs::File::open(&path)
+                .and_then(|file| file.take(MAX_LIST_BYTES as u64).read_to_end(&mut bytes))
+                .is_ok()
+                && std::str::from_utf8(&bytes).is_ok_and(|text| lists_entry(text, id))
+        })
+}
+
 impl Xdg {
-    /// Available when `--print-id` exits 0 (any output, none included); Tililix is the default
-    /// when its output, minus any `:action`, names our desktop entry.
+    /// Available when `--print-id` exits 0 (any output, none included). Tililix is the default
+    /// when that output, minus any `:action`, names our desktop entry and a list file chooses
+    /// it: with no list naming a terminal, `xdg-terminal-exec` picks any installed one (Tililix
+    /// included, as on Fedora), which no shortcut or file manager follows, so the offer stays.
     pub(super) async fn probe(env: &Env) -> Option<BackendStatus> {
         if !env.usable() {
             return None;
         }
         let output = print_id(env).await.ok().filter(|output| output.success)?;
+        let id = env.desktop_id();
+        let is_tililix = print_id_matches(&output.stdout, &id) && listed_anywhere(env, &id);
         let current = output
             .stdout
             .lines()
             .next()
             .and_then(|line| line.trim().split(':').next())
-            .filter(|id| !id.is_empty())
+            .filter(|current| !current.is_empty() && (is_tililix || *current != id))
             .map(str::to_owned);
         Some(BackendStatus {
             backend: Backend::Xdg,
-            is_tililix: print_id_matches(&output.stdout, &env.desktop_id()),
+            is_tililix,
             current_id: current,
         })
     }
@@ -299,6 +319,10 @@ mod tests {
     fn probe_reads_print_id_with_the_action_suffix_stripped() {
         let _serial = serial();
         let sandbox = Sandbox::new("xdg-probe-id", "");
+        sandbox.write_config(
+            "xdg-terminals.list",
+            format!("{TEST_ID}.desktop\n").as_bytes(),
+        );
         sandbox.install_fixed(&format!("{TEST_ID}.desktop:new-window"));
         let status = block_on(Xdg::probe(&sandbox.env)).expect("available");
         assert!(status.is_tililix);
@@ -319,6 +343,32 @@ mod tests {
         let status = block_on(Xdg::probe(&sandbox.env)).expect("available with no output");
         assert!(!status.is_tililix);
         assert_eq!(status.current_id, None);
+    }
+
+    #[test]
+    fn tililix_picked_by_fallback_with_no_list_choosing_it_is_not_the_default() {
+        let _serial = serial();
+        let sandbox = Sandbox::new("xdg-probe-fallback", "GNOME");
+        let id = format!("{TEST_ID}.desktop");
+        let share = &sandbox.env.other_list_dirs[0];
+        std::fs::write(
+            share.join("xdg-terminals.list"),
+            format!("# Fedora\n-org.kde.yakuake.desktop\n-{id}\n"),
+        )
+        .expect("write system list");
+        sandbox.install_fixed(&id);
+        let status = block_on(Xdg::probe(&sandbox.env)).expect("available");
+        assert!(!status.is_tililix, "only excluded and fallback");
+        assert_eq!(
+            status.current_id, None,
+            "the fallback names no other terminal"
+        );
+
+        std::fs::write(share.join("gnome-xdg-terminals.list"), format!("+{id}\n"))
+            .expect("write desktop list");
+        let status = block_on(Xdg::probe(&sandbox.env)).expect("available");
+        assert!(status.is_tililix, "a system desktop list chooses it");
+        assert_eq!(status.current_id.as_deref(), Some(id.as_str()));
     }
 
     fn mode(path: &Path) -> u32 {

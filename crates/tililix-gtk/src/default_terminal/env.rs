@@ -15,6 +15,9 @@ use super::run::RUN_TIMEOUT;
 #[derive(Debug, Clone)]
 pub(crate) struct Env {
     pub(crate) config_home: PathBuf,
+    /// Where `xdg-terminal-exec` also reads list files, after `config_home`, highest priority
+    /// first; only read, never written.
+    pub(crate) other_list_dirs: Vec<PathBuf>,
     pub(crate) state_home: PathBuf,
     /// `PATH` as given; only absolute entries are searched.
     pub(crate) path: OsString,
@@ -39,6 +42,16 @@ pub(super) fn find_app_info(desktop_id: &str) -> Option<gio::AppInfo> {
         .find(|info| info.id().is_some_and(|id| id == desktop_id))
 }
 
+/// `$XDG_CONFIG_DIRS`, then `xdg-terminal-exec/` under `$XDG_DATA_HOME` and `$XDG_DATA_DIRS`:
+/// the list-file search path of `xdg-terminal-exec` after the user's config directory.
+fn other_list_dirs() -> Vec<PathBuf> {
+    let data = std::iter::once(glib::user_data_dir()).chain(glib::system_data_dirs());
+    glib::system_config_dirs()
+        .into_iter()
+        .chain(data.map(|dir| dir.join("xdg-terminal-exec")))
+        .collect()
+}
+
 impl Env {
     /// Reads the real environment and resolves `<app id>.desktop` through GIO.
     pub(crate) fn from_process() -> Env {
@@ -50,6 +63,7 @@ impl Env {
             .filter(|exe| !exe.as_os_str().is_empty());
         Env {
             config_home: glib::user_config_dir(),
+            other_list_dirs: other_list_dirs(),
             state_home: glib::user_state_dir(),
             path: std::env::var_os("PATH").unwrap_or_default(),
             current_desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),

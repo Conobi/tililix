@@ -33,7 +33,7 @@ pub(crate) fn block_on<T>(future: impl Future<Output = T>) -> T {
         .expect("a fresh main context is free")
 }
 
-/// A temp tree `config/`, `state/`, `bin/` and an [`Env`] over it; removed on drop. Every path
+/// A temp tree `config/`, `share/` (a system list directory), `state/`, `bin/` and an [`Env`] over it; removed on drop. Every path
 /// of its `Env` is inside the tree, never the real home.
 pub(crate) struct Sandbox {
     pub(crate) root: PathBuf,
@@ -45,11 +45,12 @@ impl Sandbox {
     pub(crate) fn new(name: &str, desktop: &str) -> Sandbox {
         let root = std::env::temp_dir().join(format!("tililix-dt-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        for dir in ["config", "state", "bin"] {
+        for dir in ["config", "share", "state", "bin"] {
             std::fs::create_dir_all(root.join(dir)).expect("scratch dir");
         }
         let env = Env {
             config_home: root.join("config"),
+            other_list_dirs: vec![root.join("share")],
             state_home: root.join("state"),
             path: root.join("bin").into_os_string(),
             current_desktop: desktop.to_owned(),

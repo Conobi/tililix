@@ -95,6 +95,14 @@ pub fn names_entry(line: &str, desktop_id: &str) -> bool {
     entry.split(':').next() == Some(desktop_id)
 }
 
+/// Whether `text` (a list file) chooses `desktop_id`: a line naming it that is not a `-`
+/// exclusion. Without such a line `xdg-terminal-exec` may still print the id, picked from every
+/// installed terminal, which no desktop shortcut or file manager follows.
+pub fn lists_entry(text: &str, desktop_id: &str) -> bool {
+    text.lines()
+        .any(|line| !line.trim_start().starts_with('-') && names_entry(line, desktop_id))
+}
+
 /// `text` without the lines that name `desktop_id`; every other byte is kept as is.
 pub fn remove_entry(text: &str, desktop_id: &str) -> String {
     text.split_inclusive('\n')
@@ -533,6 +541,24 @@ mod tests {
             "an empty id names nothing, not blank lines"
         );
         assert!(!names_entry("a.desktop", ""));
+    }
+
+    #[test]
+    fn only_a_line_that_is_not_an_exclusion_chooses_an_entry() {
+        assert!(lists_entry(
+            &format!("# c\r\n-a.desktop\r\n+{ID}:new-window\r\n"),
+            ID
+        ));
+        assert!(lists_entry(&format!("a.desktop\n  {ID}"), ID));
+        for text in [
+            String::new(),
+            format!("-{ID}\n"),
+            format!("  -{ID}:x\n"),
+            format!("# {ID}\n"),
+            "org.gnome.Ptyxis.desktop\n".to_owned(),
+        ] {
+            assert!(!lists_entry(&text, ID), "{text:?}");
+        }
     }
 
     #[test]
