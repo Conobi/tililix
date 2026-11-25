@@ -905,6 +905,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_program_restoring_the_cursor_on_exit_keeps_the_default_blink() {
+        use crate::snapshot::CursorShape;
+        let blinking = |t: &mut Terminal| t.snapshot().cursor().expect("cursor").blinking;
+        let mut t = Terminal::new(5, 20, 0).expect("terminal");
+        t.set_default_cursor(CursorShape::Bar, true);
+        // terminfo's cnorm, which nano and less send on exit: ?12l stops
+        // blinking for good unless the configured default blink wins.
+        t.feed(b"\x1b[?12l\x1b[?25h");
+        assert!(blinking(&mut t), "mode 12 is ignored");
+        t.feed(b"\x1b[2 q");
+        assert!(!blinking(&mut t), "DECSCUSR still applies");
+        t.feed(b"\x1b[0 q");
+        assert!(blinking(&mut t), "and CSI 0 q restores the default");
+    }
+
     /// A terminal with fg `#c0c5ce`, bg `#2b303b`, cursor `#ff8800` and
     /// palette entry 1 `#bf616a`.
     fn coloured() -> Terminal {
