@@ -7,7 +7,7 @@
 //! them out ([`divide`]); the caller's `grid` turns each half into the grid
 //! its terminal will compute, header inset included.
 
-use crate::paned_model::PaneNode;
+use crate::paned_model::{PaneNode, MAX_RATIO, MIN_RATIO};
 use crate::types::{PaneId, SplitDirection};
 
 /// Fewest cells (cols × rows) either half of a split may hold: 16×8.
@@ -16,10 +16,11 @@ pub const MIN_SPLIT_CELLS: usize = 128;
 /// Shares `span` between a split's two children the way the view's divider
 /// does: the first gets `round(span × ratio)`, the handle comes out of the
 /// rest, and the second keeps what is left (never negative). `ratio` is
-/// clamped to 0.1..=0.9 like the divider, a non-finite one taken as 0.5.
+/// clamped to [`MIN_RATIO`]..=[`MAX_RATIO`] like the divider, a non-finite one
+/// taken as 0.5.
 pub fn divide(span: i32, ratio: f64, handle: i32) -> (i32, i32) {
     let ratio = if ratio.is_finite() {
-        ratio.clamp(0.1, 0.9)
+        ratio.clamp(MIN_RATIO, MAX_RATIO)
     } else {
         0.5
     };
@@ -205,7 +206,9 @@ mod tests {
     fn divide_mirrors_the_divider() {
         assert_eq!(divide(321, 0.5, 2), (161, 158));
         assert_eq!(divide(100, 0.75, 2), (75, 23));
-        assert_eq!(divide(100, 0.99, 0), (90, 10), "clamped like the divider");
+        assert_eq!(divide(100, 0.99, 0), (99, 1), "the bound is 0.99");
+        assert_eq!(divide(100, 1.0, 0), (99, 1), "clamped like the divider");
+        assert_eq!(divide(100, 0.0, 0), (1, 99));
         assert_eq!(divide(100, f64::NAN, 0), (50, 50));
         assert_eq!(divide(3, 0.5, 10), (2, 0));
     }

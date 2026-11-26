@@ -269,7 +269,7 @@ impl Workspace {
 
     /// Sets the divider ratio of the split that **separates** `first_leaf`
     /// from `second_leaf` to `ratio` (proportion allocated to the split's
-    /// `first` child), clamped to the model's `[0.1, 0.9]` range.
+    /// `first` child), clamped to the model's [`crate::MIN_RATIO`, `crate::MAX_RATIO`] range.
     ///
     /// This is how a divider the user dragged in the view gets back into the
     /// model. A divider renders one split, and the view names that split the
@@ -287,8 +287,10 @@ impl Workspace {
     /// and cannot contradict what the user sees.
     ///
     /// Refusals (each mutating nothing): `UnknownTab`, `UnknownPane` for
-    /// either id, and `NoOp` when the clamped ratio equals the one already
-    /// stored, when `ratio` is not finite (an unallocated widget reports
+    /// either id, and `NoOp` when the clamped ratio is within
+    /// [`crate::RATIO_NOISE`] of the one already stored (the view writes back
+    /// what `GtkPaned` allocated; ignoring the noise keeps view and model
+    /// from ping-ponging), when `ratio` is not finite (an unallocated widget reports
     /// `NaN`), or when no split separates the two panes in that order.
     pub fn resize_split(
         &mut self,
@@ -306,12 +308,12 @@ impl Workspace {
         if !ratio.is_finite() {
             return Err(OpError::NoOp);
         }
-        let clamped = ratio.clamp(0.1, 0.9);
+        let clamped = ratio.clamp(crate::MIN_RATIO, crate::MAX_RATIO);
         let current = s
             .layout
             .ratio_between(first_leaf, second_leaf)
             .ok_or(OpError::NoOp)?;
-        if current == clamped {
+        if (current - clamped).abs() <= crate::RATIO_NOISE + f64::EPSILON {
             return Err(OpError::NoOp);
         }
         s.layout.resize_between(first_leaf, second_leaf, clamped);
@@ -1378,10 +1380,29 @@ mod tests {
         let mut ws = Workspace::new(IdSource::counter());
         let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
 
-        ws.resize_split(s0, a, b, 0.01).expect("clamped low");
-        assert_eq!(ratio_of(&ws, s0, a, b), 0.1);
+        ws.resize_split(s0, a, b, 0.001).expect("clamped low");
+        assert_eq!(ratio_of(&ws, s0, a, b), crate::MIN_RATIO);
         ws.resize_split(s0, a, b, 42.0).expect("clamped high");
-        assert_eq!(ratio_of(&ws, s0, a, b), 0.9);
+        assert_eq!(ratio_of(&ws, s0, a, b), crate::MAX_RATIO);
+    }
+
+    #[test]
+    fn resize_split_ignores_a_write_within_the_noise() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
+        ws.resize_split(s0, a, b, 0.4).expect("moved");
+
+        let before = ws.clone();
+        for near in [0.4005, 0.3995, 0.401, 0.399] {
+            assert_eq!(
+                ws.resize_split(s0, a, b, near),
+                Err(OpError::NoOp),
+                "{near} is within 0.001 of 0.4"
+            );
+        }
+        assert!(ws.structurally_eq(&before), "a refusal mutates nothing");
+        ws.resize_split(s0, a, b, 0.4021).expect("a real move");
+        assert_eq!(ratio_of(&ws, s0, a, b), 0.4021);
     }
 
     #[test]
@@ -1408,7 +1429,7 @@ mod tests {
     fn resize_split_refuses_a_clamped_noop_and_a_non_finite_ratio() {
         let mut ws = Workspace::new(IdSource::counter());
         let (s0, a, b) = split_once(&mut ws, SplitDirection::Horizontal);
-        ws.resize_split(s0, a, b, 0.1).expect("to the low clamp");
+        ws.resize_split(s0, a, b, 0.0).expect("to the low clamp");
 
         let before = ws.clone();
         assert_eq!(
@@ -4356,7 +4377,7 @@ mod tests {
     }
 
     /// Recursively asserts every split ratio in a pane tree stays inside the
-    /// `[0.1, 0.9]` clamp the model promises. A ratio that escaped — including
+    /// [`crate::MIN_RATIO`, `crate::MAX_RATIO`] clamp the model promises. A ratio that escaped — including
     /// `NaN`, which fails the range check — is a tree-validity violation an op
     /// must never introduce.
     fn assert_ratios_within_clamp(node: &crate::paned_model::PaneNode) {
@@ -4369,8 +4390,8 @@ mod tests {
         } = node
         {
             assert!(
-                (0.1..=0.9).contains(ratio),
-                "split ratio {ratio} escaped the clamp [0.1, 0.9]"
+                (crate::MIN_RATIO..=crate::MAX_RATIO).contains(ratio),
+                "split ratio {ratio} escaped the clamp [MIN_RATIO, MAX_RATIO]"
             );
             assert_ratios_within_clamp(first);
             assert_ratios_within_clamp(second);
