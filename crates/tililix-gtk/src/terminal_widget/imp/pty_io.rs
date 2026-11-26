@@ -197,6 +197,34 @@ impl super::TerminalWidget {
         self.send_input(&bytes, true);
     }
 
+    /// Arms a single-shot re-read of the derived title (key press, focus-in, output),
+    /// unless a program sent a title or one is already pending. This catches a program
+    /// that prints nothing after it starts (`sleep`), which no output wake would. Nothing
+    /// runs while the pane is idle; the closure holds a weak reference.
+    pub(super) fn arm_title_refresh(&self) {
+        let title_sent = !self.current_title.borrow().is_empty();
+        let pending = self.title_refresh.borrow().is_some();
+        if !should_arm_title_refresh(title_sent, pending) {
+            return;
+        }
+        let weak = self.obj().downgrade();
+        let id = glib::timeout_add_local_once(TITLE_REFRESH_DELAY, move || {
+            if let Some(widget) = weak.upgrade() {
+                widget.imp().title_refresh.borrow_mut().take();
+                widget.refresh_derived_title();
+            }
+        });
+        *self.title_refresh.borrow_mut() = Some(id);
+    }
+
+    /// Cancels the pending title refresh, if any.
+    pub(in crate::terminal_widget) fn stop_title_refresh(&self) {
+        let id = self.title_refresh.borrow_mut().take();
+        if let Some(id) = id {
+            id.remove();
+        }
+    }
+
     /// As [`Self::send_pty_bytes`], but never in `TILILIX_PTY_LOG`: for the
     /// clipboard contents a program asked for.
     pub(super) fn send_unlogged_pty_bytes(&self, bytes: &[u8]) {
@@ -348,6 +376,7 @@ impl super::TerminalWidget {
             obj.note_shader_event(ShaderEvent::Directory);
         }
         obj.refresh_derived_title();
+        self.arm_title_refresh();
         // The maintainer reads the new rows (a hidden pane's pokes are spaced out by it).
         self.search_poke();
         // A frame already in flight usually copied this output: draw only for newer feeds.
@@ -466,17 +495,31 @@ impl crate::terminal_widget::TerminalWidget {
             .foreground_job()
     }
 
+    /// The pane's own process name when it is not a shell: a command that replaced the
+    /// shell (`exec sleep`, `-e vim`) holds the foreground itself, so it reads as no job.
+    fn child_program_name(&self) -> Option<String> {
+        let name = self.imp().io.pty_process.borrow().as_ref()?.child_name()?;
+        (!is_shell_name(&name)).then_some(name)
+    }
+
     /// Re-derives the Konsole-style title (see [`derived_title`]) when no program sent one,
-    /// and emits `title-changed` only when its text changed. Runs on each output wake: it
-    /// costs one `tcgetpgrp` plus one `/proc` read, and nothing once a title was sent.
-    fn refresh_derived_title(&self) {
+    /// and emits `title-changed` only when its text changed. Costs one `tcgetpgrp` plus one
+    /// `/proc` read, and nothing once a title was sent. Runs on each output wake and from
+    /// the interaction timer (`arm_title_refresh`).
+    pub(super) fn refresh_derived_title(&self) {
         let imp = self.imp();
         if !imp.current_title.borrow().is_empty() {
             return;
         }
         let job = self.foreground_job();
+        let exec_name = match job {
+            Some(_) => None,
+            None => self.child_program_name(),
+        };
         let Some(title) = derived_title(
-            job.as_ref().map(|job| job.name.as_deref()),
+            job.as_ref()
+                .map(|job| job.name.as_deref())
+                .or(exec_name.as_deref().map(Some)),
             || self.child_dir(),
             Some(&glib::home_dir()),
         ) else {
@@ -528,6 +571,36 @@ impl crate::terminal_widget::TerminalWidget {
 /// unchanged-path case costs one `tcgetpgrp` and one `readlink`: the shaders ignore it.
 fn directory_follows_shell(osc7_seen: bool, job_running: impl FnOnce() -> bool) -> bool {
     !osc7_seen && !job_running()
+}
+
+/// Whether `name` (a `comm`) is a login shell listed in `/etc/shells`; read once.
+fn is_shell_name(name: &str) -> bool {
+    static SHELLS: OnceLock<Vec<String>> = OnceLock::new();
+    let shells = SHELLS.get_or_init(|| {
+        let listed = std::fs::read_to_string("/etc/shells").unwrap_or_default();
+        shell_names(&listed)
+    });
+    shells.iter().any(|shell| shell == name)
+}
+
+/// The program names `/etc/shells` lists (its path lines' basenames, `#` comments skipped).
+fn shell_names(listed: &str) -> Vec<String> {
+    listed
+        .lines()
+        .filter(|line| line.starts_with('/'))
+        .filter_map(|path| path.rsplit('/').next())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How long after a key press, focus-in or output the derived title is re-read, as
+/// Konsole's single-shot interaction timer does (it uses 2 s; 1 s here).
+const TITLE_REFRESH_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether an interaction should arm the derived-title refresh: only while no program sent
+/// a title and none is already pending (a pending one keeps its deadline).
+fn should_arm_title_refresh(title_sent: bool, pending: bool) -> bool {
+    !title_sent && !pending
 }
 
 /// The title for a pane no program titled, as Konsole's `%d : %n` does from `/proc`: the
@@ -582,6 +655,20 @@ mod shader_directory_tests {
         assert_eq!(title("/srv/mexico").as_deref(), Some("/srv/mexico"));
         assert_eq!(title("/etc").as_deref(), Some("/etc"));
         assert_eq!(super::derived_title(None, || None, Some(&home)), None);
+    }
+
+    #[test]
+    fn a_title_refresh_is_armed_once_and_only_without_a_sent_title() {
+        assert!(super::should_arm_title_refresh(false, false));
+        assert!(!super::should_arm_title_refresh(false, true));
+        assert!(!super::should_arm_title_refresh(true, false));
+        assert!(!super::should_arm_title_refresh(true, true));
+    }
+
+    #[test]
+    fn shell_names_are_the_basenames_of_the_listed_paths() {
+        let listed = "# comment\n/bin/sh\n/usr/bin/bash\n\n/bin/zsh\n";
+        assert_eq!(super::shell_names(listed), ["sh", "bash", "zsh"]);
     }
 
     #[test]

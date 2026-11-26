@@ -9,7 +9,6 @@ scripts/ui-test.sh stages for the release binary (`bin/tililix` next to
 
 import gettext
 import json
-import re
 import subprocess
 from pathlib import Path
 
@@ -136,11 +135,13 @@ def test_a_french_cli_gets_english_errors_from_a_french_instance(french_app, fre
     assert result.stderr == "error: no pane 999999\n"
 
 
-def test_list_reports_english_default_titles(french_app, french_atspi, french_env, french):
-    """dbus-replies-stay-english: `list --json` gives an untitled tab "Tab <n>", never the French title.
+def test_list_never_reports_a_french_default_title(french_app, french_atspi, french_env, french):
+    """dbus-replies-stay-english: `list --json` never gives a tab the French default title.
 
     A command's tab starts titled after the command, so it clears its own
-    title (an empty OSC 2) to fall back to the default one.
+    title (an empty OSC 2). An untitled tab is then titled after the program
+    it runs, read from the process, as the tab bar shows it; the English
+    "Tab <n>" is only the last resort when even that is unknown.
     """
     onglet = french.gettext("Tab {n}")
     assert onglet != "Tab {n}", "po/fr.po lacks Tab {n}"
@@ -155,13 +156,11 @@ def test_list_reports_english_default_titles(french_app, french_atspi, french_en
         assert listed.returncode == 0, listed.stderr
         return [t["title"] for w in json.loads(listed.stdout)["windows"] for t in w["tabs"]]
 
-    french_prefix = onglet.split("{n}")[0]
-    default = re.compile(r"(Tab |" + re.escape(french_prefix) + r")\d+")
     french_atspi.wait_for(
-        lambda: any(default.fullmatch(t) for t in titles()),
+        lambda: "sleep" in titles(),
         timeout=5.0,
-        msg="an untitled tab listed with a default title",
+        msg="the untitled tab listed after the program it runs",
     )
+    french_prefix = onglet.split("{n}")[0]
     listed = titles()
-    assert any(re.fullmatch(r"Tab \d+", t) for t in listed), listed
     assert not any(t.startswith(french_prefix) for t in listed), listed

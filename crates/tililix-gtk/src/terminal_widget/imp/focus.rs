@@ -86,6 +86,9 @@ impl super::TerminalWidget {
     /// visibility (which starts or stops the blink), redraws the cursor.
     pub(in crate::terminal_widget) fn on_focus_change(&self, focused: bool) {
         self.focus.has_focus.set(focused);
+        if focused {
+            self.arm_title_refresh();
+        }
         self.refresh_visibility();
         self.queue_draw();
     }

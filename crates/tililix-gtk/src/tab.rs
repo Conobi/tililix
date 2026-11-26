@@ -5581,7 +5581,7 @@ mod tests {
         };
 
         let show = |sent: &str, shown_as: &str| {
-            terminal.emit_by_name::<()>("title-changed", &[&sent.to_owned()]);
+            terminal.set_title_for_test(sent);
             pump_until(WAIT, || {
                 settle();
                 shown() == [shown_as; 3]

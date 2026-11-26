@@ -39,6 +39,7 @@ impl super::TerminalWidget {
     /// It also records the instant that makes the cells they change typed.
     pub(super) fn send_typed_bytes(&self, bytes: Vec<u8>) {
         self.age.typed_key_us.set(Some(glib::monotonic_time()));
+        self.arm_title_refresh();
         self.send_pty_bytes(bytes);
     }
 

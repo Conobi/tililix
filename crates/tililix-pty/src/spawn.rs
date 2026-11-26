@@ -87,6 +87,12 @@ impl PtyProcess {
         })
     }
 
+    /// The command name of the child itself (`/proc/<pid>/comm`), which follows an `exec`:
+    /// `sh -c 'exec sleep 30'` reads `sleep` once it ran. `None` once the child is gone.
+    pub fn child_name(&self) -> Option<String> {
+        process_name(self.child_pid)
+    }
+
     /// Waits for the child process to exit, returning its exit status.
     ///
     /// This is a blocking call. Returns the raw status from `waitpid`.

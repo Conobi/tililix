@@ -19,7 +19,8 @@ from helpers.prefs import click_when_showing
 ALLOW = Path(__file__).with_name("pseudo_allow.txt")
 MARK = "⟦"
 # An empty config lists no profile in Preferences; the sweep opens this one's
-# editor. /bin/sh sets no window title, so no shell prompt's title reaches the sweep.
+# editor. /bin/sh sets no window title, so no shell prompt's title reaches the sweep; the
+# tab and window then show the title derived from the process (see terminal_titles).
 CONFIG = 'default_profile = "default"\n\n[profiles.default]\ncolor_scheme = "aci"\nshell = "/bin/sh"\n'
 
 
@@ -81,8 +82,18 @@ def _nodes(atspi):
             continue
 
 
+def terminal_titles():
+    """Titles the terminal content gives a pane, not UI strings: the idle shell's directory
+    (the instance starts in this process's cwd; home shown as ~) and the shell's name."""
+    cwd, home = Path.cwd(), Path.home()
+    shown = "~" if cwd == home else f"~/{cwd.relative_to(home)}" if cwd.is_relative_to(home) else str(cwd)
+    return {str(cwd), shown, "sh"}
+
+
 def untranslated(atspi, allowed):
-    """{text: role} for names/descriptions with ≥ 2 letters, no ⟦ mark, not allowlisted."""
+    """{text: role} for names/descriptions with ≥ 2 letters, no ⟦ mark, not allowlisted,
+    and not a title that comes from the terminal (see terminal_titles)."""
+    allowed = allowed.keys() | terminal_titles()
     found = {}
     for node in _nodes(atspi):
         try:

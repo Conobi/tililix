@@ -121,6 +121,8 @@ pub struct TerminalWidget {
     /// Title read from the pane's process when no program sent one; see
     /// [`super::TerminalWidget::display_title`].
     pub(super) derived_title: RefCell<String>,
+    /// Pending single-shot refresh of `derived_title`; see `arm_title_refresh`.
+    pub(super) title_refresh: RefCell<Option<glib::SourceId>>,
     /// True once the shell has sent an OSC 7 / OSC 9;9 report; from then on it alone names
     /// the shaders' directory (see `TerminalWidget::directory_path`).
     pub(super) osc7_seen: Cell<bool>,
@@ -201,6 +203,7 @@ impl Default for TerminalWidget {
             selection_color: Cell::new(DEFAULT_SELECTION_COLOR),
             current_title: RefCell::new(String::new()),
             derived_title: RefCell::new(String::new()),
+            title_refresh: RefCell::new(None),
             osc7_seen: Cell::new(false),
             last_mouse_pos: Cell::new((0.0, 0.0)),
             font_request: RefCell::new(crate::font_request::FontRequest::default()),
@@ -379,6 +382,7 @@ impl ObjectImpl for TerminalWidget {
         self.close_clipboard_dialogs();
         self.stop_animation_timer();
         self.stop_compression_timer();
+        self.stop_title_refresh();
         self.stop_cursor_blink();
         self.forget_shader();
 

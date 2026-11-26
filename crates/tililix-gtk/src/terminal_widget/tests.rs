@@ -419,7 +419,7 @@ fn pump_for(span: Duration) {
 }
 
 /// A shell that sends no title (Fedora's login shell) is titled after its directory, then
-/// after the program it runs, and its title follows `cd`; `current_title` stays empty.
+/// after the program it runs (even a silent one, within the interaction delay), following `cd`; `current_title` stays empty.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_silent_shells_title_follows_cd_and_its_program"]
 fn a_silent_shells_title_follows_cd_and_its_program() {
@@ -444,10 +444,14 @@ fn a_silent_shells_title_follows_cd_and_its_program() {
     pane.type_keys(b"cd /tmp\n");
     wait_for("the title to follow cd", || pane.display_title() == "/tmp");
 
+    // Let the refresh the output armed fire, so the one below is armed by the typing alone.
+    pump_for(Duration::from_millis(1500));
     pane.type_keys(b"sleep 4\n");
-    wait_for("the running program's name", || {
+    // `sleep` prints nothing once started: only the interaction timer (1 s) can name it.
+    let named = pump_until(Duration::from_millis(2500), || {
         pane.display_title() == "sleep"
     });
+    assert!(named, "sleep, got {:?}", pane.display_title());
 
     let back = pump_until(WAIT, || pane.display_title() == "/tmp");
     assert!(
@@ -502,6 +506,15 @@ fn await_frame(term: &TerminalWidget) {
     let before = term.imp().refresh_count();
     term.imp().queue_draw_for_test();
     wait_for("no frame was drawn", || term.imp().refresh_count() > before);
+}
+
+/// Waits for the pane's derived title (it arrives a second after the shell starts) and for
+/// the shader burst its new tab name wakes, so a measurement starts on a quiet pane.
+fn await_title_settled(term: &TerminalWidget) {
+    wait_for("no derived title", || !term.display_title().is_empty());
+    wait_for("the title burst never ended", || {
+        !term.imp().burst_running()
+    });
 }
 
 /// The terminal of `tid`'s focused pane, once its widget exists.
@@ -2946,6 +2959,7 @@ mod shader_tests {
         term.imp().force_toplevel_for_test(Some(false), Some(false));
         assert!(until_shaded(&term), "the chain linked");
         let surfaces = [surface(&term)];
+        await_title_settled(&term);
         paint_for_ticks(&surfaces, 10);
         let before = presenter_counters(&surfaces[0]);
         paint_for_ticks(&surfaces, 120);
@@ -3195,6 +3209,7 @@ mod shader_tests {
         assert!(until_shaded(&term));
         assert_eq!(term.imp().animation_state(), (true, false));
         let surface = surface(&term);
+        await_title_settled(&term);
 
         term.imp().force_toplevel_for_test(Some(false), Some(false));
         assert_eq!(term.imp().animation_state(), (false, false), "backdrop");

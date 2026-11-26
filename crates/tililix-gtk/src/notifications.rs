@@ -2072,7 +2072,7 @@ mod tests {
         let terminal = app.tab_widget(bg).and_then(|t| t.terminal_for(lone));
         terminal
             .expect("the pane's terminal")
-            .emit_by_name::<()>("title-changed", &[&"vim \u{202e}notes\u{7}".to_owned()]);
+            .set_title_for_test("vim \u{202e}notes\u{7}");
         on_desktop_notification(&app, lone, "test", "done");
         // The second notification is held back by the one-per-second limit.
         wait_for("the held-back toast", || {

@@ -1306,6 +1306,11 @@ impl super::TerminalWidget {
         )
     }
 
+    /// A wake event's burst of animation is still running.
+    pub(in crate::terminal_widget) fn burst_running(&self) -> bool {
+        self.frame.burst.borrow().is_some()
+    }
+
     /// (settle deadline, its timer armed).
     pub(in crate::terminal_widget) fn settle_state(&self) -> (Option<i64>, bool) {
         (

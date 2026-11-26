@@ -379,6 +379,16 @@ impl TerminalWidget {
         imp.refresh_snapshot_blocking();
     }
 
+    /// Sets the title the way a program's OSC title does: stored as `current_title`, so the
+    /// derived title yields to it, then announced. Takes text an OSC cannot carry. Test-only.
+    #[cfg(test)]
+    pub(crate) fn set_title_for_test(&self, title: &str) {
+        use glib::prelude::ObjectExt as _;
+        let title = title.to_owned();
+        *self.imp().current_title.borrow_mut() = title.clone();
+        self.emit_by_name::<()>("title-changed", &[&title]);
+    }
+
     /// Params of the last frame handed to the presenter. Test-only.
     #[cfg(test)]
     pub(crate) fn last_frame_params(&self) -> Option<tililix_render::types::FrameParams> {
