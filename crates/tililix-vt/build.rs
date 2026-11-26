@@ -48,14 +48,13 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ghostty_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("ghostty");
 
-    if !ghostty_dir.join("build.zig").exists() {
-        println!(
-            "cargo:warning=ghostty submodule not found at {}. \
-             Run: git submodule update --init --recursive",
-            ghostty_dir.display()
-        );
-        return;
-    }
+    // Fail here: skipping the Zig build only moves the error to the final link,
+    // as a wall of undefined ghostty_* symbols that never names the cause.
+    assert!(
+        ghostty_dir.join("build.zig").exists(),
+        "the Ghostty submodule is missing at {}; run: git submodule update --init --recursive",
+        ghostty_dir.display()
+    );
 
     let zig = find_zig();
     let install_prefix = out_dir.join("ghostty-install");
