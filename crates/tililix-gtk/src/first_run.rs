@@ -1657,16 +1657,17 @@ fn look_step(session: &Rc<Session>) -> gtk4::Box {
         .build();
     list.add_css_class("boxed-list");
 
+    use crate::preferences::percent_scale::{connect_user_change, FrameCoalescer};
     let (opacity, scale) =
         crate::preferences::background_opacity_row(session.look.get().background_opacity);
     scale.set_width_request(150);
     let weak = Rc::downgrade(session);
-    scale.connect_value_changed(move |scale| {
+    let live = FrameCoalescer::attach(&scale, move |value| {
         if let Some(session) = weak.upgrade() {
-            let value = scale.value();
             session.edit_look(|look| look.background_opacity = value);
         }
     });
+    connect_user_change(&scale, move |scale, value| live.push(scale, value));
     list.append(&opacity);
     let accent = accent_chips(session);
     list.append(accent.row());
@@ -4172,11 +4173,16 @@ mod tests {
         assert_eq!(scale.value(), 0.9, "the 90 % default");
         assert_eq!(
             (scale.adjustment().step_increment(), scale.round_digits()),
-            (0.1, 1),
-            "steps of 10 %, so every stored value is reachable"
+            (0.01, 2),
+            "whole percents, so every stored value is reachable"
         );
-        scale.set_value(0.8);
+        crate::preferences::percent_scale::user_drag(&scale, 0.37);
         wait_for("the opacity to go live", || {
+            app.config().appearance.background_opacity == 0.37
+        });
+        assert_eq!(app.config().appearance.background_opacity, 0.37, "live");
+        crate::preferences::percent_scale::user_drag(&scale, 0.8);
+        wait_for("the opacity to go live again", || {
             app.config().appearance.background_opacity == 0.8
         });
         assert_eq!(app.config().appearance.background_opacity, 0.8, "live");

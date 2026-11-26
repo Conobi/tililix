@@ -6830,8 +6830,13 @@ mod tests {
             find_descendant(row.upcast_ref::<gtk4::Widget>(), &|_: &gtk4::Scale| true)
                 .expect("the opacity slider");
 
-        slider.set_value(0.5);
-        settle();
+        crate::preferences::percent_scale::user_drag(&slider, 0.5);
+        assert!(
+            pump_until(WAIT, || {
+                (pushed(&tab, pane).alpha - 0.5).abs() < f32::EPSILON
+            }),
+            "the slider's value never reached the pane"
+        );
 
         let held = pushed(&tab, pane);
         assert!(
