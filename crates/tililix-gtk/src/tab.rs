@@ -900,6 +900,17 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(TabWidget, TerminalWidge
     None
 }
 
+/// The ratio the view hands a `GtkPaned` or reads back from one: held to the
+/// model's sanity bound (the pixel minimum is the real floor, enforced by
+/// GTK), a non-finite one taken as even.
+fn view_ratio(ratio: f64) -> f64 {
+    if ratio.is_finite() {
+        ratio.clamp(tililix_core::MIN_RATIO, tililix_core::MAX_RATIO)
+    } else {
+        0.5
+    }
+}
+
 /// Sets a paned's divider to `ratio` once it has a non-zero size, and reports
 /// when that has happened through the returned flag.
 ///
@@ -927,11 +938,7 @@ pub(crate) fn find_terminal(pane_id: PaneId) -> Option<(TabWidget, TerminalWidge
 /// a one-shot `map` handler, which is exactly when an allocation becomes
 /// possible again.
 fn set_paned_position_when_allocated(paned: &gtk4::Paned, ratio: f64) -> Rc<Cell<bool>> {
-    let ratio = if ratio.is_finite() {
-        ratio.clamp(0.1, 0.9)
-    } else {
-        0.5
-    };
+    let ratio = view_ratio(ratio);
     let settled = Rc::new(Cell::new(false));
     poll_paned_position(paned, ratio, settled.clone());
     settled
@@ -1495,7 +1502,7 @@ impl TabWidget {
                             Direction::Right | Direction::Down => current_ratio + RESIZE_STEP,
                             Direction::Left | Direction::Up => current_ratio - RESIZE_STEP,
                         };
-                        paned.set_position((size as f64 * new_ratio.clamp(0.1, 0.9)) as i32);
+                        paned.set_position((size as f64 * view_ratio(new_ratio)) as i32);
                     }
                     break;
                 }
@@ -4702,7 +4709,7 @@ impl TabWidget {
                     if size <= 0 {
                         return;
                     }
-                    let ratio = (paned.position() as f64 / size as f64).clamp(0.1, 0.9);
+                    let ratio = view_ratio(paned.position() as f64 / size as f64);
                     if let Some(tid) = tab.tab_id() {
                         // The model owns the ratio; the projection is kept
                         // level with it so the next relayout — which rebuilds
@@ -5744,6 +5751,17 @@ mod tests {
             })
             .collect();
         assert_eq!(no_room.len(), 1, "one refusal toast, the newest");
+    }
+
+    #[test]
+    fn the_view_ratio_keeps_the_sanity_bound() {
+        assert_eq!(view_ratio(0.5), 0.5);
+        assert_eq!(view_ratio(0.02), 0.02, "0.1 no longer clamps");
+        assert_eq!(view_ratio(0.0), tililix_core::MIN_RATIO);
+        assert_eq!(view_ratio(1.0), tililix_core::MAX_RATIO);
+        assert_eq!(view_ratio(f64::NAN), 0.5);
+        assert_eq!(view_ratio(f64::INFINITY), 0.5);
+        assert_eq!(view_ratio(f64::NEG_INFINITY), 0.5);
     }
 
     /// Closing a pane elsewhere must not move a dragged divider either — the

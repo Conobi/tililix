@@ -5,6 +5,17 @@ use crate::types::{Direction, DragQuadrant, PaneId, SplitDirection};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Lowest split ratio the model stores: a sanity bound against garbage. The
+/// real floor is the pane minimum in pixels, which `GtkPaned` enforces.
+pub const MIN_RATIO: f64 = 0.01;
+
+/// Highest split ratio the model stores; see [`MIN_RATIO`].
+pub const MAX_RATIO: f64 = 0.99;
+
+/// Two ratios closer than this are the same divider position: the view writes
+/// back whatever `GtkPaned` allocated, and the model ignores that noise.
+pub const RATIO_NOISE: f64 = 0.001;
+
 /// Leaf data for a terminal pane.
 ///
 /// Wrapping in a struct avoids rippling the attribute fields through every
@@ -403,7 +414,7 @@ impl PanedModel {
     /// Adjusts the ratio of the immediate parent split containing the target pane.
     ///
     /// The ratio is always relative to `first` (proportion allocated to the first
-    /// child), clamped to [0.1, 0.9]. Returns false if the target is not found
+    /// child), clamped to [`MIN_RATIO`, `MAX_RATIO`]. Returns false if the target is not found
     /// or has no parent split.
     pub fn resize(&mut self, target: PaneId, ratio: f64) -> bool {
         resize_parent(&mut self.root, target, ratio)
@@ -425,7 +436,7 @@ impl PanedModel {
     }
 
     /// Sets the ratio of the split that separates `a` from `b` (clamped to
-    /// `[0.1, 0.9]`), returning whether such a split was found.
+    /// [`MIN_RATIO`, `MAX_RATIO`]), returning whether such a split was found.
     ///
     /// The write side of [`ratio_between`](Self::ratio_between); see it for
     /// how the pair names a split.
@@ -606,7 +617,7 @@ impl PanedModel {
     /// `target` is absent, when `subtree` shares a pane ID with this model,
     /// when `subtree` contains a duplicate ID of its own or a `PaneId::nil()`
     /// leaf, or when any ratio inside it is not finite or falls outside
-    /// `[0.1, 0.9]`.
+    /// [`MIN_RATIO`, `MAX_RATIO`].
     pub fn insert_subtree(
         &mut self,
         subtree: PaneNode,
@@ -920,7 +931,7 @@ fn resize_between_in(node: &mut PaneNode, a: PaneId, b: PaneId, ratio: f64) -> b
             ..
         } => {
             if subtree_holds(first, a) && subtree_holds(second, b) {
-                *slot = ratio.clamp(0.1, 0.9);
+                *slot = ratio.clamp(MIN_RATIO, MAX_RATIO);
                 true
             } else {
                 resize_between_in(first, a, b, ratio) || resize_between_in(second, a, b, ratio)
@@ -944,7 +955,7 @@ fn resize_parent(node: &mut PaneNode, target: PaneId, ratio: f64) -> bool {
             let second_match =
                 matches!(second.as_ref(), PaneNode::Terminal(leaf) if leaf.id == target);
             if first_match || second_match {
-                *r = ratio.clamp(0.1, 0.9);
+                *r = ratio.clamp(MIN_RATIO, MAX_RATIO);
                 true
             } else {
                 resize_parent(first, target, ratio) || resize_parent(second, target, ratio)
@@ -1067,7 +1078,7 @@ fn remove_leaf_node(node: &mut PaneNode, target: PaneId) -> Option<(TerminalLeaf
     }
 }
 
-/// Returns whether every split ratio in a tree is finite and inside the clamp.
+/// Returns whether every split ratio in a tree is finite and inside [`MIN_RATIO`, `MAX_RATIO`].
 ///
 /// A ratio measured from an unallocated widget can be `NaN` or infinite, and
 /// Rust's saturating float-to-int cast would turn those into a collapsed pane
@@ -1082,8 +1093,7 @@ fn ratios_are_usable(node: &PaneNode) -> bool {
             ..
         } => {
             ratio.is_finite()
-                && *ratio >= 0.1
-                && *ratio <= 0.9
+                && (MIN_RATIO..=MAX_RATIO).contains(ratio)
                 && ratios_are_usable(first)
                 && ratios_are_usable(second)
         }
@@ -1222,7 +1232,7 @@ fn resize_toward_in(node: &mut PaneNode, target: PaneId, dir: Direction, delta: 
                 (false, Direction::Left | Direction::Up) => delta,
             };
 
-            let new_ratio = (*ratio + adjustment).clamp(0.1, 0.9);
+            let new_ratio = (*ratio + adjustment).clamp(MIN_RATIO, MAX_RATIO);
             if (new_ratio - *ratio).abs() < f64::EPSILON {
                 return false; // already at boundary
             }
@@ -1960,9 +1970,21 @@ mod tests {
         let b = model.split(a, SplitDirection::Horizontal).expect("split");
 
         assert!(model.resize_between(a, b, -1.0));
-        assert_eq!(model.ratio_between(a, b), Some(0.1));
+        assert_eq!(model.ratio_between(a, b), Some(MIN_RATIO));
         assert!(model.resize_between(a, b, 9.0));
-        assert_eq!(model.ratio_between(a, b), Some(0.9));
+        assert_eq!(model.ratio_between(a, b), Some(MAX_RATIO));
+    }
+
+    #[test]
+    fn the_ratio_bound_is_a_sanity_bound_not_a_size_floor() {
+        assert_eq!((MIN_RATIO, MAX_RATIO), (0.01, 0.99));
+        let mut model = PanedModel::new();
+        let a = model.focused();
+        let b = model.split(a, SplitDirection::Horizontal).expect("split");
+        assert!(model.resize_between(a, b, 0.02));
+        assert_eq!(model.ratio_between(a, b), Some(0.02), "0.02 is kept as is");
+        assert!(model.resize_between(a, b, 0.98));
+        assert_eq!(model.ratio_between(a, b), Some(0.98));
     }
 
     #[test]
@@ -1982,7 +2004,7 @@ mod tests {
         assert!(model.resize(id1, 0.0));
         match model.root() {
             PaneNode::Split { ratio, .. } => {
-                assert!((ratio - 0.1).abs() < f64::EPSILON);
+                assert!((ratio - MIN_RATIO).abs() < f64::EPSILON);
             }
             _ => panic!("expected split"),
         }
@@ -1990,7 +2012,7 @@ mod tests {
         assert!(model.resize(id1, 1.0));
         match model.root() {
             PaneNode::Split { ratio, .. } => {
-                assert!((ratio - 0.9).abs() < f64::EPSILON);
+                assert!((ratio - MAX_RATIO).abs() < f64::EPSILON);
             }
             _ => panic!("expected split"),
         }
@@ -2229,7 +2251,7 @@ mod tests {
             model.resize_toward(id1, Direction::Right, 0.05);
         }
         match model.root() {
-            PaneNode::Split { ratio, .. } => assert!((ratio - 0.9).abs() < f64::EPSILON),
+            PaneNode::Split { ratio, .. } => assert!((ratio - MAX_RATIO).abs() < f64::EPSILON),
             _ => panic!("expected split"),
         }
 
@@ -3066,6 +3088,8 @@ mod tests {
             f64::NEG_INFINITY,
             0.0,
             1.0,
+            0.005,
+            0.995,
             -0.5,
             1.5,
         ] {
@@ -3086,7 +3110,7 @@ mod tests {
     #[test]
     fn insert_subtree_accepts_clamp_boundaries() {
         let a = pid();
-        for ok in [0.1, 0.5, 0.9] {
+        for ok in [MIN_RATIO, 0.5, MAX_RATIO] {
             let mut model = PanedModel::with_root(a);
             let (subtree, _x, _y) = two_pane_subtree(ok);
             assert!(
