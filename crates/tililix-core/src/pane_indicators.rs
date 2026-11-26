@@ -53,7 +53,7 @@ pub fn pane_indicators(
     rang: bool,
     zoom: FontZoom,
 ) -> Vec<PaneIndicator> {
-    // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+    // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
     let pct = |p: u8| gettext_f("{percent}%", &[("percent", &p.min(100))]);
     let progress = status.progress.and_then(|state| {
         let (glyph, text) = match state {

@@ -431,7 +431,7 @@ fn show_progress(
     let label = match progress.glyph {
         ProgressGlyph::Pie(p) => {
             pie.set_paintable(Some(&pie_of(Some(p))));
-            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
             gettext_f("{percent}%", &[("percent", &p)])
         }
         ProgressGlyph::Pulsing => {
@@ -1760,7 +1760,7 @@ pub(crate) fn tab_indicator(
     let (icon, tooltip) = match status.progress {
         Some(ProgressState::Set(p)) => (
             Some(IndicatorIcon::Pie(p)),
-            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
             gettext_f("{percent}%", &[("percent", &p)]),
         ),
         Some(ProgressState::Error(_)) => (

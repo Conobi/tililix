@@ -30,6 +30,7 @@ use libadwaita::prelude::*;
 
 mod font_features;
 pub(crate) mod font_picker;
+pub(crate) mod percent_scale;
 mod profile_list;
 pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
