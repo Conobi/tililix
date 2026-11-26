@@ -275,6 +275,22 @@ impl CellMetrics {
         let cols = width / self.width.max(1);
         (rows.max(1) as usize, cols.max(1) as usize)
     }
+
+    /// The smallest device-px `(width, height)` whose [`Self::grid_size`] below
+    /// `top_inset_px` is at least `cols` x `rows`: the inverse of `grid_size`.
+    /// Counts below 1 and zero cell dimensions count as 1, like `grid_size`;
+    /// saturates at `u32::MAX`.
+    pub fn min_size_px(&self, cols: usize, rows: usize, top_inset_px: u32) -> (u32, u32) {
+        let span = |cells: usize, cell: u32| {
+            u32::try_from(cells.max(1))
+                .unwrap_or(u32::MAX)
+                .saturating_mul(cell.max(1))
+        };
+        (
+            span(cols, self.width),
+            span(rows, self.height).saturating_add(top_inset_px),
+        )
+    }
 }
 
 /// Pixel format of an atlas, a glyph entry or a raster.
