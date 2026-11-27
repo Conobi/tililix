@@ -34,9 +34,15 @@ const NO_VALUE: i32 = -1;
 pub(crate) const COPY_TOAST_TITLE: &str = gettext_noop("Copied to clipboard");
 
 /// The title of the toast refusing a split that would leave a terminal
-/// under [`tililix_core::MIN_SPLIT_CELLS`] (a msgid: translate at use).
+/// under [`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`] (a msgid:
+/// translate at use).
 // Translators: [toast] Refused split notification › Title. The pane is too small to be split in two. Max 40 chars.
 pub(crate) const NO_ROOM_TOAST_TITLE: &str = gettext_noop("Not enough room to split");
+
+/// The title of the toast refusing a zoom-in that would leave the pane under
+/// [`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`] (a msgid: translate at use).
+// Translators: [toast] Refused zoom notification › Title. The pane is too small for a bigger font, so the zoom stays as it is. Max 40 chars.
+pub(crate) const NO_ZOOM_ROOM_TOAST_TITLE: &str = gettext_noop("Not enough room to zoom in");
 
 /// The attention state the application owns: the core notifier, plus what
 /// the view keeps for it.
@@ -49,7 +55,7 @@ pub(crate) struct Runtime {
     /// toast for the pane dismisses the older wherever it is shown: one live
     /// toast per pane, app-wide.
     toasts: RefCell<HashMap<PaneId, crate::toast::ToastWidget>>,
-    /// The live confirmation (a copy, or a refused split) and its pane: one
+    /// The live confirmation (a copy, or a refused split or zoom) and its pane: one
     /// app-wide, apart from `toasts`, so a confirmation and a notification
     /// never dismiss each other.
     confirmation: RefCell<Option<(PaneId, crate::toast::ToastWidget)>>,
@@ -512,12 +518,18 @@ pub(crate) fn refuse_split(app: &Application, pane: PaneId) {
     confirm(app, pane, NO_ROOM_TOAST_TITLE);
 }
 
+/// Tells the user in `pane`'s window that a zoom-in was refused for lack of
+/// room. See [`confirm`].
+pub(crate) fn refuse_zoom(app: &Application, pane: PaneId) {
+    confirm(app, pane, NO_ZOOM_ROOM_TOAST_TITLE);
+}
+
 /// Shows `title` (a msgid, translated here) in a confirmation toast in
 /// `pane`'s window, without an origin line; a click dismisses it. Only a
 /// toast: it bypasses the notifier, so no routing, rate limit, dedupe, sound,
 /// desktop notification or attention. One confirmation app-wide, apart from
 /// the pane's notification toast: a new one slides the previous one out and
-/// a fresh one in, so every copy (or refused split) shows.
+/// a fresh one in, so every copy (or refused split or zoom) shows.
 fn confirm(app: &Application, pane: PaneId, title: &str) {
     let Some(window) = window_of_pane(app, pane) else {
         return;

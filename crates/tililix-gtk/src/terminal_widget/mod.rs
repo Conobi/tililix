@@ -239,9 +239,9 @@ impl TerminalWidget {
 
     /// Whether splitting a `pane`-sized (logical px) slot of this terminal
     /// along `direction` leaves both terminals at least
-    /// [`tililix_core::MIN_SPLIT_CELLS`] cells at its font and scale, with a
-    /// `handle` px divider and an `inset` px header over each half. True
-    /// while the slot is unallocated or the pane has no font yet.
+    /// [`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`] at its font and
+    /// scale, with a `handle` px divider and an `inset` px header over each half. True while
+    /// the slot is unallocated or the pane has no font yet.
     pub(crate) fn split_fits(
         &self,
         pane: (i32, i32),

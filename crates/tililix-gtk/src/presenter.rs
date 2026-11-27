@@ -203,7 +203,8 @@ pub(crate) trait Presenter {
     ) -> Result<FontState, RenderError>;
     /// The cell metrics `spec` would give, without making it the pane's font.
     /// Refuses what `set_font` refuses. The registry entry stays warm, so the
-    /// `set_font` that follows costs nothing.
+    /// `set_font` that follows costs nothing; the registry keeps at most one idle entry, so
+    /// repeated probes cannot grow it.
     fn probe_metrics(&mut self, spec: &FontSpec) -> Result<CellMetrics, RenderError>;
     /// Device size and fractional scale; takes effect at the next frame.
     fn resize(&mut self, size_px: (u32, u32), scale: f64);

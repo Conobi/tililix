@@ -1127,7 +1127,8 @@ impl TabWidget {
     }
 
     /// Whether splitting `pane` along `direction` would leave a terminal
-    /// under [`tililix_core::MIN_SPLIT_CELLS`]; if so, says so in a toast.
+    /// under [`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`]; if so, says so
+    /// in a toast.
     ///
     /// Predicted from the pane's slot as it is now, with the header every
     /// pane of a split tab reserves. A maximized tab is restored by the
@@ -1820,7 +1821,10 @@ impl TabWidget {
         revealer.set_valign(gtk4::Align::Start);
         revealer.set_can_target(false);
 
+        // Unmeasured like every overlay: its height sits inside the surface's top inset, and its
+        // width (buttons, indicators) must not raise the 16-column pane minimum.
         overlay.add_overlay(&revealer);
+        overlay.set_measure_overlay(&revealer, false);
 
         // -- Scrollbar overlay (right edge) --
         let scrollbar = gtk4::Scrollbar::new(
@@ -1833,6 +1837,7 @@ impl TabWidget {
         scrollbar.set_visible(false);
         scrollbar.add_css_class("terminal-scrollbar");
         overlay.add_overlay(&scrollbar);
+        overlay.set_measure_overlay(&scrollbar, false);
         terminal.set_scrollbar_widget(&scrollbar);
 
         // Track when the user is actively dragging the scrollbar thumb so
@@ -1908,6 +1913,7 @@ impl TabWidget {
         });
 
         overlay.add_overlay(&border_da);
+        overlay.set_measure_overlay(&border_da, false);
 
         // -- Attention and progress, above the context rule --
         let terminal_weak = terminal.downgrade();
@@ -1972,6 +1978,14 @@ impl TabWidget {
             }
             None
         });
+        let zoom_refused_id = terminal.connect_local("zoom-refused", false, move |_| {
+            let app = gio::Application::default()
+                .and_then(|app| app.downcast::<crate::application::Application>().ok());
+            if let Some(app) = app {
+                crate::notifications::refuse_zoom(&app, pane_id);
+            }
+            None
+        });
         let weak_tab = self.downgrade();
         let link_id = terminal.connect_local("hovered-link", false, move |values| {
             let target = values[1].get::<String>().unwrap_or_default();
@@ -1991,7 +2005,7 @@ impl TabWidget {
             None
         });
         if let Some(ids) = imp.signal_ids.borrow_mut().get_mut(&pane_id) {
-            ids.extend([hint_id, copied_id, link_id]);
+            ids.extend([hint_id, copied_id, link_id, zoom_refused_id]);
         }
 
         // -- Connect context-menu-requested signal (right-click on terminal area) --
@@ -2108,6 +2122,7 @@ impl TabWidget {
         // -- Drop zone overlay for DnD visual feedback --
         let (drop_zone, drop_state) = crate::dnd::create_drop_zone_overlay();
         overlay.add_overlay(&drop_zone);
+        overlay.set_measure_overlay(&drop_zone, false);
 
         // -- DragSource on the header box (drag handle) --
         let drag_source = gtk4::DragSource::new();
@@ -2348,7 +2363,9 @@ impl TabWidget {
         // moves the model's focus here, as a click on the terminal does.
         let search_ui = terminal.build_search_ui();
         overlay.add_overlay(&search_ui.marks);
+        overlay.set_measure_overlay(&search_ui.marks, false);
         overlay.add_overlay(&search_ui.card.root);
+        overlay.set_measure_overlay(&search_ui.card.root, false);
         overlay.set_clip_overlay(&search_ui.card.root, true);
         let card = search_ui.card.clone();
         overlay
@@ -5268,6 +5285,9 @@ mod tests {
     /// A divider the user dragged off-centre must stay where they put it when
     /// a *different* pane is later split — for either orientation.
     ///
+    /// 0.55 and not further: the bottom pane of a stacked pair in the test
+    /// window cannot go much under 0.6 without breaking its 8-row minimum.
+    ///
     /// The ratio is the model's: the drag has to reach it, and the rebuilt
     /// divider has to come back from it. Asserting both ends pins the whole
     /// round trip rather than either half of it.
@@ -5277,12 +5297,12 @@ mod tests {
         // Two panes, so there is one divider.
         tab.split_focused(direction, None);
         settle();
-        drag_divider(&tab, 0.75);
+        drag_divider(&tab, 0.55);
         settle();
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
-            (stored - 0.75).abs() < 0.05,
+            (stored - 0.55).abs() < 0.05,
             "the drag stored {stored}; it must reach the model, not just the widget"
         );
 
@@ -5292,13 +5312,13 @@ mod tests {
 
         let stored = root_ratio(&app, tid).expect("a root split");
         assert!(
-            (stored - 0.75).abs() < 0.05,
+            (stored - 0.55).abs() < 0.05,
             "a split elsewhere rewrote the dragged ratio to {stored}"
         );
         let observed = divider_fraction(&tab);
         assert!(
-            (observed - 0.75).abs() < 0.05,
-            "the rebuilt divider sits at {observed}, not where it was dragged (0.75)"
+            (observed - 0.55).abs() < 0.05,
+            "the rebuilt divider sits at {observed}, not where it was dragged (0.55)"
         );
     }
 
@@ -5753,6 +5773,55 @@ mod tests {
         assert_eq!(no_room.len(), 1, "one refusal toast, the newest");
     }
 
+    /// Only the terminal sets the pane's minimum: the header, find card, scrollbar,
+    /// border and drop zone are overlays on its text.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh overlays_do_not_set_the_pane_minimum"]
+    fn overlays_do_not_set_the_pane_minimum() {
+        let (_app, _tid, tab) = seeded_app();
+        let pane = tab.focused_pane();
+        let terminal = laid_out_terminal(&tab, pane);
+        let wrapper = terminal
+            .ancestor(gtk4::Overlay::static_type())
+            .and_then(|w| w.downcast::<gtk4::Overlay>().ok())
+            .expect("the pane wrapper");
+        let before = wrapper.measure(gtk4::Orientation::Horizontal, -1).0;
+        let wide_card = gtk4::Label::new(Some(&"w".repeat(200)));
+        wide_card.set_wrap(false);
+        // Added like the tab's own overlays: unmeasured.
+        wrapper.add_overlay(&wide_card);
+        wrapper.set_measure_overlay(&wide_card, false);
+        let after = wrapper.measure(gtk4::Orientation::Horizontal, -1).0;
+        assert_eq!(after, before, "an unmeasured overlay widened the wrapper");
+
+        // The tab's own overlays, header included, add nothing: at the smallest zoom the
+        // terminal's 16 columns are narrower than the header's buttons, so a measured header
+        // would show here.
+        let mut revealer = wrapper.first_child();
+        while let Some(child) = revealer.take() {
+            if let Some(r) = child.downcast_ref::<gtk4::Revealer>() {
+                r.set_reveal_child(true);
+            }
+            revealer = child.next_sibling();
+        }
+        for _ in 0..10 {
+            terminal.zoom_out();
+        }
+        settle();
+        let terminal_min = terminal.measure(gtk4::Orientation::Horizontal, -1).0;
+        assert!(
+            terminal_min < 100,
+            "the smallest zoom still needs {terminal_min} px for 16 columns"
+        );
+        for orientation in [gtk4::Orientation::Horizontal, gtk4::Orientation::Vertical] {
+            assert_eq!(
+                wrapper.measure(orientation, -1).0,
+                terminal.measure(orientation, -1).0,
+                "an overlay sets the pane's {orientation:?} minimum"
+            );
+        }
+    }
+
     #[test]
     fn the_view_ratio_keeps_the_sanity_bound() {
         assert_eq!(view_ratio(0.5), 0.5);
@@ -5762,6 +5831,153 @@ mod tests {
         assert_eq!(view_ratio(f64::NAN), 0.5);
         assert_eq!(view_ratio(f64::INFINITY), 0.5);
         assert_eq!(view_ratio(f64::NEG_INFINITY), 0.5);
+    }
+
+    /// The `(grid count along the divider's axis, its floor)` of `t`.
+    fn along_axis(t: &TerminalWidget, direction: SplitDirection) -> (usize, usize) {
+        let (cols, rows) = t.grid_for_test().expect("a grid");
+        match direction {
+            SplitDirection::Horizontal => (cols, tililix_core::MIN_PANE_COLS),
+            SplitDirection::Vertical => (rows, tililix_core::MIN_PANE_ROWS),
+        }
+    }
+
+    /// Every terminal clears the pane minimum.
+    fn assert_above_floor(terminals: &[&TerminalWidget], what: &str) {
+        for t in terminals {
+            let (cols, rows) = t.grid_for_test().expect("a grid");
+            assert!(
+                cols >= tililix_core::MIN_PANE_COLS && rows >= tililix_core::MIN_PANE_ROWS,
+                "{what}: {cols}x{rows}"
+            );
+        }
+    }
+
+    fn a_drag_stops_at_the_minimum(direction: SplitDirection) {
+        let (app, tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        let second = tab
+            .split_pane_at(first, direction, None, None, None)
+            .expect("an 800x600 window has room");
+        settle();
+        let (one, two) = (
+            laid_out_terminal(&tab, first),
+            laid_out_terminal(&tab, second),
+        );
+        for (fraction, squeezed) in [(0.999, &two), (0.001, &one)] {
+            drag_divider(&tab, fraction);
+            settle();
+            let (got, floor) = along_axis(squeezed, direction);
+            assert_eq!(got, floor, "{direction:?}: dragged to {fraction}");
+            assert_above_floor(&[&one, &two], "after the drag");
+            let ratio = root_ratio(&app, tid).expect("a root split");
+            assert!(
+                (tililix_core::MIN_RATIO..=tililix_core::MAX_RATIO).contains(&ratio),
+                "the model stored {ratio}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_horizontal_drag_stops_at_the_minimum"]
+    fn a_horizontal_drag_stops_at_the_minimum() {
+        a_drag_stops_at_the_minimum(SplitDirection::Horizontal);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_vertical_drag_stops_at_the_minimum"]
+    fn a_vertical_drag_stops_at_the_minimum() {
+        a_drag_stops_at_the_minimum(SplitDirection::Vertical);
+    }
+
+    fn keyboard_resize_stops_at_the_minimum(
+        direction: SplitDirection,
+        toward_second: Direction,
+        toward_first: Direction,
+    ) {
+        let (_app, _tid, tab) = seeded_app();
+        let first = tab.focused_pane();
+        let second = tab
+            .split_pane_at(first, direction, None, None, None)
+            .expect("an 800x600 window has room");
+        settle();
+        let (one, two) = (
+            laid_out_terminal(&tab, first),
+            laid_out_terminal(&tab, second),
+        );
+        // 0.05 per press: 25 presses cover 0.5 -> 0.99 and beyond.
+        for _ in 0..25 {
+            tab.resize_direction(toward_second);
+        }
+        settle();
+        let (got, floor) = along_axis(&two, direction);
+        assert_eq!(got, floor, "{direction:?}: resized toward the second pane");
+        assert_above_floor(&[&one, &two], "toward the second");
+        for _ in 0..50 {
+            tab.resize_direction(toward_first);
+        }
+        settle();
+        let (got, floor) = along_axis(&one, direction);
+        assert_eq!(got, floor, "{direction:?}: resized toward the first pane");
+        assert_above_floor(&[&one, &two], "toward the first");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh keyboard_resize_stops_at_the_minimum_across"]
+    fn keyboard_resize_stops_at_the_minimum_across() {
+        keyboard_resize_stops_at_the_minimum(
+            SplitDirection::Horizontal,
+            Direction::Right,
+            Direction::Left,
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh keyboard_resize_stops_at_the_minimum_down"]
+    fn keyboard_resize_stops_at_the_minimum_down() {
+        keyboard_resize_stops_at_the_minimum(
+            SplitDirection::Vertical,
+            Direction::Down,
+            Direction::Up,
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh shrinking_the_window_keeps_every_pane"]
+    fn shrinking_the_window_keeps_every_pane_at_the_minimum() {
+        let (_app, _tid, tab) = seeded_app();
+        let a = tab.focused_pane();
+        let b = tab
+            .split_pane_at(a, SplitDirection::Horizontal, None, None, None)
+            .expect("room for a second pane");
+        let c = tab
+            .split_pane_at(b, SplitDirection::Vertical, None, None, None)
+            .expect("room for a third pane");
+        settle();
+        let terminals: Vec<_> = [a, b, c]
+            .into_iter()
+            .map(|pane| laid_out_terminal(&tab, pane))
+            .collect();
+        let window = tab
+            .root()
+            .and_then(|r| r.downcast::<crate::window::Window>().ok())
+            .expect("the tab's window");
+        window.set_default_size(10, 10);
+        // The window may not change size at all (its minimum is the tree's),
+        // so no frame is guaranteed: let the layout run instead of `settle`.
+        pump_for(std::time::Duration::from_millis(500));
+        for (pane, t) in [a, b, c].into_iter().zip(&terminals) {
+            let floor = |t: &TerminalWidget| {
+                t.grid_for_test().is_some_and(|(cols, rows)| {
+                    cols >= tililix_core::MIN_PANE_COLS && rows >= tililix_core::MIN_PANE_ROWS
+                })
+            };
+            assert!(
+                pump_until(WAIT, || floor(t)),
+                "pane {pane} fell under the pane minimum: {:?}",
+                t.grid_for_test()
+            );
+        }
     }
 
     /// Closing a pane elsewhere must not move a dragged divider either — the

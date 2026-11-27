@@ -1,5 +1,6 @@
 //! Fonts, colours, cursor style and unfocused-text appearance applied to a live pane.
 
+use glib::prelude::ObjectExt;
 use glib::subclass::types::ObjectSubclassIsExt;
 use tililix_core::bench::LockSite;
 use tililix_render::types::SrgbAlpha;
@@ -76,15 +77,26 @@ impl super::TerminalWidget {
 
     /// Re-applies the font at `zoom`, so cell metrics, the terminal and the
     /// PTY follow; a zoom the presenter refuses is dropped and the pane keeps
-    /// its previous one. The size hint shows the zoom once, with the new grid
-    /// or, when the grid did not change, the current one. The pane's
-    /// indicators are re-rendered (zoom reset item).
+    /// its previous one. A zoom that makes the font larger is refused, with a
+    /// `zoom-refused` signal, when the pane's grid at its current allocation
+    /// would fall under [`tililix_core::MIN_PANE_COLS`] x
+    /// [`tililix_core::MIN_PANE_ROWS`]; one that does not is always applied.
+    /// The size hint shows the zoom once, with the new grid or, when the grid
+    /// did not change, the current one. The pane's indicators are re-rendered
+    /// (zoom reset item).
     fn set_zoom(&self, zoom: tililix_core::FontZoom) {
         let imp = self.imp();
-        let previous = imp.font_zoom.replace(zoom);
-        if previous == zoom {
+        let current = imp.font_zoom.get();
+        if current == zoom {
             return;
         }
+        let grows = zoom > current;
+        let grid_after = if grows { imp.grid_at_zoom(zoom) } else { None };
+        if !tililix_core::zoom_allowed(grows, grid_after) {
+            self.emit_by_name::<()>("zoom-refused", &[]);
+            return;
+        }
+        let previous = imp.font_zoom.replace(zoom);
         // A grid change during the re-apply shows the hint and clears this.
         imp.zoom_hint_pending.set(true);
         let applied = imp.apply_font();

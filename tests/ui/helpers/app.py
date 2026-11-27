@@ -40,15 +40,27 @@ PANE_SHELL = "/bin/sh"
 _instance_counter = itertools.count()
 
 
+TEST_CONFIG = """\
+default_profile = "default"
+
+[profiles.default]
+font_size = 8
+"""
+
+
 def default_config_home(path):
     """Prepare `path` as an XDG_CONFIG_HOME with default settings; returns it as a string.
 
-    An empty config.toml reads as the defaults, and with a config file there,
-    Tililix skips its first-run setup, whose dialog would cover the window.
+    The settings are the defaults except a small `font_size`: every pane must keep
+    the minimum grid (see `MIN_PANE_COLS` in tililix-core), and at the default 12 pt
+    font the 800x600 test window cannot hold the three side-by-side panes some tests
+    build. With a config file there, Tililix also skips
+    its first-run setup, whose dialog would cover the window.
     """
     config_dir = os.path.join(path, "tililix")
     os.makedirs(config_dir, exist_ok=True)
-    open(os.path.join(config_dir, "config.toml"), "a").close()
+    with open(os.path.join(config_dir, "config.toml"), "a") as config:
+        config.write(TEST_CONFIG)
     return str(path)
 
 # One directory per test run for the instances' stderr, so a crash leaves its

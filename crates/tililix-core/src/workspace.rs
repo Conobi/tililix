@@ -161,7 +161,7 @@ pub enum OpError {
     #[error("context colour is not finite")]
     InvalidContext,
     /// Splitting the pane would leave a half under
-    /// [`crate::MIN_SPLIT_CELLS`]. Only the view can measure that, so it
+    /// [`crate::MIN_PANE_COLS`] x [`crate::MIN_PANE_ROWS`]. Only the view can measure that, so it
     /// returns this before calling the op; the model never does.
     #[error("not enough room to split")]
     NoRoom(PaneId),
@@ -269,7 +269,8 @@ impl Workspace {
 
     /// Sets the divider ratio of the split that **separates** `first_leaf`
     /// from `second_leaf` to `ratio` (proportion allocated to the split's
-    /// `first` child), clamped to the model's [`crate::MIN_RATIO`, `crate::MAX_RATIO`] range.
+    /// `first` child), clamped to the model's [`crate::MIN_RATIO`]..[`crate::MAX_RATIO`]
+    /// range.
     ///
     /// This is how a divider the user dragged in the view gets back into the
     /// model. A divider renders one split, and the view names that split the
@@ -4377,9 +4378,9 @@ mod tests {
     }
 
     /// Recursively asserts every split ratio in a pane tree stays inside the
-    /// [`crate::MIN_RATIO`, `crate::MAX_RATIO`] clamp the model promises. A ratio that escaped — including
-    /// `NaN`, which fails the range check — is a tree-validity violation an op
-    /// must never introduce.
+    /// [`crate::MIN_RATIO`]..[`crate::MAX_RATIO`] clamp the model promises. A ratio that
+    /// escaped — including `NaN`, which fails the range check — is a tree-validity violation
+    /// an op must never introduce.
     fn assert_ratios_within_clamp(node: &crate::paned_model::PaneNode) {
         use crate::paned_model::PaneNode;
         if let PaneNode::Split {

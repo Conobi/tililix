@@ -99,7 +99,9 @@ pub use profile::{
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use size_hint::{size_hint_text, SizeHintTracker};
-pub use split_room::{leaf_size, split_fits, MIN_SPLIT_CELLS};
+pub use split_room::{
+    grid_meets_minimum, leaf_size, split_fits, zoom_allowed, MIN_PANE_COLS, MIN_PANE_ROWS,
+};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use theme_library::ThemeLibrary;
 pub use types::{
