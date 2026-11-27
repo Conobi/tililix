@@ -2523,6 +2523,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
     let find_css = crate::find_card::FIND_CARD_CSS;
     let switcher_css = crate::switcher_card::SWITCHER_CARD_CSS;
     let handle = crate::tab::SPLIT_HANDLE;
+    let percent_css = crate::preferences::percent_scale::PERCENT_SCALE_CSS;
     format!(
         "window.{win} paned > separator {{ \
                      background-color: {separator_color}; \
@@ -2565,7 +2566,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
                      padding: 2px; \
                      margin: 0; \
                  }} \
-                 {status_css} {find_css} {switcher_css}"
+                 {status_css} {find_css} {switcher_css} {percent_css}"
     )
 }
 
@@ -2616,6 +2617,27 @@ mod tests {
                 rule_body(&css, selector).unwrap_or_else(|| panic!("no rule for {selector}"));
             assert!(body.contains("background: none"), "{selector}: {body}");
         }
+    }
+
+    #[test]
+    fn the_chrome_css_keeps_percent_values_from_shifting_their_slider() {
+        let css = super::pane_chrome_css_for_test();
+        let rule = rule_body(&css, "scale.percent-scale value").expect("the percent value rule");
+        assert!(rule.contains("tnum"), "{rule}");
+        assert!(rule.contains("min-width"), "{rule}");
+    }
+
+    #[test]
+    fn the_chrome_css_gives_percent_sliders_a_slim_upright_knob() {
+        let css = super::pane_chrome_css_for_test();
+        let rule = rule_body(&css, "scale.percent-scale.horizontal > trough > slider")
+            .expect("the percent knob rule");
+        assert!(rule.contains("transform: none"), "no rotation: {rule}");
+        assert!(rule.contains("min-width: 6px"), "slim: {rule}");
+        assert!(rule.contains("min-height: 20px"), "{rule}");
+        assert!(rule.contains("margin: -8px -3px"), "centred: {rule}");
+        assert!(rule.contains("border-radius: 3px"), "{rule}");
+        assert!(!rule.contains("rotate"), "{rule}");
     }
 
     /// The declarations of the first rule whose selector list contains
