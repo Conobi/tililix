@@ -1,6 +1,6 @@
 //! Colour themes: the `ColorScheme` type, theme-file parsing, the compiled-in themes and
 //! the lookup profiles go through. Lookups see the themes folder's library and the
-//! compiled-in `tililix` only.
+//! compiled-in `tililix` and `tililix-light` only.
 
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -13,6 +13,25 @@ use crate::theme_library::ThemeLibrary;
 /// Slug of the built-in default color scheme (used by `Profile::default()` and
 /// as the ultimate fallback in `resolve_color_scheme`).
 pub const DEFAULT_SCHEME: &str = "tililix";
+
+/// Slug of the built-in light theme, the default of a new profile on a light desktop.
+pub const DEFAULT_LIGHT_SCHEME: &str = "tililix-light";
+
+/// The scheme a new profile starts with: dark desktop gets [`DEFAULT_SCHEME`], light gets
+/// [`DEFAULT_LIGHT_SCHEME`].
+pub fn default_scheme_for(dark: bool) -> &'static str {
+    if dark {
+        DEFAULT_SCHEME
+    } else {
+        DEFAULT_LIGHT_SCHEME
+    }
+}
+
+/// Whether `slug` is a compiled-in theme that pickers offer even without a file in the
+/// themes folder.
+pub fn is_built_in(slug: &str) -> bool {
+    slug == DEFAULT_SCHEME || slug == DEFAULT_LIGHT_SCHEME
+}
 
 /// A terminal colour theme: 16 ANSI colours plus foreground, background and cursor.
 #[derive(Debug, Clone, PartialEq)]
@@ -204,6 +223,10 @@ pub(crate) const BUNDLED_TOML: &[(&str, &str)] = &[
     ("tango", include_str!("../../../data/themes/tango.toml")),
     ("tililix", include_str!("../../../data/themes/tililix.toml")),
     (
+        "tililix-light",
+        include_str!("../../../data/themes/tililix-light.toml"),
+    ),
+    (
         "tokyo-night",
         include_str!("../../../data/themes/tokyo-night.toml"),
     ),
@@ -309,21 +332,34 @@ pub fn bundled_color_schemes() -> &'static HashMap<String, ColorScheme> {
     &BUNDLED
 }
 
-/// The compiled-in `tililix` theme: the fallback of every lookup and the entry pickers add
-/// when the folder has no `tililix.toml`.
+/// The compiled-in `tililix` theme: the fallback of every lookup. See [`built_in_scheme`] for
+/// the entries pickers add when the folder lacks them.
 pub fn default_scheme() -> &'static ColorScheme {
     bundled_color_schemes()
         .get(DEFAULT_SCHEME)
         .expect("the bundled default theme parses (pinned by a test)")
 }
 
-/// The theme a profile names: the folder's, else the compiled-in `tililix`. A name the folder
-/// lacks warns, except `tililix` itself, which pickers always offer.
+/// The compiled-in copy of `slug` when [`is_built_in`], for pickers to add when the folder
+/// lacks it.
+pub fn built_in_scheme(slug: &str) -> Option<&'static ColorScheme> {
+    if is_built_in(slug) {
+        bundled_color_schemes().get(slug)
+    } else {
+        None
+    }
+}
+
+/// The theme a profile names: the folder's, else its compiled-in copy, else `tililix`. A name
+/// the folder lacks warns, except the [`is_built_in`] ones, which pickers always offer.
 pub fn resolve_color_scheme<'a>(
     scheme_name: &str,
     themes: &'a ThemeLibrary,
 ) -> (&'a ColorScheme, Vec<ConfigWarning>) {
     if let Some(scheme) = themes.get(scheme_name) {
+        return (scheme, Vec::new());
+    }
+    if let Some(scheme) = built_in_scheme(scheme_name) {
         return (scheme, Vec::new());
     }
     let mut warnings = Vec::new();
@@ -360,8 +396,8 @@ mod tests {
     }
 
     #[test]
-    fn bundled_has_43_schemes() {
-        assert_eq!(bundled_color_schemes().len(), 43);
+    fn bundled_has_44_schemes() {
+        assert_eq!(bundled_color_schemes().len(), 44);
     }
 
     #[test]
@@ -393,6 +429,40 @@ mod tests {
             resolve_color_scheme(DEFAULT_SCHEME, &none),
             (default_scheme(), Vec::new())
         );
+    }
+
+    #[test]
+    fn tililix_light_is_ura_under_its_own_name() {
+        let light = &bundled_color_schemes()[DEFAULT_LIGHT_SCHEME];
+        let ura = &bundled_color_schemes()["ura"];
+        assert_eq!(light.display_name, "Tililix Light");
+        assert_eq!(
+            (
+                light.foreground,
+                light.background,
+                light.cursor,
+                light.palette
+            ),
+            (ura.foreground, ura.background, ura.cursor, ura.palette)
+        );
+        assert_eq!(default_scheme().display_name, "Tililix");
+    }
+
+    /// A profile naming tililix-light with no file gets the compiled-in copy, silently.
+    #[test]
+    fn tililix_light_resolves_without_a_file_or_a_warning() {
+        let none = ThemeLibrary::default();
+        let (scheme, warnings) = resolve_color_scheme(DEFAULT_LIGHT_SCHEME, &none);
+        assert_eq!(scheme.name, DEFAULT_LIGHT_SCHEME);
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_new_profile_follows_the_desktop_brightness() {
+        assert_eq!(default_scheme_for(true), "tililix");
+        assert_eq!(default_scheme_for(false), "tililix-light");
+        assert!(is_built_in("tililix") && is_built_in("tililix-light") && !is_built_in("ura"));
+        assert_eq!(built_in_scheme("ura"), None);
     }
 
     /// A profile naming a deleted theme gets the compiled-in tililix, with a warning; the

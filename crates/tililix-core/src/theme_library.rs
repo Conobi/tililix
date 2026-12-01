@@ -5,7 +5,8 @@
 use std::collections::HashMap;
 
 use crate::color_scheme::{
-    default_scheme, featured_scheme_names, parse_scheme_toml, ColorScheme, DEFAULT_SCHEME,
+    built_in_scheme, featured_scheme_names, parse_scheme_toml, ColorScheme, DEFAULT_LIGHT_SCHEME,
+    DEFAULT_SCHEME,
 };
 use crate::config::ConfigWarning;
 
@@ -91,13 +92,18 @@ impl ThemeLibrary {
     }
 
     /// Display order: `collate(display_name)`, then slug; adds the compiled-in default when
-    /// the library has no `tililix`, so a list is never empty. `collate` gives the locale's
+    /// the library lacks `tililix` or `tililix-light`, so a list is never empty. `collate` gives the locale's
     /// collation key (GTK passes `glib::CollationKey::from`).
     pub fn listed<K: Ord>(&self, collate: impl Fn(&str) -> K) -> Vec<&ColorScheme> {
+        let missing: Vec<&ColorScheme> = [DEFAULT_SCHEME, DEFAULT_LIGHT_SCHEME]
+            .into_iter()
+            .filter(|slug| !self.schemes.contains_key(*slug))
+            .filter_map(built_in_scheme)
+            .collect();
         let mut keyed: Vec<(K, &ColorScheme)> = self
             .schemes
             .values()
-            .chain((!self.schemes.contains_key(DEFAULT_SCHEME)).then(default_scheme))
+            .chain(missing)
             .map(|s| (collate(&s.display_name), s))
             .collect();
         keyed.sort_by(|(a, sa), (b, sb)| a.cmp(b).then_with(|| sa.name.cmp(&sb.name)));
@@ -151,7 +157,8 @@ mod tests {
         listed.iter().map(|s| s.name.clone()).collect()
     }
 
-    /// Display name, then slug; tililix added once when missing, so an empty folder lists it.
+    /// Display name, then slug; tililix and tililix-light added once when missing, so an empty
+    /// folder lists them.
     #[test]
     fn the_list_sorts_by_display_name_then_slug_and_adds_tililix() {
         let lib = ThemeLibrary::from_schemes([
@@ -162,12 +169,22 @@ mod tests {
         ]);
         assert_eq!(
             slugs(&lib.listed(str::to_owned)),
-            ["zed", "a-same", "b-same", DEFAULT_SCHEME, "abc"]
+            [
+                "zed",
+                "a-same",
+                "b-same",
+                DEFAULT_SCHEME,
+                DEFAULT_LIGHT_SCHEME,
+                "abc"
+            ]
         );
         let empty = ThemeLibrary::default();
         assert_eq!(
             (empty.len(), slugs(&empty.listed(str::to_owned))),
-            (0, vec![DEFAULT_SCHEME.to_string()])
+            (
+                0,
+                vec![DEFAULT_SCHEME.to_string(), DEFAULT_LIGHT_SCHEME.to_string()]
+            )
         );
     }
 

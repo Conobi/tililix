@@ -3971,6 +3971,35 @@ unfocused_text_desaturation = -0.3
         assert_eq!(cfg2.profiles.get("alpha").unwrap().color_scheme, "nord");
     }
 
+    /// A profile on tililix-light is written and read back; one with no theme key is tililix.
+    #[test]
+    fn tililix_light_persists_and_a_missing_theme_means_tililix() {
+        let mut cfg = Config::default();
+        let profile = crate::profile::Profile {
+            color_scheme: crate::color_scheme::DEFAULT_LIGHT_SCHEME.to_string(),
+            ..crate::profile::Profile::default()
+        };
+        cfg.profiles.insert(cfg.default_profile.clone(), profile);
+        let written = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        let (back, warnings) = Config::from_toml(&written);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(
+            back.profiles[&back.default_profile].color_scheme,
+            "tililix-light"
+        );
+        let (bare, _) = Config::from_toml("[profiles.default]\nfont_size = 12.0\n");
+        assert_eq!(
+            bare.profiles["default"].color_scheme,
+            crate::color_scheme::DEFAULT_SCHEME
+        );
+    }
+
     #[test]
     fn profile_names_with_spaces_roundtrip() {
         let mut cfg = Config::default();

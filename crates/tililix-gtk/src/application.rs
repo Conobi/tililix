@@ -68,6 +68,27 @@ pub(crate) fn is_default_profile_dark(
     tililix_core::color::is_dark_background(r, g, b)
 }
 
+/// The desktop's brightness as libadwaita saw it before the first `apply_color_scheme`, which
+/// forces it from the default profile's theme and makes `is_dark()` follow that theme.
+static DESKTOP_DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether the desktop prefers dark; the live `is_dark()` when startup has not recorded it.
+fn desktop_is_dark() -> bool {
+    DESKTOP_DARK
+        .get()
+        .copied()
+        .unwrap_or_else(|| libadwaita::StyleManager::default().is_dark())
+}
+
+/// A profile for a new setup or a new Preferences entry: the default, with the theme chosen
+/// by the desktop's brightness at creation (never switched afterwards).
+pub(crate) fn new_profile() -> tililix_core::Profile {
+    tililix_core::Profile {
+        color_scheme: tililix_core::default_scheme_for(desktop_is_dark()).to_owned(),
+        ..tililix_core::Profile::default()
+    }
+}
+
 /// Derives ForceDark/ForceLight from the default profile's theme.
 fn default_profile_color_scheme(
     config: &tililix_core::Config,
@@ -91,6 +112,7 @@ fn apply_color_scheme(
     themes: &tililix_core::ThemeLibrary,
 ) -> libadwaita::StyleManager {
     let style_manager = libadwaita::StyleManager::default();
+    DESKTOP_DARK.get_or_init(|| style_manager.is_dark());
     style_manager.set_color_scheme(default_profile_color_scheme(config, themes));
     style_manager
 }

@@ -3015,9 +3015,9 @@ mod tests {
         }
     }
 
-    /// Entries are `(slug, display name)` in `listed` order, tililix included.
+    /// Entries are `(slug, display name)` in `listed` order, the built-in themes included.
     #[test]
-    fn the_theme_picker_lists_display_names_in_order_with_tililix() {
+    fn the_theme_picker_lists_display_names_in_order_with_the_built_ins() {
         let themes = tililix_core::ThemeLibrary::from_schemes([
             named_theme("zed", "Alpha"),
             named_theme("abc", "Zulu"),
@@ -3028,6 +3028,7 @@ mod tests {
             [
                 pair("zed", "Alpha"),
                 pair(tililix_core::DEFAULT_SCHEME, "Tililix"),
+                pair(tililix_core::DEFAULT_LIGHT_SCHEME, "Tililix Light"),
                 pair("abc", "Zulu")
             ]
         );

@@ -74,6 +74,7 @@ const SAMPLE_HEIGHT: i32 = 34;
 const PALETTE_CLASS: &str = "first-run-palette";
 /// The Light side's themes, in order; those the library holds show.
 const LIGHT_THEMES: [&str; 9] = [
+    "tililix-light",
     "catppuccin-latte",
     "github-light",
     "solarized-light",
@@ -82,7 +83,6 @@ const LIGHT_THEMES: [&str; 9] = [
     "rose-pine-dawn",
     "tokyo-night-day",
     "ayu-light",
-    "kanagawa-light",
 ];
 /// Most theme cards on one side of the Theme step: a 3×3 grid.
 const THEME_CARDS: usize = 9;
@@ -512,9 +512,10 @@ impl Session {
 
     /// Puts the default profile back in the draft and the live config, and resumes writes.
     fn restore_default(&self) {
-        *self.draft.borrow_mut() = Profile::default();
+        let fresh = crate::application::new_profile();
+        *self.draft.borrow_mut() = fresh.clone();
         self.look.set(FirstRunLook::default());
-        self.apply(&Profile::default());
+        self.apply(&fresh);
         self.app.hold_config_writes(false);
     }
 
@@ -608,9 +609,15 @@ pub(crate) fn present(app: &Application, window: &Window) {
 /// [`present`] with an explicit default-terminal environment; tests point it at a temp dir.
 fn present_with(app: &Application, window: &Window, env: Rc<crate::default_terminal::Env>) {
     let config = app.config();
-    let draft = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
+    let mut draft = tililix_core::resolve_profile(None, &config.default_profile, &config.profiles)
         .0
         .clone();
+    // An untouched theme follows the desktop, as a new profile does; a chosen one stays.
+    let mut moved_to_desktop = false;
+    if draft.color_scheme == DEFAULT_SCHEME {
+        draft.color_scheme = crate::application::new_profile().color_scheme;
+        moved_to_desktop = draft.color_scheme != DEFAULT_SCHEME;
+    }
     // Translators: [window-title] First-run setup dialog. Read by screen readers as the dialog's name; the steps show their own titles. Max 30 chars.
     let welcome = gettext("Welcome");
     let dialog = adw::Dialog::new();
@@ -689,6 +696,11 @@ fn present_with(app: &Application, window: &Window, env: Rc<crate::default_termi
         default_terminal: env,
         default_offer: crate::default_terminal::Offer::new(),
     });
+    if moved_to_desktop {
+        // Before the steps are built: the Theme step opens on the side the chrome shows.
+        let draft = session.draft.borrow().clone();
+        session.apply(&draft);
+    }
     install_css(&dialog);
     for step in &session.steps {
         let page = match step {
@@ -1011,17 +1023,21 @@ fn dark_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
         .collect()
 }
 
-/// The Light side's cards: [`LIGHT_THEMES`] the library holds, in that order.
+/// The Light side's cards: [`LIGHT_THEMES`] the library holds (or compiled in), in that order.
 fn light_themes(themes: &ThemeLibrary) -> Vec<&ColorScheme> {
     LIGHT_THEMES
         .iter()
-        .filter_map(|slug| themes.get(slug))
+        .filter_map(|slug| {
+            themes
+                .get(slug)
+                .or_else(|| tililix_core::color_scheme::built_in_scheme(slug))
+        })
         .take(THEME_CARDS)
         .collect()
 }
 
-/// Step 2: a Dark | Light switch, opening on the app's own light or dark (the default
-/// profile's theme sets it, not the desktop), over that side's 3×3 grid of theme cards, then
+/// Step 2: a Dark | Light switch, opening on the app's own light or dark (the draft's
+/// theme sets it, which starts from the desktop's), over that side's 3×3 grid of theme cards, then
 /// a More themes row. Ticking a card puts its theme in the draft, so the panes and the chrome
 /// follow at once.
 fn theme_step(session: &Rc<Session>) -> gtk4::Box {
@@ -3093,7 +3109,11 @@ mod tests {
             SKIP_TOML
         );
         assert!(setup_dialog(&window).is_none(), "closed without asking");
-        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert_eq!(
+            draft_of(&app),
+            crate::application::new_profile(),
+            "the draft is reverted"
+        );
         assert!(
             pump_until(2000, || background(&term) == before),
             "the pane follows back"
@@ -3156,9 +3176,13 @@ mod tests {
         pick_theme("dracula");
         setup_dialog(&window).expect("the setup").force_close();
         wait_for("the draft to revert", || {
-            draft_of(&app) == Profile::default()
+            draft_of(&app) == crate::application::new_profile()
         });
-        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert_eq!(
+            draft_of(&app),
+            crate::application::new_profile(),
+            "the draft is reverted"
+        );
         app.schedule_config_write();
         assert!(
             pump_until(2000, || config_dir.join("config.toml").exists()),
@@ -3184,7 +3208,11 @@ mod tests {
             !shows_text(&window, KEPT),
             "nothing was kept from elsewhere"
         );
-        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert_eq!(
+            draft_of(&app),
+            crate::application::new_profile(),
+            "the draft is reverted"
+        );
         assert_eq!(
             std::fs::read_to_string(&config_dir).expect("the file"),
             "not a folder"
@@ -3199,7 +3227,11 @@ mod tests {
         std::os::unix::fs::symlink(config_dir.join("nowhere.toml"), &link).expect("the link");
         skip_setup(&window, &setup_dialog(&window).expect("the setup"));
         assert!(setup_dialog(&window).is_none(), "closed");
-        assert_eq!(draft_of(&app), Profile::default(), "the draft is reverted");
+        assert_eq!(
+            draft_of(&app),
+            crate::application::new_profile(),
+            "the draft is reverted"
+        );
         assert!(
             link.symlink_metadata()
                 .expect("the link")
@@ -3485,7 +3517,7 @@ mod tests {
         assert!(setup_dialog(&window).is_none(), "closed without asking");
         let expected = Profile {
             color_scheme: "dracula".into(),
-            ..Profile::default()
+            ..crate::application::new_profile()
         };
         assert_eq!(
             std::fs::read_to_string(&file).expect("written"),
@@ -3777,7 +3809,7 @@ mod tests {
         );
         assert_eq!(
             draft_of(&app),
-            Profile::default(),
+            crate::application::new_profile(),
             "opening changes nothing"
         );
 
@@ -3865,7 +3897,7 @@ mod tests {
         finish(&dialog);
         let expected = Profile {
             custom_shaders: vec![ShaderPath::parse("beta").unwrap()],
-            ..Profile::default()
+            ..crate::application::new_profile()
         };
         assert_eq!(
             std::fs::read_to_string(config_dir.join("config.toml")).expect("written"),
@@ -4097,13 +4129,30 @@ mod tests {
     #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_theme_opens_on_dark_for_a_dark_default_theme"]
     fn first_run_theme_opens_on_dark_for_a_dark_default_theme() {
         let (app, window, _) = open_app("sides-dark");
-        let page = open_theme_step(&app, &window, None);
+        let page = open_theme_step(&app, &window, Some("dracula".into()));
         assert!(adw::StyleManager::default().is_dark(), "the app is dark");
         let dark = descendants::<gtk4::ToggleButton>(&page)
             .into_iter()
             .find(|b| b.label().as_deref() == Some("Dark"))
             .expect("a Dark side");
         assert!(dark.is_active(), "opens on Dark whatever the desktop is");
+    }
+
+    #[test]
+    #[ignore = "needs a display; run via scripts/gtk-test.sh first_run_draft_theme_follows_the_desktop"]
+    fn first_run_draft_theme_follows_the_desktop() {
+        let (app, window, _) = open_app("draft-desktop");
+        let expected = tililix_core::default_scheme_for(adw::StyleManager::default().is_dark());
+        open_setup(&app, &window);
+        let dialog = setup_dialog(&window).expect("the setup");
+        assert_eq!(draft_of(&app).color_scheme, expected);
+        let display = tililix_core::color_scheme::bundled_color_schemes()[expected]
+            .display_name
+            .clone();
+        assert!(
+            card_titled(&dialog, &display).is_active(),
+            "the desktop's theme is ticked on arrival"
+        );
     }
 
     #[test]
@@ -4215,7 +4264,7 @@ mod tests {
         settle();
 
         finish(&dialog);
-        let mut expected = Profile::default();
+        let mut expected = crate::application::new_profile();
         expected.notifications.bell.flash = !expected.notifications.bell.flash;
         let written_look = FirstRunLook {
             background_opacity: 0.8,

@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 11:36+0100\n"
+"POT-Creation-Date: 2026-12-01 12:07+0100\n"
 "PO-Revision-Date: 2026-12-01 10:41+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -1305,14 +1305,14 @@ msgstr "Pengaturan dari jendela Tililix lain dipertahankan"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=3661cd68bee31060 note=540b94e8184051c1 out=4da79dc80896795c
 #. Translators: [dialog-heading] First-run setup › Skip question. Asked before leaving the setup without choosing a theme or font. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:531
+#: crates/tililix-gtk/src/first_run.rs:532
 msgid "Skip setup?"
 msgstr "Lewati pengaturan?"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=945c5780b359ef0b note=c0e1ebbfb3fd99ba out=eff9f601c1d04231
 #. Translators: [dialog-body] First-run setup › Skip question. Says what skipping keeps.
-#: crates/tililix-gtk/src/first_run.rs:534
+#: crates/tililix-gtk/src/first_run.rs:535
 msgid ""
 "Tililix will use the default profile. You can change it later in Preferences."
 msgstr ""
@@ -1322,21 +1322,21 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=9ebf60492d49146b note=1608d151fa70bf74 out=3c5f8ecd1a843aab
 #. Translators: [dialog-response, mnemonic] First-run setup › Skip question. Goes back to the setup; keep exactly one underscore before the access key. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:538
+#: crates/tililix-gtk/src/first_run.rs:539
 msgid "_Continue Setup"
 msgstr "_Lanjutkan Pengaturan"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=949d2278187f1b21 note=f2e592f0caf31b03 out=d7dcc84cb6455a46
 #. Translators: [dialog-response, mnemonic] First-run setup › Skip question. Leaves the setup with the default profile; keep exactly one underscore before the access key. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:540
+#: crates/tililix-gtk/src/first_run.rs:541
 msgid "_Skip"
 msgstr "_Lewati"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=3c76574f1bce0958 note=dbc1cf3bc2803682 out=5d8d44d3f59fba0d
 #. Translators: [window-title] First-run setup dialog. Read by screen readers as the dialog's name; the steps show their own titles. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:615
+#: crates/tililix-gtk/src/first_run.rs:622
 msgid "Welcome"
 msgstr "Selamat datang"
 
@@ -1344,7 +1344,7 @@ msgstr "Selamat datang"
 # src=602a0d7776c104da note=4b10815298c85f52 out=6dd7d1695eae8ad5
 #. Translators: [tooltip] First-run setup › Back button. Returns to the previous step. Max 40 chars.
 #. Translators: [tooltip] Preferences › Profile editor › Back button. Returns to the profile list. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:631
+#: crates/tililix-gtk/src/first_run.rs:638
 #: crates/tililix-gtk/src/preferences.rs:1164
 msgid "Back"
 msgstr "Kembali"
@@ -1352,70 +1352,70 @@ msgstr "Kembali"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=6003e50aa2b893ea note=8792a7fcaaefdc4a out=d3d3eba3dca5431a
 #. Translators: [button] First-run setup › Header bar. Goes to the next step. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:634
+#: crates/tililix-gtk/src/first_run.rs:641
 msgid "Next"
 msgstr "Selanjutnya"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=f91dbca51df32dce note=b2b84d4fe30f5532 out=2f360a14b654baa9
 #. Translators: [button] First-run setup › Header bar. Asks whether to leave the setup with the default profile. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:650
+#: crates/tililix-gtk/src/first_run.rs:657
 msgid "Skip"
 msgstr "Lewati"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=630b433ff4105915 note=56a8c4dff01d71a3 out=7c205378b048d4f9
 #. Translators: [button] First-run setup › Welcome step. Starts the steps that pick a theme, a font and shaders. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:655
+#: crates/tililix-gtk/src/first_run.rs:662
 msgid "Customize quickly"
 msgstr "Sesuaikan dengan cepat"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=c58b9e1dfe399f7f note=b865485aa3806edb out=f316d0152b057858
 #. Translators: [button] First-run setup › Last step. Saves the choices and closes the setup. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:660
+#: crates/tililix-gtk/src/first_run.rs:667
 msgid "Start Using Tililix"
 msgstr "Mulai Menggunakan Tililix"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23
 # src=97035d4d8471a31f note=7364b3262bbe9770 out=59204b01134413f7
 #. Translators: [toast] Terminal window › Notification after the First-run setup. Tililix was just made the default terminal; an Undo button follows. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:827
+#: crates/tililix-gtk/src/first_run.rs:839
 msgid "Tililix is now your default terminal"
 msgstr "Tililix kini menjadi terminal baku Anda"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23
 # src=58d92eba94cf635f note=a00260b1f850613b out=5a32f4f3378e9e52
 #. Translators: [button] Terminal window › Notification after the First-run setup. Puts the previous default terminal back. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:833
+#: crates/tililix-gtk/src/first_run.rs:845
 msgid "Undo"
 msgstr "Tidak Jadi"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=4f2c2086699e1a50 note=a5e73c977777024d out=44eaeace03b094a0
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Shown instead of keys when the action has no shortcut. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:916
+#: crates/tililix-gtk/src/first_run.rs:928
 msgid "No shortcut"
 msgstr "Tidak Ada Pintasan"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=24e1ee9fefd35669 note=619eec171880b93a out=01f1a359558c47cf
 #. Translators: [label] First-run setup › Theme step › Title. Heads the step that picks the colour theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1030
+#: crates/tililix-gtk/src/first_run.rs:1046
 msgid "Choose a Theme"
 msgstr "Pilih Tema"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=d1d325f5e5517111 note=26e4579e1fe988e2 out=7784d131673c04e1
 #. Translators: [label] First-run setup › Theme step › Subtitle. Says what the theme colours. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1032
+#: crates/tililix-gtk/src/first_run.rs:1048
 msgid "Colours for your terminal and tabs."
 msgstr "Warna untuk terminal dan tab Anda."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=dde28abecbe0f8df note=401806c323465448 out=c14cf60b3cf359a9
 #. Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the dark themes. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1035
+#: crates/tililix-gtk/src/first_run.rs:1051
 msgctxt "theme-style"
 msgid "Dark"
 msgstr "Gelap"
@@ -1423,7 +1423,7 @@ msgstr "Gelap"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=7a496083b09193ca note=825437feb0886a28 out=da35850283f53626
 #. Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the light themes. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1037
+#: crates/tililix-gtk/src/first_run.rs:1053
 msgctxt "theme-style"
 msgid "Light"
 msgstr "Terang"
@@ -1431,28 +1431,28 @@ msgstr "Terang"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=5032f7ed96f08dfb note=626da944d83c5a9c out=4ad1165d1a1ff18f
 #. Translators: [row-title] First-run setup › Theme step. Opens the list of every theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1097
+#: crates/tililix-gtk/src/first_run.rs:1113
 msgid "More themes"
 msgstr "Tema lainnya"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=88ef0474de0affdb note=c66ae0249bf54127 out=3294394c0b50fee5
 #. Translators: [window-title] First-run setup › More themes page. Heads the list of every theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1272
+#: crates/tililix-gtk/src/first_run.rs:1288
 msgid "All Themes"
 msgstr "Semua Tema"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=f307e98251791f9d note=5095c4cf97f5ecc1 out=b0155d262a7b8f4f
 #. Translators: [label] First-run setup › Welcome step › Title. Greets a new user on Tililix's first launch. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1295
+#: crates/tililix-gtk/src/first_run.rs:1311
 msgid "Welcome to Tililix"
 msgstr "Selamat datang di Tililix"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=bc388d79a8f29ca2 note=ee164681d08d29b8 out=01361e3a8956f07e
 #. Translators: [label] First-run setup › Welcome step. Says what the steps pick; shaders are animated effects. Keep the line break, with up to 45 characters on each line. Max 90 chars.
-#: crates/tililix-gtk/src/first_run.rs:1303
+#: crates/tililix-gtk/src/first_run.rs:1319
 msgid ""
 "Pick a theme, a font and a few shaders.\n"
 "It only takes a minute."
@@ -1463,7 +1463,7 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=72a4deb8d7918027 note=bd75254764b29216 out=e10db315fe3a939f
 #. Translators: [label] First-run setup › Welcome step. Says what the steps pick, when shaders are turned off. Keep the line break, with up to 45 characters on each line. Max 90 chars.
-#: crates/tililix-gtk/src/first_run.rs:1306
+#: crates/tililix-gtk/src/first_run.rs:1322
 msgid ""
 "Pick a theme and a font.\n"
 "It only takes a minute."
@@ -1474,119 +1474,119 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=f8cccc10f4d61a08 note=0210442dd33fc9f4 out=9d427a8c0556ace6
 #. Translators: [button] First-run setup › Welcome step. A link that asks whether to leave the setup with the default profile. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1328
+#: crates/tililix-gtk/src/first_run.rs:1344
 msgid "Skip setup"
 msgstr "Lewati pengaturan"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=eccd67a635c172f8 note=9d3ef5d07cb3da11 out=d00b13a085a98932
 #. Translators: [label, physical] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1349
+#: crates/tililix-gtk/src/first_run.rs:1365
 msgid "Split right"
 msgstr "Bagi Kanan"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=49aefd357729a487 note=8c0a6fd891d39b91 out=fe25a1ccb9e4c74e
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one below it. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1355
+#: crates/tililix-gtk/src/first_run.rs:1371
 msgid "Split down"
 msgstr "Bagi Bawah"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=716e99b06c392811 note=d93699a78e4aeec7 out=fd63057c5368b8b4
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Opens a new tab. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1361
+#: crates/tililix-gtk/src/first_run.rs:1377
 msgid "New tab"
 msgstr "Tab Baru"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23
 # src=bff825b2d8286cd1 note=5d68e5b6839184a8 out=d9d9276b42a254e5
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Moves the focus to the pane beside, with the arrow keys. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1367
+#: crates/tililix-gtk/src/first_run.rs:1383
 msgid "Move focus"
 msgstr "Pindahkan fokus"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=3f778383cca85810 note=8b4c848c8ed7013d out=e5ec52c68d45bdd6
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Opens the find bar to search a pane's text. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1373
+#: crates/tililix-gtk/src/first_run.rs:1389
 msgid "Search"
 msgstr "Cari"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=4ec78cae0b4920b7 note=a82af8a2c0242557 out=2d9e6b83ad62fd2a
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Closes the focused pane and ends its program. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1379
+#: crates/tililix-gtk/src/first_run.rs:1395
 msgid "Close pane"
 msgstr "Tutup Panel"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=d397635f75176c71 note=04ec9e82dc9de73d out=8d88752a82fd7bf5
 #. Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1436
+#: crates/tililix-gtk/src/first_run.rs:1452
 msgid "You're all set"
 msgstr "Anda sudah siap"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=a6ab93dc050c8d99 note=f20ff1a9687f7327 out=19d6b3164e689cd3
 #. Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1438
+#: crates/tililix-gtk/src/first_run.rs:1454
 msgid "A few shortcuts to get around."
 msgstr "Beberapa pintasan untuk berkeliling."
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23
 # src=7eef2e3a9ff742e0 note=a87f9b13fae13233 out=aac8fb68dbaf9c8f
 #. Translators: [label] First-run setup › Last step. Says what lives in the folder whose path is shown on the next line, so it ends without punctuation. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1508
+#: crates/tililix-gtk/src/first_run.rs:1524
 msgid "Settings, themes and shaders are in"
 msgstr "Pengaturan, tema, dan shader ada di"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-23
 # src=8896b173adc2cc09 note=58a582e0ad4b7642 out=8313aca0ae484d15
 #. Translators: [button] First-run setup › Last step. A link that opens the folder of settings, themes and shaders in the file manager. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:1536
+#: crates/tililix-gtk/src/first_run.rs:1552
 msgid "Open Folder"
 msgstr "Buka Folder"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=5b5aa58d0f8d7926 note=78f48434161543e3 out=45739acd0c1fd618
 #. Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:1554
+#: crates/tililix-gtk/src/first_run.rs:1570
 msgid "Could not open the folder"
 msgstr "Tidak dapat membuka folder"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=4ef5c4c3432b6639 note=298b706b27895175 out=d0e3cac1aee311fb
 #. Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1582
+#: crates/tililix-gtk/src/first_run.rs:1598
 msgid "Choose a Font"
 msgstr "Pilih Fonta"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=c3e074263e97ed19 note=87457192ffc41787 out=99652c1be9a34ab6
 #. Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1584
+#: crates/tililix-gtk/src/first_run.rs:1600
 msgid "Used in every pane of the default profile."
 msgstr "Digunakan di setiap panel profil bawaan."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=32e509390a7069ab note=631c5edc9ea093b6 out=b4b08cdedc04d275
 #. Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1651
+#: crates/tililix-gtk/src/first_run.rs:1667
 msgid "Look & Notifications"
 msgstr "Tampilan & Notifikasi"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=74c50a26638bafa6 note=69b7b2ec6e65f9b2 out=745c5ccca262879f
 #. Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1653
+#: crates/tililix-gtk/src/first_run.rs:1669
 msgid "Transparency, accent and sounds."
 msgstr "Transparansi, aksen, dan suara."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=dc9d650ed1d2e4fd note=2ba0651bee67c48a out=3815791ce810a31b
 #. Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1681
+#: crates/tililix-gtk/src/first_run.rs:1697
 msgid "Bell Sound"
 msgstr "Suara Bel"
 
@@ -1594,7 +1594,7 @@ msgstr "Suara Bel"
 # src=8d70a5bbdfdc4414 note=bb248610160a5e68 out=563741c1738f18f9
 #. Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
 #. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1704
+#: crates/tililix-gtk/src/first_run.rs:1720
 #: crates/tililix-gtk/src/preferences.rs:1759
 msgid "Notification Sound"
 msgstr "Suara Notifikasi"
@@ -1602,14 +1602,14 @@ msgstr "Suara Notifikasi"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=32b06081df40e734 note=fb10e687215cf5ec out=8d04bd5483f81931
 #. Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1784
+#: crates/tililix-gtk/src/first_run.rs:1800
 msgid "Add Shaders"
 msgstr "Tambah Shader"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=8b3e6ce4586083b3 note=2143966bcd56d58e out=b01726f49f71db76
 #. Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1786
+#: crates/tililix-gtk/src/first_run.rs:1802
 msgid "Animated effects drawn behind and over your text."
 msgstr "Efek animasi di belakang dan di atas teks Anda."
 

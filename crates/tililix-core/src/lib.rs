@@ -68,7 +68,8 @@ pub mod window;
 pub mod workspace;
 
 pub use color_scheme::{
-    default_scheme, featured_scheme_names, resolve_color_scheme, ColorScheme, DEFAULT_SCHEME,
+    built_in_scheme, default_scheme, default_scheme_for, featured_scheme_names, is_built_in,
+    resolve_color_scheme, ColorScheme, DEFAULT_LIGHT_SCHEME, DEFAULT_SCHEME,
 };
 pub use config::{
     AppearanceConfig, BehaviorConfig, ColorConfig, Config, ConfigChange, ConfigWarning,
