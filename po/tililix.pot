@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-27 01:51+0100\n"
+"POT-Creation-Date: 2026-12-01 11:36+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -471,7 +471,7 @@ msgid "shader name longer than 250 bytes"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:117
+#: crates/tililix-core/src/shader_chain.rs:128
 #, rust-format
 msgid "{n} active"
 msgid_plural "{n} active"
@@ -479,7 +479,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shader files the library holds. {n}: number of shader files not ticked, e.g. `3`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:121
+#: crates/tililix-core/src/shader_chain.rs:132
 #, rust-format
 msgid "{n} available"
 msgid_plural "{n} available"
@@ -487,12 +487,12 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. The shader library is empty. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:125
+#: crates/tililix-core/src/shader_chain.rs:136
 msgid "No shaders yet"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. No shader runs; the library holds some. {n}: number of shader files, e.g. `3`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:128
+#: crates/tililix-core/src/shader_chain.rs:139
 #, rust-format
 msgid "None active · {n} available"
 msgid_plural "None active · {n} available"
@@ -500,7 +500,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. Joins the two counts. {active}: the active count, e.g. `2 active`. {available}: the available count, e.g. `3 available`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:136
+#: crates/tililix-core/src/shader_chain.rs:147
 #, rust-format
 msgid "{active} · {available}"
 msgstr ""

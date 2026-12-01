@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-27 01:51+0100\n"
-"PO-Revision-Date: 2026-11-21 12:26+0000\n"
+"POT-Creation-Date: 2026-12-01 11:36+0100\n"
+"PO-Revision-Date: 2026-12-01 10:41+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ka\n"
@@ -628,7 +628,7 @@ msgstr "შეიდერის სახელი 250 ბაიტზე გ�
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=3e7f6e6f707cce16 note=9096e3947c1ee485 out=5ecd91e2364e41ca
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:117
+#: crates/tililix-core/src/shader_chain.rs:128
 #, rust-format
 msgid "{n} active"
 msgid_plural "{n} active"
@@ -638,7 +638,7 @@ msgstr[1] "{n} აქტიური"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=926cdab17a4a9437 note=fcb20441fc87e3bf out=3e0c28e1ce67d920
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shader files the library holds. {n}: number of shader files not ticked, e.g. `3`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:121
+#: crates/tililix-core/src/shader_chain.rs:132
 #, rust-format
 msgid "{n} available"
 msgid_plural "{n} available"
@@ -648,14 +648,14 @@ msgstr[1] "{n} ხელმისაწვდომი"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=e0b1a34656f1b8de note=21be8cd58b9a9989 out=24fcbac4cd33ae44
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. The shader library is empty. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:125
+#: crates/tililix-core/src/shader_chain.rs:136
 msgid "No shaders yet"
 msgstr "შეიდერები ჯერ არაა"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=a739e8e878d4cb92 note=561a0907aea394c1 out=e84d07dbfaa6f863
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. No shader runs; the library holds some. {n}: number of shader files, e.g. `3`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:128
+#: crates/tililix-core/src/shader_chain.rs:139
 #, rust-format
 msgid "None active · {n} available"
 msgid_plural "None active · {n} available"
@@ -665,7 +665,7 @@ msgstr[1] "არცერთი აქტიური · {n} ხელმის
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=4c2b1c9d33c3bbf6 note=c9527f41989fbb61 out=00c4dfc41b0473b1
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. Joins the two counts. {active}: the active count, e.g. `2 active`. {available}: the available count, e.g. `3 available`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:136
+#: crates/tililix-core/src/shader_chain.rs:147
 #, rust-format
 msgid "{active} · {available}"
 msgstr "{active} · {available}"
@@ -1895,10 +1895,11 @@ msgstr "დაკოპირდა გაცვლის ბუფერში"
 msgid "Not enough room to split"
 msgstr "გასაყოფად საკმარისი ადგილი არაა"
 
+# tililix-mt: state=machine model=command/claude date=2026-12-01 src=223177723697a758 note=9f24eb304b8cdc30 out=d604abd8c56400d2
 #. Translators: [toast] Refused zoom notification › Title. The pane is too small for a bigger font, so the zoom stays as it is. Max 40 chars.
 #: crates/tililix-gtk/src/notifications.rs:45
 msgid "Not enough room to zoom in"
-msgstr ""
+msgstr "გადიდებისთვის საკმარისი ადგილი არ არის"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=e16620bf3f68f9d1 note=7061f3c1d6266f90 out=c198d4fa823b089b
