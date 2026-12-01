@@ -19,6 +19,7 @@ use scene_common::SceneRenderer;
 use shaded::{dialect_caps, load, settle_shader};
 use tililix_render::gl::GlApi;
 use tililix_render::shader::library::{FailureKind, ShaderLibrary, ShaderStatus};
+use tililix_render::shader::tililix::TililixFunction;
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::CellCause;
 use tililix_vt::snapshot::Snapshot;
@@ -148,7 +149,16 @@ fn example_shaders_gpu_time() {
 
 #[test]
 fn typed_flowers_declares_its_causes_and_builds_under_every_dialect() {
-    check("typed-flowers.glsl", 1_100, &[CellCause::Typed]);
+    check("typed-flowers.glsl", 700, &[CellCause::Typed]);
+}
+
+/// The blossoms cover the text, cursor and selection while they open.
+#[test]
+fn typed_flowers_draws_in_front_of_the_text() {
+    let source = load(&example("typed-flowers.glsl"));
+    let layout = source.tililix().expect("a Tililix shader");
+    assert!(layout.functions.has(TililixFunction::Front));
+    assert!(!layout.functions.has(TililixFunction::Background));
 }
 
 /// A shader with float buffers may only fail for lack of float targets.

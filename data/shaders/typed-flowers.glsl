@@ -1,29 +1,29 @@
-// Typed flowers: every key you type lets a few small blossoms bloom behind its character,
+// Typed flowers: every key you type lets a few small blossoms bloom over its character,
 // drift down swaying and wilt away.
 //
 // An example Tililix shader; it does not run in Ghostty. Only typed text blooms: pasted
 // text, program output and screen swaps stay calm. The blossoms start from the typed list
 // (tililixTypedCell), the 16 newest typed cells, so the shader loops over at most 16
-// entries instead of searching the screen for them. They bloom in the background pass,
-// under the text, so they never hide a character. Petals take soft pinks, lilacs and peach
-// at an even lightness (OKLCH); each blossom has a warm heart.
+// entries instead of searching the screen for them. They bloom in the front pass, over the
+// text, cursor and selection: a blossom covers what is under it while it opens. Petals take
+// soft pinks, lilacs and peach at an even lightness (OKLCH); each blossom has a warm heart.
 //
 // Things to try: type a command quickly; hold a key down.
 //
 // The rule every cell-age shader follows: each effect reaches its end state within the
 // duration its cell-age pragma declares. A pane without the keyboard stops drawing once that
 // much time has passed since its last new text, so a longer effect would stop half-way.
-// Here the blossoms are gone LIFE = 1 s after the key, within the declared 1.1 s.
+// Here the blossoms are gone LIFE = 0.6 s after the key, within the declared 0.7 s.
 
 #pragma tililix
-#pragma tililix cell-age 1.1 typed
+#pragma tililix cell-age 0.7 typed
 
 const float TAU = 6.28318530718;
-const float LIFE = 1.0;        // seconds a blossom lives
+const float LIFE = 0.6;        // seconds a blossom lives
 const int BLOSSOMS = 3;        // blossoms per typed character
 const float SIZE = 0.45;       // widest blossom radius, in cell heights
-const float SPEED = 1.6;       // fastest outward drift, cell heights per second
-const float FALL = 0.9;        // steady fall, cell heights per second
+const float SPEED = 0.8;       // fastest outward drift, cell heights per second
+const float FALL = 1.6;        // steady fall, cell heights per second
 const float SWAY = 0.25;       // side-to-side sway, in cell heights
 const float SPIN = 2.5;        // fastest spin, turns per second
 const int PETALS = 5;          // petals per blossom
@@ -109,9 +109,9 @@ vec4 blossomsFrom(int i, vec2 fragCoord) {
     return sum;
 }
 
-// Drawn in the background pass, under the text: glyphs always stay on top. Cells with a
-// background colour of their own paint over the blossoms, like over any background.
-vec4 background(vec2 fragCoord, vec4 picture) {
+// Drawn in the front pass, over the finished picture (text, cursor, selection and cell
+// backgrounds): the blossoms are premultiplied, so they composite with one multiply-add.
+vec4 front(vec2 fragCoord, vec4 picture) {
     vec4 flowers = vec4(0.0);
     for (int i = 0; i < TYPED_LIST; ++i) {
         if (i >= tililixTypedCount) {
