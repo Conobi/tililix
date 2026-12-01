@@ -296,8 +296,8 @@ pub(crate) mod tests {
         all.sort_by(|a, b| a.0.cmp(b.0));
         assert_eq!(
             all.len(),
-            43,
-            "the tables below were computed for 43 themes"
+            44,
+            "the tables below were computed for 44 themes"
         );
         all
     }
@@ -440,8 +440,8 @@ pub(crate) mod tests {
                 }
             }
         }
-        // 3 Auto fills (linux, orchis, yaru) and 70 ANSI picks.
-        assert_eq!(adjusted, 73);
+        // 3 Auto fills (linux, orchis, yaru) and 78 ANSI picks (tililix-light repeats the 8 of ura).
+        assert_eq!(adjusted, 81);
     }
 
     #[test]

@@ -269,6 +269,8 @@ impl ObjectImpl for TerminalWidget {
                 // Text was put on the clipboard: a user copy, or a program's
                 // write the clipboard settings let through.
                 Signal::builder("copied").build(),
+                // A zoom-in was refused: the pane has no room for a bigger font.
+                Signal::builder("zoom-refused").build(),
                 // The OSC 8 link under the pointer changed or moved: its
                 // target (empty when none is hovered), the pointer's x and
                 // the top and bottom edges of its rows in widget px, and
@@ -405,16 +407,6 @@ impl ObjectImpl for TerminalWidget {
 }
 
 impl WidgetImpl for TerminalWidget {
-    fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
-        let min = 80;
-        let nat = match orientation {
-            gtk4::Orientation::Horizontal => 800,
-            gtk4::Orientation::Vertical => 600,
-            _ => 400,
-        };
-        (min, nat, -1, -1)
-    }
-
     fn realize(&self) {
         self.parent_realize();
         self.ime_attach();

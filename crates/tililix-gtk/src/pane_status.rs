@@ -431,7 +431,7 @@ fn show_progress(
     let label = match progress.glyph {
         ProgressGlyph::Pie(p) => {
             pie.set_paintable(Some(&pie_of(Some(p))));
-            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
             gettext_f("{percent}%", &[("percent", &p)])
         }
         ProgressGlyph::Pulsing => {
@@ -1126,12 +1126,14 @@ impl PaneStatusWidgets {
 
         let corner = IndicatorRow::new(Placement::Corner, font_family, class, &on_reset);
         wrapper.add_overlay(&corner.container);
+        wrapper.set_measure_overlay(&corner.container, false);
 
         let flash = BellFlash::new();
         flash.widget().set_valign(gtk4::Align::Start);
         flash
             .widget()
             .insert_before(wrapper, header.parent().as_ref());
+        wrapper.set_measure_overlay(flash.widget(), false);
 
         let size_hint = TransientPill::new(font_family, class);
         let hint = size_hint.root();
@@ -1139,9 +1141,11 @@ impl PaneStatusWidgets {
         hint.set_halign(gtk4::Align::Center);
         hint.set_valign(gtk4::Align::Center);
         wrapper.add_overlay(hint);
+        wrapper.set_measure_overlay(hint, false);
 
         let link = LinkPill::new(font_family, class);
         wrapper.add_overlay(&link.root);
+        wrapper.set_measure_overlay(&link.root, false);
 
         header.add_css_class(class);
         let inner = Rc::new(Inner {
@@ -1756,7 +1760,7 @@ pub(crate) fn tab_indicator(
     let (icon, tooltip) = match status.progress {
         Some(ProgressState::Set(p)) => (
             Some(IndicatorIcon::Pie(p)),
-            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip. A percentage: a program's progress or the font zoom level. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
+            // Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
             gettext_f("{percent}%", &[("percent", &p)]),
         ),
         Some(ProgressState::Error(_)) => (

@@ -879,11 +879,16 @@ impl CellAge {
                     .enumerate()
                     .any(|(i, &d)| a.runs & (1 << i) != 0 && self.old_row(r, d) == Some(old))
         };
-        self.rows
-            .iter()
-            .enumerate()
+        // A rewritten row no shift or run explains (a suggestion wiped around the typed
+        // word) is still the same line when its id matched: the cursor's row, nothing more.
+        let by_id = |(r, a): (usize, &RowAlign)| {
+            a.rewritten && a.shift.is_none() && a.from_id && self.old_row(r, a.d0) == Some(old)
+        };
+        let rows = || self.rows.iter().enumerate();
+        rows()
             .position(shifted)
-            .or_else(|| self.rows.iter().enumerate().position(by_run))
+            .or_else(|| rows().position(by_run))
+            .or_else(|| rows().position(by_id))
     }
 
     /// The `TYPED_LIST_LEN` youngest typed cells on screen, spacers excluded: youngest first,
@@ -1067,10 +1072,13 @@ impl CellAge {
                                 (frame.retire(old.birth), stored_cause(old.back))
                             }
                         }
-                        None => {
-                            let cause = born_cause(frame, align.shift.is_none(), on_path);
-                            self.born(cause, frame)
-                        }
+                        None => match self.typed_survivor(cell, row, &align, frame, texels, keys) {
+                            Some(kept) => kept,
+                            None => {
+                                let cause = born_cause(frame, align.shift.is_none(), on_path);
+                                self.born(cause, frame)
+                            }
+                        },
                     }
                 }
             };
@@ -1081,6 +1089,34 @@ impl CellAge {
             write_stamp(texels, row * cols + col, stamp);
         }
         self.out = out;
+    }
+
+    /// The birth and cause a typed cell keeps when its row was rewritten around it (a
+    /// suggestion wiped, a highlight redrawn) and no shift or run maps it: the same character
+    /// at the same place in the id-matched row, born typed, while a key-path write is recent
+    /// and no paste is open. Only typed cells: a chance match elsewhere stays a new birth.
+    fn typed_survivor(
+        &self,
+        cell: usize,
+        row: usize,
+        align: &RowAlign,
+        frame: &Frame,
+        texels: &[u8],
+        keys: &[u32],
+    ) -> Option<(u32, u32)> {
+        let key_us = frame.clock.typed_key_us?;
+        if frame.clock.paste_open
+            || !align.from_id
+            || self.eq0.get(cell) != Some(&true)
+            || frame.clock.now_us.saturating_sub(key_us) > TYPED_WINDOW_MS * 1000
+        {
+            return None;
+        }
+        let cols = self.width();
+        let src = self.old_row(row, align.d0)? * cols + cell % cols;
+        let old = self.old(texels, keys, src);
+        let cause = stored_cause(old.back);
+        (cause == CellCause::Typed.index() as u32).then(|| (frame.retire(old.birth), cause))
     }
 
     /// The old cell a new text cell maps to: under its row's shift when it carries there,
@@ -2867,6 +2903,54 @@ mod tests {
         pane.cursor = Some((0, 4));
         pane.show(&s, &[1, 2], 40);
         assert_eq!(pane.at(0, 3), (40, T));
+    }
+
+    /// "$ " + `typed` in red + the grey rest of zsh's suggestion `head -c 8 ...`, minus the
+    /// first `typed.len()` characters; the suggestion is absent once nothing is left to show.
+    fn zsh_line(typed: &str, suggestion: bool) -> Screen {
+        const RED: u32 = 0x00ff_0000;
+        const SUGGESTED: &str = "head -c 8 /dev/urandom | base32 | tr 'A-Z' 'a-z'";
+        let rest: String = SUGGESTED.chars().skip(typed.len()).collect();
+        let line = format!("$ {typed}{}", if suggestion { rest.as_str() } else { "" });
+        let mut s = screen(80, &[&line, ""]);
+        for col in 2..line.len() {
+            s.cell(0, col).text = if col < 2 + typed.len() { RED } else { GREY };
+        }
+        s
+    }
+
+    /// The owner's zsh with highlighting and suggestions, typing `hey`: each key is an echo
+    /// that may be shown before its recolour (`split`) or together with it.
+    fn type_hey(split: bool) -> Pane {
+        let mut pane = prompt(80);
+        pane.show(&zsh_line("", false), &[1, 2], 20);
+        for (i, ms) in [100, 200, 300].into_iter().enumerate() {
+            let typed = &"hey"[..=i];
+            pane.key_ms = Some(ms);
+            if split {
+                let mut echo = zsh_line(typed, i < 2);
+                for col in 2..2 + typed.len() {
+                    echo.cell(0, col).text = PLAIN;
+                }
+                pane.cursor = Some((0, 2 + typed.len()));
+                pane.show(&echo, &[1, 2], ms + 2);
+            }
+            // The suggestion shrinks, then goes with the third key.
+            pane.cursor = Some((0, 2 + typed.len()));
+            pane.show(&zsh_line(typed, i < 2), &[1, 2], ms + 4);
+        }
+        pane
+    }
+
+    #[test]
+    fn typing_under_highlighting_and_suggestions_types_every_cell() {
+        for split in [false, true] {
+            let pane = type_hey(split);
+            let ms = |k: i64, split: bool| at_ms(k + if split { 2 } else { 4 });
+            assert_eq!(pane.at(0, 2), (ms(100, split), T), "h, split {split}");
+            assert_eq!(pane.at(0, 3), (ms(200, split), T), "e, split {split}");
+            assert_eq!(pane.at(0, 4), (ms(300, split), T), "y, split {split}");
+        }
     }
 
     #[test]

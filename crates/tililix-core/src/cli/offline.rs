@@ -498,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn schemes_come_from_the_folder_plus_tililix() {
+    fn schemes_come_from_the_folder_plus_the_built_ins() {
         let out = list(
             &Config::default(),
             &two_themes(),
@@ -508,7 +508,7 @@ mod tests {
         )
         .expect("offline");
         let names: Vec<String> = serde_json::from_str(&out).expect("json array");
-        assert_eq!(names, ["dracula", "nord", "tililix"]);
+        assert_eq!(names, ["dracula", "nord", "tililix", "tililix-light"]);
         let empty = list(
             &Config::default(),
             &ThemeLibrary::default(),
@@ -517,7 +517,10 @@ mod tests {
             Paint::PLAIN,
         )
         .expect("offline");
-        assert_eq!(empty, "tililix\n", "an empty folder lists tililix");
+        assert_eq!(
+            empty, "tililix\ntililix-light\n",
+            "an empty folder lists the built-ins"
+        );
     }
 
     #[test]

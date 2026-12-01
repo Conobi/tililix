@@ -30,9 +30,11 @@ use libadwaita::prelude::*;
 
 mod font_features;
 pub(crate) mod font_picker;
+pub(crate) mod percent_scale;
 mod profile_list;
 pub(crate) mod shaders;
 use font_features::{FeatureLister, ShownFeatures};
+use percent_scale::{connect_user_change, whole_percent_scale, FrameCoalescer};
 
 /// Shared mutable state for the deferred-apply dialog.
 ///
@@ -943,24 +945,19 @@ fn build_profile_editor(
         .subtitle(gettext("How strongly a tab color tints the background."))
         .use_markup(false)
         .build();
-    let tint_scale = gtk4::Scale::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .width_request(200)
-        .draw_value(true)
-        .value_pos(gtk4::PositionType::Right)
-        .build();
-    tint_scale.set_range(0.0, 1.0);
-    tint_scale.set_increments(0.05, 0.1);
-    tint_scale.set_value(f64::from(profile.context_tint));
-    strip_scroll_controller(&tint_scale);
+    let tint_scale = whole_percent_scale(
+        f64::from(profile.context_tint),
+        f64::from(tililix_core::DEFAULT_CONTEXT_TINT),
+        240,
+    );
 
     {
         let current_name = Rc::clone(&current_name);
         let draft_tint = Rc::clone(draft);
-        tint_scale.connect_value_changed(move |s| {
+        connect_user_change(&tint_scale, move |_, value| {
             let name = current_name.borrow().clone();
             if let Some(p) = draft_tint.config.borrow_mut().profiles.get_mut(&name) {
-                p.context_tint = s.value() as f32;
+                p.context_tint = value as f32;
             }
             draft_tint.mark_dirty();
         });
@@ -2231,9 +2228,9 @@ fn accent_rgb(
     accent.scheme_accent(scheme?).map(|a| a.fill)
 }
 
-/// The Background Opacity row, shared by Preferences and the first-run setup: a slider from
-/// 0 to 100 % in steps of 10 % (shown as a percentage) as its suffix, which ignores the scroll wheel so a
-/// scrolling page never changes it. The caller connects the slider, returned too.
+/// The Background Opacity row, shared by Preferences and the first-run setup: a whole-percent
+/// slider ([`percent_scale::whole_percent_scale`]) as its suffix, ticked at the default. The
+/// caller connects the slider ([`percent_scale::connect_user_change`]), returned too.
 pub(crate) fn background_opacity_row(opacity: f64) -> (adw::ActionRow, gtk4::Scale) {
     let row = adw::ActionRow::builder()
         // Translators: [row-title] Preferences › General › Window, and first-run setup. A slider for the window background's opacity. Max 30 chars.
@@ -2242,20 +2239,11 @@ pub(crate) fn background_opacity_row(opacity: f64) -> (adw::ActionRow, gtk4::Sca
         .subtitle(gettext("How transparent the window is."))
         .use_markup(false)
         .build();
-    let scale = gtk4::Scale::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .width_request(200)
-        .draw_value(true)
-        .value_pos(gtk4::PositionType::Right)
-        .build();
-    scale.set_range(0.0, 1.0);
-    // Steps of 10 %: the slider rounds what it sets to one decimal, so the default (0.90)
-    // and every value it stores are reachable again.
-    scale.set_increments(0.1, 0.1);
-    scale.set_round_digits(1);
-    scale.set_value(opacity);
-    scale.set_format_value_func(|_, value| format!("{:.0} %", value * 100.0));
-    strip_scroll_controller(&scale);
+    let scale = percent_scale::whole_percent_scale(
+        opacity,
+        tililix_core::AppearanceConfig::default().background_opacity,
+        240,
+    );
     row.add_suffix(&scale);
     (row, scale)
 }
@@ -2391,17 +2379,20 @@ fn build_general_page(
         let app_weak = app.downgrade();
         let draft_sync = Rc::clone(draft);
         let blur_row = blur_row.downgrade();
-        scale.connect_value_changed(move |s| {
+        let live = FrameCoalescer::attach(&scale, move |value| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
             let mut config = app.config();
-            config.appearance.background_opacity = s.value();
+            config.appearance.background_opacity = value;
             app.apply_and_persist_config(config);
-            draft_sync.config.borrow_mut().appearance.background_opacity = s.value();
+        });
+        connect_user_change(&scale, move |scale, value| {
+            draft_sync.config.borrow_mut().appearance.background_opacity = value;
             if let Some(row) = blur_row.upgrade() {
-                row.set_sensitive(s.value() < 1.0);
+                row.set_sensitive(value < 1.0);
             }
+            live.push(scale, value);
         });
     }
     {
@@ -2447,32 +2438,31 @@ fn build_general_page(
         .use_markup(false)
         .build();
 
-    let opacity_scale = gtk4::Scale::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .width_request(200)
-        .draw_value(true)
-        .value_pos(gtk4::PositionType::Right)
-        .build();
-    opacity_scale.set_range(0.0, 1.0);
-    opacity_scale.set_increments(0.01, 0.1);
-    opacity_scale.set_value(config.appearance.unfocused_text_transparency);
-    strip_scroll_controller(&opacity_scale);
+    let defaults = tililix_core::AppearanceConfig::default();
+    let opacity_scale = whole_percent_scale(
+        config.appearance.unfocused_text_transparency,
+        defaults.unfocused_text_transparency,
+        240,
+    );
 
     {
         let app_weak = app.downgrade();
         let draft_sync = Rc::clone(draft);
-        opacity_scale.connect_value_changed(move |s| {
+        let live = FrameCoalescer::attach(&opacity_scale, move |value| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
             let mut config = app.config();
-            config.appearance.unfocused_text_transparency = s.value();
+            config.appearance.unfocused_text_transparency = value;
             app.apply_and_persist_config(config);
+        });
+        connect_user_change(&opacity_scale, move |scale, value| {
             draft_sync
                 .config
                 .borrow_mut()
                 .appearance
-                .unfocused_text_transparency = s.value();
+                .unfocused_text_transparency = value;
+            live.push(scale, value);
         });
     }
 
@@ -2487,32 +2477,30 @@ fn build_general_page(
         .use_markup(false)
         .build();
 
-    let desat_scale = gtk4::Scale::builder()
-        .orientation(gtk4::Orientation::Horizontal)
-        .width_request(200)
-        .draw_value(true)
-        .value_pos(gtk4::PositionType::Right)
-        .build();
-    desat_scale.set_range(0.0, 1.0);
-    desat_scale.set_increments(0.01, 0.1);
-    desat_scale.set_value(config.appearance.unfocused_text_desaturation);
-    strip_scroll_controller(&desat_scale);
+    let desat_scale = whole_percent_scale(
+        config.appearance.unfocused_text_desaturation,
+        defaults.unfocused_text_desaturation,
+        240,
+    );
 
     {
         let app_weak = app.downgrade();
         let draft_sync = Rc::clone(draft);
-        desat_scale.connect_value_changed(move |s| {
+        let live = FrameCoalescer::attach(&desat_scale, move |value| {
             let Some(app) = app_weak.upgrade() else {
                 return;
             };
             let mut config = app.config();
-            config.appearance.unfocused_text_desaturation = s.value();
+            config.appearance.unfocused_text_desaturation = value;
             app.apply_and_persist_config(config);
+        });
+        connect_user_change(&desat_scale, move |scale, value| {
             draft_sync
                 .config
                 .borrow_mut()
                 .appearance
-                .unfocused_text_desaturation = s.value();
+                .unfocused_text_desaturation = value;
+            live.push(scale, value);
         });
     }
 
@@ -3027,9 +3015,9 @@ mod tests {
         }
     }
 
-    /// Entries are `(slug, display name)` in `listed` order, tililix included.
+    /// Entries are `(slug, display name)` in `listed` order, the built-in themes included.
     #[test]
-    fn the_theme_picker_lists_display_names_in_order_with_tililix() {
+    fn the_theme_picker_lists_display_names_in_order_with_the_built_ins() {
         let themes = tililix_core::ThemeLibrary::from_schemes([
             named_theme("zed", "Alpha"),
             named_theme("abc", "Zulu"),
@@ -3040,6 +3028,7 @@ mod tests {
             [
                 pair("zed", "Alpha"),
                 pair(tililix_core::DEFAULT_SCHEME, "Tililix"),
+                pair(tililix_core::DEFAULT_LIGHT_SCHEME, "Tililix Light"),
                 pair("abc", "Zulu")
             ]
         );
@@ -3820,6 +3809,148 @@ mod tests {
         None
     }
 
+    /// The slider of the row titled `title` under `page`.
+    fn slider_of(page: &impl IsA<gtk4::Widget>, title: &str) -> gtk4::Scale {
+        let row: gtk4::Widget = row_titled::<adw::ActionRow>(page, title).upcast();
+        find_widget::<gtk4::Scale>(&row).unwrap_or_else(|| panic!("no slider in {title:?}"))
+    }
+
+    /// An app on a scratch config home with `config` live, and its General page over a draft.
+    fn general_page_on(
+        tag: &str,
+        config: tililix_core::Config,
+    ) -> (
+        crate::application::Application,
+        Rc<DraftState>,
+        adw::PreferencesPage,
+        std::path::PathBuf,
+    ) {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        app.set_config_for_test(config);
+        let draft = DraftState::new(app.config());
+        let page = build_general_page(&app, &draft, Rc::new(|_| {}));
+        (app, draft, page, home)
+    }
+
+    /// A General-page slider reaches 37 %, shows it as a percentage, and never writes the
+    /// config for a programmatic `set_value` (a stored 0.905 stays 0.905).
+    fn check_general_slider(
+        tag: &str,
+        title: &str,
+        get: fn(&tililix_core::AppearanceConfig) -> f64,
+        set: fn(&mut tililix_core::AppearanceConfig, f64),
+    ) {
+        let mut config = three_profiles();
+        set(&mut config.appearance, 0.905);
+        let (app, draft, page, home) = general_page_on(tag, config);
+        let scale = slider_of(&page, title);
+        scale.set_value(0.5);
+        scale.set_value(0.905);
+        settle();
+        assert_eq!(get(&app.config().appearance), 0.905, "{title}: live config");
+        assert_eq!(
+            get(&draft.config.borrow().appearance),
+            0.905,
+            "{title}: draft"
+        );
+
+        crate::preferences::percent_scale::user_drag(&scale, 0.37);
+        settle();
+        assert_eq!(get(&app.config().appearance), 0.37, "{title}: live config");
+        assert_eq!(
+            get(&draft.config.borrow().appearance),
+            0.37,
+            "{title}: draft"
+        );
+        assert_eq!(
+            crate::preferences::percent_scale::format_percent(scale.value()),
+            "37%"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_tint_slider_reaches_37_percent"]
+    fn the_tint_slider_reaches_37_percent_and_set_value_writes_nothing() {
+        crate::test_display::init_test_display();
+        libadwaita::init().expect("adw init");
+        let home = std::env::temp_dir().join(format!("tililix-prefs-tint-{}", std::process::id()));
+        std::fs::create_dir_all(&home).expect("scratch config home");
+        std::env::set_var("XDG_CONFIG_HOME", &home);
+        let app = crate::application::Application::default();
+        let _ = app.seed_workspace();
+        let mut config = three_profiles();
+        config
+            .profiles
+            .get_mut("default")
+            .expect("the default profile")
+            .context_tint = 0.905;
+        app.set_config_for_test(config.clone());
+        let draft = DraftState::new(config.clone());
+        let page = build_profile_editor(
+            "default",
+            &config,
+            &app,
+            &draft,
+            &adw::NavigationView::new(),
+            &adw::Dialog::new(),
+        );
+        let scale = slider_of(&page, "Context Tint Strength");
+        let tint = || draft.config.borrow().profiles["default"].context_tint;
+        scale.set_value(0.5);
+        scale.set_value(0.905);
+        assert_eq!(tint(), 0.905, "set_value does not touch the draft");
+        assert!(!draft.dirty.get(), "nor does it enable Apply");
+
+        crate::preferences::percent_scale::user_drag(&scale, 0.37);
+        assert!((tint() - 0.37).abs() < 1e-6, "{}", tint());
+        assert!(draft.dirty.get(), "a user edit enables Apply");
+        assert_eq!(
+            crate::preferences::percent_scale::format_percent(scale.value()),
+            "37%"
+        );
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_text_transparency_slider_reaches_37_percent"]
+    fn the_text_transparency_slider_reaches_37_percent_and_set_value_writes_nothing() {
+        check_general_slider(
+            "transparency-37",
+            "Text Transparency",
+            |a| a.unfocused_text_transparency,
+            |a, v| a.unfocused_text_transparency = v,
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_text_desaturation_slider_reaches_37_percent"]
+    fn the_text_desaturation_slider_reaches_37_percent_and_set_value_writes_nothing() {
+        check_general_slider(
+            "desaturation-37",
+            "Text Desaturation",
+            |a| a.unfocused_text_desaturation,
+            |a, v| a.unfocused_text_desaturation = v,
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_opacity_slider_reaches_37_percent"]
+    fn the_opacity_slider_reaches_37_percent_and_set_value_writes_nothing() {
+        check_general_slider(
+            "opacity-37",
+            "Background Opacity",
+            |a| a.background_opacity,
+            |a, v| a.background_opacity = v,
+        );
+    }
+
     /// Runs what is already pending on the main context, then returns (bounded).
     fn settle() {
         let ctx = glib::MainContext::default();
@@ -4305,9 +4436,9 @@ mod tests {
         let opacity: gtk4::Widget =
             row_titled::<adw::ActionRow>(&page, "Background Opacity").upcast();
         let scale = find_widget::<gtk4::Scale>(&opacity).expect("the opacity scale");
-        scale.set_value(1.0);
+        crate::preferences::percent_scale::user_drag(&scale, 1.0);
         assert!(!blur.is_sensitive(), "blur means nothing at full opacity");
-        scale.set_value(0.8);
+        crate::preferences::percent_scale::user_drag(&scale, 0.8);
         assert!(blur.is_sensitive());
 
         // The write is debounced by 500 ms.

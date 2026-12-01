@@ -3,23 +3,41 @@
 //!
 //! Splitting a pane too small leaves two terminals nobody can use, so a
 //! split is refused when either half would hold fewer than
-//! [`MIN_SPLIT_CELLS`] cells. The halves are predicted the way the view lays
-//! them out ([`divide`]); the caller's `grid` turns each half into the grid
-//! its terminal will compute, header inset included.
+//! [`MIN_PANE_COLS`] columns or [`MIN_PANE_ROWS`] rows. The halves are
+//! predicted the way the view lays them out ([`divide`]); the caller's `grid`
+//! turns each half into the grid its terminal will compute, header inset
+//! included. The same floor bounds drags, resizes and font zoom.
 
-use crate::paned_model::PaneNode;
+use crate::paned_model::{PaneNode, MAX_RATIO, MIN_RATIO};
 use crate::types::{PaneId, SplitDirection};
 
-/// Fewest cells (cols × rows) either half of a split may hold: 16×8.
-pub const MIN_SPLIT_CELLS: usize = 128;
+/// Fewest columns a pane may hold.
+pub const MIN_PANE_COLS: usize = 16;
+
+/// Fewest rows a pane may hold.
+pub const MIN_PANE_ROWS: usize = 2;
+
+/// Whether a `cols` x `rows` grid clears the floor on both axes.
+pub fn grid_meets_minimum(cols: usize, rows: usize) -> bool {
+    cols >= MIN_PANE_COLS && rows >= MIN_PANE_ROWS
+}
+
+/// Whether a font change may proceed: one that does not grow the font always
+/// may (a pane already under the floor can only be helped); one that does
+/// needs `grid_after`, the pane's grid at the new metrics and its current
+/// allocation, to clear the floor. `None` (nothing to measure) allows it.
+pub fn zoom_allowed(grows: bool, grid_after: Option<(usize, usize)>) -> bool {
+    !grows || grid_after.is_none_or(|(cols, rows)| grid_meets_minimum(cols, rows))
+}
 
 /// Shares `span` between a split's two children the way the view's divider
 /// does: the first gets `round(span × ratio)`, the handle comes out of the
 /// rest, and the second keeps what is left (never negative). `ratio` is
-/// clamped to 0.1..=0.9 like the divider, a non-finite one taken as 0.5.
+/// clamped to [`MIN_RATIO`]..=[`MAX_RATIO`] like the divider, a non-finite one
+/// taken as 0.5.
 pub fn divide(span: i32, ratio: f64, handle: i32) -> (i32, i32) {
     let ratio = if ratio.is_finite() {
-        ratio.clamp(0.1, 0.9)
+        ratio.clamp(MIN_RATIO, MAX_RATIO)
     } else {
         0.5
     };
@@ -68,7 +86,8 @@ fn with_span(direction: SplitDirection, (w, h): (i32, i32), along: i32) -> (i32,
 }
 
 /// Whether splitting a `pane`-sized pane along `direction` (at the model's
-/// 0.5 ratio) leaves both halves at least [`MIN_SPLIT_CELLS`] cells.
+/// 0.5 ratio) leaves both halves at least [`MIN_PANE_COLS`] x
+/// [`MIN_PANE_ROWS`].
 ///
 /// `pane` and `handle` are in the units the view allocates in; `grid` maps a
 /// half's size, in those units, to its `(cols, rows)`. An unallocated pane
@@ -86,7 +105,7 @@ pub fn split_fits(
     let (first, second) = divide(span(direction, pane), 0.5, handle);
     [first, second].into_iter().all(|along| {
         let (cols, rows) = grid(with_span(direction, pane, along));
-        cols.saturating_mul(rows) >= MIN_SPLIT_CELLS
+        grid_meets_minimum(cols, rows)
     })
 }
 
@@ -99,49 +118,92 @@ mod tests {
         ((w / 10).max(1) as usize, (h / 20).max(1) as usize)
     }
 
+    /// Pixel size of a half holding exactly the floor, under [`cells`].
+    const FLOOR: (i32, i32) = (MIN_PANE_COLS as i32 * 10, MIN_PANE_ROWS as i32 * 20);
+
     #[test]
     fn exactly_the_floor_splits_side_by_side() {
-        // Halves of 160 px: 16 cols × 8 rows = 128.
-        assert!(split_fits((320, 160), SplitDirection::Horizontal, 0, cells));
+        assert!(split_fits(
+            (2 * FLOOR.0, FLOOR.1),
+            SplitDirection::Horizontal,
+            0,
+            cells
+        ));
     }
 
     #[test]
-    fn one_cell_under_the_floor_is_refused_side_by_side() {
-        // One row: 2560 px gives 128 × 1 per half, 2559 leaves the second 127 × 1.
-        let one_row = |(w, _): (i32, i32)| ((w / 10) as usize, 1);
-        assert!(split_fits(
-            (2560, 20),
-            SplitDirection::Horizontal,
-            0,
-            one_row
-        ));
+    fn one_column_under_the_floor_is_refused_side_by_side() {
+        // Halves one column narrower than the floor.
         assert!(!split_fits(
-            (2559, 20),
+            (2 * FLOOR.0 - 20, FLOOR.1),
             SplitDirection::Horizontal,
             0,
-            one_row
+            cells
         ));
     }
 
     #[test]
     fn exactly_the_floor_splits_stacked() {
-        // Halves of 160 px: 16 cols × 8 rows = 128.
-        assert!(split_fits((160, 320), SplitDirection::Vertical, 0, cells));
+        assert!(split_fits(
+            (FLOOR.0, 2 * FLOOR.1),
+            SplitDirection::Vertical,
+            0,
+            cells
+        ));
     }
 
     #[test]
-    fn under_the_floor_is_refused_stacked() {
-        // 20 cols × 6 rows = 120.
-        assert!(!split_fits((200, 240), SplitDirection::Vertical, 0, cells));
-        // One column: 128 rows per half, then 127 in the second.
-        let one_col = |(_, h): (i32, i32)| (1, (h / 20) as usize);
-        assert!(split_fits((10, 5120), SplitDirection::Vertical, 0, one_col));
+    fn one_row_under_the_floor_is_refused_stacked() {
+        // Halves one row shorter than the floor.
         assert!(!split_fits(
-            (10, 5119),
+            (FLOOR.0, 2 * FLOOR.1 - 40),
             SplitDirection::Vertical,
             0,
-            one_col
+            cells
         ));
+    }
+
+    #[test]
+    fn a_thin_grid_is_refused_though_it_holds_many_cells() {
+        // Many columns on a single row: plenty of cells, too short.
+        let wide_short = |_: (i32, i32)| (200usize, MIN_PANE_ROWS - 1);
+        assert!(!split_fits(
+            (4000, 20),
+            SplitDirection::Horizontal,
+            0,
+            wide_short
+        ));
+        let narrow_tall = |_: (i32, i32)| (MIN_PANE_COLS - 1, 200usize);
+        assert!(!split_fits(
+            (150, 4000),
+            SplitDirection::Vertical,
+            0,
+            narrow_tall
+        ));
+    }
+
+    #[test]
+    fn the_grid_floor_is_checked_per_axis() {
+        let (c, r) = (MIN_PANE_COLS, MIN_PANE_ROWS);
+        assert!(grid_meets_minimum(c, r));
+        assert!(!grid_meets_minimum(c - 1, r));
+        assert!(!grid_meets_minimum(c, r - 1));
+        assert!(grid_meets_minimum(200, 100));
+    }
+
+    #[test]
+    fn a_zoom_that_shrinks_the_font_is_always_allowed() {
+        assert!(zoom_allowed(false, Some((3, 2))), "a pane under the floor");
+        assert!(zoom_allowed(false, None));
+    }
+
+    #[test]
+    fn a_zoom_that_grows_the_font_needs_the_floor_after() {
+        let (c, r) = (MIN_PANE_COLS, MIN_PANE_ROWS);
+        assert!(zoom_allowed(true, Some((c, r))));
+        assert!(!zoom_allowed(true, Some((c - 1, r))));
+        assert!(!zoom_allowed(true, Some((c, r - 1))));
+        assert!(zoom_allowed(true, None), "nothing to measure yet");
     }
 
     #[test]
@@ -155,7 +217,9 @@ mod tests {
             cells
         ));
         assert!(split_fits((324, 160), SplitDirection::Horizontal, 2, cells));
-        assert!(!split_fits((160, 320), SplitDirection::Vertical, 2, cells));
+        // Stacked, the 2 px handle leaves the second half one row short.
+        assert!(!split_fits((160, 80), SplitDirection::Vertical, 2, cells));
+        assert!(split_fits((160, 84), SplitDirection::Vertical, 2, cells));
     }
 
     #[test]
@@ -172,9 +236,9 @@ mod tests {
     fn the_grid_sees_the_inset_the_caller_folds_in() {
         // A header of 34 px over each half takes rows the bare size would give.
         let under_header = |(w, h): (i32, i32)| cells((w, h - 34));
-        assert!(split_fits((320, 160), SplitDirection::Horizontal, 0, cells));
+        assert!(split_fits((320, 60), SplitDirection::Horizontal, 0, cells));
         assert!(!split_fits(
-            (320, 160),
+            (320, 60),
             SplitDirection::Horizontal,
             0,
             under_header
@@ -205,7 +269,9 @@ mod tests {
     fn divide_mirrors_the_divider() {
         assert_eq!(divide(321, 0.5, 2), (161, 158));
         assert_eq!(divide(100, 0.75, 2), (75, 23));
-        assert_eq!(divide(100, 0.99, 0), (90, 10), "clamped like the divider");
+        assert_eq!(divide(100, 0.99, 0), (99, 1), "the bound is 0.99");
+        assert_eq!(divide(100, 1.0, 0), (99, 1), "clamped like the divider");
+        assert_eq!(divide(100, 0.0, 0), (1, 99));
         assert_eq!(divide(100, f64::NAN, 0), (50, 50));
         assert_eq!(divide(3, 0.5, 10), (2, 0));
     }

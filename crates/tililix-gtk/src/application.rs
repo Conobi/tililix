@@ -68,6 +68,27 @@ pub(crate) fn is_default_profile_dark(
     tililix_core::color::is_dark_background(r, g, b)
 }
 
+/// The desktop's brightness as libadwaita saw it before the first `apply_color_scheme`, which
+/// forces it from the default profile's theme and makes `is_dark()` follow that theme.
+static DESKTOP_DARK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Whether the desktop prefers dark; the live `is_dark()` when startup has not recorded it.
+fn desktop_is_dark() -> bool {
+    DESKTOP_DARK
+        .get()
+        .copied()
+        .unwrap_or_else(|| libadwaita::StyleManager::default().is_dark())
+}
+
+/// A profile for a new setup or a new Preferences entry: the default, with the theme chosen
+/// by the desktop's brightness at creation (never switched afterwards).
+pub(crate) fn new_profile() -> tililix_core::Profile {
+    tililix_core::Profile {
+        color_scheme: tililix_core::default_scheme_for(desktop_is_dark()).to_owned(),
+        ..tililix_core::Profile::default()
+    }
+}
+
 /// Derives ForceDark/ForceLight from the default profile's theme.
 fn default_profile_color_scheme(
     config: &tililix_core::Config,
@@ -91,6 +112,7 @@ fn apply_color_scheme(
     themes: &tililix_core::ThemeLibrary,
 ) -> libadwaita::StyleManager {
     let style_manager = libadwaita::StyleManager::default();
+    DESKTOP_DARK.get_or_init(|| style_manager.is_dark());
     style_manager.set_color_scheme(default_profile_color_scheme(config, themes));
     style_manager
 }
@@ -2523,6 +2545,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
     let find_css = crate::find_card::FIND_CARD_CSS;
     let switcher_css = crate::switcher_card::SWITCHER_CARD_CSS;
     let handle = crate::tab::SPLIT_HANDLE;
+    let percent_css = crate::preferences::percent_scale::PERCENT_SCALE_CSS;
     format!(
         "window.{win} paned > separator {{ \
                      background-color: {separator_color}; \
@@ -2565,7 +2588,7 @@ fn pane_chrome_css(separator_color: &str) -> String {
                      padding: 2px; \
                      margin: 0; \
                  }} \
-                 {status_css} {find_css} {switcher_css}"
+                 {status_css} {find_css} {switcher_css} {percent_css}"
     )
 }
 
@@ -2616,6 +2639,27 @@ mod tests {
                 rule_body(&css, selector).unwrap_or_else(|| panic!("no rule for {selector}"));
             assert!(body.contains("background: none"), "{selector}: {body}");
         }
+    }
+
+    #[test]
+    fn the_chrome_css_keeps_percent_values_from_shifting_their_slider() {
+        let css = super::pane_chrome_css_for_test();
+        let rule = rule_body(&css, "scale.percent-scale value").expect("the percent value rule");
+        assert!(rule.contains("tnum"), "{rule}");
+        assert!(rule.contains("min-width"), "{rule}");
+    }
+
+    #[test]
+    fn the_chrome_css_gives_percent_sliders_a_slim_upright_knob() {
+        let css = super::pane_chrome_css_for_test();
+        let rule = rule_body(&css, "scale.percent-scale.horizontal > trough > slider")
+            .expect("the percent knob rule");
+        assert!(rule.contains("transform: none"), "no rotation: {rule}");
+        assert!(rule.contains("min-width: 6px"), "slim: {rule}");
+        assert!(rule.contains("min-height: 20px"), "{rule}");
+        assert!(rule.contains("margin: -8px -3px"), "centred: {rule}");
+        assert!(rule.contains("border-radius: 3px"), "{rule}");
+        assert!(!rule.contains("rotate"), "{rule}");
     }
 
     /// The declarations of the first rule whose selector list contains

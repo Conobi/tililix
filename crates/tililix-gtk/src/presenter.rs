@@ -201,6 +201,11 @@ pub(crate) trait Presenter {
         features: &[FeatureSetting],
         ligatures: bool,
     ) -> Result<FontState, RenderError>;
+    /// The cell metrics `spec` would give, without making it the pane's font.
+    /// Refuses what `set_font` refuses. The registry entry stays warm, so the
+    /// `set_font` that follows costs nothing; the registry keeps at most one idle entry, so
+    /// repeated probes cannot grow it.
+    fn probe_metrics(&mut self, spec: &FontSpec) -> Result<CellMetrics, RenderError>;
     /// Device size and fractional scale; takes effect at the next frame.
     fn resize(&mut self, size_px: (u32, u32), scale: f64);
     /// Hidden panes keep only the last presented texture; the next visible frame rebuilds all.
@@ -556,6 +561,16 @@ impl<R: FrameRenderer> Presenter for InlinePresenter<R> {
             metrics,
             feature_set,
         })
+    }
+
+    fn probe_metrics(&mut self, spec: &FontSpec) -> Result<CellMetrics, RenderError> {
+        #[cfg(test)]
+        if test_support::refused(&spec.family) {
+            return Err(tililix_render::types::FontError::NoFont(spec.family.clone()).into());
+        }
+        let mut fonts = self.fonts();
+        let grid = fonts.acquire(spec)?;
+        Ok(fonts.metrics(&grid))
     }
 
     fn set_waker(&mut self, waker: Waker) {
@@ -1917,6 +1932,32 @@ mod tests {
             1.0,
             tililix_render::types::FontRenderOptions::default(),
         )
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh presenter_probe_metrics"]
+    fn presenter_probe_metrics_measures_without_changing_the_font() {
+        crate::test_display::init_test_display_with_test_fonts();
+        let (mut presenter, font) = clear_presenter((200, 40), 1.0);
+        let bigger = FontSpec::new(
+            "Monospace",
+            22.0,
+            96.0,
+            1.0,
+            tililix_render::types::FontRenderOptions::default(),
+        );
+        let probed = presenter.probe_metrics(&bigger).expect("a measurable font");
+        assert!(probed.height > font.metrics.height, "{probed:?}");
+        assert_eq!(
+            presenter.metrics(),
+            Some(font.metrics),
+            "the pane's own font is untouched"
+        );
+        // A font the presenter cannot load is refused, like `set_font` does.
+        test_support::refuse_family(Some("Monospace"));
+        let refused = presenter.probe_metrics(&bigger);
+        test_support::refuse_family(None);
+        assert!(refused.is_err(), "a refused family is refused");
     }
 
     #[test]

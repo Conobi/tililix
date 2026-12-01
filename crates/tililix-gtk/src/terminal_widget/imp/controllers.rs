@@ -9,7 +9,8 @@ use std::time::Instant;
 use tililix_render::types::{CellMetrics, FeatureSetId, FontRenderOptions, FontSpec};
 
 use super::draw::AppliedFont;
-use crate::pane_surface::SurfaceGeometry;
+use crate::pane_surface::{PaneSurface, SurfaceGeometry};
+use tililix_core::FontZoom;
 
 /// Fontconfig's generic monospace alias: what a pane whose first font is refused shows.
 const FALLBACK_FAMILY: &str = "monospace";
@@ -111,19 +112,7 @@ impl super::TerminalWidget {
         let Some(surface) = self.surface.borrow().clone() else {
             return false;
         };
-        let geometry = surface.geometry();
-        let scale = if geometry.scale > 0.0 {
-            geometry.scale
-        } else {
-            f64::from(surface.scale_factor())
-        };
-        let ctx = surface.pango_context();
-        let spec = request.spec(
-            pangocairo::functions::context_get_resolution(&ctx),
-            scale,
-            self.font_zoom.get().factor(),
-            FontRenderOptions::from_context(&ctx),
-        );
+        let (spec, scale) = self.font_spec_for(&surface, &request, self.font_zoom.get());
         let set = |spec: &FontSpec| {
             surface.with_presenter(|p| p.set_font(spec, &request.features, request.ligatures))
         };
@@ -163,6 +152,46 @@ impl super::TerminalWidget {
         self.resize_grid();
         self.queue_draw();
         false
+    }
+
+    /// The font spec for `request` at `zoom` and the surface's scale, with
+    /// that scale (the integer widget scale before the surface has one).
+    fn font_spec_for(
+        &self,
+        surface: &PaneSurface,
+        request: &crate::font_request::FontRequest,
+        zoom: FontZoom,
+    ) -> (FontSpec, f64) {
+        let geometry = surface.geometry();
+        let scale = if geometry.scale > 0.0 {
+            geometry.scale
+        } else {
+            f64::from(surface.scale_factor())
+        };
+        let ctx = surface.pango_context();
+        let spec = request.spec(
+            pangocairo::functions::context_get_resolution(&ctx),
+            scale,
+            zoom.factor(),
+            FontRenderOptions::from_context(&ctx),
+        );
+        (spec, scale)
+    }
+
+    /// The `(cols, rows)` this pane's grid would have at `zoom`, at its
+    /// current allocation and header inset: the new metrics through
+    /// [`grid_for`], as [`Self::resize_grid`] will size it. `None` when the
+    /// pane has no surface or size yet, or the font cannot be measured.
+    pub(in crate::terminal_widget) fn grid_at_zoom(
+        &self,
+        zoom: FontZoom,
+    ) -> Option<(usize, usize)> {
+        let surface = self.surface.borrow().clone()?;
+        let geometry = surface.geometry();
+        let request = self.font_request.borrow().clone();
+        let (spec, _) = self.font_spec_for(&surface, &request, zoom);
+        let metrics = surface.with_presenter(|p| p.probe_metrics(&spec)).ok()?;
+        grid_for(&metrics, &geometry).map(|grid| (grid.cols, grid.rows))
     }
 
     /// Records the font the presenter accepted.
@@ -217,14 +246,19 @@ impl super::TerminalWidget {
     /// device px. A no-op when the grid did not change; a refused terminal
     /// resize is retried at the next geometry change. The snapshot is copied
     /// in the same terminal lock hold, so a draw whose try-lock then times out
-    /// still shows the new grid. Pokes the search maintainer.
+    /// still shows the new grid. Pokes the search maintainer. Refreshes the
+    /// surface's minimum size ([`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`] cells) first, whatever the grid does.
     pub(in crate::terminal_widget) fn resize_grid(&self) {
         let Some(metrics) = self.cell_metrics() else {
             return;
         };
-        let Some(geometry) = self.surface.borrow().as_ref().map(|s| s.geometry()) else {
+        let Some(surface) = self.surface.borrow().clone() else {
             return;
         };
+        // Every font, zoom, scale and inset change lands here: the pane's
+        // minimum size is refreshed whether or not the grid moves.
+        surface.set_min_metrics(Some(metrics));
+        let geometry = surface.geometry();
         let Some(grid) = grid_for(&metrics, &geometry) else {
             return;
         };

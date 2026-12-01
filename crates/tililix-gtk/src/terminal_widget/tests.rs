@@ -1940,6 +1940,147 @@ mod zoom_tests {
     use gtk4::prelude::*;
 
     #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_refused_zoom_signal_shows_the_toast"]
+    fn a_refused_zoom_signal_shows_the_toast() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let window = term
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+            .expect("the pane's window");
+        let (layer, _) = window.toast_layer_and_overview();
+        let shown = || {
+            layer
+                .live()
+                .into_iter()
+                .filter(|t| {
+                    t.texts()
+                        .iter()
+                        .any(|s| s == crate::notifications::NO_ZOOM_ROOM_TOAST_TITLE)
+                })
+                .count()
+        };
+        assert_eq!(shown(), 0);
+        term.emit_by_name::<()>("zoom-refused", &[]);
+        assert!(
+            pump_until(Duration::from_secs(5), || shown() == 1),
+            "no toast after the signal"
+        );
+    }
+
+    /// A zoom-in that would leave the pane under the pane minimum keeps the level and
+    /// shows the toast; a zoom-out from the border works.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_zoom_in_without_room_is_refused"]
+    fn a_zoom_in_without_room_is_refused_and_a_zoom_out_still_works() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        // The window chrome alone is wider than the pane minimum: crowd the
+        // pane with neighbours so its own floor is what bounds the zoom.
+        for _ in 0..3 {
+            split(&app, tid, pane);
+        }
+        let term = terminal(&app, tid, pane);
+        let window = term
+            .root()
+            .and_then(|root| root.dynamic_cast::<crate::window::Window>().ok())
+            .expect("the pane's window");
+        // Asking for 10x10 leaves the window at the pane minimum's size.
+        window.set_default_size(10, 10);
+        wait_for("the window never shrank", || {
+            term.imp().frame.grid.get().is_some_and(|g| g.cols < 60)
+        });
+        let grid = || term.imp().frame.grid.get().expect("a sized grid");
+        let mut refused_at = None;
+        for _ in 0..30 {
+            let before = term.font_zoom();
+            term.zoom_in();
+            if term.font_zoom() == before {
+                refused_at = Some(before);
+                break;
+            }
+            let g = grid();
+            assert!(
+                g.cols >= tililix_core::MIN_PANE_COLS && g.rows >= tililix_core::MIN_PANE_ROWS,
+                "zoom {} gave {}x{}",
+                term.font_zoom().percent(),
+                g.cols,
+                g.rows
+            );
+        }
+        let at = refused_at.expect("a window at the pane minimum runs out of room before 300%");
+        assert!(at < tililix_core::FontZoom::MAX);
+        assert_eq!(term.font_zoom(), at, "the level is kept");
+
+        let (layer, _) = window.toast_layer_and_overview();
+        let shown = || {
+            layer
+                .live()
+                .into_iter()
+                .filter(|t| {
+                    t.texts()
+                        .iter()
+                        .any(|s| s == crate::notifications::NO_ZOOM_ROOM_TOAST_TITLE)
+                })
+                .count()
+        };
+        assert!(
+            pump_until(Duration::from_secs(5), || shown() == 1),
+            "no refusal toast"
+        );
+
+        term.zoom_out();
+        assert_eq!(
+            term.font_zoom(),
+            at.zoom_out(),
+            "zoom-out at the border works"
+        );
+    }
+
+    /// The surface's minimum is [`tililix_core::MIN_PANE_COLS`] x [`tililix_core::MIN_PANE_ROWS`] cells of the applied font plus the
+    /// header strip, and follows a zoom and the header inset of a split.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_pane_minimum_follows_the_font_and_the_header"]
+    fn the_pane_minimum_follows_the_font_and_the_header() {
+        let (app, _wid, tid) = seeded_app();
+        let pane = focused_pane(&app, tid);
+        let term = terminal(&app, tid, pane);
+        let surface = term.imp().surface.borrow().clone().expect("a pane surface");
+        let expected = || {
+            let metrics = term.imp().cell_metrics().expect("an applied font");
+            let g = surface.geometry();
+            crate::pane_surface::min_size_logical(
+                &metrics,
+                tililix_core::MIN_PANE_COLS,
+                tililix_core::MIN_PANE_ROWS,
+                g.top_inset_px,
+                g.scale,
+            )
+        };
+        let reported = || {
+            (
+                surface.measure(gtk4::Orientation::Horizontal, -1).0,
+                surface.measure(gtk4::Orientation::Vertical, -1).0,
+            )
+        };
+        let start = reported();
+        assert_eq!(start, expected());
+        assert!(start.0 > 0 && start.1 > 0, "a font gives a minimum");
+
+        term.zoom_in();
+        let zoomed = reported();
+        assert_eq!(zoomed, expected());
+        assert!(zoomed.0 > start.0 && zoomed.1 > start.1, "bigger cells");
+
+        // A second pane puts the header strip over this one.
+        split(&app, tid, pane);
+        wait_for("the header inset never reached the minimum", || {
+            reported().1 > zoomed.1
+        });
+        assert_eq!(reported(), expected());
+    }
+
+    #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh zoom_resizes_the_grid_and_the_reset_item_restores_it"]
     fn zoom_resizes_the_grid_and_the_reset_item_restores_it() {
         let (app, _wid, tid) = seeded_app();

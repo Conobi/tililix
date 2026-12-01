@@ -35,6 +35,7 @@ fn types_signatures() {
     let _: fn(&str, f64, f64, f64, FontRenderOptions) -> FontSpec = FontSpec::new;
     let _: fn(&CellMetrics, f64) -> (f64, f64) = CellMetrics::logical;
     let _: fn(&CellMetrics, (u32, u32), u32) -> (usize, usize) = CellMetrics::grid_size;
+    let _: fn(&CellMetrics, usize, usize, u32) -> (u32, u32) = CellMetrics::min_size_px;
     let _: fn(AtlasFormat) -> usize = AtlasFormat::bytes_per_pixel;
     let _: fn(&FrameParams) -> u64 = FrameParams::key_hash;
     let _: fn(&Snapshot, &FrameParams, u32, GridId, CellMetrics) -> FrameKey = FrameKey::new;

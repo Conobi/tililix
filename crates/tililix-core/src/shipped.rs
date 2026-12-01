@@ -400,6 +400,22 @@ mod tests {
     }
 
     #[test]
+    fn the_flowers_that_bloomed_under_the_text_are_upgraded_and_an_edited_copy_is_not() {
+        let item = shipped_items()
+            .iter()
+            .find(|i| i.kind == ShippedKind::Shader && i.slug == "typed-flowers")
+            .expect("typed-flowers ships");
+        let old = parse_hex("242fb667bc1de97c78d4d9aa06c3b9a60e69e888d1fbad4cd0caf1eba9efcd89")
+            .expect("a fingerprint");
+        assert_eq!(judge(item, &old), Verdict::Outdated);
+        let current = fingerprint(ShippedKind::Shader, item.content.as_bytes());
+        assert_eq!(judge(item, &current), Verdict::Current);
+        let edited = format!("{}// mine\n", item.content);
+        let edited = fingerprint(ShippedKind::Shader, edited.as_bytes());
+        assert_eq!(judge(item, &edited), Verdict::Unknown);
+    }
+
+    #[test]
     fn the_fingerprint_list_covers_every_data_file() {
         let known = parse_fingerprints(FINGERPRINTS).expect("the list parses");
         let mut missing = Vec::new();

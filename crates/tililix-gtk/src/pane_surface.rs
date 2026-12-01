@@ -11,7 +11,9 @@ use std::sync::Arc;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 use gtk4::{gdk, glib, graphene};
-use tililix_render::types::SrgbAlpha;
+use tililix_render::types::{CellMetrics, SrgbAlpha};
+
+use tililix_core::{MIN_PANE_COLS, MIN_PANE_ROWS};
 
 use crate::presenter::Presenter;
 
@@ -41,6 +43,11 @@ mod imp {
         pub(super) render_visible: Cell<bool>,
         pub(super) fallback_bg: Cell<Option<SrgbAlpha>>,
         pub(super) scale_watch: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
+        /// The font whose cells set the minimum; `None` until the pane has one.
+        pub(super) min_metrics: Cell<Option<CellMetrics>>,
+        /// What `measure` reports, logical px; kept equal to what the last
+        /// `refresh_min` computed so a change queues exactly one resize.
+        pub(super) min_logical: Cell<(i32, i32)>,
     }
 
     impl Default for PaneSurface {
@@ -58,6 +65,8 @@ mod imp {
                 render_visible: Cell::new(true),
                 fallback_bg: Cell::new(None),
                 scale_watch: RefCell::new(None),
+                min_metrics: Cell::new(None),
+                min_logical: Cell::new((0, 0)),
             }
         }
     }
@@ -86,6 +95,20 @@ mod imp {
     }
 
     impl WidgetImpl for PaneSurface {
+        /// The grid floor ([`MIN_PANE_COLS`] x [`MIN_PANE_ROWS`] cells plus the top inset) on both axes, so
+        /// the panes' `GtkPaned`s, which never shrink their children, bound
+        /// drags, keyboard resizes and window resizes. Natural equals minimum:
+        /// the pane expands into whatever its parent gives it.
+        fn measure(&self, orientation: gtk4::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+            let (width, height) = self.min_logical.get();
+            let min = if orientation == gtk4::Orientation::Horizontal {
+                width
+            } else {
+                height
+            };
+            (min, min, -1, -1)
+        }
+
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
             self.update_geometry();
@@ -129,6 +152,24 @@ mod imp {
                     || f64::from(widget.scale_factor()),
                     |surface| surface.scale(),
                 )
+        }
+
+        /// Recomputes the minimum from the stored metrics and the current
+        /// geometry (scale, top inset); queues a resize when it moved.
+        pub(super) fn refresh_min(&self) {
+            let geometry = self.geometry.get();
+            let min = self.min_metrics.get().map_or((0, 0), |metrics| {
+                super::min_size_logical(
+                    &metrics,
+                    MIN_PANE_COLS,
+                    MIN_PANE_ROWS,
+                    geometry.top_inset_px,
+                    geometry.scale,
+                )
+            });
+            if self.min_logical.replace(min) != min {
+                self.obj().queue_resize();
+            }
         }
 
         /// Recomputes the geometry. On a change: resizes the presenter, releases that borrow,
@@ -234,6 +275,7 @@ mod imp {
 glib::wrapper! {
     /// The terminal's drawing widget: covers the whole pane wrapper, cursor "text", expands,
     /// same accessible role as GtkDrawingArea. Appends the presenter's texture unstretched.
+    /// Its `measure` is the [`MIN_PANE_COLS`] x [`MIN_PANE_ROWS`] cell floor.
     pub struct PaneSurface(ObjectSubclass<imp::PaneSurface>)
         @extends gtk4::Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
@@ -281,6 +323,15 @@ impl PaneSurface {
     pub(crate) fn set_top_inset(&self, logical_px: i32) {
         self.imp().top_inset_logical.set(logical_px.max(0));
         self.imp().update_geometry();
+    }
+
+    /// The cells that set the minimum size `measure` reports (`None`: no
+    /// minimum, as before the pane has a font). The owner calls it after every
+    /// change of metrics, scale or top inset: the minimum uses the geometry
+    /// as of this call.
+    pub(crate) fn set_min_metrics(&self, metrics: Option<CellMetrics>) {
+        self.imp().min_metrics.set(metrics);
+        self.imp().refresh_min();
     }
 
     /// Never borrows the presenter.
@@ -333,6 +384,34 @@ fn ceil_px(v: f64) -> u32 {
     } else {
         0
     }
+}
+
+/// The smallest logical size, px, whose [`device_size`] holds `cols` x `rows`
+/// cells of `metrics` below a `top_inset_px` strip: what `measure` reports.
+pub(crate) fn min_size_logical(
+    metrics: &CellMetrics,
+    cols: usize,
+    rows: usize,
+    top_inset_px: u32,
+    scale: f64,
+) -> (i32, i32) {
+    let (width, height) = metrics.min_size_px(cols, rows, top_inset_px);
+    (min_logical(width, scale), min_logical(height, scale))
+}
+
+/// The smallest whole logical px count `l` with `ceil_px(l × scale) >= device_px`.
+///
+/// Not `ceil(device_px / scale)`: [`device_size`] rounds up too, so at a
+/// fractional scale that quotient can be one logical px more than the grid
+/// needs. `scale` is held to 0.01..=1000 so the search stays short.
+fn min_logical(device_px: u32, scale: f64) -> i32 {
+    let scale = sane_scale(scale).clamp(0.01, 1000.0);
+    // A start at or below the answer; the loop climbs a few steps at most.
+    let mut logical = (((f64::from(device_px) - 1.0) / scale).floor() - 1.0).max(0.0) as i64;
+    while i64::from(ceil_px(logical as f64 * scale)) < i64::from(device_px) {
+        logical += 1;
+    }
+    i32::try_from(logical).unwrap_or(i32::MAX)
 }
 
 /// (ceil(w × scale), ceil(h × scale)).
@@ -424,6 +503,63 @@ mod tests {
             "a broken scale counts as 1"
         );
         assert_eq!(device_size((100, 40), 0.0), (100, 40));
+    }
+
+    fn cell(width: u32, height: u32) -> CellMetrics {
+        CellMetrics {
+            width,
+            height,
+            ..CellMetrics::default()
+        }
+    }
+
+    /// At the minimum the grid is exactly the pane minimum; one logical px less on
+    /// either axis gives fewer. The surface's own rounding (`device_size`)
+    /// is what the grid sees, so the fractional scales are the point.
+    #[test]
+    fn the_minimum_is_exactly_the_grid_floor_at_any_scale_and_cell() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (cw, ch) in [
+                (5, 11),
+                (6, 12),
+                (7, 14),
+                (8, 17),
+                (9, 19),
+                (10, 20),
+                (13, 27),
+                (17, 35),
+            ] {
+                for inset_logical in [0, 34] {
+                    let m = cell(cw, ch);
+                    let inset = inset_px(inset_logical, scale);
+                    let (w, h) = min_size_logical(&m, MIN_PANE_COLS, MIN_PANE_ROWS, inset, scale);
+                    let grid = |w: i32, h: i32| m.grid_size(device_size((w, h), scale), inset);
+                    let ctx = format!("scale {scale}, cell {cw}x{ch}, inset {inset_logical}");
+                    assert_eq!(grid(w, h), (MIN_PANE_ROWS, MIN_PANE_COLS), "{ctx}");
+                    assert!(grid(w - 1, h).1 < MIN_PANE_COLS, "one px narrower: {ctx}");
+                    assert!(grid(w, h - 1).0 < MIN_PANE_ROWS, "one px shorter: {ctx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_minimum_is_not_always_ceil_of_device_over_scale() {
+        // 112 device px at 1.25: 89 logical px already give 112 (ceil(111.25)).
+        assert_eq!(min_logical(112, 1.25), 89);
+        assert_eq!(min_logical(0, 1.5), 0);
+        assert_eq!(min_logical(1, 1.0), 1);
+    }
+
+    #[test]
+    fn the_minimum_survives_hostile_scales_and_sizes() {
+        for scale in [f64::NAN, f64::INFINITY, -2.0, 0.0, 1e-300, 1e300] {
+            let (w, h) = min_size_logical(&cell(10, 20), MIN_PANE_COLS, MIN_PANE_ROWS, 34, scale);
+            assert!(w >= 0 && h >= 0, "scale {scale}");
+        }
+        assert_eq!(min_logical(u32::MAX, 1e-9), i32::MAX);
+        let huge = cell(u32::MAX, u32::MAX);
+        assert_eq!(min_size_logical(&huge, 16, 8, u32::MAX, 1.0).0, i32::MAX);
     }
 
     #[test]
@@ -551,6 +687,35 @@ mod tests {
         let cursor = surface.cursor().and_then(|c| c.name());
         assert_eq!(cursor.as_deref(), Some("text"));
         assert!(surface.hexpands() && surface.vexpands());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh pane_surface_minimum"]
+    fn pane_surface_minimum_reports_the_grid_floor_through_measure() {
+        crate::test_display::init_test_display();
+        let presenter = InlinePresenter::with_renderer(app_gl(), ClearRenderer::default());
+        let surface = PaneSurface::new(Box::new(presenter));
+        let reported = |s: &PaneSurface| {
+            (
+                s.measure(gtk4::Orientation::Horizontal, -1).0,
+                s.measure(gtk4::Orientation::Vertical, -1).0,
+            )
+        };
+        assert_eq!(reported(&surface), (0, 0), "no font yet: no minimum");
+
+        let metrics = cell(10, 20);
+        surface.set_min_metrics(Some(metrics));
+        let (width, height) = (MIN_PANE_COLS as i32 * 10, MIN_PANE_ROWS as i32 * 20);
+        assert_eq!(reported(&surface), (width, height));
+
+        // The pane refreshes the minimum after a geometry change; a bare
+        // surface is told again.
+        surface.set_top_inset(34);
+        surface.set_min_metrics(Some(metrics));
+        assert_eq!(reported(&surface), (width, height + 34));
+
+        surface.set_min_metrics(None);
+        assert_eq!(reported(&surface), (0, 0));
     }
 
     #[test]

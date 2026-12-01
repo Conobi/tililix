@@ -68,7 +68,8 @@ pub mod window;
 pub mod workspace;
 
 pub use color_scheme::{
-    default_scheme, featured_scheme_names, resolve_color_scheme, ColorScheme, DEFAULT_SCHEME,
+    built_in_scheme, default_scheme, default_scheme_for, featured_scheme_names, is_built_in,
+    resolve_color_scheme, ColorScheme, DEFAULT_LIGHT_SCHEME, DEFAULT_SCHEME,
 };
 pub use config::{
     AppearanceConfig, BehaviorConfig, ColorConfig, Config, ConfigChange, ConfigWarning,
@@ -89,14 +90,19 @@ pub use pane_indicators::{
     header_exists, pane_indicators, PaneIndicator, ProgressBadge, ProgressGlyph,
 };
 pub use pane_numbers::PaneNumbers;
-pub use paned_model::{PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane};
+pub use paned_model::{
+    PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane, MAX_RATIO, MIN_RATIO,
+    RATIO_NOISE,
+};
 pub use profile::{
     resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath, DEFAULT_BOLD_WEIGHT,
     DEFAULT_FONT_WEIGHT, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MIN_FONT_SIZE, MIN_FONT_WEIGHT,
 };
 pub use shader_loads::{LoadTicket, ShaderLoads};
 pub use size_hint::{size_hint_text, SizeHintTracker};
-pub use split_room::{leaf_size, split_fits, MIN_SPLIT_CELLS};
+pub use split_room::{
+    grid_meets_minimum, leaf_size, split_fits, zoom_allowed, MIN_PANE_COLS, MIN_PANE_ROWS,
+};
 pub use tab::{check_title, Tab, TabMetadata, TitleError, MAX_TITLE_CHARS};
 pub use theme_library::ThemeLibrary;
 pub use types::{

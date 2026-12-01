@@ -137,6 +137,60 @@ mod metrics {
     }
 
     #[test]
+    fn min_size_px_adds_the_inset_to_the_rows_only() {
+        assert_eq!(cell().min_size_px(16, 8, 0), (160, 160));
+        assert_eq!(cell().min_size_px(16, 8, 34), (160, 194));
+    }
+
+    /// The inverse property, over many cells and insets: the size is exactly
+    /// the floor, and one device px less on either axis gives fewer.
+    #[test]
+    fn min_size_px_is_the_smallest_size_holding_the_grid() {
+        for width in 1..=24u32 {
+            for height in 1..=40u32 {
+                for inset in [0u32, 1, 34, 43] {
+                    for (cols, rows) in [(1usize, 1usize), (16, 8), (80, 30)] {
+                        let m = CellMetrics {
+                            width,
+                            height,
+                            ..cell()
+                        };
+                        let (w, h) = m.min_size_px(cols, rows, inset);
+                        assert_eq!(m.grid_size((w, h), inset), (rows, cols), "{m:?}");
+                        if cols > 1 {
+                            assert_eq!(m.grid_size((w - 1, h), inset).1, cols - 1);
+                        }
+                        if rows > 1 {
+                            assert_eq!(m.grid_size((w, h - 1), inset).0, rows - 1);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn min_size_px_treats_zero_cells_and_zero_counts_as_one() {
+        let zero = CellMetrics {
+            width: 0,
+            height: 0,
+            ..cell()
+        };
+        assert_eq!(zero.min_size_px(16, 8, 0), (16, 8));
+        assert_eq!(cell().min_size_px(0, 0, 0), (10, 20));
+    }
+
+    #[test]
+    fn min_size_px_saturates() {
+        let huge = CellMetrics {
+            width: u32::MAX,
+            height: u32::MAX,
+            ..cell()
+        };
+        assert_eq!(huge.min_size_px(16, 8, u32::MAX), (u32::MAX, u32::MAX));
+    }
+
+    #[test]
     fn grid_size_is_at_least_one_by_one() {
         assert_eq!(cell().grid_size((5, 5), 0), (1, 1));
         assert_eq!(cell().grid_size((800, 30), 34), (1, 80));
