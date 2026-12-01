@@ -1,5 +1,5 @@
 //! The profile editor's shader list as pure data: the profile's `custom_shaders` (ticked, in
-//! apply order) merged with the shader library (unticked, alphabetical), and the edits the
+//! apply order) merged with the shader library (unticked, in [`library_order`]), and the edits the
 //! list allows. No GTK, no I/O; the editor turns these rows into widgets.
 
 use std::cmp::Ordering;
@@ -30,11 +30,22 @@ pub enum TickOutcome {
     Invalid,
 }
 
-/// The library's order: case-insensitive, ties broken by bytes, so `CRT` and `crt` are two
-/// names in a stable order.
+/// Shipped shaders listed first, in this order: the ones that show Tililix best.
+pub const FEATURED_SHADERS: [&str; 3] = ["fractal-worlds", "typed-sparks", "koi-pond"];
+
+/// The library's order: [`FEATURED_SHADERS`] first, in their order, then the rest
+/// case-insensitively, ties broken by bytes, so `CRT` and `crt` are two names in a stable
+/// order.
 pub fn library_order(a: &str, b: &str) -> Ordering {
-    a.to_lowercase()
-        .cmp(&b.to_lowercase())
+    let rank = |name: &str| {
+        FEATURED_SHADERS
+            .iter()
+            .position(|&featured| featured == name)
+            .unwrap_or(FEATURED_SHADERS.len())
+    };
+    rank(a)
+        .cmp(&rank(b))
+        .then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
         .then_with(|| a.cmp(b))
 }
 
@@ -285,6 +296,32 @@ mod tests {
         let mut list = names(&["vhs", "CRT", "bloom", "crt", "Aurora"]);
         list.sort_by(|a, b| library_order(a, b));
         assert_eq!(list, ["Aurora", "bloom", "CRT", "crt", "vhs"]);
+    }
+
+    #[test]
+    fn featured_shaders_come_first_in_their_order() {
+        let mut list = names(&[
+            "typewriter",
+            "koi-pond",
+            "aurora",
+            "typed-sparks",
+            "glitch-in",
+            "fractal-worlds",
+            "typed-flowers",
+        ]);
+        list.sort_by(|a, b| library_order(a, b));
+        assert_eq!(
+            list,
+            [
+                "fractal-worlds",
+                "typed-sparks",
+                "koi-pond",
+                "aurora",
+                "glitch-in",
+                "typed-flowers",
+                "typewriter",
+            ]
+        );
     }
 
     /// One edit of the list.

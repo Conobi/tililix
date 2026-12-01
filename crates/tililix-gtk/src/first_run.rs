@@ -1629,7 +1629,7 @@ fn font_step(session: &Rc<Session>) -> gtk4::Box {
     page
 }
 
-/// The shaders whose switch is on, in the library's file-name order whatever order they were
+/// The shaders whose switch is on, in the library order whatever order they were
 /// switched on in; a name the entry rules refuse is left out.
 fn shader_entries(names: &[String], on: &[bool]) -> Vec<ShaderPath> {
     names
@@ -1733,7 +1733,7 @@ fn accent_chips(session: &Rc<Session>) -> crate::preferences::AccentChips {
     })
 }
 
-/// The shader files the Effects step offers, in file-name order. `None` under
+/// The shader files the Effects step offers, in the library order. `None` under
 /// `--no-shaders` or when the folder holds none, and then the step is left out.
 fn effect_names() -> Option<Vec<String>> {
     if crate::shaders::registry().disabled() {
@@ -1772,12 +1772,12 @@ fn shader_title(name: &str, sentence: &str) -> (String, String) {
     }
 }
 
-/// Step 4: one row per shader file, in file-name order, each with an icon, its title and the
+/// Step 4: one row per shader file, in the library order, each with an icon, its title and the
 /// first sentence of its header (read off the main thread, plain text, wrapped, never cut;
 /// see [`shader_title`])
 /// and a switch, all off. The list scrolls inside its box only once it outgrows
 /// [`SHADER_LIST_HEIGHT`] (about six rows). Switched-on shaders go into the draft in
-/// file-name order.
+/// the library order.
 fn effects_step(session: &Rc<Session>, names: Vec<String>) -> gtk4::Box {
     let page = step_page(
         // Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
