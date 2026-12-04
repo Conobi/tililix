@@ -13,10 +13,16 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Line tables keep backtraces readable and shrink the debug build and its cache.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
 jobs:
   workflows:
-    name: Workflow lint
+    name: Lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:
@@ -25,16 +31,21 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - uses: ./.github/actions/prepare-runner
+        with:
+          containers: 'false'
       - name: Pins
         run: .github/scripts/check-pins.sh
+      - name: Format
+        run: nix develop --command cargo fmt --all --check
       - name: actionlint
         run: nix develop --command actionlint
       - name: Smoke script self-test
         run: nix build --no-link -L .#checks.x86_64-linux.smoke-script
 
-  rust:
-    name: fmt, clippy, tests
+  clippy:
+    name: Clippy
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -43,18 +54,37 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - uses: ./.github/actions/prepare-runner
-      - name: Format
-        run: nix develop --command cargo fmt --all --check
+        with:
+          containers: 'false'
+      - uses: ./.github/actions/build-caches
       - name: Clippy
         run: nix develop --command cargo clippy --workspace -- -D warnings
+
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          containers: 'false'
+      - uses: ./.github/actions/build-caches
       # Display-gated tests are #[ignore]d and refuse to run without
-      # TILILIX_TEST_DISPLAY=1, so this never opens a window.
+      # TILILIX_TEST_DISPLAY=1, so this never opens a window. The renderer's GL tests
+      # run on the dev shell's pinned Mesa (llvmpipe). All failures are listed at once.
       - name: Tests
-        run: nix develop --command cargo test --workspace
+        run: nix develop --command cargo test --workspace --no-fail-fast
 
   changes:
     name: Packaging changed?
     runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -67,14 +97,16 @@ jobs:
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
           set -euo pipefail
-          if [ "$EVENT" != pull_request ]; then
+          # A manual run, or a push whose previous tip is unknown (new branch, force
+          # push), builds the package; otherwise only packaging-related changes do.
+          if [ "$EVENT" = workflow_dispatch ] || ! git cat-file -e "${BASE_SHA:-none}^{commit}" 2>/dev/null; then
             echo "packaging=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(packaging/|nix/|flake\.(nix|lock)$|data/|\.github/|crates/[^/]+/build\.rs$)'; then
+          if git diff --name-only "$BASE_SHA"...HEAD | grep -Eq '^(packaging/|nix/|flake\.(nix|lock)$|data/|\.github/|Cargo\.lock$|crates/[^/]+/(build\.rs|Cargo\.toml)$)'; then
             echo "packaging=true" >> "$GITHUB_OUTPUT"
           else
             echo "packaging=false" >> "$GITHUB_OUTPUT"
@@ -85,6 +117,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.packaging == 'true'
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     permissions:
       contents: read
     env:

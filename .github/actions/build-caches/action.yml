@@ -1,0 +1,25 @@
+name: Build caches
+description: Restores Zig's and Cargo's caches for the Nix dev shell's toolchain; Cargo's is saved from main only.
+runs:
+  using: composite
+  steps:
+    - name: Ghostty commit
+      id: ghostty
+      shell: bash
+      run: echo "sha=$(git rev-parse HEAD:crates/tililix-vt/ghostty)" >> "$GITHUB_OUTPUT"
+
+    # libghostty-vt is a workspace crate's build script, which rust-cache never keeps, so
+    # Zig's own caches make its rebuild a cache hit (and spare the package downloads).
+    - name: Zig cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/zig
+          crates/tililix-vt/ghostty/.zig-cache
+        key: zig-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ steps.ghostty.outputs.sha }}
+
+    - name: Cargo cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        cmd-format: nix develop --command {0}
+        save-if: ${{ github.ref == 'refs/heads/main' }}

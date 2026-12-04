@@ -1,6 +1,9 @@
 name: Prepare runner
-description: Frees disk, puts podman storage on /mnt, allows rootless user namespaces, optionally enables KVM, installs Nix.
+description: Frees disk, optionally sets up rootless podman and KVM, installs Nix.
 inputs:
+  containers:
+    description: Put podman storage on /mnt and allow rootless user namespaces (package builds)
+    default: 'true'
   kvm:
     description: Enable /dev/kvm (the output tells whether it is usable)
     default: 'false'
@@ -19,6 +22,7 @@ runs:
         df -h / /mnt
 
     - name: Podman storage on /mnt, user namespaces
+      if: inputs.containers == 'true'
       shell: bash
       run: |
         set -euo pipefail
