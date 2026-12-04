@@ -175,8 +175,18 @@ fn fira_code_tags_include_its_switches_and_ligatures() {
 /// instead of crashing inside Pango.
 #[test]
 fn a_font_whose_fontmap_is_gone_has_no_tags() {
+    use pango::prelude::FontExt;
+    use std::time::{Duration, Instant};
     let (ctx, font) = regular("Fira Code");
     drop(ctx);
+    // Pango's fontconfig work runs on worker threads that hold the fontmap until they finish
+    // and report back, so a busy machine keeps it alive a little after the context goes.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while font.font_map().is_some() {
+        assert!(Instant::now() < deadline, "the fontmap outlived its context by 10 s");
+        glib::MainContext::default().iteration(false);
+        std::thread::sleep(Duration::from_millis(1));
+    }
     assert!(font_feature_tags(&font).is_empty());
 }
 
