@@ -36,6 +36,12 @@
       smoke = import ./nix/smoke.nix { inherit pkgs self; };
       vmChecks = import ./nix/checks.nix { inherit pkgs tililix; };
       smokeVm = import ./nix/smoke-vm.nix { inherit pkgs tililix; };
+      # The locales tililix-i18n's tests switch to. Nix's glibc never reads the
+      # host's archive, so without this the tests depend on the machine.
+      testLocales = pkgs.glibcLocales.override {
+        allLocales = false;
+        locales = [ "en_US.UTF-8/UTF-8" "fr_FR.UTF-8/UTF-8" "de_AT.UTF-8/UTF-8" ];
+      };
     in
     {
       packages.${system} = { inherit tililix; default = tililix; };
@@ -46,6 +52,11 @@
         shellHook = ''
           export ZIG_PATH=${pkgs.zig_0_17}/bin/zig
           export SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
+          export LOCALE_ARCHIVE=${testLocales}/lib/locale/locale-archive
+          # The renderer's GL tests load libEGL and libepoxy at run time and pick llvmpipe:
+          # the pinned Mesa, so their images never depend on the machine's drivers.
+          export LD_LIBRARY_PATH=${pkgs.libglvnd}/lib:${pkgs.libepoxy}/lib''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+          export __EGL_VENDOR_LIBRARY_FILENAMES=${pkgs.mesa}/share/glvnd/egl_vendor.d/50_mesa.json
         '';
       };
 

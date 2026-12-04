@@ -425,6 +425,12 @@ fn parent() -> ExitCode {
         let out = Command::new(&me)
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            // Where libc finds the locale data (a Nix shell's archive), not which locale.
+            .envs(
+                ["LOCALE_ARCHIVE", "LOCPATH"]
+                    .into_iter()
+                    .filter_map(|k| std::env::var_os(k).map(|v| (k, v))),
+            )
             .env(CHILD, case.name)
             .env(DIRS, dirs)
             .envs(case.env.iter().copied())
