@@ -875,7 +875,7 @@ fn script_operand<'a>(name: &str, args: &'a [Word]) -> Option<&'a Word> {
         }
         if takes_value.contains(&text) {
             words.next();
-        } else if !text.starts_with('-') && !(is_shell(name) && text.starts_with('+')) {
+        } else if !(text.starts_with('-') || (is_shell(name) && text.starts_with('+'))) {
             return Some(word);
         }
     }

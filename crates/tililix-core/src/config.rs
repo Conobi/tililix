@@ -1699,7 +1699,7 @@ fn put_weight(item: &mut toml_edit::Item, key: &str, weight: Option<u16>) {
 /// the comment written above it and after it, one `#` line each, if any.
 fn take_old_bell_string(notifications: &mut toml_edit::Item) -> Option<String> {
     let table = notifications.as_table_like_mut()?;
-    if !table.get("bell").is_some_and(|b| b.as_str().is_some()) {
+    if table.get("bell").is_none_or(|b| b.as_str().is_none()) {
         return None;
     }
     let above = table
