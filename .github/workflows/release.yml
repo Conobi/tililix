@@ -56,6 +56,12 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           last="$(git describe --tags --abbrev=0 --match 'v[0-9]*.[0-9]*.[0-9]*' 2>/dev/null || true)"
           if [ -z "$last" ]; then
+            if [ "$DRY_RUN" = true ]; then
+              # Rehearses the first release, which is pushed by hand as v1.0.0.
+              echo "tag=v1.0.0" >> "$GITHUB_OUTPUT"
+              echo "released=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
             echo "No v* tag exists yet: push v1.0.0 by hand for the first release." >&2
             exit 1
           fi
