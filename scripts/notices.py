@@ -3,11 +3,11 @@
 # requires-python = ">=3.12"
 # dependencies = []
 # ///
-"""Write THIRD-PARTY-NOTICES from cargo-about's JSON and third_party.toml.
+"""Write THIRD-PARTY-NOTICES from cargo-about's JSON and data/licenses/third_party.toml.
 
 The Rust crates linked into the binary come from a pinned `cargo about` run;
 everything Cargo cannot see (libghostty-vt and its Zig dependencies, Rust std,
-bundled fonts and icons, colour schemes) comes from third_party.toml, where
+bundled fonts and icons, colour schemes) comes from data/licenses/third_party.toml, where
 every licence file is pinned by SHA-256. The output is deterministic and its
 header records the Cargo.lock hash and the Ghostty commit it was built from;
 a test in tililix-gtk fails when either has moved.
@@ -41,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = "THIRD-PARTY-NOTICES"
-MANIFEST = "third_party.toml"
+MANIFEST = "data/licenses/third_party.toml"
 GHOSTTY = "crates/tililix-vt/ghostty"
 # The crate whose dependency graph is the binary's.
 ABOUT_MANIFEST = "crates/tililix-gtk/Cargo.toml"

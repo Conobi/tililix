@@ -24,7 +24,7 @@ def licence(id_, text, *users):
 
 
 def test_real_pins_match():
-    manifest = tomllib.loads((ROOT / "third_party.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((ROOT / "data" / "licenses" / "third_party.toml").read_text(encoding="utf-8"))
     notices.validate_manifest(manifest)
     for lic in [manifest["tililix"]] + [x for c in manifest["component"] for x in c["license"]]:
         if lic["file"].startswith(notices.GHOSTTY) and not (ROOT / lic["file"]).exists():

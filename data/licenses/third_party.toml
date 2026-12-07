@@ -15,10 +15,12 @@
 #   covers    names from the submodule's deps/libghostty-vt-third-party.json
 #             that this component's licence text covers
 #
+# Every `file` path is relative to the repository root, not to this file.
+#
 # Bumping Ghostty: compare that JSON file (and `zig build lib-vt-packages`)
 # with the components below; the test in scripts/tests fails on any linked
 # package that no component covers. If simdutf.h moved, re-extract its PyTorch
-# notice into licenses/ (see the commit that added it) and update the pin.
+# notice into data/licenses/ (see the commit that added it) and update the pin.
 #
 # Translation catalogues are not listed: see scripts/notices.py.
 
@@ -63,7 +65,7 @@ used_in = [
     "standard-library code copied into Ghostty (src/lib/compat) and translate_c helpers",
 ]
 [[component.license]]
-file = "licenses/Zig-MIT.txt"
+file = "data/licenses/Zig-MIT.txt"
 sha256 = "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177"
 
 [[component]]
@@ -77,11 +79,11 @@ covers = ["uucode"]
 used_in = ["grapheme-break and width tables in libghostty-vt"]
 [[component.license]]
 title = "uucode"
-file = "licenses/uucode-MIT.txt"
+file = "data/licenses/uucode-MIT.txt"
 sha256 = "312e901e142be2477b4ca859e9311f9e3f80d33372991759b7921c1893605f33"
 [[component.license]]
 title = "Unicode data files"
-file = "licenses/uucode-Unicode-3.0.txt"
+file = "data/licenses/uucode-Unicode-3.0.txt"
 sha256 = "1eda5a3b026870c737b22e8bcd4954338612c790db688242e003f41a4fa95175"
 
 [[component]]
@@ -92,7 +94,7 @@ spdx = "MIT"
 source = "https://bjoern.hoehrmann.de/utf-8/decoder/dfa/"
 used_in = ["uucode, and Ghostty's src/terminal/UTF8Decoder.zig"]
 [[component.license]]
-file = "licenses/Hoehrmann-MIT.txt"
+file = "data/licenses/Hoehrmann-MIT.txt"
 sha256 = "de219cece932aad5a817bf763393d8d149d378a15d2ad5320e3331eac07626dd"
 
 [[component]]
@@ -110,7 +112,7 @@ file = "crates/tililix-vt/ghostty/pkg/simdutf/vendor/LICENSE-MIT"
 sha256 = "fc8dbc04e03ad4efc08a647ffe7f995b811a95bc04c0e85a56d5277c6593fa5f"
 [[component.license]]
 title = "CPU detection code derived from PyTorch (embedded in simdutf.h)"
-file = "licenses/simdutf-isadetection-BSD-3-Clause.txt"
+file = "data/licenses/simdutf-isadetection-BSD-3-Clause.txt"
 sha256 = "d7ea4ab7943774b8b3c2b4f89f4e2c491586bf0e44a39032a5e780dc9c3578f0"
 
 [[component]]
@@ -123,7 +125,7 @@ version = "1.2.0 (commit 66486a10)"
 covers = ["highway"]
 used_in = ["SIMD dispatch in libghostty-vt"]
 [[component.license]]
-file = "licenses/Highway-BSD-3-Clause.txt"
+file = "data/licenses/Highway-BSD-3-Clause.txt"
 sha256 = "d25e82e26acd42ca3ccc9993622631163425b869b9e16284226d534cff6470f2"
 
 [[component]]
@@ -136,7 +138,7 @@ version = "0.4.0-alpha.10 (commit 7411f488)"
 covers = ["wuffs"]
 used_in = ["Kitty graphics pixel conversion and blending in libghostty-vt"]
 [[component.license]]
-file = "licenses/Wuffs-MIT.txt"
+file = "data/licenses/Wuffs-MIT.txt"
 sha256 = "bb811a4b485eac3caeb8bdc58bbafb355fbcb6116010a7ea9179e5c70b0bc878"
 
 [[component]]
@@ -148,7 +150,7 @@ source = "https://musl.libc.org"
 version = "1.2.5 (licence text)"
 used_in = ["Ghostty's vectorised memset (src/quirks_memset.zig) is based on musl's"]
 [[component.license]]
-file = "licenses/musl-COPYRIGHT.txt"
+file = "data/licenses/musl-COPYRIGHT.txt"
 sha256 = "f9bc4423732350eb0b3f7ed7e91d530298476f8fec0c6c427a1c04ade22655af"
 
 [[component]]
@@ -159,7 +161,7 @@ spdx = "MIT (offered as MIT OR Apache-2.0; MIT chosen)"
 source = "https://github.com/rust-lang/rust"
 used_in = ["every Tililix binary (std, core, alloc and the crates they are built from)"]
 [[component.license]]
-file = "licenses/Rust-MIT.txt"
+file = "data/licenses/Rust-MIT.txt"
 sha256 = "b71bd43a069ca0641a9ecfe585ca7b3c53b5cc1608f8b68321168698e28b5ea1"
 
 [[component]]
@@ -220,7 +222,7 @@ source = "https://github.com/google/material-design-icons"
 used_in = ["symbolic action icons (crates/tililix-gtk/resources/scalable/actions)"]
 note = "Copyright Google LLC."
 [[component.license]]
-file = "licenses/MaterialSymbols-Apache-2.0.txt"
+file = "data/licenses/MaterialSymbols-Apache-2.0.txt"
 sha256 = "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd"
 
 [[component]]
@@ -231,7 +233,7 @@ spdx = "MIT"
 source = "https://github.com/tabler/tabler-icons"
 used_in = ["symbolic action icons (crates/tililix-gtk/resources/scalable/actions)"]
 [[component.license]]
-file = "licenses/Tabler-MIT.txt"
+file = "data/licenses/Tabler-MIT.txt"
 sha256 = "b740a1d46122672da62833e97f7e7c8a13fa85cbc7445b584b297cc00dde93db"
 
 [[component]]
@@ -243,5 +245,5 @@ source = "https://github.com/Gogh-Co/Gogh"
 used_in = ["built-in colour schemes (data/themes)"]
 note = "The schemes come from the Gogh collection; each one is the work of its own author or project, and scheme names belong to their owners."
 [[component.license]]
-file = "licenses/Gogh-MIT.txt"
+file = "data/licenses/Gogh-MIT.txt"
 sha256 = "3335c22494af383aedd4c681c9bcd7782fb87fd058f476789f73d7960e01cd73"
