@@ -70,7 +70,6 @@ jobs:
         format: [deb, rpm, arch]
     env:
       TILILIX_VERSION: ${{ needs.verify.outputs.version }}
-      TILILIX_DIST: ${{ github.workspace }}/../dist
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,11 +80,12 @@ jobs:
       - name: Build
         env:
           FORMAT: ${{ matrix.format }}
+          TILILIX_DIST: ${{ runner.temp }}/dist
         run: nix run .#package -- "$FORMAT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist-${{ matrix.format }}
-          path: ${{ github.workspace }}/../dist
+          path: ${{ runner.temp }}/dist
           if-no-files-found: error
           retention-days: 7
 
@@ -99,8 +99,6 @@ jobs:
       fail-fast: false
       matrix:
         target: [debian-13, ubuntu-26.04, ubuntu-26.10, fedora-43, fedora-44, arch-src, arch-bin]
-    env:
-      TILILIX_DIST: ${{ github.workspace }}/../dist
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -112,10 +110,11 @@ jobs:
         with:
           pattern: dist-*
           merge-multiple: true
-          path: ${{ github.workspace }}/../dist
+          path: ${{ runner.temp }}/dist
       - name: Smoke
         env:
           TARGET: ${{ matrix.target }}
+          TILILIX_DIST: ${{ runner.temp }}/dist
         run: nix run .#smoke -- "$TARGET"
 
   nix:
