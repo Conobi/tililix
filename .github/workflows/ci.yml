@@ -13,10 +13,12 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Line tables keep backtraces readable and shrink the debug build and its cache.
+# No debug info: much less to build and link across the test binaries, and a smaller
+# cache. A panic still names its file and line.
 env:
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   workflows:
@@ -32,6 +34,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-runner
         with:
+          free-disk: 'false'
           containers: 'false'
       - name: Pins
         run: .github/scripts/check-pins.sh
@@ -55,10 +58,20 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/prepare-runner
         with:
+          free-disk: 'false'
           containers: 'false'
-      - uses: ./.github/actions/build-caches
+      - id: caches
+        uses: ./.github/actions/build-caches
+        with:
+          job: clippy
       - name: Clippy
         run: nix develop --command cargo clippy --workspace -- -D warnings
+      - uses: ./.github/actions/save-caches
+        with:
+          vt-key: ${{ steps.caches.outputs.vt-key }}
+          vt-hit: ${{ steps.caches.outputs.vt-hit }}
+          cargo-key: ${{ steps.caches.outputs.cargo-key }}
+          cargo-hit: ${{ steps.caches.outputs.cargo-hit }}
 
   tests:
     name: Tests
@@ -71,10 +84,23 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      # The test build, Nix's toolchain and the caches need the freed disk.
       - uses: ./.github/actions/prepare-runner
         with:
           containers: 'false'
-      - uses: ./.github/actions/build-caches
+      - id: caches
+        uses: ./.github/actions/build-caches
+        with:
+          job: tests
+      - name: Build the tests
+        run: nix develop --command cargo test --workspace --no-run
+      # Saved before the tests run, so a failing test keeps the build's cache.
+      - uses: ./.github/actions/save-caches
+        with:
+          vt-key: ${{ steps.caches.outputs.vt-key }}
+          vt-hit: ${{ steps.caches.outputs.vt-hit }}
+          cargo-key: ${{ steps.caches.outputs.cargo-key }}
+          cargo-hit: ${{ steps.caches.outputs.cargo-hit }}
       # Display-gated tests are #[ignore]d and refuse to run without
       # TILILIX_TEST_DISPLAY=1, so this never opens a window. The renderer's GL tests
       # run on the dev shell's pinned Mesa (llvmpipe). All failures are listed at once.

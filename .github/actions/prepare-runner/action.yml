@@ -1,6 +1,9 @@
 name: Prepare runner
-description: Frees disk, optionally sets up rootless podman and KVM, installs Nix.
+description: Optionally frees disk, sets up rootless podman and KVM; installs Nix.
 inputs:
+  free-disk:
+    description: Delete preinstalled SDKs for more disk (package and test builds; lint and clippy fit without)
+    default: 'true'
   containers:
     description: Put podman storage on /mnt and allow rootless user namespaces (package builds)
     default: 'true'
@@ -15,6 +18,7 @@ runs:
   using: composite
   steps:
     - name: Free disk space
+      if: inputs.free-disk == 'true'
       shell: bash
       run: |
         set -euo pipefail

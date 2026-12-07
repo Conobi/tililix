@@ -1,0 +1,47 @@
+name: Save build caches
+description: >-
+  Saves the caches ./.github/actions/build-caches restored, from main only. Run it
+  right after the build step, so a test failure still saves them and a build that
+  died midway (a cache key is never overwritten) does not.
+inputs:
+  vt-key:
+    required: true
+  vt-hit:
+    required: true
+  cargo-key:
+    required: true
+  cargo-hit:
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Save libghostty-vt
+      if: github.ref == 'refs/heads/main' && inputs.vt-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/tililix-ghostty-vt
+        key: ${{ inputs.vt-key }}
+
+    # Only dependencies are worth keeping: the workspace's own crates and test
+    # binaries rebuild on every checkout anyway.
+    - name: Drop the workspace's own artifacts
+      if: github.ref == 'refs/heads/main' && inputs.cargo-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        args=()
+        while read -r member; do args+=(-p "$member"); done < <(
+          nix develop --command cargo metadata --no-deps --format-version 1 | jq -r '.packages[].name')
+        nix develop --command cargo clean "${args[@]}"
+        du -sh target
+
+    - name: Save the Cargo cache
+      if: github.ref == 'refs/heads/main' && inputs.cargo-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: ${{ inputs.cargo-key }}

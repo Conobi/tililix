@@ -1,25 +1,66 @@
-name: Build caches
-description: Restores Zig's and Cargo's caches for the Nix dev shell's toolchain; Cargo's is saved from main only.
+name: Restore build caches
+description: >-
+  Restores the built libghostty-vt and Cargo's registry and dependency builds for one job.
+  Save them with ./.github/actions/save-caches once the build has succeeded.
+inputs:
+  job:
+    description: Cache name of the job (each job builds a different set of artifacts)
+    required: true
+outputs:
+  vt-key:
+    description: Key of the libghostty-vt cache
+    value: ${{ steps.keys.outputs.vt }}
+  vt-hit:
+    description: "'true' when the libghostty-vt cache matched its key exactly"
+    value: ${{ steps.vt.outputs.cache-hit }}
+  cargo-key:
+    description: Key of the Cargo cache
+    value: ${{ steps.keys.outputs.cargo }}
+  cargo-hit:
+    description: "'true' when the Cargo cache matched its key exactly"
+    value: ${{ steps.cargo.outputs.cache-hit }}
 runs:
   using: composite
   steps:
-    - name: Ghostty commit
-      id: ghostty
+    # The toolchain and system libraries come from flake.lock and rust-toolchain.toml,
+    # the dependencies from Cargo.lock, and the build flags from the workflow's env.
+    - name: Cache keys
+      id: keys
       shell: bash
-      run: echo "sha=$(git rev-parse HEAD:crates/tililix-vt/ghostty)" >> "$GITHUB_OUTPUT"
+      env:
+        JOB: ${{ inputs.job }}
+        TOOLS: ${{ hashFiles('flake.lock', 'rust-toolchain.toml') }}
+        VT_BUILD: ${{ hashFiles('crates/tililix-vt/build.rs') }}
+        LOCK: ${{ hashFiles('Cargo.lock') }}
+        FLAGS: ${{ env.CARGO_PROFILE_DEV_DEBUG }}-${{ env.CARGO_PROFILE_TEST_DEBUG }}
+      run: |
+        set -euo pipefail
+        ghostty="$(git rev-parse HEAD:crates/tililix-vt/ghostty)"
+        echo "vt=ghostty-vt-${RUNNER_OS}-${TOOLS}-${VT_BUILD}-${ghostty}" >> "$GITHUB_OUTPUT"
+        echo "cargo-prefix=cargo-${JOB}-${RUNNER_OS}-${TOOLS}-${FLAGS}-" >> "$GITHUB_OUTPUT"
+        echo "cargo=cargo-${JOB}-${RUNNER_OS}-${TOOLS}-${FLAGS}-${LOCK}" >> "$GITHUB_OUTPUT"
+        # tililix-vt's build script links the archive kept there instead of running
+        # Zig again, when its stamp (Ghostty commit, Zig version, arguments) matches.
+        echo "TILILIX_GHOSTTY_VT_CACHE=$HOME/.cache/tililix-ghostty-vt" >> "$GITHUB_ENV"
 
-    # libghostty-vt is a workspace crate's build script, which rust-cache never keeps, so
-    # Zig's own caches make its rebuild a cache hit (and spare the package downloads).
-    - name: Zig cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # Zig's own cache never hits on a fresh checkout (it tracks files by inode), so
+    # the built library itself is kept: about 8 minutes of Zig on a runner.
+    - name: Restore libghostty-vt
+      id: vt
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/tililix-ghostty-vt
+        key: ${{ steps.keys.outputs.vt }}
+
+    # After a Cargo.lock change, the previous lock's builds still cover most crates.
+    - name: Restore the Cargo cache
+      id: cargo
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
-          ~/.cache/zig
-          crates/tililix-vt/ghostty/.zig-cache
-        key: zig-${{ runner.os }}-${{ hashFiles('flake.lock') }}-${{ steps.ghostty.outputs.sha }}
-
-    - name: Cargo cache
-      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      with:
-        cmd-format: nix develop --command {0}
-        save-if: ${{ github.ref == 'refs/heads/main' }}
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target
+        key: ${{ steps.keys.outputs.cargo }}
+        restore-keys: ${{ steps.keys.outputs.cargo-prefix }}
