@@ -1,5 +1,6 @@
 # Tililix built from source: Rust workspace plus libghostty-vt (Zig, offline).
-# `src` must include the Ghostty submodule; `version` is X.Y.Z, or "dev" for an
+# `ghostty` is the Ghostty source tree, copied in place of the submodule, which
+# `src` may lack; `version` is X.Y.Z, or "dev" for an
 # untagged build (TILILIX_VERSION is then left unset: the binary reports `dev`).
 # `releaseDate` (YYYY-MM-DD, the flake's last-modified day) dates the metainfo's
 # release entry; a dev build writes none.
@@ -7,7 +8,7 @@
 { lib, stdenv, rustPlatform, zig, cacert, pkg-config, wrapGAppsHook4, gettext
 , ncurses, python3, desktop-file-utils, appstream, glib, gtk4, libadwaita, pango
 , cairo, graphene, harfbuzz, fontconfig, wayland, libepoxy, libglvnd
-, libcanberra, src, version, releaseDate }:
+, libcanberra, src, ghostty, version, releaseDate }:
 
 assert lib.assertMsg (version == "dev" || builtins.match "[0-9]+\\.[0-9]+\\.[0-9]+" version != null)
   "version must be X.Y.Z or dev, got ${version}";
@@ -18,7 +19,7 @@ let
   # TILILIX_ZIG_SYSTEM_DIR.
   zigDeps = stdenv.mkDerivation {
     name = "tililix-zig-deps";
-    src = "${src}/crates/tililix-vt/ghostty";
+    src = ghostty;
     nativeBuildInputs = [ zig cacert ];
     dontConfigure = true;
     dontFixup = true;
@@ -39,6 +40,12 @@ rustPlatform.buildRustPackage {
   pname = "tililix";
   inherit version src;
   cargoLock.lockFile = ../../Cargo.lock;
+
+  postUnpack = ''
+    rm -rf "$sourceRoot/crates/tililix-vt/ghostty"
+    cp -r ${ghostty} "$sourceRoot/crates/tililix-vt/ghostty"
+    chmod -R u+w "$sourceRoot/crates/tililix-vt/ghostty"
+  '';
 
   # cargo drives libghostty-vt's Zig build from build.rs, so Zig is only a tool.
   nativeBuildInputs = [

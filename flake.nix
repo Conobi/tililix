@@ -2,7 +2,13 @@
   description = "Tililix: pinned toolchain for building, packaging and testing";
 
   inputs = {
-    self.submodules = true;
+    # Ghostty's sources for the package, pinned to the submodule's commit (CI
+    # checks they match): GitHub tarballs, which `nix run github:Conobi/tililix`
+    # fetches, never carry submodules.
+    ghostty = {
+      url = "github:Conobi/ghostty/33372fd190b59b8dc9adac3228417d7dc191bf91";
+      flake = false;
+    };
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
@@ -10,7 +16,7 @@
     };
   };
 
-  outputs = { self, nixpkgs, rust-overlay, ... }:
+  outputs = { self, nixpkgs, rust-overlay, ghostty, ... }:
     let
       system = "x86_64-linux";
       pkgs = import nixpkgs {
@@ -30,6 +36,7 @@
         "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
       tililix = pkgs.callPackage ./packaging/nix/package.nix {
         src = self;
+        inherit ghostty;
         zig = pkgs.zig_0_17;
         inherit version releaseDate;
       };

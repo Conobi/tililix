@@ -38,6 +38,16 @@ jobs:
           containers: 'false'
       - name: Pins
         run: .github/scripts/check-pins.sh
+      - name: Ghostty pin
+        run: |
+          set -euo pipefail
+          submodule="$(git rev-parse HEAD:crates/tililix-vt/ghostty)"
+          locked="$(jq -r .nodes.ghostty.locked.rev flake.lock)"
+          if [ "$submodule" != "$locked" ]; then
+            echo "flake.lock pins Ghostty $locked, the submodule is at $submodule:" >&2
+            echo "set the ghostty input in flake.nix to the submodule's commit, then run nix flake lock." >&2
+            exit 1
+          fi
       - name: Format
         run: nix develop --command cargo fmt --all --check
       - name: actionlint
