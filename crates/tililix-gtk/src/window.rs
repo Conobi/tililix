@@ -678,9 +678,24 @@ mod imp {
 
             let w = window.downgrade();
             tab_view.connect_is_transferring_page_notify(move |tv| {
-                if let Some(window) = w.upgrade() {
-                    window.close_if_empty();
-                    window.set_drop_surface_active(tv.is_transferring_page());
+                let Some(window) = w.upgrade() else { return };
+                window.close_if_empty();
+                if tv.is_transferring_page() {
+                    window.set_drop_surface_active(true);
+                } else {
+                    // Hiding the surface mid-notify unmaps its drop target,
+                    // which finishes the drop again and re-enters libadwaita's
+                    // drag end before the first has finished: the page is
+                    // attached twice and its chip is left in the source strip.
+                    let w = window.downgrade();
+                    let tv = tv.downgrade();
+                    glib::idle_add_local_once(move || {
+                        // A new drag may have started since: keep its surface.
+                        let dragging = tv.upgrade().is_some_and(|tv| tv.is_transferring_page());
+                        if let Some(window) = w.upgrade().filter(|_| !dragging) {
+                            window.set_drop_surface_active(false);
+                        }
+                    });
                 }
             });
 
@@ -4082,6 +4097,73 @@ mod tests {
             "registered with the dropped-on view"
         );
         assert_eq!(window.tab_view().n_pages(), 1);
+    }
+
+    /// A tab dragged by its chip and dropped on a pane of another tab leaves
+    /// only the target's chip in the strip.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_tab_grafted_onto_a_pane_leaves_no_chip_behind"]
+    fn a_tab_grafted_onto_a_pane_leaves_no_chip_behind() {
+        let (app, window) = seeded_window();
+        window.create_tab(None);
+        settle();
+        let source_page = window.tab_view().nth_page(1);
+        let target = window
+            .tab_view()
+            .nth_page(0)
+            .child()
+            .downcast::<crate::tab::TabWidget>()
+            .expect("a tab widget");
+        window.select_tab_page_if_needed(&target);
+        settle();
+        let bar = window.tab_bar().expect("the tab bar");
+        let chip = crate::tab_bar::adw_tab_of(&bar, &source_page).expect("the source chip");
+        let terminal = target
+            .terminal_for(target.focused_pane())
+            .expect("target terminal");
+        let tabs_before = app.workspace().borrow().windows()[0].tabs.len();
+        assert_eq!(tabs_before, 2);
+
+        let pump = |ms| crate::presenter::test_support::pump_for(Duration::from_millis(ms));
+        crate::test_display::point_at(&chip);
+        pump(300);
+        crate::test_display::xdotool(&["mousedown", "1"]);
+        pump(200);
+        for _ in 0..2 {
+            crate::test_display::xdotool(&["mousemove_relative", "--", "0", "12"]);
+            pump(80);
+        }
+        let w = f64::from(terminal.width());
+        let h = f64::from(terminal.height());
+        for step in 1..=30 {
+            let t = f64::from(step) / 30.0;
+            crate::test_display::point_at_xy(&terminal, w * (0.2 + 0.7 * t), h * 0.5);
+            pump(30);
+        }
+        pump(600);
+        crate::test_display::xdotool(&["mouseup", "1"]);
+        pump(2800);
+        settle();
+
+        assert_eq!(
+            app.workspace().borrow().windows()[0].tabs.len(),
+            1,
+            "the drop grafted the tab"
+        );
+        let chips = crate::tab_bar::find_adw_tabs(bar.upcast_ref());
+        let shown: Vec<_> = chips
+            .iter()
+            .map(|c| (c.is_mapped(), c.width(), c.is_child_visible()))
+            .collect();
+        assert_eq!(window.tab_view().n_pages(), 1);
+        assert!(
+            chips
+                .iter()
+                .filter(|c| c.is_mapped() && c.width() > 0)
+                .count()
+                <= 1,
+            "a second chip is still drawn: {shown:?}"
+        );
     }
 
     /// The first `AlertDialog` under any toplevel.
