@@ -22,11 +22,13 @@ struct PtyPair {
 
 impl PtyPair {
     fn spawn() -> Self {
-        let argv = ["/bin/sh".into(), "--norc".into()];
+        // bash from PATH, not /bin/sh: that is dash on Debian and Ubuntu, which rejects
+        // --norc and has no bracketed paste.
+        let argv = ["bash".into(), "--norc".into(), "--noprofile".into()];
         let cwd = std::env::current_dir().expect("a working directory");
-        let launch = tililix_pty::Launch::command(&argv, &cwd).expect("/bin/sh exists");
+        let launch = tililix_pty::Launch::command(&argv, &cwd).expect("bash is on PATH");
         let env: Vec<_> = std::env::vars_os().collect();
-        let process = tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn /bin/sh");
+        let process = tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn bash");
         let master = std::fs::File::from(process.master().try_clone().expect("dup the master"));
         PtyPair {
             master,
