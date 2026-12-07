@@ -17,7 +17,7 @@
         inherit system;
         overlays = [ rust-overlay.overlays.default ];
       };
-      sets = import ./nix/packages.nix pkgs;
+      sets = import ./packaging/nix/packages.nix pkgs;
       # The release number can only come from the environment, which flakes see
       # only with `--impure`: `TILILIX_VERSION=X.Y.Z nix build --impure .#tililix`.
       # A pure `nix build` silently yields `dev` (a pure evaluation cannot tell
@@ -28,14 +28,14 @@
       releaseDate =
         let d = self.lastModifiedDate; in
         "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
-      tililix = pkgs.callPackage ./nix/package.nix {
+      tililix = pkgs.callPackage ./packaging/nix/package.nix {
         src = self;
         zig = pkgs.zig_0_17;
         inherit version releaseDate;
       };
-      smoke = import ./nix/smoke.nix { inherit pkgs self; };
-      vmChecks = import ./nix/checks.nix { inherit pkgs tililix; };
-      smokeVm = import ./nix/smoke-vm.nix { inherit pkgs tililix; };
+      smoke = import ./packaging/nix/smoke.nix { inherit pkgs self; };
+      vmChecks = import ./packaging/nix/checks.nix { inherit pkgs tililix; };
+      smokeVm = import ./packaging/nix/smoke-vm.nix { inherit pkgs tililix; };
       # The locales tililix-i18n's tests switch to. Nix's glibc never reads the
       # host's archive, so without this the tests depend on the machine.
       testLocales = pkgs.glibcLocales.override {

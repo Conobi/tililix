@@ -38,7 +38,7 @@ in
 rustPlatform.buildRustPackage {
   pname = "tililix";
   inherit version src;
-  cargoLock.lockFile = ../Cargo.lock;
+  cargoLock.lockFile = ../../Cargo.lock;
 
   # cargo drives libghostty-vt's Zig build from build.rs, so Zig is only a tool.
   nativeBuildInputs = [

@@ -8,8 +8,8 @@ let
   # pkg-smoke.sh finds probe-pane.sh next to itself: keep them together.
   smokeScripts = pkgs.runCommand "tililix-smoke-scripts" { } ''
     mkdir -p $out/libexec/tililix-smoke $out/bin
-    cp ${../packaging/smoke/pkg-smoke.sh} $out/libexec/tililix-smoke/pkg-smoke.sh
-    cp ${../packaging/smoke/probe-pane.sh} $out/libexec/tililix-smoke/probe-pane.sh
+    cp ${../smoke/pkg-smoke.sh} $out/libexec/tililix-smoke/pkg-smoke.sh
+    cp ${../smoke/probe-pane.sh} $out/libexec/tililix-smoke/probe-pane.sh
     chmod +x $out/libexec/tililix-smoke/*.sh
     ln -s $out/libexec/tililix-smoke/pkg-smoke.sh $out/bin/tililix-pkg-smoke
   '';

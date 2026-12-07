@@ -1,7 +1,7 @@
 # The `smoke` flake app (host driver) and the script self-test check.
 { pkgs, self }:
 let
-  src = ../packaging;
+  src = ./..;
 in
 {
   # Uses the host's podman: a Nix-store podman lacks the setuid newuidmap that

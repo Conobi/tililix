@@ -9,7 +9,7 @@
 pkgs: {
   tools = with pkgs; [
     # Rust 1.95 from rust-toolchain.toml: nixpkgs-unstable only has 1.99.
-    (rust-bin.fromRustupToolchainFile ../rust-toolchain.toml)
+    (rust-bin.fromRustupToolchainFile ../../rust-toolchain.toml)
     zig_0_17
     gcc
     pkg-config
