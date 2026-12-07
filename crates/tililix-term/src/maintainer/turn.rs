@@ -642,8 +642,9 @@ impl Run<'_> {
     }
 
     /// Reads an edit's new lines; true once they are all in the job's buffer.
-    /// Text past `max_edit_bytes` (one slice over, at most) ends the read and
-    /// asks for a rebuild, so a splice and its scan are bounded by that size.
+    /// Text past `max_edit_bytes` (one slice over, at most) ends the read, or
+    /// discards a finished one, and asks for a rebuild, so a splice and its
+    /// scan are bounded by that size.
     fn read_edit_text(
         &mut self,
         t: &Terminal,
@@ -663,11 +664,16 @@ impl Run<'_> {
         }
         let max = self.ctx.cfg.max_edit_bytes;
         let end = self.pull(Slot::Edit, t, range.end, max, keep, waited, g);
-        if matches!(end, Pulling::TooBig) {
+        // The last slice may finish the range and pass the cap together, which
+        // `pull_until` cannot tell from a range that fit: judge the size here,
+        // so whether the copy is rebuilt never depends on the slice sizes the
+        // read speed happened to pick.
+        let over = self.edit.job.buf.len() > max;
+        if over || matches!(end, Pulling::TooBig) {
             // Buffering it whole costs more than reading the copy again.
             self.edit_too_big = true;
         }
-        matches!(end, Pulling::Done)
+        !over && matches!(end, Pulling::Done)
     }
 
     /// Reads the next slices of an append range into the append job.
