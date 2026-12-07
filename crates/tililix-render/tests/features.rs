@@ -183,7 +183,10 @@ fn a_font_whose_fontmap_is_gone_has_no_tags() {
     // and report back, so a busy machine keeps it alive a little after the context goes.
     let deadline = Instant::now() + Duration::from_secs(10);
     while font.font_map().is_some() {
-        assert!(Instant::now() < deadline, "the fontmap outlived its context by 10 s");
+        assert!(
+            Instant::now() < deadline,
+            "the fontmap outlived its context by 10 s"
+        );
         glib::MainContext::default().iteration(false);
         std::thread::sleep(Duration::from_millis(1));
     }
