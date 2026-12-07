@@ -19,7 +19,7 @@
       <li>Customize the rendering with your own shaders</li>
       <li>Script everything from the command line</li>
     </ul>
-    <p>Tililix supports the Kitty graphics protocol (animated images included), clickable links, notifications, progress bars and the clipboard. Its scrollback is compressed in memory and stays searchable even at 10 million lines.</p>
+    <p>Tililix supports the Kitty graphics protocol (animated images included), clickable links, notifications, progress bars and the clipboard. Its scrollback is compressed in memory and stays searchable even with millions of lines.</p>
   </description>
   <launchable type="desktop-id">bi.cono.tililix.Tililix.desktop</launchable>
   <provides>

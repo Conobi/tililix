@@ -108,8 +108,8 @@ It lets you:
 
 Tililix supports the Kitty graphics protocol (animated images included),
 clickable links, notifications, progress bars and the clipboard. Its
-scrollback is compressed in memory and stays searchable even at 10 million
-lines."""
+scrollback is compressed in memory and stays searchable even with millions
+of lines."""
 # The staged tree (deb.sh) provides everything but the binary: desktop entry,
 # metainfo, icons, catalogues, terminfo and notices under usr/share.
 assets = [
