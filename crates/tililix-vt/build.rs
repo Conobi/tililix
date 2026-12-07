@@ -7,7 +7,8 @@
 
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// System libraries the archive needs, linked dynamically.
@@ -44,6 +45,89 @@ fn system_args() -> Vec<OsString> {
     vec!["--system".into(), resolved.into_os_string()]
 }
 
+/// `zig build` arguments, before the install prefix and `--system`.
+const ZIG_ARGS: &[&str] = &[
+    "build",
+    "-Demit-lib-vt=true",
+    // Baseline x86-64: the library ships in packages that run on CPUs older than
+    // the build machine. Its SIMD code (highway, simdutf) dispatches at run time.
+    "-Dcpu=baseline",
+    "--release=fast",
+];
+
+/// Environment variable naming a directory that keeps one built `libghostty-vt.a`
+/// for builds with another `OUT_DIR` or a fresh checkout (CI).
+///
+/// Zig's own cache misses there: it recognises source files by inode, which every
+/// checkout changes. The archive is reused only under the same stamp (Ghostty
+/// commit, Zig version, [`ZIG_ARGS`]); a Ghostty tree with uncommitted changes,
+/// or outside git, is never cached.
+const VT_CACHE_ENV: &str = "TILILIX_GHOSTTY_VT_CACHE";
+
+/// A [`VT_CACHE_ENV`] directory and the stamp this build needs from it.
+struct VtCache {
+    dir: PathBuf,
+    stamp: String,
+}
+
+impl VtCache {
+    /// Copies the cached archive into `lib_dir`; false when the stamp differs.
+    fn restore(&self, lib_dir: &Path) -> bool {
+        let archive = self.dir.join("libghostty-vt.a");
+        if fs::read_to_string(self.dir.join("stamp")).ok().as_deref() != Some(self.stamp.as_str())
+            || !archive.is_file()
+        {
+            return false;
+        }
+        fs::create_dir_all(lib_dir).expect("create the install lib dir");
+        fs::copy(&archive, lib_dir.join("libghostty-vt.a"))
+            .expect("copy the cached libghostty-vt.a");
+        eprintln!("build.rs: libghostty-vt.a from {}", self.dir.display());
+        true
+    }
+
+    /// Replaces the cache with `lib_dir`'s archive; the stamp goes last, so a
+    /// build killed midway leaves a cache that no stamp matches.
+    fn store(&self, lib_dir: &Path) {
+        fs::create_dir_all(&self.dir).expect("create the libghostty-vt cache dir");
+        let _ = fs::remove_file(self.dir.join("stamp"));
+        fs::copy(
+            lib_dir.join("libghostty-vt.a"),
+            self.dir.join("libghostty-vt.a"),
+        )
+        .expect("copy libghostty-vt.a into the cache");
+        fs::write(self.dir.join("stamp"), &self.stamp).expect("write the cache stamp");
+    }
+}
+
+/// The cache [`VT_CACHE_ENV`] names, if set and the Ghostty tree is a clean git
+/// checkout.
+fn vt_cache(ghostty_dir: &Path, zig: &str) -> Option<VtCache> {
+    let dir = PathBuf::from(env::var_os(VT_CACHE_ENV)?);
+    let run = |program: &str, args: &[&str]| -> Option<String> {
+        let out = Command::new(program)
+            .current_dir(ghostty_dir)
+            .args(args)
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    };
+    let commit = run("git", &["rev-parse", "HEAD"])?;
+    let dirty = run("git", &["status", "--porcelain", "--untracked-files=no"])?;
+    if !dirty.is_empty() {
+        eprintln!("build.rs: the Ghostty tree has local changes; not using {VT_CACHE_ENV}");
+        return None;
+    }
+    let version = run(zig, &["version"])?;
+    let stamp = format!(
+        "ghostty {commit}\nzig {version}\nargs {}\n",
+        ZIG_ARGS.join(" ")
+    );
+    Some(VtCache { dir, stamp })
+}
+
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let ghostty_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join("ghostty");
@@ -58,31 +142,27 @@ fn main() {
 
     let zig = find_zig();
     let install_prefix = out_dir.join("ghostty-install");
-    let install_prefix_str = format!("{}", install_prefix.display());
+    let lib_dir = install_prefix.join("lib");
 
-    let mut cmd = Command::new(&zig);
-    cmd.current_dir(&ghostty_dir).args([
-        "build",
-        "-Demit-lib-vt=true",
-        // Baseline x86-64: the library ships in packages that run on CPUs older than
-        // the build machine. Its SIMD code (highway, simdutf) dispatches at run time.
-        "-Dcpu=baseline",
-        "--release=fast",
-        "-p",
-        &install_prefix_str,
-    ]);
+    let cache = vt_cache(&ghostty_dir, &zig);
+    if !cache.as_ref().is_some_and(|c| c.restore(&lib_dir)) {
+        let status = Command::new(&zig)
+            .current_dir(&ghostty_dir)
+            .args(ZIG_ARGS)
+            .arg("-p")
+            .arg(&install_prefix)
+            .args(system_args())
+            .status()
+            .expect("Failed to run zig build. Is Zig 0.17 installed and on PATH?");
 
-    cmd.args(system_args());
-
-    let status = cmd
-        .status()
-        .expect("Failed to run zig build. Is Zig 0.17 installed and on PATH?");
-
-    if !status.success() {
-        panic!("zig build failed with exit code: {:?}", status.code());
+        if !status.success() {
+            panic!("zig build failed with exit code: {:?}", status.code());
+        }
+        if let Some(cache) = &cache {
+            cache.store(&lib_dir);
+        }
     }
 
-    let lib_dir = install_prefix.join("lib");
     println!("cargo:rustc-link-search=native={}", lib_dir.display());
     // `+verbatim` names the exact file, so the linker cannot resolve it to
     // the `.so` the same Zig build installs next to it.
@@ -101,6 +181,7 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=ZIG_PATH");
     println!("cargo:rerun-if-env-changed={SYSTEM_DIR_ENV}");
+    println!("cargo:rerun-if-env-changed={VT_CACHE_ENV}");
 
     let include_dir = ghostty_dir.join("include");
     println!("cargo:include={}", include_dir.display());
