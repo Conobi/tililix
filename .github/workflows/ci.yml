@@ -63,9 +63,9 @@ jobs:
       - id: caches
         uses: ./.github/actions/build-caches
         with:
-          job: clippy
+          job: clippy-all-targets
       - name: Clippy
-        run: nix develop --command cargo clippy --workspace -- -D warnings
+        run: nix develop --command cargo clippy --workspace --all-targets -- -D warnings
       - uses: ./.github/actions/save-caches
         with:
           vt-key: ${{ steps.caches.outputs.vt-key }}

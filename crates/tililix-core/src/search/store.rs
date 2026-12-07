@@ -821,7 +821,7 @@ impl Store {
         let held = |r: &Range<LineId>| range.start >= r.start && range.end <= r.end;
         let cov = self.coverage();
         let in_newest = held(&cov.newest);
-        if !in_newest && !(self.gap.is_some() && held(&cov.older)) {
+        if !in_newest && (self.gap.is_none() || !held(&cov.older)) {
             return Err(ReadError::Uncovered);
         }
         let mut text = Vec::new();
