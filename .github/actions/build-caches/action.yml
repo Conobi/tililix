@@ -36,9 +36,9 @@ runs:
       run: |
         set -euo pipefail
         ghostty="$(git rev-parse HEAD:crates/tililix-vt/ghostty)"
-        echo "vt=ghostty-vt-${RUNNER_OS}-${TOOLS}-${VT_BUILD}-${ghostty}" >> "$GITHUB_OUTPUT"
-        echo "cargo-prefix=cargo-${JOB}-${RUNNER_OS}-${TOOLS}-${FLAGS}-" >> "$GITHUB_OUTPUT"
-        echo "cargo=cargo-${JOB}-${RUNNER_OS}-${TOOLS}-${FLAGS}-${LOCK}" >> "$GITHUB_OUTPUT"
+        echo "vt=ghostty-vt-${RUNNER_OS}-${RUNNER_ARCH}-${TOOLS}-${VT_BUILD}-${ghostty}" >> "$GITHUB_OUTPUT"
+        echo "cargo-prefix=cargo-${JOB}-${RUNNER_OS}-${RUNNER_ARCH}-${TOOLS}-${FLAGS}-" >> "$GITHUB_OUTPUT"
+        echo "cargo=cargo-${JOB}-${RUNNER_OS}-${RUNNER_ARCH}-${TOOLS}-${FLAGS}-${LOCK}" >> "$GITHUB_OUTPUT"
         # tililix-vt's build script links the archive kept there instead of running
         # Zig again, when its stamp (Ghostty commit, Zig version, arguments) matches.
         echo "TILILIX_GHOSTTY_VT_CACHE=$HOME/.cache/tililix-ghostty-vt" >> "$GITHUB_ENV"
