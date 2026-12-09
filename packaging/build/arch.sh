@@ -9,17 +9,18 @@ source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_version
 # shellcheck source=packaging/zig.env
 source "$ROOT/packaging/zig.env"
+[ "$(machine_arch)" = x86_64 ] || die "the Arch packages are built on x86_64 only"
 v="$TILILIX_VERSION"
 base_url="https://github.com/Conobi/tililix/releases/download/v$v"
-src="/dist/tililix-$v-src.tar.zst"
-bin="/dist/tililix-$v-x86_64-linux.tar.zst"
+src="/dist/$(src_name "$v")"
+bin="/dist/$(tarball_name "$v" x86_64)"
 [ -f "$src" ] && [ -f "$bin" ] || die "run src and tarball first ($src, $bin)"
 
 fill() { # template, main tarball, output
   sed -e "s|@VERSION@|$v|g" -e "s|@BASE_URL@|$base_url|g" \
     -e "s|@SHA256@|$(sha256sum "$2" | cut -d' ' -f1)|g" \
-    -e "s|@ZIG_VERSION@|$ZIG_VERSION|g" -e "s|@ZIG_URL@|$ZIG_URL|g" \
-    -e "s|@ZIG_SHA256@|$ZIG_SHA256|g" "$1" >"$3"
+    -e "s|@ZIG_VERSION@|$ZIG_VERSION|g" -e "s|@ZIG_URL@|$ZIG_URL_x86_64|g" \
+    -e "s|@ZIG_SHA256@|$ZIG_SHA256_x86_64|g" "$1" >"$3"
 }
 # A failed run must leave no old or half-made output behind.
 rm -f /dist/PKGBUILD-tililix /dist/PKGBUILD-tililix-bin \
