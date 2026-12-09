@@ -1,6 +1,6 @@
 name: Release build
 
-# verify -> package -> smoke (+ nix) -> draft. Called by release.yml only.
+# verify -> package (x86_64 + aarch64) -> smoke (+ nix) -> draft. Called by release.yml only.
 # A dry run builds and tests everything and uploads the would-be assets as a
 # workflow artifact, but creates no draft release.
 on:
@@ -56,18 +56,25 @@ jobs:
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-  # The arch job also builds the source and binary tarballs the PKGBUILDs
-  # checksum, so there is no separate tarball job.
+  # The x86_64 arch job also builds the source and binary tarballs the PKGBUILDs
+  # checksum, so x86_64 has no separate tarball job; arm has no Arch package, so its
+  # tarball is its own leg.
   package:
-    name: Package (${{ matrix.format }})
+    name: Package (${{ matrix.format }}, ${{ matrix.arch }})
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        format: [deb, rpm, arch]
+        include:
+          - { format: deb, arch: x86_64, runner: ubuntu-24.04 }
+          - { format: rpm, arch: x86_64, runner: ubuntu-24.04 }
+          - { format: arch, arch: x86_64, runner: ubuntu-24.04 }
+          - { format: deb, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { format: rpm, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { format: tarball, arch: aarch64, runner: ubuntu-24.04-arm }
     env:
       TILILIX_VERSION: ${{ needs.verify.outputs.version }}
     steps:
@@ -76,6 +83,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
           ref: ${{ needs.verify.outputs.ref }}
+      - name: The runner is the architecture the leg names
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: test "$(uname -m)" = "$ARCH"
       - uses: ./.github/actions/prepare-runner
       - name: Build
         env:
@@ -83,32 +94,56 @@ jobs:
           TILILIX_DIST: ${{ runner.temp }}/dist
         run: nix run .#package -- "$FORMAT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch == 'x86_64'
         with:
-          name: dist-${{ matrix.format }}
+          name: dist-${{ matrix.format }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/dist
+          if-no-files-found: error
+          retention-days: 7
+      # The source tarball exists once, in dist-arch-x86_64.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.arch != 'x86_64'
+        with:
+          name: dist-${{ matrix.format }}-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/dist
+            !${{ runner.temp }}/dist/tililix-*-src.tar.zst
           if-no-files-found: error
           retention-days: 7
 
   smoke:
-    name: Smoke (${{ matrix.target }})
+    name: Smoke (${{ matrix.target }}, ${{ matrix.arch }})
     needs: [verify, package]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        target: [debian-13, ubuntu-26.04, ubuntu-26.10, fedora-43, fedora-44, arch-src, arch-bin]
+        include:
+          - { target: debian-13, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: ubuntu-26.04, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: ubuntu-26.10, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: fedora-43, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: fedora-44, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: arch-src, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: arch-bin, arch: x86_64, runner: ubuntu-24.04 }
+          - { target: debian-13, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { target: fedora-43, arch: aarch64, runner: ubuntu-24.04-arm }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
           ref: ${{ needs.verify.outputs.ref }}
+      - name: The runner is the architecture the cell names
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: test "$(uname -m)" = "$ARCH"
       - uses: ./.github/actions/prepare-runner
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: dist-*
+          pattern: dist-*-${{ matrix.arch }}
           merge-multiple: true
           path: ${{ runner.temp }}/dist
       - name: Smoke
@@ -162,38 +197,17 @@ jobs:
       DRY_RUN: ${{ inputs.dry_run }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ needs.verify.outputs.ref }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: dist-*
           path: all
       - name: Assemble the release assets
-        run: |
-          set -euo pipefail
-          # One directory per package job (no merge): the tarballs and the filled PKGBUILDs all
-          # come from the arch job, so the PKGBUILD checksums are those of the files attached.
-          mkdir assets
-          cp "all/dist-deb/tililix_${VERSION}_amd64.deb" \
-             "all/dist-rpm/tililix-${VERSION}-1.x86_64.rpm" \
-             "all/dist-arch/tililix-${VERSION}-x86_64-linux.tar.zst" \
-             "all/dist-arch/tililix-${VERSION}-src.tar.zst" \
-             all/dist-arch/PKGBUILD-tililix all/dist-arch/PKGBUILD-tililix-bin assets/
-          for f in assets/PKGBUILD-*; do
-            if grep -q '@[A-Za-z0-9_]*@' "$f"; then
-              echo "unfilled token in $f" >&2
-              exit 1
-            fi
-          done
-          src_sum="$(sha256sum "assets/tililix-${VERSION}-src.tar.zst" | cut -d' ' -f1)"
-          bin_sum="$(sha256sum "assets/tililix-${VERSION}-x86_64-linux.tar.zst" | cut -d' ' -f1)"
-          grep -q "$src_sum" assets/PKGBUILD-tililix || { echo "PKGBUILD-tililix does not match the source tarball" >&2; exit 1; }
-          grep -q "$bin_sum" assets/PKGBUILD-tililix-bin || { echo "PKGBUILD-tililix-bin does not match the binary tarball" >&2; exit 1; }
-          (cd assets && sha256sum -- \
-            "tililix_${VERSION}_amd64.deb" \
-            "tililix-${VERSION}-1.x86_64.rpm" \
-            "tililix-${VERSION}-x86_64-linux.tar.zst" \
-            "tililix-${VERSION}-src.tar.zst" \
-            PKGBUILD-tililix PKGBUILD-tililix-bin > SHA256SUMS)
-          cat assets/SHA256SUMS
+        # Nine assets and ONE SHA256SUMS (both architectures), PKGBUILD checks, 20 MiB size gate.
+        run: packaging/release/assemble.sh all assets "$VERSION"
       - name: Upload the assets (dry run)
         if: inputs.dry_run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
