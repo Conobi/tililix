@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Unit tests for packaging/release/assemble.sh on a fake artifact tree: the nine assets and one
+# SHA256SUMS come out; a missing arm asset, an oversize package, a stale PKGBUILD checksum and an
+# unfilled PKGBUILD token each fail.
+# Usage: packaging/tests/assemble.sh
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+asm="$root/packaging/release/assemble.sh"
+# shellcheck source=packaging/build/common.sh
+source "$root/packaging/build/common.sh"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+v=1.2.3
+fail=0
+
+# A fresh artifact tree in $tmp/all, content = the file name.
+tree() {
+  rm -rf "$tmp/all" "$tmp/out"
+  local d f spec
+  for spec in "dist-deb-x86_64:$(deb_name $v x86_64)" "dist-deb-aarch64:$(deb_name $v aarch64)" \
+    "dist-rpm-x86_64:$(rpm_name $v x86_64)" "dist-rpm-aarch64:$(rpm_name $v aarch64)" \
+    "dist-arch-x86_64:$(tarball_name $v x86_64)" "dist-tarball-aarch64:$(tarball_name $v aarch64)" \
+    "dist-arch-x86_64:$(src_name $v)"; do
+    d="$tmp/all/${spec%%:*}"
+    f="${spec#*:}"
+    mkdir -p "$d"
+    printf '%s' "$f" >"$d/$f"
+  done
+  local src_sum bin_sum
+  src_sum="$(sha256sum "$tmp/all/dist-arch-x86_64/$(src_name $v)" | cut -d' ' -f1)"
+  bin_sum="$(sha256sum "$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)" | cut -d' ' -f1)"
+  printf "pkgname=tililix\nsha256sums=('%s')\n" "$src_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"
+  printf "pkgname=tililix-bin\nsha256sums=('%s')\n" "$bin_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix-bin"
+}
+run() { "$asm" "$tmp/all" "$tmp/out" "$v" >/dev/null 2>&1; }
+expect_fail() { # description
+  if run; then echo "FAIL $1: succeeded"; fail=1; else echo "ok   $1"; fi
+}
+
+tree
+if run; then
+  expected="$(printf '%s\n' "$(deb_name $v x86_64)" "$(deb_name $v aarch64)" "$(rpm_name $v x86_64)" \
+    "$(rpm_name $v aarch64)" "$(tarball_name $v x86_64)" "$(tarball_name $v aarch64)" "$(src_name $v)" \
+    PKGBUILD-tililix PKGBUILD-tililix-bin)"
+  actual="$(cut -d' ' -f3 "$tmp/out/SHA256SUMS")"
+  if [ "$expected" = "$actual" ]; then echo "ok   SHA256SUMS lists the nine assets in order"; else
+    echo "FAIL SHA256SUMS content:"; echo "$actual"; fail=1; fi
+  if (cd "$tmp/out" && sha256sum -c --quiet SHA256SUMS); then echo "ok   SHA256SUMS verifies"; else
+    echo "FAIL SHA256SUMS does not verify"; fail=1; fi
+  if [ "$(find "$tmp/out" -type f | wc -l)" = 10 ]; then echo "ok   nine assets plus SHA256SUMS"; else
+    echo "FAIL asset count"; fail=1; fi
+else
+  echo "FAIL assemble.sh on a complete tree"
+  fail=1
+fi
+
+tree
+rm "$tmp/all/dist-deb-aarch64/$(deb_name $v aarch64)"
+expect_fail "a missing arm64 deb fails"
+
+tree
+rm "$tmp/all/dist-tarball-aarch64/$(tarball_name $v aarch64)"
+expect_fail "a missing aarch64 tarball fails"
+
+tree
+truncate -s $((20 * 1024 * 1024 + 1)) "$tmp/all/dist-rpm-aarch64/$(rpm_name $v aarch64)"
+expect_fail "an oversize rpm fails the size gate"
+
+tree
+printf 'changed' >"$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)"
+expect_fail "a PKGBUILD that does not match the tarball fails"
+
+tree
+printf "source=('@BASE_URL@/x')\n" >>"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"
+expect_fail "an unfilled PKGBUILD token fails"
+
+tree
+mkdir "$tmp/out"
+: >"$tmp/out/stray"
+expect_fail "a non-empty output directory fails"
+exit "$fail"
