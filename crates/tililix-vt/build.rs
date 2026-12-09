@@ -49,8 +49,9 @@ fn system_args() -> Vec<OsString> {
 const ZIG_ARGS: &[&str] = &[
     "build",
     "-Demit-lib-vt=true",
-    // Baseline x86-64: the library ships in packages that run on CPUs older than
-    // the build machine. Its SIMD code (highway, simdutf) dispatches at run time.
+    // The target's baseline CPU (generic x86-64, generic ARMv8-A): the library ships in
+    // packages that run on CPUs older than the build machine. Its SIMD code (highway,
+    // simdutf) dispatches at run time.
     "-Dcpu=baseline",
     "--release=fast",
 ];
@@ -205,7 +206,7 @@ fn find_zig() -> String {
     }
 
     candidates.extend([
-        format!("{home}/.local/zig-x86_64-linux-0.17.1/zig"),
+        format!("{home}/.local/zig-{}-linux-0.17.1/zig", env::consts::ARCH),
         format!("{home}/.local/bin/zig"),
         "/usr/local/bin/zig".to_string(),
         "zig".to_string(),

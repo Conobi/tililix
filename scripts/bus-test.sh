@@ -32,7 +32,7 @@ unset BUS_TEST_TIMEOUT
 # Seconds a process group gets to leave on TERM before it is killed.
 GRACE=5
 
-ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
+ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-$(uname -m)-linux-0.17.1}"
 if [ -x "$ZIG_DIR/zig" ]; then
   export ZIG_PATH="$ZIG_DIR/zig"
   export PATH="$ZIG_DIR:$PATH"

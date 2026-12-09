@@ -71,7 +71,7 @@ x11_wm_check "$WM" "$COMP" || exit 2
 FILTER="${1:-}"
 
 # Zig 0.17.x; libghostty-vt's build.zig.zon requires 0.17.0.
-ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-x86_64-linux-0.17.1}"
+ZIG_DIR="${ZIG_DIR:-$HOME/.local/zig-$(uname -m)-linux-0.17.1}"
 if [ -x "$ZIG_DIR/zig" ]; then
   export ZIG_PATH="$ZIG_DIR/zig"
   export PATH="$ZIG_DIR:$PATH"
