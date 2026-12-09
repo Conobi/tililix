@@ -1,0 +1,69 @@
+name: aarch64 gate
+
+# Builds libghostty-vt natively on arm64 and runs the tests that pin the carried Ghostty
+# commits, then the workspace tests; a second job builds the flake package. Push to
+# gate/aarch64, or run by hand after a Ghostty bump. No secrets.
+on:
+  push:
+    branches: [gate/aarch64]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: aarch64-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  tests:
+    name: libghostty-vt and workspace tests (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          containers: 'false'
+      - name: Point the flake at aarch64
+        run: |
+          set -euo pipefail
+          sed -i 's/system = "x86_64-linux";/system = "aarch64-linux";/' flake.nix
+          sed -i 's/platforms = \[ "x86_64-linux" \];/platforms = [ "aarch64-linux" ];/' packaging/nix/package.nix
+          test "$(git diff --numstat | wc -l)" = 2
+      - name: Gate
+        run: nix develop --command scripts/aarch64-gate.sh
+
+  nix-package:
+    name: Flake package (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          containers: 'false'
+      - name: Point the flake at aarch64
+        run: |
+          set -euo pipefail
+          sed -i 's/system = "x86_64-linux";/system = "aarch64-linux";/' flake.nix
+          sed -i 's/platforms = \[ "x86_64-linux" \];/platforms = [ "aarch64-linux" ];/' packaging/nix/package.nix
+          test "$(git diff --numstat | wc -l)" = 2
+      # Also settles whether the Zig-deps fixed-output hash is the same on aarch64: a mismatch
+      # prints the aarch64 hash on a `got:` line.
+      - name: Build the package
+        run: nix build --no-link -L .#tililix
