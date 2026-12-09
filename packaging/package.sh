@@ -1,16 +1,24 @@
 #!/usr/bin/env bash
 # Builds release artifacts into $TILILIX_DIST (default <repo>/dist) from HEAD:
 # the source tarball on the host, everything else inside the build containers
-# (podman). `all` also writes SHA256SUMS. Entry point of `nix run .#package`.
+# (podman), named for this machine's architecture (x86_64 or aarch64, see
+# packaging/build/common.sh). `arch` is x86_64-only; `all` skips it on arm.
+# `all` also writes SHA256SUMS. Entry point of `nix run .#package`.
 # Usage: package.sh <deb|rpm|tarball|src|arch|all>
 # Environment: TILILIX_VERSION=X.Y.Z (required), TILILIX_DIST, REBUILD_IMAGES=1.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
+# shellcheck source=packaging/build/common.sh
+source "$root/packaging/build/common.sh"
 what="${1:?usage: package.sh <deb|rpm|tarball|src|arch|all>}"
 : "${TILILIX_VERSION:?set TILILIX_VERSION=X.Y.Z}"
 TILILIX_DIST="${TILILIX_DIST:-$root/dist}"
 export TILILIX_VERSION TILILIX_DIST
+machine="$(machine_arch)"
+if [ "$what" = arch ] && [ "$machine" != x86_64 ]; then
+  die "the Arch packages are built on x86_64 only (this is $machine)"
+fi
 mkdir -p "$TILILIX_DIST"
 if [ "$what" != src ]; then
   command -v podman >/dev/null 2>&1 ||
@@ -27,19 +35,21 @@ in_container() { # target, script
 # A failed build must never leave an old artifact (or checksum list) that looks
 # valid: every output of the requested target is deleted before anything runs.
 v="$TILILIX_VERSION"
-src_out=("tililix-$v-src.tar.zst")
-tarball_out=("tililix-$v-x86_64-linux.tar.zst")
-deb_out=("tililix_${v}_amd64.deb")
-rpm_out=("tililix-$v-1.x86_64.rpm")
+src_out=("$(src_name "$v")")
+tarball_out=("$(tarball_name "$v")")
+deb_out=("$(deb_name "$v")")
+rpm_out=("$(rpm_name "$v")")
 arch_out=(PKGBUILD-tililix PKGBUILD-tililix-bin "tililix-$v-1-x86_64.pkg.tar.zst"
   "tililix-bin-$v-1-x86_64.pkg.tar.zst")
+all_out=("${src_out[@]}" "${tarball_out[@]}" "${deb_out[@]}" "${rpm_out[@]}")
+if [ "$machine" = x86_64 ]; then all_out+=("${arch_out[@]}"); fi
 case "$what" in
   src) stale=("${src_out[@]}") ;;
   tarball) stale=("${src_out[@]}" "${tarball_out[@]}") ;;
   deb) stale=("${src_out[@]}" "${deb_out[@]}") ;;
   rpm) stale=("${src_out[@]}" "${rpm_out[@]}") ;;
   arch) stale=("${src_out[@]}" "${tarball_out[@]}" "${arch_out[@]}") ;;
-  all) stale=("${src_out[@]}" "${tarball_out[@]}" "${deb_out[@]}" "${rpm_out[@]}" "${arch_out[@]}") ;;
+  all) stale=("${all_out[@]}") ;;
   *) echo "package.sh: unknown target '$what'" >&2; exit 2 ;;
 esac
 (cd "$TILILIX_DIST" && rm -f SHA256SUMS "${stale[@]}")
@@ -57,15 +67,12 @@ case "$what" in
   rpm) do_src; do_rpm ;;
   arch) do_src; do_tarball; do_arch ;;
   all)
-    do_src; do_tarball; do_deb; do_rpm; do_arch
-    (
-      cd "$TILILIX_DIST"
-      sha256sum "tililix_${TILILIX_VERSION}_amd64.deb" \
-        "tililix-${TILILIX_VERSION}-1.x86_64.rpm" \
-        "tililix-${TILILIX_VERSION}-x86_64-linux.tar.zst" \
-        "tililix-${TILILIX_VERSION}-src.tar.zst" \
-        PKGBUILD-tililix PKGBUILD-tililix-bin >SHA256SUMS
-    )
+    do_src; do_tarball; do_deb; do_rpm
+    if [ "$machine" = x86_64 ]; then do_arch; fi
+    # The package names `stale` removed above, minus the Arch packages themselves.
+    sums=("${deb_out[@]}" "${rpm_out[@]}" "${tarball_out[@]}" "${src_out[@]}")
+    if [ "$machine" = x86_64 ]; then sums+=(PKGBUILD-tililix PKGBUILD-tililix-bin); fi
+    (cd "$TILILIX_DIST" && sha256sum -- "${sums[@]}" >SHA256SUMS)
     ;;
   *) echo "package.sh: unknown target '$what'" >&2; exit 2 ;;
 esac

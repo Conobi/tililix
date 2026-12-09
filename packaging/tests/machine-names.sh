@@ -94,4 +94,17 @@ for cf in debian-13 fedora-43; do
     fail=1
   fi
 done
+# package.sh: Arch builds refuse on arm before touching anything, even with podman missing
+mkdir "$tmp/dist"
+: >"$tmp/dist/SHA256SUMS"
+if (cd "$root" && FAKE_UNAME_M=aarch64 TILILIX_VERSION=1.2.3 TILILIX_DIST="$tmp/dist" \
+  packaging/package.sh arch >/dev/null 2>&1); then
+  echo "FAIL package.sh arch accepted on aarch64"
+  fail=1
+elif [ -e "$tmp/dist/SHA256SUMS" ]; then
+  echo "ok   package.sh arch refused on aarch64, SHA256SUMS untouched"
+else
+  echo "FAIL package.sh arch deleted SHA256SUMS before refusing"
+  fail=1
+fi
 exit "$fail"
