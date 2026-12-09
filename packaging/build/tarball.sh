@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# tililix-<ver>-x86_64-linux.tar.zst: relocatable tree (bin/ and share/ side by
+# tililix-<ver>-<arch>-linux.tar.zst: relocatable tree (bin/ and share/ side by
 # side; the binary finds share/locale from its own path). Built on the Debian 13
 # image, so it runs on any glibc at least that new. Output goes to /dist.
 set -euo pipefail
 # shellcheck source=packaging/build/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_version
-name="tililix-$TILILIX_VERSION-x86_64-linux"
+name="$(tarball_name "$TILILIX_VERSION")"
+name="${name%.tar.zst}"
 stage="$ROOT/.stage/tarball"
 
 rm -f "/dist/$name.tar.zst"

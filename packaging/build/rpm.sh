@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tililix-<ver>-1.x86_64.rpm with cargo-generate-rpm: auto-req reads the stripped
+# tililix-<ver>-1.<arch>.rpm with cargo-generate-rpm: auto-req reads the stripped
 # binary on the Fedora 43 image (rpm's find-requires), so the requires are real
 # sonames. The asset list is generated from the staged tree. Output goes to /dist.
 set -euo pipefail
@@ -10,7 +10,8 @@ SOURCE_DATE_EPOCH="$(source_date_epoch)"
 export SOURCE_DATE_EPOCH
 stage="$ROOT/.stage/rpm"
 
-rm -f "/dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
+out="/dist/$(rpm_name "$TILILIX_VERSION")"
+rm -f "$out"
 build_release
 "$ROOT/packaging/build/stage.sh" --dest "$stage" --prefix usr \
   --licdir share/licenses/tililix --bin "$(target_dir)/release/tililix" --strip
@@ -34,5 +35,5 @@ cargo generate-rpm -p crates/tililix-gtk \
   --set-metadata "version = \"$TILILIX_VERSION\"
 post_uninstall_script = 'rmdir $rmdirs 2>/dev/null || :'
 $assets" \
-  --output "/dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
-echo "rpm.sh: /dist/tililix-$TILILIX_VERSION-1.x86_64.rpm"
+  --output "$out"
+echo "rpm.sh: $out"
