@@ -30,9 +30,11 @@ os() { printf '%s\n' "$@" >"$OS_RELEASE"; }
   os 'ID=arch'; [ "$(notice_dir tililix-bin)" = /usr/share/licenses/tililix-bin ]
 }
 
-@test "version_of_file: deb, rpm and arch names" {
+@test "version_of_file: deb, rpm and arch names, both architectures" {
   [ "$(version_of_file /dist/tililix_1.2.3_amd64.deb)" = 1.2.3 ]
+  [ "$(version_of_file /dist/tililix_1.2.3_arm64.deb)" = 1.2.3 ]
   [ "$(version_of_file tililix-1.2.3-1.x86_64.rpm)" = 1.2.3 ]
+  [ "$(version_of_file tililix-1.2.3-1.aarch64.rpm)" = 1.2.3 ]
   [ "$(version_of_file tililix-bin-10.0.4-1-x86_64.pkg.tar.zst)" = 10.0.4 ]
 }
 

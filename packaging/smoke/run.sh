@@ -14,6 +14,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=packaging/smoke/pkg-smoke.sh
 source "$ROOT/packaging/smoke/pkg-smoke.sh"
+# shellcheck source=packaging/build/common.sh
+source "$ROOT/packaging/build/common.sh"
 
 DIST="${TILILIX_DIST:-$ROOT/dist}"
 PHASE_TIMEOUT="${SMOKE_PHASE_TIMEOUT:-2400}"
@@ -27,12 +29,14 @@ declare -A BASE=(
   [arch-src]=docker.io/library/archlinux:base
   [arch-bin]=docker.io/library/archlinux:base
 )
+deb_glob="tililix_*_$(deb_arch).deb"
+rpm_glob="tililix-*.$(rpm_arch).rpm"
 declare -A GLOB=(
-  [debian-13]='tililix_*_amd64.deb'
-  [ubuntu-26.04]='tililix_*_amd64.deb'
-  [ubuntu-26.10]='tililix_*_amd64.deb'
-  [fedora-43]='tililix-*.x86_64.rpm'
-  [fedora-44]='tililix-*.x86_64.rpm'
+  [debian-13]="$deb_glob"
+  [ubuntu-26.04]="$deb_glob"
+  [ubuntu-26.10]="$deb_glob"
+  [fedora-43]="$rpm_glob"
+  [fedora-44]="$rpm_glob"
   [arch-src]='tililix-[0-9]*-x86_64.pkg.tar.zst'
   [arch-bin]='tililix-bin-[0-9]*-x86_64.pkg.tar.zst'
 )
@@ -61,6 +65,10 @@ usage() {
 target="$1"
 shift
 [ -n "${BASE[$target]+x}" ] || usage
+# There is no arm64 Arch image: the two Arch cells exist for x86_64 only.
+case "$target" in
+  arch-*) [ "$(machine_arch)" = x86_64 ] || { echo "run.sh: $target runs on x86_64 only" >&2; exit 2; } ;;
+esac
 display="${DISPLAYS[$target]}"
 lint="${LINT[$target]:-0}"
 keep=0
