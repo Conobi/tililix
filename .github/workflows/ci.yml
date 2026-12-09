@@ -52,6 +52,12 @@ jobs:
         run: nix develop --command cargo fmt --all --check
       - name: actionlint
         run: nix develop --command actionlint
+      - name: Packaging script tests
+        run: |
+          set -euo pipefail
+          for t in machine-names size-gate assemble stale-outputs; do
+            nix develop --command bash "packaging/tests/$t.sh"
+          done
       - name: Smoke script self-test
         run: nix build --no-link -L .#checks.x86_64-linux.smoke-script
 
