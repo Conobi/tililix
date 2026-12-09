@@ -153,11 +153,17 @@ jobs:
         run: nix run .#smoke -- "$TARGET"
 
   nix:
-    name: Flake package and NixOS VM checks
+    name: Flake package (${{ matrix.arch }})
     needs: verify
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04, kvm: 'true' }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, kvm: 'false' }
     env:
       TILILIX_VERSION: ${{ needs.verify.outputs.version }}
     steps:
@@ -169,11 +175,12 @@ jobs:
       - id: prep
         uses: ./.github/actions/prepare-runner
         with:
-          kvm: 'true'
+          kvm: ${{ matrix.kvm }}
       - name: Flake package
         # --impure: the flake reads TILILIX_VERSION from the environment; a pure build is "dev".
         run: nix build --impure --no-link -L .#tililix
-      - name: NixOS VM smoke (needs /dev/kvm)
+      - name: NixOS VM smoke (x86_64 only, needs /dev/kvm)
+        if: matrix.arch == 'x86_64'
         env:
           KVM: ${{ steps.prep.outputs.kvm }}
         run: |
