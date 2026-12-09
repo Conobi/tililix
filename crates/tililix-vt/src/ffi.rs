@@ -873,6 +873,18 @@ pub struct GhosttyTerminalScrollViewport {
 /// Packed 16-bit terminal mode.
 pub type GhosttyMode = u16;
 
+/// The type manifest the linked library reports for its own target: every
+/// public type with its size, alignment and field offsets, as JSON.
+///
+/// Computed by Zig for the target the library was built for, so it is the
+/// layout truth on architectures upstream publishes no golden for.
+pub fn type_json() -> &'static str {
+    // SAFETY: the library returns a NUL-terminated UTF-8 string that lives as long as the process.
+    unsafe { std::ffi::CStr::from_ptr(ghostty_type_json()) }
+        .to_str()
+        .expect("the type manifest is UTF-8")
+}
+
 /// Construct a GhosttyMode from a mode value and ANSI flag.
 pub const fn ghostty_mode_new(value: u16, ansi: bool) -> GhosttyMode {
     (value & 0x7FFF) | ((ansi as u16) << 15)
@@ -1540,6 +1552,9 @@ pub type GhosttyTerminalClipboardReadFn = unsafe extern "C" fn(
 // ---------------------------------------------------------------------------
 
 extern "C" {
+    // Type manifest
+    pub(crate) fn ghostty_type_json() -> *const c_char;
+
     // Terminal lifecycle
     /// `cols` and `rows` must be non-zero; scrollback is set afterwards
     /// with `GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_{BYTES,LINES}` (default

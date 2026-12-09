@@ -1,7 +1,11 @@
 //! Source-level checks of `src/ffi.rs` against upstream's headers, symbol
 //! list and ABI manifest: typed keys, C-evaluated macros, prototypes and
 //! callbacks. See `abi_layout` for the struct layouts.
-#![cfg(all(target_arch = "x86_64", target_os = "linux", target_env = "gnu"))]
+#![cfg(all(
+    any(target_arch = "x86_64", target_arch = "aarch64"),
+    target_os = "linux",
+    target_env = "gnu"
+))]
 #![allow(dead_code)]
 
 #[path = "abi/consts.rs"]

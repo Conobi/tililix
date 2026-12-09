@@ -63,6 +63,11 @@ impl Manifest {
         self.types.get(name)
     }
 
+    /// Every type name the manifest lists.
+    pub fn type_names(&self) -> impl Iterator<Item = &String> {
+        self.types.keys()
+    }
+
     pub fn kind(&self, name: &str) -> Option<&str> {
         self.ty(name).and_then(|t| t["kind"].as_str())
     }
