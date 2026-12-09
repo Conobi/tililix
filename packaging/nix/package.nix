@@ -93,6 +93,6 @@ rustPlatform.buildRustPackage {
     homepage = "https://github.com/Conobi/tililix";
     license = lib.licenses.mit;
     mainProgram = "tililix";
-    platforms = [ "x86_64-linux" ];
+    platforms = [ "x86_64-linux" "aarch64-linux" ];
   };
 }

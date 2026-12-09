@@ -34,12 +34,6 @@ jobs:
       - uses: ./.github/actions/prepare-runner
         with:
           containers: 'false'
-      - name: Point the flake at aarch64
-        run: |
-          set -euo pipefail
-          sed -i 's/system = "x86_64-linux";/system = "aarch64-linux";/' flake.nix
-          sed -i 's/platforms = \[ "x86_64-linux" \];/platforms = [ "aarch64-linux" ];/' packaging/nix/package.nix
-          test "$(git diff --numstat | wc -l)" = 2
       - name: Gate
         run: nix develop --command scripts/aarch64-gate.sh
 
@@ -57,12 +51,6 @@ jobs:
       - uses: ./.github/actions/prepare-runner
         with:
           containers: 'false'
-      - name: Point the flake at aarch64
-        run: |
-          set -euo pipefail
-          sed -i 's/system = "x86_64-linux";/system = "aarch64-linux";/' flake.nix
-          sed -i 's/platforms = \[ "x86_64-linux" \];/platforms = [ "aarch64-linux" ];/' packaging/nix/package.nix
-          test "$(git diff --numstat | wc -l)" = 2
       # Also settles whether the Zig-deps fixed-output hash is the same on aarch64: a mismatch
       # prints the aarch64 hash on a `got:` line.
       - name: Build the package
