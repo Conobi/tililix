@@ -46,3 +46,74 @@ target_dir() {
 build_release() {
   (cd "$ROOT" && cargo build --release --locked -p tililix-gtk)
 }
+
+
+# Normalised machine architecture: x86_64 or aarch64. Argument (or `uname -m`)
+# accepts the spellings amd64 and arm64; anything else is refused, so an
+# unsupported machine can never produce a mislabelled package.
+machine_arch() {
+  local m="${1:-$(uname -m)}"
+  case "$m" in
+    x86_64 | amd64) echo x86_64 ;;
+    aarch64 | arm64) echo aarch64 ;;
+    *) die "unsupported machine '$m' (x86_64 and aarch64 only)" ;;
+  esac
+}
+
+# Debian's name for the architecture (amd64, arm64). Optional argument: see machine_arch.
+deb_arch() {
+  local a
+  a="$(machine_arch "${1:-}")" || return 1
+  case "$a" in x86_64) echo amd64 ;; aarch64) echo arm64 ;; esac
+}
+
+# RPM's name for the architecture (x86_64, aarch64). Optional argument: see machine_arch.
+rpm_arch() {
+  machine_arch "${1:-}"
+}
+
+# The name used in the binary tarball (kernel/Rust spelling). Optional argument: see machine_arch.
+tar_arch() {
+  machine_arch "${1:-}"
+}
+
+# deb_name X.Y.Z [ARCH]: file name of the .deb for ARCH (default: this machine).
+deb_name() {
+  local a
+  a="$(deb_arch "${2:-}")" || return 1
+  printf 'tililix_%s_%s.deb\n' "$1" "$a"
+}
+
+# rpm_name X.Y.Z [ARCH]: file name of the .rpm (release 1) for ARCH.
+rpm_name() {
+  local a
+  a="$(rpm_arch "${2:-}")" || return 1
+  printf 'tililix-%s-1.%s.rpm\n' "$1" "$a"
+}
+
+# tarball_name X.Y.Z [ARCH]: file name of the relocatable binary tarball for ARCH.
+tarball_name() {
+  local a
+  a="$(tar_arch "${2:-}")" || return 1
+  printf 'tililix-%s-%s-linux.tar.zst\n' "$1" "$a"
+}
+
+# File name of the source tarball (the same for every architecture).
+src_name() {
+  printf 'tililix-%s-src.tar.zst\n' "$1"
+}
+
+# load_zig_pin [ARCH]: exports ZIG_VERSION, ZIG_SHA256, ZIG_URL and ZIG_MIRROR_URL
+# from the ZIG_*_<arch> keys of packaging/zig.env; a missing key is fatal.
+load_zig_pin() {
+  local a key var
+  a="$(machine_arch "${1:-}")" || return 1
+  # shellcheck source=packaging/zig.env
+  source "$ROOT/packaging/zig.env"
+  for key in SHA256 URL MIRROR_URL; do
+    var="ZIG_${key}_${a}"
+    [ -n "${!var:-}" ] || die "packaging/zig.env has no $var"
+    export "ZIG_$key=${!var}"
+  done
+  export ZIG_VERSION
+}
