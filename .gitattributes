@@ -1,0 +1,2 @@
+# Listing screenshots: fetched by URL, not needed in source archives.
+data/screenshots export-ignore
