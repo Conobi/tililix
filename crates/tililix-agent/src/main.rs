@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod hostenv;
 mod server;
 mod session;
 

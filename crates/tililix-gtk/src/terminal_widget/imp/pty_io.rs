@@ -80,22 +80,17 @@ pub(super) fn post_wake(ctx: &glib::MainContext, f: impl FnOnce() + Send + 'stat
 /// host, normally milliseconds.
 const AGENT_SPAWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// What a pane spawned on the agent is told of its environment: the agent picks
-/// `TERM`, the pane number names the pane for the `tililix` CLI. The rest of
-/// the child's environment is the host's own.
-fn agent_env(pane_number: Option<u32>) -> tililix_pty::wire::EnvSpec {
+/// What a pane spawned on the agent is told of its environment: the
+/// Tililix-owned overlay (same rule as the local `child_env`), with `TERM`
+/// left to the agent, which knows the host's terminfo. The rest of the child's
+/// environment is the host session's own; the sandbox's is never sent.
+fn agent_env(pane_number: Option<u32>, clipboard_write: bool) -> tililix_pty::wire::EnvSpec {
+    let overlay = tililix_core::child_env::agent_overlay(pane_number, clipboard_write);
     tililix_pty::wire::EnvSpec {
         auto_term: true,
-        set: pane_number
-            .map(|n| {
-                vec![(
-                    std::ffi::OsString::from(tililix_core::child_env::PANE_VAR),
-                    n.to_string().into(),
-                )]
-            })
-            .unwrap_or_default(),
-        unset: Vec::new(),
-        unset_prefixes: Vec::new(),
+        set: overlay.set,
+        unset: overlay.unset,
+        unset_prefixes: overlay.unset_prefixes,
     }
 }
 
@@ -112,7 +107,10 @@ impl super::TerminalWidget {
         if let Some(client) = crate::host_mode::select() {
             let request = tililix_pty::wire::SpawnRequest {
                 launch: pending.to_spec(),
-                env: agent_env(pane_number),
+                env: agent_env(
+                    pane_number,
+                    !super::clipboard::current_config().writes_denied(),
+                ),
                 size: tililix_pty::wire::Size {
                     cols: INITIAL_COLS as u16,
                     rows: INITIAL_ROWS as u16,
@@ -847,5 +845,41 @@ mod wake_tests {
         assert!(!ran.load(Ordering::SeqCst), "the wake ran inline");
         while ctx.iteration(false) {}
         assert!(ran.load(Ordering::SeqCst), "the wake never ran");
+    }
+}
+
+#[cfg(test)]
+mod agent_env_tests {
+    use super::agent_env;
+
+    #[test]
+    fn an_agent_pane_is_sent_the_overlay_and_asks_the_agent_for_term() {
+        let env = agent_env(Some(3), true);
+        assert!(env.auto_term);
+        let has = |k: &str| env.set.iter().any(|(name, _)| name == k);
+        assert!(env.set.contains(&("TILILIX_PANE".into(), "3".into())));
+        assert!(env.set.contains(&("COLORTERM".into(), "truecolor".into())));
+        assert!(env.set.contains(&("TERM_PROGRAM".into(), "tililix".into())));
+        assert!(has("TERM_PROGRAM_VERSION") && has("TERM_FEATURES"));
+        assert!(!has("TERM") && !has("TERMINFO") && !has("TERMINFO_DIRS"));
+        assert!(env.unset_prefixes.contains(&"GHOSTTY_".into()));
+        assert!(env.unset_prefixes.contains(&"ALACRITTY_".into()));
+        assert!(
+            env.unset.contains(&"KITTY_WINDOW_ID".into()),
+            "foreign terminals are stripped"
+        );
+        assert!(env.unset.contains(&"TILILIX_PANE".into()));
+        let denied = agent_env(Some(3), false);
+        let features = |e: &tililix_pty::wire::EnvSpec| {
+            e.set
+                .iter()
+                .find(|(k, _)| k == "TERM_FEATURES")
+                .map(|(_, v)| v.clone())
+        };
+        assert_ne!(
+            features(&env),
+            features(&denied),
+            "the clipboard policy shows in TERM_FEATURES"
+        );
     }
 }

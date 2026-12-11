@@ -8,6 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tililix_pty::terminfo::{choose_term_in, SearchEnv};
 use tililix_pty::wire::{
@@ -29,6 +30,11 @@ const ALLOWED_SIGNALS: [i32; 6] = [
     libc::SIGCONT,
 ];
 
+/// Cap on reading the systemd user manager's environment at start.
+const SESSION_ENV_TIMEOUT: Duration = Duration::from_millis(800);
+/// Cap on the `getent passwd` shell lookup at start.
+const GETENT_TIMEOUT: Duration = Duration::from_millis(500);
+
 /// What the agent knows about the host, fixed at start.
 pub struct Host {
     /// The environment children derive theirs from.
@@ -38,11 +44,31 @@ pub struct Host {
 }
 
 impl Host {
-    /// This process's own environment and the passwd login shell.
+    /// The host session's environment (the agent's own, overridden by the
+    /// systemd user manager's) and the user's login shell: passwd, then
+    /// `getent passwd $USER`, then `$SHELL`, then `/bin/sh`.
     pub fn detect() -> Self {
+        let base_env = crate::hostenv::merge(
+            std::env::vars_os().collect(),
+            crate::hostenv::session_environment(SESSION_ENV_TIMEOUT),
+        );
+        let var = |name: &str| {
+            base_env
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.clone())
+        };
+        let preferred_shell = tililix_pty::host::passwd_login_shell()
+            .or_else(|| {
+                var("USER")
+                    .and_then(|user| crate::hostenv::getent_shell(&user, GETENT_TIMEOUT))
+                    .filter(|shell| tililix_pty::host::usable_shell(shell))
+            })
+            .or_else(|| var("SHELL").filter(|shell| tililix_pty::host::usable_shell(shell)))
+            .unwrap_or_else(|| OsString::from("/bin/sh"));
         Self {
-            base_env: std::env::vars_os().collect(),
-            preferred_shell: tililix_pty::host::preferred_shell(),
+            base_env,
+            preferred_shell,
         }
     }
 }

@@ -127,18 +127,8 @@ pub fn child_env(
     restore: &[Restore<'_>],
     clipboard_write: bool,
 ) -> Vec<(OsString, OsString)> {
-    let features = if clipboard_write {
-        TERM_FEATURES
-    } else {
-        TERM_FEATURES_NO_CLIPBOARD
-    };
-    let ours = [
-        ("TERM", term),
-        ("COLORTERM", "truecolor"),
-        ("TERM_PROGRAM", "tililix"),
-        ("TERM_PROGRAM_VERSION", crate::version::VERSION),
-        ("TERM_FEATURES", features),
-    ];
+    let [colorterm, program, version, features] = identity_vars(clipboard_write);
+    let ours = [("TERM", term), colorterm, program, version, features];
     let restore: Vec<&Restore<'_>> = restore
         .iter()
         .filter(|r| r.key != PANE_VAR && !ours.iter().any(|(k, _)| *k == r.key))
@@ -158,6 +148,53 @@ pub fn child_env(
         env.push((PANE_VAR.into(), n.to_string().into()));
     }
     env
+}
+
+/// The identity variables every Tililix child gets, `TERM` aside: the
+/// `clipboard_write` flag picks the `TERM_FEATURES` that is truthful.
+fn identity_vars(clipboard_write: bool) -> [(&'static str, &'static str); 4] {
+    [
+        ("COLORTERM", "truecolor"),
+        ("TERM_PROGRAM", "tililix"),
+        ("TERM_PROGRAM_VERSION", crate::version::VERSION),
+        (
+            "TERM_FEATURES",
+            if clipboard_write {
+                TERM_FEATURES
+            } else {
+                TERM_FEATURES_NO_CLIPBOARD
+            },
+        ),
+    ]
+}
+
+/// The Tililix-owned part of a child's environment, for a child that starts on
+/// the host agent: which variables to set, and which of the host's to remove.
+/// `TERM` is the agent's choice (`auto_term`) and `TERMINFO*` is never touched.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentOverlay {
+    pub set: Vec<(OsString, OsString)>,
+    pub unset: Vec<OsString>,
+    pub unset_prefixes: Vec<OsString>,
+}
+
+/// The overlay equivalent to [`child_env`] with no restores: same variables,
+/// same removals, applied by the agent to the host's session environment.
+pub fn agent_overlay(pane: Option<u32>, clipboard_write: bool) -> AgentOverlay {
+    let mut set: Vec<(OsString, OsString)> = identity_vars(clipboard_write)
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
+    if let Some(n) = pane {
+        set.push((PANE_VAR.into(), n.to_string().into()));
+    }
+    let mut unset: Vec<OsString> = FOREIGN_VARS.iter().map(OsString::from).collect();
+    unset.push(PANE_VAR.into());
+    AgentOverlay {
+        set,
+        unset,
+        unset_prefixes: FOREIGN_PREFIXES.iter().map(OsString::from).collect(),
+    }
 }
 
 /// Whether an inherited `key` is dropped: a foreign identity variable, one of
@@ -502,5 +539,96 @@ mod tests {
         );
         assert_eq!(values_of(&env, "TERM"), vec![b"xterm-256color".to_vec()]);
         assert_eq!(values_of(&env, "TILILIX_PANE"), vec![b"7".to_vec()]);
+    }
+
+    /// What the agent does with an overlay, mirrored here: drop `unset`, the
+    /// prefixes and what `set` replaces, then add `set`.
+    fn apply(base: &[(OsString, OsString)], overlay: &AgentOverlay) -> Vec<(OsString, OsString)> {
+        let mut env: Vec<_> = base
+            .iter()
+            .filter(|(key, _)| {
+                !overlay.unset.contains(key)
+                    && !overlay
+                        .unset_prefixes
+                        .iter()
+                        .any(|p| key.as_encoded_bytes().starts_with(p.as_encoded_bytes()))
+                    && !overlay.set.iter().any(|(k, _)| k == key)
+            })
+            .cloned()
+            .collect();
+        env.extend(overlay.set.iter().cloned());
+        env
+    }
+
+    fn sample_base() -> Vec<(OsString, OsString)> {
+        [
+            ("PATH", "/usr/bin"),
+            ("HOME", "/home/u"),
+            ("TERM", "dumb"),
+            ("COLORTERM", "24bit"),
+            ("TERM_PROGRAM", "other"),
+            ("TERM_PROGRAM_VERSION", "9"),
+            ("TERM_FEATURES", "x"),
+            ("TILILIX_PANE", "99"),
+            ("GHOSTTY_RESOURCES_DIR", "/g"),
+            ("ALACRITTY_LOG", "/a"),
+            ("KITTY_WINDOW_ID", "3"),
+            ("WEZTERM_PANE", "1"),
+            ("TERMINFO", "/mine"),
+        ]
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .to_vec()
+    }
+
+    fn sorted_without_term(mut env: Vec<(OsString, OsString)>) -> Vec<(OsString, OsString)> {
+        env.retain(|(k, _)| k != "TERM");
+        env.sort();
+        env
+    }
+
+    /// The agent applies the overlay to the host's environment; the local path
+    /// applies `child_env` to the sandbox's. Both must give a child the same
+    /// view of what Tililix owns.
+    #[test]
+    fn the_overlay_and_child_env_agree_on_one_environment() {
+        for (pane, clipboard) in [
+            (Some(3), true),
+            (Some(3), false),
+            (None, true),
+            (None, false),
+        ] {
+            let local = child_env(sample_base(), "xterm-256color", pane, &[], clipboard);
+            let remote = apply(&sample_base(), &agent_overlay(pane, clipboard));
+            assert_eq!(
+                sorted_without_term(local),
+                sorted_without_term(remote),
+                "pane {pane:?} clipboard {clipboard}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_overlay_never_names_term_or_terminfo() {
+        let overlay = agent_overlay(Some(1), true);
+        for name in overlay.set.iter().map(|(k, _)| k).chain(&overlay.unset) {
+            assert!(
+                name != "TERM" && name != "TERMINFO" && name != "TERMINFO_DIRS",
+                "{name:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_overlay_sets_the_pane_only_when_there_is_one() {
+        let with = agent_overlay(Some(7), true);
+        assert!(with
+            .set
+            .contains(&(OsString::from(PANE_VAR), OsString::from("7"))));
+        let without = agent_overlay(None, true);
+        assert!(!without.set.iter().any(|(k, _)| k == PANE_VAR));
+        assert!(
+            without.unset.contains(&OsString::from(PANE_VAR)),
+            "an inherited pane number must not leak"
+        );
     }
 }
