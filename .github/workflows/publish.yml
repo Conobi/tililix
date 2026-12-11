@@ -50,5 +50,288 @@ jobs:
                    "tililix-${version}-1.x86_64.rpm" "tililix-${version}-1.aarch64.rpm" \
                    "tililix-${version}-x86_64-linux.tar.zst" "tililix-${version}-aarch64-linux.tar.zst"; do
             test -f "assets/$f"
-            grep -F "  $f" assets/SHA256SUMS
+            awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' assets/SHA256SUMS
           done
+
+  # The repositories are rebuilt from the live site plus this release and every older published release the
+  # live site lacks (a publish that GitHub cancelled while queued is brought back by the next one). Only the
+  # missing packages are added and signed. One deploy at a time: a second publish waits instead of racing.
+  repos:
+    name: Publish the apt and dnf repositories
+    needs: guard
+    runs-on: ubuntu-24.04
+    environment: packages
+    concurrency:
+      group: tililix-worker
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    outputs:
+      previous: ${{ steps.live.outputs.version }}
+      deployed: ${{ steps.deploy.outputs.deployed }}
+      deployed_version: ${{ steps.deployed.outputs.version }}
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: refs/tags/${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Download and check the release packages
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets
+          (cd assets && sha256sum -c SHA256SUMS)
+          for f in "tililix_${version}_amd64.deb" "tililix_${version}_arm64.deb" \
+                   "tililix-${version}-1.x86_64.rpm" "tililix-${version}-1.aarch64.rpm"; do
+            test -f "assets/$f"
+            awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' assets/SHA256SUMS
+          done
+      - name: Download the older published releases the live site lacks
+        env:
+          FIRST_PUBLISH: ${{ vars.REPOS_FIRST_PUBLISH }}
+        run: |
+          set -euo pipefail
+          mkdir catchup
+          git fetch --quiet origin main
+          allow=()
+          if [ "$FIRST_PUBLISH" = true ]; then
+            echo "::warning::REPOS_FIRST_PUBLISH is set: an empty live site is accepted and every published release is added again. Delete the variable once the first release is live."
+            allow=(--allow-empty)
+          fi
+          candidates="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 200 --json tagName --jq '.[].tagName' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } |
+            { grep -vx "$TAG" || true; } | sed 's/^v//' | sort -V)"
+          [ -n "$candidates" ] || { echo "No other published release."; exit 0; }
+          # shellcheck disable=SC2086 # one argument per version
+          missing="$(packaging/repos/run-builder.sh -- python3 -I /repo/tililix_repo.py missing \
+            --base https://tililix.cono.bi --key /repo/tililix.asc "${allow[@]}" --versions $candidates)"
+          for v in $missing; do
+            # The same rule as the guard job: only releases whose tag is on main are ever published.
+            git merge-base --is-ancestor "$(git rev-parse "refs/tags/v$v^{commit}")" origin/main ||
+              { echo "::error::v$v is not on main"; exit 1; }
+            dir="catchup/$v"
+            mkdir "$dir"
+            gh release download "v$v" --repo "$GITHUB_REPOSITORY" --dir "$dir" \
+              --pattern '*.deb' --pattern '*.rpm' --pattern SHA256SUMS || true
+            if ! ls "$dir"/*.deb "$dir"/*.rpm > /dev/null 2>&1; then
+              echo "::notice::v$v has no deb or rpm: nothing to add"
+              rm -rf "$dir"
+              continue
+            fi
+            # Every package must be listed in its own release's SHA256SUMS, and match it.
+            (cd "$dir" && sha256sum -c --ignore-missing SHA256SUMS)
+            for f in "$dir"/*.deb "$dir"/*.rpm; do
+              [ -e "$f" ] || continue
+              awk -v f="$(basename "$f")" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' "$dir/SHA256SUMS"
+            done
+            rm "$dir/SHA256SUMS"
+            echo "Catching up v$v"
+          done
+      - name: Write the signing material
+        env:
+          GPG_SIGNING_KEY: ${{ secrets.GPG_SIGNING_KEY }}
+          GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir "$RUNNER_TEMP/secrets"
+          printf '%s\n' "$GPG_SIGNING_KEY" > "$RUNNER_TEMP/secrets/key.asc"
+          printf '%s' "$GPG_PASSPHRASE" > "$RUNNER_TEMP/secrets/pass"
+      - name: Build the signed tree
+        env:
+          PRIMARY: ${{ vars.GPG_FINGERPRINT }}
+          FIRST_PUBLISH: ${{ vars.REPOS_FIRST_PUBLISH }}
+        run: |
+          set -euo pipefail
+          mkdir packaging/repos/public
+          allow=0
+          if [ "$FIRST_PUBLISH" = true ]; then allow=1; fi
+          packaging/repos/run-builder.sh \
+            -v "$RUNNER_TEMP/secrets:/secrets:ro" -v "$PWD/assets:/assets:ro" -v "$PWD/catchup:/catchup:ro" \
+            -v "$PWD/packaging/repos/public:/out" \
+            -e "TILILIX_VERSION=${TAG#v}" -e "TILILIX_PRIMARY_FPR=$PRIMARY" \
+            -e TILILIX_BASE_URL=https://tililix.cono.bi -e "TILILIX_ALLOW_EMPTY=$allow" \
+            -- sh /repo/build-tree.sh
+      - name: Remove the signing material
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/secrets"
+      - name: Install wrangler
+        working-directory: packaging/repos
+        run: npm ci --ignore-scripts
+      - name: Note the version that is live now
+        id: live
+        working-directory: packaging/repos
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          FIRST_PUBLISH: ${{ vars.REPOS_FIRST_PUBLISH }}
+        run: |
+          set -euo pipefail
+          id=""
+          if out="$(npx --no-install wrangler deployments status --json 2> /dev/null)"; then
+            id="$(printf '%s\n' "$out" | sed -n '/^{/,$p' | jq -r '[.versions[] | select(.percentage == 100)][0].version_id // empty')"
+          fi
+          if [ -z "$id" ] && [ "$FIRST_PUBLISH" != true ]; then
+            echo "::error::Cannot read the Worker version that is live now, so a failed install check could not be rolled back."
+            exit 1
+          fi
+          echo "version=$id" >> "$GITHUB_OUTPUT"
+      # The token is scoped to the one Worker (no zone access), so this uploads a version and deploys it,
+      # which only touches the Worker's own endpoints; `wrangler deploy` would also read the zone's routes.
+      - name: Upload the new version
+        id: upload
+        working-directory: packaging/repos
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          WRANGLER_OUTPUT_FILE_PATH: ${{ runner.temp }}/wrangler-upload.json
+        run: |
+          set -euo pipefail
+          npx --no-install wrangler versions upload --message "tililix ${TAG#v}"
+          id="$(python3 -I wrangler_output.py "$WRANGLER_OUTPUT_FILE_PATH")"
+          echo "version=$id" >> "$GITHUB_OUTPUT"
+      - name: Deploy
+        id: deploy
+        working-directory: packaging/repos
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          UPLOADED: ${{ steps.upload.outputs.version }}
+        run: |
+          set -euo pipefail
+          npx --no-install wrangler versions deploy "${UPLOADED}@100%" --yes --message "tililix ${TAG#v}"
+          echo "deployed=true" >> "$GITHUB_OUTPUT"
+      - name: Note the version just deployed
+        id: deployed
+        working-directory: packaging/repos
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+          UPLOADED: ${{ steps.upload.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$(npx --no-install wrangler deployments status --json 2> /dev/null)"
+          id="$(printf '%s\n' "$out" | sed -n '/^{/,$p' | jq -r '[.versions[] | select(.percentage == 100)][0].version_id // empty')"
+          [ "$id" = "$UPLOADED" ] || { echo "::error::The live version is not the one just deployed."; exit 1; }
+          echo "version=$id" >> "$GITHUB_OUTPUT"
+
+  repos-check:
+    name: Install check (${{ matrix.image }}, ${{ matrix.arch }})
+    needs: [guard, repos]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'docker.io/library/debian:13', arch: x86_64, runner: ubuntu-24.04 }
+          - { image: 'docker.io/library/ubuntu:26.04', arch: x86_64, runner: ubuntu-24.04 }
+          - { image: 'docker.io/library/fedora:43', arch: x86_64, runner: ubuntu-24.04 }
+          - { image: 'docker.io/library/fedora:44', arch: x86_64, runner: ubuntu-24.04 }
+          - { image: 'docker.io/library/debian:13', arch: aarch64, runner: ubuntu-24.04-arm }
+          - { image: 'docker.io/library/ubuntu:26.04', arch: aarch64, runner: ubuntu-24.04-arm }
+          - { image: 'docker.io/library/fedora:43', arch: aarch64, runner: ubuntu-24.04-arm }
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      CONTAINER_ENGINE: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ github.event.release.tag_name }}
+      - name: Fetch the previous release's package, if it has one for this architecture
+        id: prev
+        env:
+          IMAGE: ${{ matrix.image }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir prev
+          previous="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+              --limit 100 --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
+            { cat; echo "$TAG"; } | sort -uV | grep -x -B1 "$TAG" | head -n1)"
+          if [ "$previous" = "$TAG" ] || [ -z "$previous" ]; then
+            echo "::notice::No earlier release: the upgrade check is skipped"
+            exit 0
+          fi
+          pv="${previous#v}"
+          case "$IMAGE" in
+            *fedora*) pattern="tililix-${pv}-1.${ARCH}.rpm" ;;
+            *) pattern="tililix_${pv}_$([ "$ARCH" = x86_64 ] && echo amd64 || echo arm64).deb" ;;
+          esac
+          if gh release download "$previous" --repo "$GITHUB_REPOSITORY" --pattern "$pattern" --dir prev; then
+            echo "file=prev/$pattern" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::$previous has no $pattern: the upgrade check is skipped for this leg"
+          fi
+      - name: Install${{ steps.prev.outputs.file && ' and upgrade' || '' }} from the live repository
+        env:
+          IMAGE: ${{ matrix.image }}
+          PREV: ${{ steps.prev.outputs.file }}
+        run: |
+          set -euo pipefail
+          packaging/repos/check-install.sh "$IMAGE" https://tililix.cono.bi "${TAG#v}" ${PREV:+"$PREV"}
+
+  # If the live site fails its install check (or the check does not finish), put back the exact version that was
+  # live before this deploy, unless another publish has deployed since. Same group as `repos`: never concurrent.
+  repos-rollback:
+    name: Roll the repositories back
+    needs: [repos, repos-check]
+    if: ${{ always() && needs.repos.outputs.deployed == 'true' && needs.repos-check.result != 'success' }}
+    runs-on: ubuntu-24.04
+    environment: packages
+    concurrency:
+      group: tililix-worker
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      PREVIOUS: ${{ needs.repos.outputs.previous }}
+      DEPLOYED: ${{ needs.repos.outputs.deployed_version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ github.event.release.tag_name }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install wrangler
+        working-directory: packaging/repos
+        run: npm ci --ignore-scripts
+      - name: Roll back
+        working-directory: packaging/repos
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: 'false'
+        run: |
+          set -euo pipefail
+          uuid='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          if ! [[ "$PREVIOUS" =~ $uuid ]]; then
+            echo "::error::No earlier Worker version to go back to (first publish?). Delete the Worker by hand: see the operations notes."
+            exit 1
+          fi
+          out="$(npx --no-install wrangler deployments status --json 2> /dev/null)"
+          live="$(printf '%s\n' "$out" | sed -n '/^{/,$p' | jq -r '[.versions[] | select(.percentage == 100)][0].version_id // empty')"
+          if [ "$live" != "$DEPLOYED" ]; then
+            echo "::error::Another deploy replaced this one; not rolling back over it. Check the live site by hand."
+            exit 1
+          fi
+          npx --no-install wrangler rollback "$PREVIOUS" --yes --message "install check failed for ${TAG}"

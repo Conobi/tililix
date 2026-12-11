@@ -1,0 +1,8 @@
+{
+  "name": "tililix-worker",
+  "private": true,
+  "description": "Pins the wrangler that deploys the package repositories",
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}
