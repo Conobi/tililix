@@ -29,13 +29,15 @@ We offer pretty cool features:
 [tililix-demo.webm](https://github.com/user-attachments/assets/fb48cf70-e517-4dc9-a792-eedc88afadbe)
 
 ## Install
+> [!IMPORTANT]
+> **Tililix needs GTK 4.16 and libadwaita 1.6 or newer.**  
+> Both `x86_64` and `arm64` are supported, on Linux.
 
-Tililix runs on x86_64 and arm64 Linux, and needs GTK 4.16 and libadwaita 1.6 or newer.
-
-The apt and dnf repositories are signed with the key `7C57 B09E 53EB 0ECE E2C7 0578 027A FD31 F3F0 EA26`.
+> [!NOTE]
+> The apt and dnf repositories are signed with the key `7C57 B09E 53EB 0ECE E2C7 0578 027A FD31 F3F0 EA26`.
 
 <details>
-<summary>Debian 13, Ubuntu 26.04 and later</summary>
+<summary><b>Debian 13, Ubuntu 26.04 and later</b></summary>
 
 Add the repository once, then `apt` installs and upgrades Tililix like any other package:
 
@@ -50,7 +52,7 @@ sudo apt install tililix
 </details>
 
 <details>
-<summary>Fedora 43 and later</summary>
+<summary><b>Fedora 43 and later</b></summary>
 
 Add the repository once, then `dnf` installs and upgrades Tililix like any other package:
 
@@ -64,7 +66,7 @@ The first install asks you to import the repository key: check that its fingerpr
 </details>
 
 <details>
-<summary>Flatpak</summary>
+<summary><b>Flatpak</b></summary>
 
 Download the bundle for your machine from the [latest release](https://github.com/Conobi/tililix/releases/latest), `tililix-<version>-x86_64.flatpak` or `tililix-<version>-aarch64.flatpak`, then install it from the folder you saved it in:
 
@@ -77,9 +79,9 @@ The first install also fetches the GNOME runtime from Flathub. Install a newer b
 </details>
 
 <details>
-<summary>Arch Linux</summary>
+<summary><b>Arch Linux</b></summary>
 
-Tililix is not on the AUR yet. Until it is, every release carries its PKGBUILDs, for x86_64:
+Tililix is not on the AUR yet. Until then, every release carries its PKGBUILDs, for x86_64 only:
 
 ```sh
 mkdir tililix-bin && cd tililix-bin
@@ -92,7 +94,7 @@ makepkg -si
 </details>
 
 <details>
-<summary>NixOS and Nix</summary>
+<summary><b>NixOS/Nix</b></summary>
 
 ```sh
 nix run --accept-flake-config github:Conobi/tililix
@@ -103,7 +105,7 @@ Nix then downloads Tililix from its cache, `tililix.cachix.org`, instead of buil
 </details>
 
 <details>
-<summary>Other Linux</summary>
+<summary><b>Other Linux</b></summary>
 
 Each release has a `tililix-<version>-<arch>-linux.tar.zst` (`x86_64` or `aarch64`) for any glibc at least as new as Debian 13's. `SHA256SUMS` lists every file attached to a release.
 
