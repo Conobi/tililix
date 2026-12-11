@@ -14,7 +14,7 @@ use tililix_pty::wire::{
     EnvSpec, ErrorCode, ForegroundInfo, LaunchKind, LaunchSpec, Message, QueryReply, SpawnReply,
     SpawnRequest, PROTOCOL_VERSION,
 };
-use tililix_pty::{spawn_pty, Launch, PtyError, PtyProcess};
+use tililix_pty::{spawn_local, Launch, LocalProcess, PtyError};
 
 /// Most live panes one agent serves; a client asking for more is refused.
 pub const MAX_PANES: usize = 256;
@@ -80,7 +80,7 @@ pub(crate) fn refused(code: ErrorCode, text: impl Into<String>) -> Outcome {
 /// The panes of one connection and the rules for touching them.
 pub struct Session {
     host: Host,
-    panes: BTreeMap<u64, PtyProcess>,
+    panes: BTreeMap<u64, LocalProcess>,
     next_pane: u64,
     max_panes: usize,
     /// Closed panes still being hung up on their own threads; they count
@@ -259,7 +259,7 @@ impl Session {
             .then(|| choose_term_in(&SearchEnv::from_pairs(&without_term)));
         let env = compose_env(&self.host.base_env, &request.env, term);
         let size = request.size;
-        let process = match spawn_pty(
+        let process = match spawn_local(
             &launch,
             &env,
             size.cols,
@@ -291,7 +291,7 @@ impl Session {
 /// Drops `process` (SIGHUP, a grace period, SIGKILL) on a thread of its own,
 /// so a child that ignores SIGHUP never stalls the other panes. `counter`
 /// counts the thread until the process is gone.
-fn hang_up_in_background(process: PtyProcess, counter: &Arc<AtomicUsize>) {
+fn hang_up_in_background(process: LocalProcess, counter: &Arc<AtomicUsize>) {
     counter.fetch_add(1, Ordering::AcqRel);
     let guard = InFlight(Arc::clone(counter));
     let spawned = std::thread::Builder::new()

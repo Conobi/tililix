@@ -10,6 +10,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use crate::wire::{LaunchKind, LaunchSpec};
 use crate::PtyError;
 
 /// Search path when the process has no `PATH`, as glibc's `execvp` assumes.
@@ -122,14 +123,12 @@ impl Launch {
         if self.login_shell {
             return None;
         }
-        let argv0 = Path::new(self.argv.first()?);
-        let name = argv0.file_name().unwrap_or(argv0.as_os_str());
-        let title: String = name
-            .to_string_lossy()
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
-        (!title.is_empty()).then_some(title)
+        command_title(self.argv.first()?)
+    }
+
+    /// Whether this runs the user's login shell (as opposed to a command).
+    pub fn is_login_shell(&self) -> bool {
+        self.login_shell
     }
 }
 
@@ -177,9 +176,149 @@ pub(crate) fn is_executable(path: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
+/// The pane title for a command whose `argv[0]` is `argv0`: its file name, with
+/// control characters dropped; `None` when nothing is left.
+pub fn command_title(argv0: &OsStr) -> Option<String> {
+    let argv0 = Path::new(argv0);
+    let name = argv0.file_name().unwrap_or(argv0.as_os_str());
+    let title: String = name
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    (!title.is_empty()).then_some(title)
+}
+
+/// What a pane will run, in the form its process mode needs: a validated
+/// [`Launch`] for the sandbox's own filesystem, or a [`LaunchSpec`] the host
+/// agent resolves on the host (the sandbox cannot see the host's programs).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PaneLaunch {
+    Local(Launch),
+    Agent(LaunchSpec),
+}
+
+impl From<Launch> for PaneLaunch {
+    fn from(launch: Launch) -> Self {
+        Self::Local(launch)
+    }
+}
+
+impl PaneLaunch {
+    /// The pane title to show until the child sets one; see [`Launch::title`].
+    pub fn title(&self) -> Option<String> {
+        match self {
+            Self::Local(launch) => launch.title(),
+            Self::Agent(LaunchSpec {
+                kind: LaunchKind::Command { argv },
+                ..
+            }) => command_title(argv.first()?),
+            Self::Agent(_) => None,
+        }
+    }
+
+    /// This launch as a spec for the agent: a command stays strict, a login
+    /// shell keeps its program and falls back like a pane opened from the UI.
+    pub fn to_spec(&self) -> LaunchSpec {
+        match self {
+            Self::Agent(spec) => spec.clone(),
+            Self::Local(launch) if launch.is_login_shell() => LaunchSpec {
+                kind: LaunchKind::Shell {
+                    shell: Some(launch.program().as_os_str().to_owned()),
+                },
+                cwds: vec![launch.cwd().as_os_str().to_owned()],
+                strict: false,
+            },
+            Self::Local(launch) => LaunchSpec {
+                kind: LaunchKind::Command {
+                    argv: launch.argv().to_vec(),
+                },
+                cwds: vec![launch.cwd().as_os_str().to_owned()],
+                strict: true,
+            },
+        }
+    }
+
+    /// This launch as a validated local one, for a pane that has to run in the
+    /// sandbox after all. A spec falls back like the UI's panes: first existing
+    /// absolute candidate directory else `/`; its shell, else `$SHELL`, else `/bin/sh`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Launch::command`] for a command that is not found.
+    pub fn to_local(&self) -> Result<Launch, PtyError> {
+        match self {
+            Self::Local(launch) => Ok(launch.clone()),
+            Self::Agent(spec) => {
+                let cwd = spec
+                    .cwds
+                    .iter()
+                    .map(Path::new)
+                    .find(|dir| dir.is_absolute() && dir.is_dir())
+                    .unwrap_or(Path::new("/"));
+                match &spec.kind {
+                    LaunchKind::Command { argv } => Launch::command(argv, cwd),
+                    LaunchKind::Shell { shell } => {
+                        let wanted = shell.clone().unwrap_or_else(default_shell);
+                        Launch::login_shell(&wanted, cwd)
+                            .or_else(|_| Launch::login_shell(OsStr::new("/bin/sh"), cwd))
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pane_launch_titles_like_the_launch_it_wraps() {
+        let launch = Launch::command(&["/bin/sh".into()], Path::new("/")).expect("sh");
+        assert_eq!(PaneLaunch::from(launch).title().as_deref(), Some("sh"));
+        let spec = LaunchSpec {
+            kind: LaunchKind::Command {
+                argv: vec!["/usr/bin/btop".into()],
+            },
+            cwds: vec![],
+            strict: true,
+        };
+        assert_eq!(PaneLaunch::Agent(spec).title().as_deref(), Some("btop"));
+        let shell = LaunchSpec {
+            kind: LaunchKind::Shell { shell: None },
+            cwds: vec![],
+            strict: false,
+        };
+        assert_eq!(PaneLaunch::Agent(shell).title(), None);
+    }
+
+    #[test]
+    fn a_launch_becomes_a_spec_and_a_spec_a_launch() {
+        let login = Launch::login_shell(OsStr::new("/bin/sh"), Path::new("/")).expect("sh");
+        let spec = PaneLaunch::from(login).to_spec();
+        assert!(matches!(&spec.kind, LaunchKind::Shell { shell: Some(s) } if s == "/bin/sh"));
+        assert_eq!(spec.cwds, vec![OsString::from("/")]);
+        assert!(!spec.strict);
+
+        let command =
+            Launch::command(&["/bin/sh".into(), "-c".into()], Path::new("/")).expect("sh");
+        let spec = PaneLaunch::from(command).to_spec();
+        assert!(matches!(&spec.kind, LaunchKind::Command { argv } if argv.len() == 2));
+        assert!(spec.strict);
+
+        let back = PaneLaunch::Agent(LaunchSpec {
+            kind: LaunchKind::Shell {
+                shell: Some("tililix-no-such-shell".into()),
+            },
+            cwds: vec!["/nonexistent".into(), "/tmp".into()],
+            strict: false,
+        })
+        .to_local()
+        .expect("falls back to /bin/sh in an existing directory");
+        assert_eq!(back.program(), Path::new("/bin/sh"));
+        assert_eq!(back.cwd(), Path::new("/tmp"));
+    }
 
     #[test]
     fn a_given_path_decides_where_a_bare_name_resolves() {

@@ -116,7 +116,7 @@ impl super::TerminalWidget {
             0,
         )
         .expect("PTY spawn should succeed");
-        log::info!("PTY spawned, child PID = {}", pty_process.child_pid());
+        log::info!("PTY spawned, child PID = {:?}", pty_process.child_pid());
 
         let wakeup = Arc::new(
             tililix_pty::eventfd::EventFd::new().expect("an eventfd for the parse thread"),

@@ -3,7 +3,7 @@
 //! Everything the child needs (program, argv, envp, cwd) is encoded as C
 //! strings here, before the fork; the child itself only `chdir`s and `execve`s
 //! (see `crate::ffi`). The parent keeps the master fd and child pid in
-//! [`PtyProcess`].
+//! [`LocalProcess`].
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
@@ -18,8 +18,8 @@ use crate::{Launch, PtyError};
 /// When dropped, the child is hung up and reaped (see the [`Drop`] impl), so
 /// the shell is never leaked as an orphan reparented to init or a zombie
 /// nothing waits on. The master fd itself closes when the last
-/// [`PtyProcess::master`] clone drops, which may be after this handle.
-pub struct PtyProcess {
+/// [`LocalProcess::master`] clone drops, which may be after this handle.
+pub struct LocalProcess {
     /// Master file descriptor, shared with the reader and the writer.
     master_fd: Arc<OwnedFd>,
     /// PID of the child (shell) process.
@@ -29,7 +29,7 @@ pub struct PtyProcess {
     reaped: AtomicBool,
 }
 
-impl PtyProcess {
+impl LocalProcess {
     /// The master fd shared with the reader and the writer; it closes when the last holder drops.
     pub fn master(&self) -> Arc<OwnedFd> {
         Arc::clone(&self.master_fd)
@@ -184,7 +184,7 @@ impl PtyProcess {
 }
 
 /// A job in a PTY's foreground other than the pane's own process; see
-/// [`PtyProcess::foreground_job`].
+/// [`LocalProcess::foreground_job`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundJob {
     /// The process group id, which is also its leader's pid.
@@ -201,8 +201,8 @@ fn process_name(pid: libc::pid_t) -> Option<String> {
     (!comm.is_empty()).then(|| String::from_utf8_lossy(comm).into_owned())
 }
 
-impl Drop for PtyProcess {
-    /// Hangs up and reaps the child so a dropped `PtyProcess` never leaks the
+impl Drop for LocalProcess {
+    /// Hangs up and reaps the child so a dropped `LocalProcess` never leaks the
     /// shell — neither as an orphan reparented to init nor as a zombie no one
     /// waits on.
     ///
@@ -216,7 +216,7 @@ impl Drop for PtyProcess {
     /// Each phase is [`Self::reap_within`], ~100 ms of non-blocking polling, so
     /// a wedged child costs at most a brief bounded delay, never an indefinite
     /// freeze. This handle's reference to the master fd is released after
-    /// this method; the fd closes once every [`PtyProcess::master`] clone has
+    /// this method; the fd closes once every [`LocalProcess::master`] clone has
     /// dropped too.
     fn drop(&mut self) {
         if self.is_reaped() {
@@ -244,7 +244,7 @@ impl Drop for PtyProcess {
 /// # Errors
 ///
 /// Returns [`PtyError::Ioctl`] if the `TIOCSWINSZ` ioctl fails.
-fn set_window_size(
+pub(crate) fn set_window_size(
     fd: BorrowedFd<'_>,
     cols: u16,
     rows: u16,
@@ -285,7 +285,7 @@ pub(crate) fn spawn(
     launch: &Launch,
     env: &[(OsString, OsString)],
     size: libc::winsize,
-) -> Result<PtyProcess, PtyError> {
+) -> Result<LocalProcess, PtyError> {
     let program = c_string(launch.program().as_os_str(), "the program path")?;
     let cwd = c_string(launch.cwd().as_os_str(), "the working directory")?;
     let argv = launch
@@ -310,7 +310,7 @@ pub(crate) fn spawn(
         &size,
     )
     .map_err(PtyError::ForkPty)?;
-    let process = PtyProcess {
+    let process = LocalProcess {
         master_fd: Arc::new(master_fd),
         child_pid,
         reaped: AtomicBool::new(false),
@@ -327,7 +327,7 @@ mod tests {
     use std::os::unix::io::AsRawFd;
 
     /// Spawns `argv` in `/` with this process's environment on an 80x24 PTY.
-    fn spawn_argv(argv: &[&str]) -> PtyProcess {
+    fn spawn_argv(argv: &[&str]) -> LocalProcess {
         let argv: Vec<std::ffi::OsString> = argv.iter().map(std::ffi::OsString::from).collect();
         let launch =
             Launch::command(&argv, std::path::Path::new("/")).expect("test program exists");
@@ -382,7 +382,7 @@ mod tests {
         assert_eq!(process.cwd(), None);
     }
 
-    /// Dropping a [`PtyProcess`] hangs up and reaps its child, so a shell whose
+    /// Dropping a [`LocalProcess`] hangs up and reaps its child, so a shell whose
     /// terminal is torn down is neither orphaned nor left a zombie.
     ///
     /// A long `sleep` stands in for a shell that would otherwise outlive the
@@ -438,7 +438,7 @@ mod tests {
     }
 
     /// Dropping the process releases only its own reference: a reader or
-    /// writer holding [`PtyProcess::master`] keeps the fd open until it drops.
+    /// writer holding [`LocalProcess::master`] keeps the fd open until it drops.
     #[test]
     fn the_master_outlives_the_process_while_shared() {
         let process = spawn_argv(&["/bin/sleep", "5"]);
@@ -478,7 +478,7 @@ mod tests {
 
     /// Polls `process.foreground_job()` until `done` holds, for at most 5 s.
     fn wait_for_job(
-        process: &PtyProcess,
+        process: &LocalProcess,
         done: impl Fn(&Option<ForegroundJob>) -> bool,
     ) -> Option<ForegroundJob> {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

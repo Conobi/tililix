@@ -44,10 +44,13 @@
 #[allow(unsafe_code)]
 mod ffi;
 mod launch;
+mod process;
 mod spawn;
 
 pub use ffi::trim_heap;
 
+mod agent_process;
+pub mod client;
 pub mod eventfd;
 pub mod frame;
 pub mod host;
@@ -58,8 +61,9 @@ pub mod terminfo;
 pub mod wire;
 pub mod writer;
 
-pub use launch::{default_shell, Launch};
-pub use spawn::{ForegroundJob, PtyProcess};
+pub use launch::{command_title, default_shell, Launch, PaneLaunch};
+pub use process::PtyProcess;
+pub use spawn::{ForegroundJob, LocalProcess};
 
 /// Errors that can occur during PTY operations.
 #[derive(Debug, thiserror::Error)]
@@ -112,7 +116,7 @@ pub enum PtyError {
 /// Spawns `launch` in a new PTY of `cols` x `rows` (pixel size `x_pixels` x
 /// `y_pixels`) with exactly `env` as its environment.
 ///
-/// The master is non-blocking and shared through `PtyProcess::master`. Program
+/// The master is non-blocking and shared through [`PtyProcess::master`]. Program
 /// resolution and the directory check already happened when `launch` was built;
 /// every string is encoded before the fork, so the child allocates nothing.
 ///
@@ -127,6 +131,23 @@ pub fn spawn_pty(
     x_pixels: u16,
     y_pixels: u16,
 ) -> Result<PtyProcess, PtyError> {
+    spawn_local(launch, env, cols, rows, x_pixels, y_pixels).map(PtyProcess::from)
+}
+
+/// [`spawn_pty`] returning the concrete [`LocalProcess`], for the host agent,
+/// which reaps and hangs up its children itself.
+///
+/// # Errors
+///
+/// As [`spawn_pty`].
+pub fn spawn_local(
+    launch: &Launch,
+    env: &[(std::ffi::OsString, std::ffi::OsString)],
+    cols: u16,
+    rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
+) -> Result<LocalProcess, PtyError> {
     let size = libc::winsize {
         ws_row: rows,
         ws_col: cols,
