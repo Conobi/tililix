@@ -35,9 +35,6 @@ We offer pretty cool features:
 > **Tililix needs GTK 4.16 and libadwaita 1.6 or newer.**  
 > Both `x86_64` and `arm64` are supported, on Linux.
 
-> [!NOTE]
-> The apt and dnf repositories are signed with the key `7C57 B09E 53EB 0ECE E2C7 0578 027A FD31 F3F0 EA26`.
-
 <details>
 <summary><b>Debian 13, Ubuntu 26.04 and later</b></summary>
 
@@ -130,6 +127,9 @@ If Nix prints `ignoring untrusted substituter`, your user is not trusted by the 
 Each release has a `tililix-<version>-<arch>-linux.tar.zst` (`x86_64` or `aarch64`) for any glibc at least as new as Debian 13's. `SHA256SUMS` lists every file attached to a release.
 
 </details>
+
+> [!NOTE] 
+> The apt and dnf repositories are signed with the key `7C57 B09E 53EB 0ECE E2C7 0578 027A FD31 F3F0 EA26`. 
 
 ### Build from source
 
