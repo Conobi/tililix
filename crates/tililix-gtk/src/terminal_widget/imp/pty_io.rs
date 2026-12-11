@@ -252,7 +252,7 @@ impl super::TerminalWidget {
         let on_started: Box<dyn FnOnce(u64) + Send> = Box::new(move |tid| {
             post_wake(&main_ctx, move || {
                 crate::priority::boost_thread(
-                    &crate::priority::Rtkit,
+                    crate::priority::system_backend(),
                     tid,
                     crate::priority::PARSE_THREAD_NICE,
                     crate::priority::BoostTarget::Parse,

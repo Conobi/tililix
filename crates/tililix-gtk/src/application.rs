@@ -879,7 +879,7 @@ mod imp {
             crate::compositor_blur::probe(&display);
             // Before any pane exists: the boost is asynchronous and never
             // delays startup; shells forked later start at nice 0 either way.
-            crate::priority::boost_main_thread(&crate::priority::Rtkit);
+            crate::priority::boost_main_thread(crate::priority::system_backend());
             crate::host_mode::warm_up();
 
             // Fonts installed or removed while running: the panes draw through the

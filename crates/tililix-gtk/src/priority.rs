@@ -1,7 +1,7 @@
 //! Raises the GTK main thread to nice −10, so input and Ctrl+C stay prompt while panes hog
 //! the CPU, and each parse thread to −5, so a flooding pane is not preempted inside the
-//! terminal lock by nice-0 work while the main thread waits for it. rtkit is the backend today;
-//! a Flatpak build adds the xdg-desktop-portal Realtime backend behind the same trait.
+//! terminal lock by nice-0 work while the main thread waits for it. rtkit is the backend outside
+//! a Flatpak; inside one, the xdg-desktop-portal Realtime portal is, behind the same trait.
 //! Children and threads created after a boost start at nice 0: rtkit sets
 //! SCHED_RESET_ON_FORK, the PTY child resets its nice before exec, and a parse thread resets
 //! itself before it is boosted.
@@ -50,8 +50,8 @@ impl fmt::Display for BoostError {
     }
 }
 
-/// One way to raise a thread's priority. rtkit now; a Flatpak build adds
-/// the Realtime portal.
+/// One way to raise a thread's priority: rtkit outside a Flatpak, the Realtime
+/// portal inside one.
 pub(crate) trait PriorityBackend {
     /// Asynchronous; `done` runs once, on the main context. Must never block startup.
     fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>);
@@ -205,6 +205,95 @@ fn make_thread_high_priority(
     );
 }
 
+/// The Realtime portal's name, object path and interface on the session bus.
+const PORTAL_NAME: &str = "org.freedesktop.portal.Desktop";
+const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
+const PORTAL_IFACE: &str = "org.freedesktop.portal.Realtime";
+/// The portal asks rtkit on the host; past this the boost is abandoned.
+const PORTAL_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `org.freedesktop.portal.Realtime.MakeThreadHighPriorityWithPID` on the
+/// session bus: the way a sandboxed process raises a thread's priority, since
+/// rtkit is not reachable from the sandbox. The pid and thread id are the
+/// sandbox's own; the portal maps them to the host's.
+pub(crate) struct RealtimePortal;
+
+impl PriorityBackend for RealtimePortal {
+    fn boost(&self, tid: u64, nice: i32, done: Box<dyn FnOnce(Result<(), BoostError>)>) {
+        gio::bus_get(
+            gio::BusType::Session,
+            gio::Cancellable::NONE,
+            move |bus| match bus {
+                Ok(connection) => make_thread_high_priority_with_pid(
+                    &connection,
+                    PORTAL_NAME,
+                    u64::from(std::process::id()),
+                    tid,
+                    nice,
+                    PORTAL_TIMEOUT,
+                    done,
+                ),
+                Err(e) => done(Err(BoostError::Unavailable(format!(
+                    "no session bus: {}",
+                    e.message()
+                )))),
+            },
+        );
+    }
+}
+
+/// Sends the portal call to `bus_name` without waiting; `done` gets its outcome.
+fn make_thread_high_priority_with_pid(
+    connection: &gio::DBusConnection,
+    bus_name: &str,
+    pid: u64,
+    tid: u64,
+    nice: i32,
+    timeout: Duration,
+    done: Box<dyn FnOnce(Result<(), BoostError>)>,
+) {
+    let timeout_ms = i32::try_from(timeout.as_millis()).unwrap_or(i32::MAX);
+    connection.call(
+        Some(bus_name),
+        PORTAL_PATH,
+        PORTAL_IFACE,
+        "MakeThreadHighPriorityWithPID",
+        Some(&(pid, tid, nice).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        timeout_ms,
+        gio::Cancellable::NONE,
+        move |reply| done(reply.map(|_| ()).map_err(|e| classify(&e))),
+    );
+}
+
+/// Which service raises priorities in this process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BackendKind {
+    Rtkit,
+    Portal,
+}
+
+/// The portal inside a Flatpak sandbox, rtkit anywhere else.
+pub(crate) fn backend_kind(in_flatpak: bool) -> BackendKind {
+    if in_flatpak {
+        BackendKind::Portal
+    } else {
+        BackendKind::Rtkit
+    }
+}
+
+/// The backend for this process; decided by the presence of `/.flatpak-info`.
+pub(crate) fn system_backend() -> &'static dyn PriorityBackend {
+    static RTKIT: Rtkit = Rtkit;
+    static PORTAL: RealtimePortal = RealtimePortal;
+    let in_flatpak = std::path::Path::new(tililix_pty::agent_start::FLATPAK_INFO).exists();
+    match backend_kind(in_flatpak) {
+        BackendKind::Portal => &PORTAL,
+        BackendKind::Rtkit => &RTKIT,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,6 +350,12 @@ mod tests {
             log::Level::Info,
             "a dead thread used up the info line"
         );
+    }
+
+    #[test]
+    fn a_flatpak_uses_the_portal_and_everything_else_rtkit() {
+        assert_eq!(backend_kind(true), BackendKind::Portal);
+        assert_eq!(backend_kind(false), BackendKind::Rtkit);
     }
 
     #[test]
@@ -439,6 +534,131 @@ mod tests {
             }
             let answered = outcome.borrow_mut().take();
             answered.expect("the call completes within 5 s")
+        }
+
+        const PORTAL_XML: &str = r#"<node>
+  <interface name="org.freedesktop.portal.Realtime">
+    <method name="MakeThreadHighPriorityWithPID">
+      <arg type="t" direction="in"/><arg type="t" direction="in"/><arg type="i" direction="in"/>
+    </method>
+  </interface>
+</node>"#;
+
+        /// Records `(pid, tid, nice)`; answers per `Answer`.
+        struct FakePortal {
+            connection: gio::DBusConnection,
+            calls: Rc<RefCell<Vec<(u64, u64, i32)>>>,
+            _unanswered: Rc<RefCell<Vec<gio::DBusMethodInvocation>>>,
+            registration: Option<gio::RegistrationId>,
+        }
+
+        impl Drop for FakePortal {
+            fn drop(&mut self) {
+                if let Some(id) = self.registration.take() {
+                    let _ = self.connection.unregister_object(id);
+                }
+                let ctx = glib::MainContext::ref_thread_default();
+                while ctx.iteration(false) {}
+            }
+        }
+
+        impl FakePortal {
+            fn start(answer: Answer) -> Self {
+                let connection = private_bus();
+                let info = gio::DBusNodeInfo::for_xml(PORTAL_XML)
+                    .expect("valid XML")
+                    .lookup_interface(PORTAL_IFACE)
+                    .expect("the XML declares the interface");
+                let calls: Rc<RefCell<Vec<(u64, u64, i32)>>> = Rc::default();
+                let unanswered: Rc<RefCell<Vec<gio::DBusMethodInvocation>>> = Rc::default();
+                let (log, keep) = (Rc::clone(&calls), Rc::clone(&unanswered));
+                let registration = connection
+                    .register_object(PORTAL_PATH, &info)
+                    .method_call(move |_, _, _, _, _, params, invocation| {
+                        if let Some(args) = params.get::<(u64, u64, i32)>() {
+                            log.borrow_mut().push(args);
+                        }
+                        match answer {
+                            Answer::Accept => invocation.return_value(None),
+                            Answer::Deny => invocation.return_dbus_error(
+                                "org.freedesktop.DBus.Error.AccessDenied",
+                                "not allowed",
+                            ),
+                            Answer::Silent => keep.borrow_mut().push(invocation),
+                        }
+                    })
+                    .build()
+                    .expect("register the fake portal");
+                Self {
+                    connection,
+                    calls,
+                    _unanswered: unanswered,
+                    registration: Some(registration),
+                }
+            }
+
+            fn name(&self) -> String {
+                self.connection
+                    .unique_name()
+                    .expect("a bus connection has a unique name")
+                    .to_string()
+            }
+        }
+
+        /// Asks the fake portal named `bus_name` to boost thread 4242 of process 777; pumps until it answers.
+        fn ask_portal(bus_name: &str, timeout: Duration) -> Result<(), BoostError> {
+            let client = private_bus();
+            let outcome: Rc<RefCell<Option<Result<(), BoostError>>>> = Rc::default();
+            let sink = Rc::clone(&outcome);
+            make_thread_high_priority_with_pid(
+                &client,
+                bus_name,
+                777,
+                4242,
+                MAIN_THREAD_NICE,
+                timeout,
+                Box::new(move |r| *sink.borrow_mut() = Some(r)),
+            );
+            let ctx = glib::MainContext::ref_thread_default();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while outcome.borrow().is_none() && Instant::now() < deadline {
+                ctx.iteration(false);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            let answered = outcome.borrow_mut().take();
+            answered.expect("the call completes within 5 s")
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn the_portal_call_carries_pid_tid_and_nice() {
+            on_own_context(|| {
+                let portal = FakePortal::start(Answer::Accept);
+                assert!(ask_portal(&portal.name(), PORTAL_TIMEOUT).is_ok());
+                assert_eq!(*portal.calls.borrow(), vec![(777, 4242, -10)]);
+            });
+        }
+
+        #[test]
+        #[ignore = "needs the private bus; run via scripts/bus-test.sh priority"]
+        fn a_portal_refusal_a_missing_portal_and_a_silent_one_are_told_apart() {
+            on_own_context(|| {
+                let denying = FakePortal::start(Answer::Deny);
+                assert!(matches!(
+                    ask_portal(&denying.name(), PORTAL_TIMEOUT),
+                    Err(BoostError::Refused(_))
+                ));
+                drop(denying);
+                assert!(matches!(
+                    ask_portal(PORTAL_NAME, PORTAL_TIMEOUT),
+                    Err(BoostError::Unavailable(_))
+                ));
+                let silent = FakePortal::start(Answer::Silent);
+                assert!(matches!(
+                    ask_portal(&silent.name(), Duration::from_millis(200)),
+                    Err(BoostError::Timeout)
+                ));
+            });
         }
 
         /// Runs `body` on a fresh thread-default context: libtest gives each

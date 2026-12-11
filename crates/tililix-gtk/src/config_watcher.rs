@@ -15,13 +15,46 @@ use gio::prelude::*;
 use tililix_core::{Config, ConfigWarning};
 
 /// Returns the config directory path (`$XDG_CONFIG_HOME/tililix`).
+///
+/// Inside a Flatpak the sandbox's own `XDG_CONFIG_HOME` is a per-app directory, so the
+/// host's one is used instead (`HOST_XDG_CONFIG_HOME`, which Flatpak exports, else
+/// `~/.config`): a Flatpak and a native install of the same app id then share one
+/// `config.toml`.
 pub fn config_dir() -> PathBuf {
-    dirs::config_dir()
-        .unwrap_or_else(|| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
-                .join(".config")
-        })
-        .join("tililix")
+    config_base(
+        std::path::Path::new("/.flatpak-info").exists(),
+        std::env::var_os("HOST_XDG_CONFIG_HOME"),
+        dirs::config_dir(),
+        std::env::var_os("HOME"),
+    )
+    .join("tililix")
+}
+
+/// The directory that holds `tililix/`, from already-read inputs so the rule is testable.
+///
+/// Relative or empty values are ignored: a config path must not depend on the working
+/// directory.
+fn config_base(
+    in_flatpak: bool,
+    host_config: Option<std::ffi::OsString>,
+    own_config: Option<PathBuf>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    let absolute = |v: std::ffi::OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
+    let home_dir = home.and_then(absolute);
+    if in_flatpak {
+        if let Some(dir) = host_config.and_then(absolute) {
+            return dir;
+        }
+        if let Some(home) = &home_dir {
+            return home.join(".config");
+        }
+    }
+    own_config.unwrap_or_else(|| {
+        home_dir
+            .unwrap_or_else(|| PathBuf::from("/tmp"))
+            .join(".config")
+    })
 }
 
 /// Returns the config file path (`config_dir()/config.toml`).
@@ -189,5 +222,81 @@ impl ConfigWatcher {
             _debounce_thread: debounce_thread,
             last_written_hash,
         })
+    }
+}
+
+#[cfg(test)]
+mod config_base_tests {
+    use super::config_base;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    fn os(s: &str) -> Option<OsString> {
+        Some(OsString::from(s))
+    }
+
+    #[test]
+    fn native_follows_the_xdg_config_dir() {
+        let base = config_base(
+            false,
+            os("/host/cfg"),
+            Some(PathBuf::from("/xdg")),
+            os("/srv/u"),
+        );
+        assert_eq!(base, PathBuf::from("/xdg"));
+    }
+
+    #[test]
+    fn native_without_xdg_uses_home_dot_config() {
+        assert_eq!(
+            config_base(false, None, None, os("/srv/u")),
+            PathBuf::from("/srv/u/.config")
+        );
+    }
+
+    #[test]
+    fn native_with_nothing_falls_back_to_tmp() {
+        assert_eq!(
+            config_base(false, None, None, None),
+            PathBuf::from("/tmp/.config")
+        );
+    }
+
+    #[test]
+    fn flatpak_prefers_the_host_config_dir_over_its_own() {
+        let base = config_base(
+            true,
+            os("/host/cfg"),
+            Some(PathBuf::from("/srv/u/.var/app/x/config")),
+            os("/srv/u"),
+        );
+        assert_eq!(base, PathBuf::from("/host/cfg"));
+    }
+
+    #[test]
+    fn flatpak_without_a_host_value_uses_home_dot_config() {
+        let base = config_base(
+            true,
+            None,
+            Some(PathBuf::from("/srv/u/.var/app/x/config")),
+            os("/srv/u"),
+        );
+        assert_eq!(base, PathBuf::from("/srv/u/.config"));
+    }
+
+    #[test]
+    fn flatpak_ignores_an_empty_or_relative_host_value() {
+        for bad in ["", "relative/dir"] {
+            let base = config_base(true, os(bad), None, os("/srv/u"));
+            assert_eq!(base, PathBuf::from("/srv/u/.config"), "host value {bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_relative_home_is_never_used() {
+        assert_eq!(
+            config_base(true, None, None, os("home/u")),
+            PathBuf::from("/tmp/.config")
+        );
     }
 }
