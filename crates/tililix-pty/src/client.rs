@@ -235,6 +235,118 @@ impl AgentClient {
         self.request_async(Message::Close { pane }, Box::new(|_| {}));
     }
 
+    /// Spawns a pane on the agent and returns its process (blocking at most `timeout`).
+    ///
+    /// # Errors
+    ///
+    /// [`ClientError::Refused`] with the agent's reason, [`ClientError::Protocol`]
+    /// if the reply does not carry exactly one PTY master, or a transport error.
+    pub fn spawn(
+        self: &Arc<Self>,
+        request: wire::SpawnRequest,
+        timeout: Duration,
+    ) -> Result<crate::agent_process::AgentProcess, ClientError> {
+        let (reply, fds) = self.request_spawn(request, timeout)?;
+        match reply {
+            Message::SpawnOk(reply) => {
+                let master =
+                    wire::take_master(fds).map_err(|e| ClientError::Protocol(e.to_string()))?;
+                Ok(crate::agent_process::AgentProcess::new(
+                    Arc::clone(self),
+                    reply,
+                    master,
+                ))
+            }
+            other => Err(refusal(other)),
+        }
+    }
+
+    /// Like [`Self::request`] for a spawn, except that a reply arriving after
+    /// the timeout makes the client send `Close` for its pane, so the agent
+    /// does not keep a pane nobody holds.
+    fn request_spawn(
+        self: &Arc<Self>,
+        request: wire::SpawnRequest,
+        timeout: Duration,
+    ) -> Result<Reply, ClientError> {
+        // Set once the caller stopped waiting.
+        let gave_up = Arc::new(Mutex::new(false));
+        let (tx, rx) = mpsc::channel();
+        let (flag, weak) = (Arc::clone(&gave_up), Arc::downgrade(self));
+        self.send(
+            Message::Spawn(request),
+            Box::new(move |reply| {
+                let gave_up = lock(&flag);
+                if !*gave_up {
+                    let _ = tx.send(reply);
+                } else if let (Ok((Message::SpawnOk(ok), _)), Some(client)) =
+                    (reply, weak.upgrade())
+                {
+                    client.request_async(Message::Close { pane: ok.pane }, Box::new(|_| {}));
+                }
+            }),
+        );
+        match rx.recv_timeout(timeout) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                let mut gave_up = lock(&gave_up);
+                // The reply may have landed between the timeout and the lock.
+                if let Ok(reply) = rx.try_recv() {
+                    return reply;
+                }
+                *gave_up = true;
+                // The callback stays registered: it closes the pane if the reply comes late.
+                Err(ClientError::Timeout)
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(ClientError::Disconnected),
+        }
+    }
+
+    /// Whether `path` is an absolute directory on the host.
+    ///
+    /// # Errors
+    ///
+    /// Transport errors and timeouts.
+    pub fn check_dir(
+        &self,
+        path: &std::ffi::OsStr,
+        timeout: Duration,
+    ) -> Result<bool, ClientError> {
+        match self
+            .request(
+                Message::CheckDir {
+                    path: path.to_owned(),
+                },
+                timeout,
+            )?
+            .0
+        {
+            Message::Resolved { path } => Ok(path.is_some()),
+            other => Err(refusal(other)),
+        }
+    }
+
+    /// Where `program` resolves on the host, searched from `cwd`; `None` when it does not.
+    ///
+    /// # Errors
+    ///
+    /// Transport errors and timeouts.
+    pub fn resolve(
+        &self,
+        program: &std::ffi::OsStr,
+        cwd: &std::ffi::OsStr,
+        timeout: Duration,
+    ) -> Result<Option<std::ffi::OsString>, ClientError> {
+        let message = Message::Resolve {
+            program: program.to_owned(),
+            cwd: cwd.to_owned(),
+        };
+        match self.request(message, timeout)?.0 {
+            Message::Resolved { path } => Ok(path),
+            other => Err(refusal(other)),
+        }
+    }
+
     fn on_exited(&self, pane: u64) {
         let state = lock(&self.panes).get(&pane).and_then(Weak::upgrade);
         match state {
@@ -282,6 +394,18 @@ impl AgentClient {
         if let Some(client) = weak.upgrade() {
             client.die();
         }
+    }
+}
+
+/// Turns an unexpected reply into the error it means.
+fn refusal(message: Message) -> ClientError {
+    match message {
+        Message::Error {
+            code: ErrorCode::Version,
+            ..
+        } => ClientError::Version,
+        Message::Error { code, message } => ClientError::Refused { code, message },
+        other => ClientError::Protocol(format!("unexpected reply {other:?}")),
     }
 }
 

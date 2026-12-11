@@ -50,17 +50,20 @@ mod spawn;
 pub use ffi::trim_heap;
 
 mod agent_process;
+pub mod agent_start;
 pub mod client;
 pub mod eventfd;
 pub mod frame;
 pub mod host;
 pub mod lock_flag;
+pub mod mode;
 pub mod reader;
 pub mod sched;
 pub mod terminfo;
 pub mod wire;
 pub mod writer;
 
+pub use agent_process::AgentProcess;
 pub use launch::{command_title, default_shell, Launch, PaneLaunch};
 pub use process::PtyProcess;
 pub use spawn::{ForegroundJob, LocalProcess};

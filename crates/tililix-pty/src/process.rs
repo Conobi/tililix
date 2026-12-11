@@ -4,6 +4,7 @@ use std::os::unix::io::OwnedFd;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use crate::agent_process::AgentProcess;
 use crate::spawn::{ForegroundJob, LocalProcess};
 use crate::PtyError;
 
@@ -12,6 +13,14 @@ use crate::PtyError;
 pub enum PtyProcess {
     /// A child forked by this process (every non-Flatpak run, and the Flatpak fallback).
     Local(LocalProcess),
+    /// A child the host agent owns.
+    Agent(AgentProcess),
+}
+
+impl From<AgentProcess> for PtyProcess {
+    fn from(process: AgentProcess) -> Self {
+        Self::Agent(process)
+    }
 }
 
 impl From<LocalProcess> for PtyProcess {
@@ -25,6 +34,7 @@ impl PtyProcess {
     pub fn master(&self) -> Arc<OwnedFd> {
         match self {
             Self::Local(p) => p.master(),
+            Self::Agent(p) => p.master(),
         }
     }
 
@@ -42,6 +52,7 @@ impl PtyProcess {
     ) -> Result<(), PtyError> {
         match self {
             Self::Local(p) => p.resize(cols, rows, x_pixels, y_pixels),
+            Self::Agent(p) => p.resize(cols, rows, x_pixels, y_pixels),
         }
     }
 
@@ -50,6 +61,7 @@ impl PtyProcess {
     pub fn cwd(&self) -> Option<PathBuf> {
         match self {
             Self::Local(p) => p.cwd(),
+            Self::Agent(p) => p.cwd(),
         }
     }
 
@@ -57,6 +69,7 @@ impl PtyProcess {
     pub fn foreground_job(&self) -> Option<ForegroundJob> {
         match self {
             Self::Local(p) => p.foreground_job(),
+            Self::Agent(p) => p.foreground_job(),
         }
     }
 
@@ -64,6 +77,7 @@ impl PtyProcess {
     pub fn child_name(&self) -> Option<String> {
         match self {
             Self::Local(p) => p.child_name(),
+            Self::Agent(p) => p.child_name(),
         }
     }
 
@@ -71,6 +85,7 @@ impl PtyProcess {
     pub fn child_pid(&self) -> Option<libc::pid_t> {
         match self {
             Self::Local(p) => Some(p.child_pid()),
+            Self::Agent(_) => None,
         }
     }
 
@@ -82,6 +97,23 @@ impl PtyProcess {
     pub fn kill(&self, signal: libc::c_int) -> Result<(), PtyError> {
         match self {
             Self::Local(p) => p.kill(signal),
+            Self::Agent(p) => p.kill(signal),
+        }
+    }
+
+    /// Runs `handler` when what `cwd`/`foreground_job`/`child_name` return changed
+    /// (agent panes only; a local pane's answers are always live). Called on a background thread.
+    pub fn set_info_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Self::Agent(p) = self {
+            p.set_info_handler(handler);
+        }
+    }
+
+    /// Runs `handler` when the agent that owns this pane dies (agent panes only).
+    /// Called on a background thread, possibly at once.
+    pub fn set_lost_handler(&self, handler: Arc<dyn Fn() + Send + Sync>) {
+        if let Self::Agent(p) = self {
+            p.set_lost_handler(handler);
         }
     }
 }

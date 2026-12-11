@@ -260,6 +260,17 @@ pub(crate) fn set_window_size(
     crate::ffi::set_window_size(fd, &ws).map_err(PtyError::Ioctl)
 }
 
+/// [`set_window_size`] on an owned master fd.
+pub(crate) fn set_window_size_on(
+    master: &OwnedFd,
+    cols: u16,
+    rows: u16,
+    x_pixels: u16,
+    y_pixels: u16,
+) -> Result<(), PtyError> {
+    set_window_size(master.as_fd(), cols, rows, x_pixels, y_pixels)
+}
+
 /// Encodes `s` for a C API, refusing interior NUL bytes; `what` names it in the error.
 fn c_string(s: &OsStr, what: &'static str) -> Result<CString, PtyError> {
     CString::new(s.as_bytes()).map_err(|_| PtyError::Nul(what))
