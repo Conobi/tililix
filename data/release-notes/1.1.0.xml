@@ -1,0 +1,11 @@
+<description>
+  <p>Tililix now runs on 64-bit Arm, ships as Flatpak bundles, and installs from signed apt and dnf repositories.</p>
+  <ul>
+    <li>Added Arm64 packages for Debian, Ubuntu, Fedora and Nix</li>
+    <li>Added Flatpak bundles whose shells and programs run on the host system</li>
+    <li>Added signed apt and dnf repositories at tililix.cono.bi</li>
+    <li>Added a Nix binary cache, so Nix can download Tililix instead of building it</li>
+    <li>Dropping a tab on a pane of another tab no longer leaves a sliver of its chip in the tab bar</li>
+    <li>Running Tililix from its Nix flake on GitHub no longer fails to build</li>
+  </ul>
+</description>

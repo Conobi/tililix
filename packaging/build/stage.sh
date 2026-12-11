@@ -59,17 +59,30 @@ for icon in scalable/apps/$APP_ID.svg symbolic/apps/$APP_ID-symbolic.svg; do
   install -Dm644 "$ROOT/data/icons/hicolor/$icon" "$root/share/icons/hicolor/$icon"
 done
 
-# Metainfo: the committed file has no <releases>; add this release.
+# Metainfo: the committed file has no <releases>; add this release, with the
+# user-facing notes from data/release-notes/<version>.xml when that file exists.
 meta_src="$ROOT/data/$APP_ID.metainfo.xml"
 if grep -q '<releases' "$meta_src"; then die "$meta_src already has <releases>"; fi
 mkdir -p "$root/share/metainfo"
+meta_out="$root/share/metainfo/$APP_ID.metainfo.xml"
 if [ "$dev" = 1 ]; then
-  cp "$meta_src" "$root/share/metainfo/$APP_ID.metainfo.xml"
+  cp "$meta_src" "$meta_out"
 else
-  sed "s|</component>|  <releases>\n    <release version=\"$version\" date=\"$date_str\"/>\n  </releases>\n</component>|" \
-    "$meta_src" >"$root/share/metainfo/$APP_ID.metainfo.xml"
+  notes="$ROOT/data/release-notes/$version.xml"
+  {
+    sed '/<\/component>/,$d' "$meta_src"
+    printf '  <releases>\n'
+    if [ -f "$notes" ]; then
+      printf '    <release version="%s" date="%s">\n' "$version" "$date_str"
+      sed 's/^/      /' "$notes"
+      printf '    </release>\n'
+    else
+      printf '    <release version="%s" date="%s"/>\n' "$version" "$date_str"
+    fi
+    printf '  </releases>\n</component>\n'
+  } >"$meta_out"
 fi
-chmod 644 "$root/share/metainfo/$APP_ID.metainfo.xml"
+chmod 644 "$meta_out"
 
 # Terminfo, compiled with extended capabilities.
 tic -x -o "$root/share/terminfo" "$ROOT/packaging/terminfo/xterm-tililix-256color.terminfo"
