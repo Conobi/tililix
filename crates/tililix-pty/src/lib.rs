@@ -49,10 +49,12 @@ mod spawn;
 pub use ffi::trim_heap;
 
 pub mod eventfd;
+pub mod frame;
 pub mod lock_flag;
 pub mod reader;
 pub mod sched;
 pub mod terminfo;
+pub mod wire;
 pub mod writer;
 
 pub use launch::{default_shell, Launch};

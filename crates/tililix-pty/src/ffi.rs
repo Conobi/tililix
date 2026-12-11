@@ -327,6 +327,128 @@ pub(crate) fn foreground_pgrp(fd: std::os::unix::io::BorrowedFd<'_>) -> Option<l
     (pgrp > 0).then_some(pgrp)
 }
 
+// == descriptor passing ==
+
+/// What one `recv_with_fds` call returned.
+pub(crate) struct Received {
+    /// Bytes written to the buffer; 0 means the peer closed the stream.
+    pub len: usize,
+    /// The kernel dropped descriptors that did not fit the control buffer.
+    pub truncated: bool,
+}
+
+/// `sendmsg(2)` of `data` with `fds` attached as one `SCM_RIGHTS` message (none
+/// attached when `fds` is empty). Returns the bytes accepted, which may be
+/// fewer than `data.len()`; EINTR is retried and `SIGPIPE` is suppressed.
+pub(crate) fn send_with_fds(
+    sock: std::os::unix::io::BorrowedFd<'_>,
+    data: &[u8],
+    fds: &[std::os::unix::io::BorrowedFd<'_>],
+) -> std::io::Result<usize> {
+    let fd_bytes = fds.len() * std::mem::size_of::<std::os::unix::io::RawFd>();
+    // SAFETY: CMSG_SPACE is pure arithmetic on its argument.
+    let space = unsafe { libc::CMSG_SPACE(fd_bytes as u32) } as usize;
+    // u64 words keep the control buffer aligned for `cmsghdr`.
+    let mut control = vec![0u64; space.div_ceil(8)];
+    let mut iov = libc::iovec {
+        iov_base: data.as_ptr().cast_mut().cast(),
+        iov_len: data.len(),
+    };
+    // SAFETY: a zeroed msghdr is a valid "empty" message; every field used is set below.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    if !fds.is_empty() {
+        msg.msg_control = control.as_mut_ptr().cast();
+        msg.msg_controllen = space as _;
+        // SAFETY: `msg_control` holds `space` aligned bytes, enough for one
+        // header carrying `fds.len()` descriptors, so FIRSTHDR is non-null and
+        // CMSG_DATA has room for every write below.
+        unsafe {
+            let cmsg = libc::CMSG_FIRSTHDR(&msg);
+            (*cmsg).cmsg_level = libc::SOL_SOCKET;
+            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+            (*cmsg).cmsg_len = libc::CMSG_LEN(fd_bytes as u32) as _;
+            let dst = libc::CMSG_DATA(cmsg).cast::<std::os::unix::io::RawFd>();
+            for (i, fd) in fds.iter().enumerate() {
+                dst.add(i).write_unaligned(fd.as_raw_fd());
+            }
+        }
+    }
+    loop {
+        // SAFETY: `msg` points at `iov` (valid for `data`) and `control`, all alive for the call.
+        let n = unsafe { libc::sendmsg(sock.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
+        if n >= 0 {
+            return Ok(n.unsigned_abs());
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+/// `recvmsg(2)` into `buf`; every descriptor received (close-on-exec) is
+/// appended to `fds`, so the caller owns and closes them whatever it decides.
+/// EINTR is retried; a read timeout surfaces as `WouldBlock`.
+pub(crate) fn recv_with_fds(
+    sock: std::os::unix::io::BorrowedFd<'_>,
+    buf: &mut [u8],
+    fds: &mut Vec<OwnedFd>,
+) -> std::io::Result<Received> {
+    // 256 bytes hold some 60 descriptors; more set MSG_CTRUNC and are refused upstream.
+    let mut control = [0u64; 32];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    // SAFETY: a zeroed msghdr is a valid "empty" message; every field used is set below.
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = control.as_mut_ptr().cast();
+    msg.msg_controllen = std::mem::size_of_val(&control) as _;
+    let n = loop {
+        // SAFETY: `msg` points at `iov` (valid for `buf`) and `control`, alive for the call.
+        let n = unsafe { libc::recvmsg(sock.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if n >= 0 {
+            break n.unsigned_abs();
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    };
+    // SAFETY: the kernel filled `control` with well-formed headers within
+    // `msg_controllen`; each SCM_RIGHTS payload is a whole number of fresh
+    // descriptors that nothing else owns, so wrapping them in OwnedFd is sound.
+    unsafe {
+        let mut cmsg = libc::CMSG_FIRSTHDR(&msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data_len = (*cmsg).cmsg_len as usize - libc::CMSG_LEN(0) as usize;
+                let count = data_len / std::mem::size_of::<std::os::unix::io::RawFd>();
+                let data = libc::CMSG_DATA(cmsg).cast::<std::os::unix::io::RawFd>();
+                for i in 0..count {
+                    fds.push(OwnedFd::from_raw_fd(data.add(i).read_unaligned()));
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&msg, cmsg);
+        }
+    }
+    Ok(Received {
+        len: n,
+        truncated: msg.msg_flags & libc::MSG_CTRUNC != 0,
+    })
+}
+
+/// Whether `fd` is the master side of a PTY: only a master answers `TIOCGPTN`.
+pub(crate) fn is_pty_master(fd: std::os::unix::io::BorrowedFd<'_>) -> bool {
+    let mut index: libc::c_uint = 0;
+    // SAFETY: TIOCGPTN writes one c_uint to the pointer, valid for the call; `fd` is open for the borrow.
+    unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCGPTN, &mut index) == 0 }
+}
+
 // == writer ==
 
 /// Sets `O_NONBLOCK` on the open file description behind `fd`, which every
