@@ -214,6 +214,9 @@ install_tools() {
         desktop-file-utils appstream mesa mesa-utils util-linux
       ;;
   esac
+  # An empty machine-id (systemd's "not yet initialised", as Arch Linux ARM images ship) makes
+  # --ensure fail instead of writing one.
+  [ -s /etc/machine-id ] || rm -f /etc/machine-id
   dbus-uuidgen --ensure=/etc/machine-id
 }
 
