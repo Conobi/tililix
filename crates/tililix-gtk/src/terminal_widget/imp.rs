@@ -53,7 +53,7 @@ use tililix_term::shared::{TerminalShared, TryLock};
 thread_local! {
     /// What the next terminal's child runs and the pane number exported to
     /// it, consumed by `constructed()`. Set by `TabWidget::create_terminal`.
-    pub(crate) static PENDING_LAUNCH: StdRefCell<Option<(tililix_pty::Launch, Option<u32>)>> = const { StdRefCell::new(None) };
+    pub(crate) static PENDING_LAUNCH: StdRefCell<Option<(tililix_pty::PaneLaunch, Option<u32>)>> = const { StdRefCell::new(None) };
     /// Profile font family, consumed by `constructed()`.
     pub(crate) static PROFILE_FONT_FAMILY: StdRefCell<Option<String>> = const { StdRefCell::new(None) };
     /// Profile font size, consumed by `constructed()`.

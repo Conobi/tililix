@@ -39,8 +39,11 @@ use tililix_i18n::{gettext, gettext_f};
 ///
 /// Call on the GTK main thread right before construction: `constructed()`
 /// takes the value and panics if it is missing.
-pub(crate) fn set_pending_launch(launch: tililix_pty::Launch, pane_number: Option<u32>) {
-    imp::PENDING_LAUNCH.with(|s| *s.borrow_mut() = Some((launch, pane_number)));
+pub(crate) fn set_pending_launch(
+    launch: impl Into<tililix_pty::PaneLaunch>,
+    pane_number: Option<u32>,
+) {
+    imp::PENDING_LAUNCH.with(|s| *s.borrow_mut() = Some((launch.into(), pane_number)));
 }
 
 /// What screen readers announce for a pane: "Terminal pane N" with its public

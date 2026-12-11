@@ -14,7 +14,7 @@ use tililix_core::cli::{from_wire, CloseWhat, FocusDir, SpawnOpts, SplitDir};
 use tililix_core::{
     ChangeSummary, Config, Direction, OpError, PaneId, SplitDirection, TabId, WindowId,
 };
-use tililix_pty::Launch;
+use tililix_pty::PaneLaunch;
 
 use crate::application::Application;
 
@@ -25,7 +25,7 @@ pub(crate) struct NewPane {
     pub(crate) profile: Option<String>,
     /// Custom tab title, checked against the tab title rules.
     pub(crate) title: Option<String>,
-    pub(crate) launch: Launch,
+    pub(crate) launch: PaneLaunch,
 }
 
 /// Validates `opts` against the live config; see [`prepare_with`].

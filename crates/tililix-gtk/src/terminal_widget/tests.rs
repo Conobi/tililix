@@ -681,7 +681,7 @@ mod visibility_tests {
             Some(crate::cli_ops::NewPane {
                 profile: None,
                 title: None,
-                launch,
+                launch: launch.into(),
             }),
         );
         wait_for("the first pane never drew", || first_pane_drawn(&app));
@@ -735,7 +735,7 @@ mod visibility_tests {
             .expect("the new tab")
             .layout
             .focused();
-        app.stash_launch(pane, quiet_launch());
+        app.stash_launch(pane, quiet_launch().into());
         crate::reconcile::apply(app, &created);
         wait_for("the second tab never appeared", || {
             tab_terminal(app, bg).is_some()
@@ -2588,7 +2588,7 @@ mod pacer_tests {
             Some(crate::cli_ops::NewPane {
                 profile: None,
                 title: None,
-                launch: neutral_launch(),
+                launch: neutral_launch().into(),
             }),
         );
         wait_for("the first pane never drew", || first_pane_drawn(&app));
@@ -2604,7 +2604,7 @@ mod pacer_tests {
             .expect("a split");
         let (_, second) = summary.new_pane.expect("a split mints a pane");
         // `create_terminal` takes the stashed launch instead of the profile's shell.
-        app.stash_launch(second, neutral_launch());
+        app.stash_launch(second, neutral_launch().into());
         crate::reconcile::apply(&app, &summary);
         await_new_pane(&app, tid, &[first]);
         let leaves = app

@@ -76,13 +76,132 @@ pub(super) fn post_wake(ctx: &glib::MainContext, f: impl FnOnce() + Send + 'stat
     source.attach(Some(ctx));
 }
 
+/// How long the pane waits for the agent to create its PTY: one fork on the
+/// host, normally milliseconds.
+const AGENT_SPAWN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What a pane spawned on the agent is told of its environment: the agent picks
+/// `TERM`, the pane number names the pane for the `tililix` CLI. The rest of
+/// the child's environment is the host's own.
+fn agent_env(pane_number: Option<u32>) -> tililix_pty::wire::EnvSpec {
+    tililix_pty::wire::EnvSpec {
+        auto_term: true,
+        set: pane_number
+            .map(|n| {
+                vec![(
+                    std::ffi::OsString::from(tililix_core::child_env::PANE_VAR),
+                    n.to_string().into(),
+                )]
+            })
+            .unwrap_or_default(),
+        unset: Vec::new(),
+        unset_prefixes: Vec::new(),
+    }
+}
+
 impl super::TerminalWidget {
+    /// Starts the pane's process on the host agent when the app runs that way,
+    /// else as a local child. Returns the process and the `TERM` its child got.
+    /// An agent that fails to spawn must not take the app down: the pane falls
+    /// back to a sandbox `/bin/sh`.
+    fn spawn_pane_process(
+        &self,
+        pending: tililix_pty::PaneLaunch,
+        pane_number: Option<u32>,
+    ) -> (tililix_pty::PtyProcess, String) {
+        if let Some(client) = crate::host_mode::select() {
+            let request = tililix_pty::wire::SpawnRequest {
+                launch: pending.to_spec(),
+                env: agent_env(pane_number),
+                size: tililix_pty::wire::Size {
+                    cols: INITIAL_COLS as u16,
+                    rows: INITIAL_ROWS as u16,
+                    x_pixels: 0,
+                    y_pixels: 0,
+                },
+            };
+            match client.spawn(request, AGENT_SPAWN_TIMEOUT) {
+                Ok(process) => {
+                    let term = process
+                        .term()
+                        .unwrap_or(tililix_pty::terminfo::TERM_FALLBACK)
+                        .to_owned();
+                    return (tililix_pty::PtyProcess::Agent(process), term);
+                }
+                Err(e) => {
+                    log::warn!(
+                        "the host agent could not start the pane: {e}; using a sandbox shell"
+                    );
+                    crate::host_mode::report(tililix_pty::mode::FallbackReason::from_client_error(
+                        e,
+                    ));
+                }
+            }
+        }
+        let launch = pending.to_local().unwrap_or_else(|e| {
+            log::warn!("pane launch: {e}; falling back to /bin/sh");
+            tililix_pty::Launch::login_shell(
+                std::ffi::OsStr::new("/bin/sh"),
+                std::path::Path::new("/"),
+            )
+            .expect("/bin/sh in / is always launchable")
+        });
+        let term = tililix_pty::terminfo::choose_term();
+        let env = tililix_core::child_env::child_env(
+            std::env::vars_os(),
+            term,
+            pane_number,
+            &crate::launcher_env::child_restores(),
+            !super::clipboard::current_config().writes_denied(),
+        );
+        let process = tililix_pty::spawn_pty(
+            &launch,
+            &env,
+            INITIAL_COLS as u16,
+            INITIAL_ROWS as u16,
+            0,
+            0,
+        )
+        .expect("PTY spawn should succeed");
+        (process, term.to_owned())
+    }
+
+    /// Turns what the agent reports into what a local pane already does: its
+    /// death into `shell-exited`, a changed foreground job or directory into a
+    /// title re-read. Both handlers run on the agent client's thread and only
+    /// post to the main loop.
+    fn attach_agent_handlers(&self, process: &tililix_pty::PtyProcess) {
+        let ctx = glib::MainContext::default();
+        let widget = Arc::new(glib::SendWeakRef::from(self.obj().downgrade()));
+        {
+            let (ctx, widget) = (ctx.clone(), Arc::clone(&widget));
+            process.set_lost_handler(Arc::new(move || {
+                let widget = Arc::clone(&widget);
+                post_wake(&ctx, move || {
+                    if let Some(widget) = widget.upgrade() {
+                        log::info!("the host agent died, emitting shell-exited signal");
+                        widget.emit_by_name::<()>("shell-exited", &[]);
+                    }
+                });
+            }));
+        }
+        process.set_info_handler(Arc::new(move || {
+            let widget = Arc::clone(&widget);
+            post_wake(&ctx, move || {
+                if let Some(widget) = widget.upgrade() {
+                    widget.note_shader_event(ShaderEvent::Directory);
+                    widget.refresh_derived_title();
+                }
+            });
+        }));
+    }
+
     /// Spawns the child on a fresh PTY and starts the pane's parse thread, which
     /// does all PTY I/O from now on; keystrokes are written from here through the
     /// shared `PtyWriter`. Consumes the launch `set_pending_launch` seeded, and
     /// stores the pane number and the launch title. The terminal must already be shared.
     pub(super) fn start_pty_io(&self) {
-        let (launch, pane_number) = PENDING_LAUNCH
+        let (pending, pane_number) = PENDING_LAUNCH
             .with(|s| s.borrow_mut().take())
             .expect("create_terminal seeds the launch before TerminalWidget::new");
         self.pane_number.set(pane_number);
@@ -92,30 +211,15 @@ impl super::TerminalWidget {
             .set_tap(Arc::new(crate::bench::BenchTap::new(
                 pane_number.unwrap_or(0),
             )));
-        if let Some(title) = launch.title() {
+        if let Some(title) = pending.title() {
             *self.current_title.borrow_mut() = title;
         }
-        let term = tililix_pty::terminfo::choose_term();
+        let (pty_process, term) = self.spawn_pane_process(pending, pane_number);
         // XTGETTCAP "TN" names the entry the child was actually given.
-        if let Some(Err(e)) = self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(term)) {
+        if let Some(Err(e)) = self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(&term)) {
             log::warn!("XTGETTCAP TN left unanswered: {e}");
         }
-        let env = tililix_core::child_env::child_env(
-            std::env::vars_os(),
-            term,
-            pane_number,
-            &crate::launcher_env::child_restores(),
-            !super::clipboard::current_config().writes_denied(),
-        );
-        let pty_process = tililix_pty::spawn_pty(
-            &launch,
-            &env,
-            INITIAL_COLS as u16,
-            INITIAL_ROWS as u16,
-            0,
-            0,
-        )
-        .expect("PTY spawn should succeed");
+        self.attach_agent_handlers(&pty_process);
         log::info!("PTY spawned, child PID = {:?}", pty_process.child_pid());
 
         let wakeup = Arc::new(
@@ -691,6 +795,22 @@ mod shader_directory_tests {
         );
         let never = || -> bool { panic!("no job lookup once OSC 7 was seen") };
         assert!(!super::directory_follows_shell(true, never));
+    }
+
+    #[test]
+    fn a_launch_built_for_the_other_mode_is_converted_not_dropped() {
+        use tililix_pty::wire::{LaunchKind, LaunchSpec};
+        let spec = tililix_pty::PaneLaunch::Agent(LaunchSpec {
+            kind: LaunchKind::Shell {
+                shell: Some("/bin/sh".into()),
+            },
+            cwds: vec!["/tmp".into()],
+            strict: false,
+        });
+        let local = spec.to_local().expect("a local launch");
+        assert_eq!(local.cwd(), std::path::Path::new("/tmp"));
+        let back = tililix_pty::PaneLaunch::Local(local).to_spec();
+        assert!(!back.strict);
     }
 
     #[test]

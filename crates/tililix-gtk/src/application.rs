@@ -818,7 +818,8 @@ mod imp {
         pub(super) save_banners: RefCell<Vec<glib::WeakRef<libadwaita::Banner>>>,
         /// Launches validated by the CLI, keyed by the pane they are for;
         /// `create_terminal` takes them. A pane without one runs its profile's shell.
-        pub(super) pending_launches: RefCell<HashMap<tililix_core::PaneId, tililix_pty::Launch>>,
+        pub(super) pending_launches:
+            RefCell<HashMap<tililix_core::PaneId, tililix_pty::PaneLaunch>>,
         /// Directories of the panes a new tab, split or window was opened
         /// from, keyed by the new pane; `create_terminal` takes them.
         pub(super) pending_dirs: RefCell<HashMap<tililix_core::PaneId, std::path::PathBuf>>,
@@ -879,6 +880,7 @@ mod imp {
             // Before any pane exists: the boost is asynchronous and never
             // delays startup; shells forked later start at nice 0 either way.
             crate::priority::boost_main_thread(&crate::priority::Rtkit);
+            crate::host_mode::warm_up();
 
             // Fonts installed or removed while running: the panes draw through the
             // renderer's own font map, which GTK's reload never reaches.
@@ -1180,7 +1182,7 @@ impl Application {
     }
 
     /// Queues `launch` as what `pane` runs; `create_terminal` takes it when the pane is built.
-    pub(crate) fn stash_launch(&self, pane: tililix_core::PaneId, launch: tililix_pty::Launch) {
+    pub(crate) fn stash_launch(&self, pane: tililix_core::PaneId, launch: tililix_pty::PaneLaunch) {
         self.imp()
             .pending_launches
             .borrow_mut()
@@ -1188,7 +1190,10 @@ impl Application {
     }
 
     /// Takes the launch a CLI request queued for `pane`, if any.
-    pub(crate) fn take_launch(&self, pane: tililix_core::PaneId) -> Option<tililix_pty::Launch> {
+    pub(crate) fn take_launch(
+        &self,
+        pane: tililix_core::PaneId,
+    ) -> Option<tililix_pty::PaneLaunch> {
         self.imp().pending_launches.borrow_mut().remove(&pane)
     }
 
@@ -1705,10 +1710,15 @@ impl Application {
     }
 
     /// Shows a failed save's `reason` as a toast in the active window, or in
-    /// any terminal window when none is active. It goes straight to the window, not
-    /// through the notification routing: no pane sent it. Returns whether a
-    /// window showed it.
+    /// any terminal window when none is active. Returns whether a window showed it.
     fn toast_save_error(&self, reason: &str) -> bool {
+        self.toast_host_notice(&tililix_i18n::gettext(crate::config_save::HEADLINE), reason)
+    }
+
+    /// Shows `title` and `body` as a toast in the active window (or any terminal
+    /// window), outside the notification routing: no pane sent it. Returns
+    /// whether a window showed it.
+    pub(crate) fn toast_host_notice(&self, title: &str, body: &str) -> bool {
         use gtk4::prelude::GtkApplicationExt;
         let window = self
             .active_window()
@@ -1721,8 +1731,8 @@ impl Application {
             origin: "",
             dot: None,
             colors: crate::notifications::window_toast_colors(self, &window),
-            title: &tililix_i18n::gettext(crate::config_save::HEADLINE),
-            body: reason,
+            title,
+            body,
             target: None,
         };
         window

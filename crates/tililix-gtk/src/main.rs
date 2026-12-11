@@ -38,6 +38,7 @@ mod first_run;
 mod font_catalog;
 mod font_request;
 mod gl_context;
+mod host_mode;
 pub mod input;
 mod kbd;
 mod keybinds;

@@ -1183,7 +1183,7 @@ impl TabWidget {
         direction: SplitDirection,
         profile_name: Option<&str>,
         context: Option<tililix_core::context::ContextTag>,
-        launch: Option<tililix_pty::Launch>,
+        launch: Option<tililix_pty::PaneLaunch>,
     ) -> Result<PaneId, tililix_core::OpError> {
         let unknown = tililix_core::OpError::UnknownPane(pane);
         if self.wrapper_for(pane).is_none() {

@@ -4222,7 +4222,7 @@ mod tests {
             Some(crate::cli_ops::NewPane {
                 profile: None,
                 title: None,
-                launch,
+                launch: launch.into(),
             }),
         );
         settle();
@@ -4254,7 +4254,7 @@ mod tests {
             tililix_core::SplitDirection::Horizontal,
             None,
             None,
-            Some(busy_launch(dir)),
+            Some(busy_launch(dir).into()),
         )
         .expect("the split");
         settle();

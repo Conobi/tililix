@@ -27,6 +27,16 @@ pub enum FallbackReason {
 }
 
 impl FallbackReason {
+    /// The reason a failed request to the agent stands for: no answer in time,
+    /// another protocol version, or anything else as a failed start.
+    pub fn from_client_error(error: ClientError) -> Self {
+        match error {
+            ClientError::Timeout => Self::NoAnswer,
+            ClientError::Version => Self::VersionMismatch,
+            other => Self::CannotStart(other.to_string()),
+        }
+    }
+
     /// A short stable name, for logs and tests.
     pub fn kind(&self) -> &'static str {
         match self {
@@ -130,11 +140,8 @@ impl HostMode {
         let stream = launcher
             .launch()
             .map_err(|e| FallbackReason::CannotStart(e.to_string()))?;
-        AgentClient::connect(stream, self.handshake_timeout).map_err(|e| match e {
-            ClientError::Timeout => FallbackReason::NoAnswer,
-            ClientError::Version => FallbackReason::VersionMismatch,
-            other => FallbackReason::CannotStart(other.to_string()),
-        })
+        AgentClient::connect(stream, self.handshake_timeout)
+            .map_err(FallbackReason::from_client_error)
     }
 }
 
@@ -149,6 +156,22 @@ impl Launcher for Unusable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timeout_is_no_answer_and_any_other_transport_error_cannot_start() {
+        assert_eq!(
+            FallbackReason::from_client_error(ClientError::Timeout),
+            FallbackReason::NoAnswer
+        );
+        assert_eq!(
+            FallbackReason::from_client_error(ClientError::Version),
+            FallbackReason::VersionMismatch
+        );
+        assert!(matches!(
+            FallbackReason::from_client_error(ClientError::Disconnected),
+            FallbackReason::CannotStart(_)
+        ));
+    }
     use crate::frame::{read_frame, write_frame};
     use crate::wire;
     use std::os::unix::net::UnixStream;

@@ -3145,6 +3145,24 @@ mod tests {
     }
 
     #[test]
+    fn a_second_close_of_the_same_pane_is_refused_and_changes_nothing() {
+        let mut ws = Workspace::new(IdSource::counter());
+        let s0 = ws.windows()[0].tabs[0];
+        let root = ws.tab(s0).unwrap().layout.focused();
+        let p2 = ws
+            .split_pane(s0, root, SplitDirection::Vertical, None, false)
+            .unwrap()
+            .new_pane
+            .unwrap()
+            .1;
+        ws.close_pane(s0, p2).expect("first close");
+        assert_eq!(ws.close_pane(s0, p2), Err(OpError::UnknownPane(p2)));
+        assert_eq!(ws.tab(s0).unwrap().layout.pane_count(), 1);
+        ws.close_pane(s0, root).expect("last pane");
+        assert_eq!(ws.close_pane(s0, root), Err(OpError::UnknownTab(s0)));
+    }
+
+    #[test]
     fn close_last_pane_removes_tab_and_window_to_empty_workspace() {
         let mut ws = Workspace::new(IdSource::counter());
         let w = ws.windows()[0].id;
