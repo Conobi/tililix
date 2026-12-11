@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deterministic tililix-<ver>-src.tar.zst: `git archive` of HEAD plus the Ghostty
 # submodule (GitHub's tag archive lacks it). Only committed files are included.
-# Contains .release-date so builds from the tarball need no git.
+# Contains .release-date so builds from the tarball need no git, and VERSION (X.Y.Z)
+# so the compiler knows the release without TILILIX_VERSION.
 # Needs TILILIX_VERSION; writes into $TILILIX_DIST (default <repo>/dist).
 set -euo pipefail
 # shellcheck source=packaging/build/common.sh
@@ -27,6 +28,7 @@ git -C "$ROOT" archive HEAD | tar -x -C "$work/$name"
 mkdir -p "$work/$name/$sub"
 git -C "$ROOT/$sub" archive "$commit" | tar -x -C "$work/$name/$sub"
 release_date >"$work/$name/.release-date"
+printf '%s\n' "$TILILIX_VERSION" >"$work/$name/VERSION"
 
 mkdir -p "$dist"
 out="$dist/$name-src.tar.zst"
