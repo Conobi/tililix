@@ -24,6 +24,10 @@ We offer pretty cool features:
 - Per-pane profiles (you can use different profiles in the same tab!) and zoom
 - A good CLI for scripting everything you want!
 
+## Demo
+[tililix-demo.webm](https://github.com/user-attachments/assets/fb48cf70-e517-4dc9-a792-eedc88afadbe)
+
+
 ## Install
 
 Packages are attached to every [release](https://github.com/Conobi/tililix/releases/latest). Download the one for your system, then install it from the folder you saved it in. Upgrading works the same way, with the newer package.
