@@ -81,7 +81,7 @@ The first install also fetches the GNOME runtime from Flathub. Install a newer b
 <details>
 <summary><b>Arch Linux</b></summary>
 
-Tililix is not on the AUR yet. Until then, every release carries its PKGBUILDs, for x86_64 only:
+Tililix is not on the AUR yet. Until then, every release carries its PKGBUILDs, for `x86_64` and `arm64`:
 
 ```sh
 mkdir tililix-bin && cd tililix-bin
@@ -100,7 +100,25 @@ makepkg -si
 nix run --accept-flake-config github:Conobi/tililix
 ```
 
-Nix then downloads Tililix from its cache, `tililix.cachix.org`, instead of building it. On a multi-user install it only does so for trusted users. Everyone else can add the cache once with `cachix use tililix`, or on NixOS in `nix.settings.substituters` and `nix.settings.trusted-public-keys` with the key `tililix.cachix.org-1:M6Ef0+L1XHOi1j+uHvKqPCKkLoiqC0Gs6bz+QV2G0LA=`. Otherwise Nix builds Tililix, which takes a few minutes.
+Nix downloads Tililix ready-built from its binary cache, `tililix.cachix.org`, instead of compiling it.
+
+If Nix prints `ignoring untrusted substituter`, your user is not trusted by the Nix daemon: Nix then compiles Tililix, which takes a few minutes. To use the cache anyway, add it once as root:
+
+- On NixOS, in `configuration.nix`, then run `sudo nixos-rebuild switch`:
+
+  ```nix
+  nix.settings = {
+    substituters = [ "https://tililix.cachix.org" ];
+    trusted-public-keys = [ "tililix.cachix.org-1:M6Ef0+L1XHOi1j+uHvKqPCKkLoiqC0Gs6bz+QV2G0LA=" ];
+  };
+  ```
+
+- Elsewhere, in `/etc/nix/nix.conf`, then run `sudo systemctl restart nix-daemon`:
+
+  ```ini
+  extra-substituters = https://tililix.cachix.org
+  extra-trusted-public-keys = tililix.cachix.org-1:M6Ef0+L1XHOi1j+uHvKqPCKkLoiqC0Gs6bz+QV2G0LA=
+  ```
 
 </details>
 
