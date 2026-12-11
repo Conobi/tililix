@@ -52,6 +52,7 @@ pub mod eventfd;
 pub mod lock_flag;
 pub mod reader;
 pub mod sched;
+pub mod terminfo;
 pub mod writer;
 
 pub use launch::{default_shell, Launch};

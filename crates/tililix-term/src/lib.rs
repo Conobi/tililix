@@ -18,6 +18,5 @@ pub mod pacing;
 pub mod parse;
 pub mod reaper;
 pub mod shared;
-pub mod terminfo;
 pub mod visibility;
 pub mod wake;

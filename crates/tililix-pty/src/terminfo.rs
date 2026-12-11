@@ -1,13 +1,29 @@
 //! Whether Tililix's terminfo entry is installed, looked up the way ncurses
-//! does, and the `TERM` a pane gets because of it. std only: the pure choice
-//! is `tililix_core::term_type::term_for`.
+//! does, and the `TERM` a pane gets because of it. std only; shared by the
+//! app and by the host agent.
 
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tililix_core::term_type::{term_for, TERM_FALLBACK, TERM_TILILIX};
+/// Name of Tililix's own terminfo entry. Both halves are matched by name in
+/// the wild: Debian's and Ubuntu's stock `.bashrc` colour the prompt only for
+/// `*-256color`, and set the window title (as tmux enables its title, focus and
+/// clipboard features) only for `xterm*`.
+pub const TERM_TILILIX: &str = "xterm-tililix-256color";
+
+/// The entry every ncurses carries; a child gets it when ours is absent.
+pub const TERM_FALLBACK: &str = "xterm-256color";
+
+/// [`TERM_TILILIX`] when its entry is installed, else [`TERM_FALLBACK`].
+pub fn term_for(entry_installed: bool) -> &'static str {
+    if entry_installed {
+        TERM_TILILIX
+    } else {
+        TERM_FALLBACK
+    }
+}
 
 /// Where ncurses looks when no variable says otherwise.
 const SYSTEM_DIRS: [&str; 4] = [
@@ -38,6 +54,22 @@ impl SearchEnv {
             terminfo: std::env::var_os("TERMINFO"),
             home: std::env::var_os("HOME"),
             terminfo_dirs: std::env::var_os("TERMINFO_DIRS"),
+        }
+    }
+
+    /// The three variables out of an environment given as pairs (the agent's
+    /// base environment), ignoring every other entry.
+    pub fn from_pairs(pairs: &[(OsString, OsString)]) -> Self {
+        let get = |name: &str| {
+            pairs
+                .iter()
+                .find(|(key, _)| key == OsStr::new(name))
+                .map(|(_, value)| value.clone())
+        };
+        Self {
+            terminfo: get("TERMINFO"),
+            home: get("HOME"),
+            terminfo_dirs: get("TERMINFO_DIRS"),
         }
     }
 }
@@ -103,7 +135,13 @@ fn first_time(flag: &AtomicBool) -> bool {
 /// an install while Tililix runs takes effect at the next spawn; logs one
 /// warning per process when the entry is missing.
 pub fn choose_term() -> &'static str {
-    let term = term_for(entry_installed(TERM_TILILIX, &SearchEnv::from_process()));
+    choose_term_in(&SearchEnv::from_process())
+}
+
+/// [`choose_term`] for the variables of `env`: the host agent searches with the
+/// environment its children will get, not its own.
+pub fn choose_term_in(env: &SearchEnv) -> &'static str {
+    let term = term_for(entry_installed(TERM_TILILIX, env));
     if term == TERM_FALLBACK && first_time(&WARNED) {
         log::warn!("terminfo entry {TERM_TILILIX} not found; panes get TERM={TERM_FALLBACK}");
     }
@@ -257,5 +295,36 @@ mod tests {
         assert!(first_time(&flag));
         assert!(!first_time(&flag));
         assert!(!first_time(&flag));
+    }
+
+    #[test]
+    fn the_entry_is_used_only_when_installed() {
+        assert_eq!(term_for(true), "xterm-tililix-256color");
+        assert_eq!(term_for(false), "xterm-256color");
+    }
+
+    #[test]
+    fn a_search_env_built_from_pairs_reads_only_the_three_variables() {
+        let pairs = vec![
+            (OsString::from("HOME"), OsString::from("/h")),
+            (OsString::from("TERMINFO"), OsString::from("/t")),
+            (OsString::from("TERMINFO_DIRS"), OsString::from("/a:/b")),
+            (OsString::from("PATH"), OsString::from("/bin")),
+        ];
+        let env = SearchEnv::from_pairs(&pairs);
+        assert_eq!(env.home.as_deref(), Some(OsStr::new("/h")));
+        assert_eq!(env.terminfo.as_deref(), Some(OsStr::new("/t")));
+        assert_eq!(env.terminfo_dirs.as_deref(), Some(OsStr::new("/a:/b")));
+    }
+
+    #[test]
+    fn choose_term_in_follows_the_given_env_not_the_process() {
+        let s = Scratch::new("choose");
+        s.put("x/xterm-tililix-256color");
+        let root = s.0.to_str().expect("utf-8 temp dir");
+        assert_eq!(
+            choose_term_in(&env(Some(root), None, None)),
+            "xterm-tililix-256color"
+        );
     }
 }

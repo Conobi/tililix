@@ -95,7 +95,7 @@ impl super::TerminalWidget {
         if let Some(title) = launch.title() {
             *self.current_title.borrow_mut() = title;
         }
-        let term = tililix_term::terminfo::choose_term();
+        let term = tililix_pty::terminfo::choose_term();
         // XTGETTCAP "TN" names the entry the child was actually given.
         if let Some(Err(e)) = self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(term)) {
             log::warn!("XTGETTCAP TN left unanswered: {e}");

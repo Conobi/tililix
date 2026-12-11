@@ -58,7 +58,6 @@ pub mod size_hint;
 pub mod spawn_dir;
 pub mod split_room;
 pub mod tab;
-pub mod term_type;
 pub mod text;
 pub mod theme_library;
 pub mod types;
