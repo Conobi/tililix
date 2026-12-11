@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Fills the two PKGBUILD templates (GitHub release URLs; published to
-# /dist/PKGBUILD-tililix{,-bin} only once both packages built), then builds both with makepkg
-# as the non-root `builder` user from a copy whose sources are file:///dist.
-# The resulting *.pkg.tar.zst files are copied to /dist.
+# Renders the two PKGBUILDs and their .SRCINFO for the release (aur-render.sh: GitHub release
+# URLs; published to /dist/{PKGBUILD,SRCINFO}-tililix{,-bin} only once both packages built),
+# then builds both with makepkg as the non-root `builder` user from a copy whose sources are
+# file:///dist. The resulting *.pkg.tar.zst files are copied to /dist. x86_64 only.
 set -euo pipefail
 # shellcheck source=packaging/build/common.sh
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 require_version
-# shellcheck source=packaging/zig.env
-source "$ROOT/packaging/zig.env"
 [ "$(machine_arch)" = x86_64 ] || die "the Arch packages are built on x86_64 only"
 v="$TILILIX_VERSION"
 base_url="https://github.com/Conobi/tililix/releases/download/v$v"
@@ -16,18 +14,12 @@ src="/dist/$(src_name "$v")"
 bin="/dist/$(tarball_name "$v" x86_64)"
 [ -f "$src" ] && [ -f "$bin" ] || die "run src and tarball first ($src, $bin)"
 
-fill() { # template, main tarball, output
-  sed -e "s|@VERSION@|$v|g" -e "s|@BASE_URL@|$base_url|g" \
-    -e "s|@SHA256@|$(sha256sum "$2" | cut -d' ' -f1)|g" \
-    -e "s|@ZIG_VERSION@|$ZIG_VERSION|g" -e "s|@ZIG_URL@|$ZIG_URL_x86_64|g" \
-    -e "s|@ZIG_SHA256@|$ZIG_SHA256_x86_64|g" "$1" >"$3"
-}
 # A failed run must leave no old or half-made output behind.
-rm -f /dist/PKGBUILD-tililix /dist/PKGBUILD-tililix-bin \
+rm -f /dist/PKGBUILD-tililix /dist/PKGBUILD-tililix-bin /dist/SRCINFO-tililix /dist/SRCINFO-tililix-bin \
   "/dist/tililix-$v-1-x86_64.pkg.tar.zst" "/dist/tililix-bin-$v-1-x86_64.pkg.tar.zst"
 filled="$(mktemp -d)"
-fill "$ROOT/packaging/arch/tililix/PKGBUILD" "$src" "$filled/PKGBUILD-tililix"
-fill "$ROOT/packaging/arch/tililix-bin/PKGBUILD" "$bin" "$filled/PKGBUILD-tililix-bin"
+"$ROOT/packaging/build/aur-render.sh" "$v" "$(sha256sum "$src" | cut -d' ' -f1)" \
+  "$(sha256sum "$bin" | cut -d' ' -f1)" "$filled"
 
 home=/home/builder
 for pkg in tililix tililix-bin; do
@@ -47,5 +39,5 @@ for pkg in tililix tililix-bin; do
 done
 # Both built: publish.
 cp "$home"/build/tililix/out/*.pkg.tar.zst "$home"/build/tililix-bin/out/*.pkg.tar.zst /dist/
-cp "$filled/PKGBUILD-tililix" "$filled/PKGBUILD-tililix-bin" /dist/
+cp "$filled"/PKGBUILD-tililix "$filled"/PKGBUILD-tililix-bin "$filled"/SRCINFO-tililix "$filled"/SRCINFO-tililix-bin /dist/
 ls -l /dist/*.pkg.tar.zst

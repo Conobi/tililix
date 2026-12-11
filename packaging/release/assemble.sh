@@ -2,9 +2,9 @@
 # Builds the release assets from the per-job artifact directories downloaded by the
 # `draft` job (ALL_DIR/dist-<format>-<arch>/): both architectures' deb, rpm and
 # tarball, the Flatpak bundle of each architecture (flatpak-<arch>/), the source
-# tarball, the two PKGBUILDs, and ONE SHA256SUMS over all eleven.
-# The PKGBUILD checksums must be those of the files attached, no PKGBUILD may keep an
-# @TOKEN@, and the size gate must pass. Any problem is fatal; OUT_DIR must be empty.
+# tarball, the two PKGBUILDs and their two .SRCINFO, and ONE SHA256SUMS over all thirteen.
+# The PKGBUILD and .SRCINFO checksums must be those of the files attached, none of them
+# may keep an @TOKEN@, and the size gate must pass. Any problem is fatal; OUT_DIR must be empty.
 # Usage: assemble.sh ALL_DIR OUT_DIR X.Y.Z
 set -euo pipefail
 
@@ -39,17 +39,21 @@ pick flatpak-aarch64 "$(flatpak_name "$v" aarch64)"
 pick dist-arch-x86_64 "$(src_name "$v")"
 pick dist-arch-x86_64 PKGBUILD-tililix
 pick dist-arch-x86_64 PKGBUILD-tililix-bin
+pick dist-arch-x86_64 SRCINFO-tililix
+pick dist-arch-x86_64 SRCINFO-tililix-bin
 
-for f in "$out"/PKGBUILD-*; do
+for f in "$out"/PKGBUILD-* "$out"/SRCINFO-*; do
   if grep -q '@[A-Za-z0-9_]*@' "$f"; then die "unfilled token in ${f##*/}"; fi
 done
 src_sum="$(sha256sum "$out/$(src_name "$v")" | cut -d' ' -f1)"
 bin_sum="$(sha256sum "$out/$(tarball_name "$v" x86_64)" | cut -d' ' -f1)"
 grep -q "$src_sum" "$out/PKGBUILD-tililix" || die "PKGBUILD-tililix does not match the source tarball"
 grep -q "$bin_sum" "$out/PKGBUILD-tililix-bin" || die "PKGBUILD-tililix-bin does not match the binary tarball"
+grep -q "$src_sum" "$out/SRCINFO-tililix" || die "SRCINFO-tililix does not match the source tarball"
+grep -q "$bin_sum" "$out/SRCINFO-tililix-bin" || die "SRCINFO-tililix-bin does not match the binary tarball"
 
 "$here/size-gate.sh" "$out"
 
 (cd "$out" && sha256sum -- "${files[@]}" >SHA256SUMS)
-[ "$(wc -l <"$out/SHA256SUMS")" = 11 ] || die "SHA256SUMS does not list eleven assets"
+[ "$(wc -l <"$out/SHA256SUMS")" = 13 ] || die "SHA256SUMS does not list thirteen assets"
 cat "$out/SHA256SUMS"

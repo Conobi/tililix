@@ -227,7 +227,7 @@ jobs:
           pattern: flatpak-*
           path: all
       - name: Assemble the release assets
-        # Eleven assets and ONE SHA256SUMS (both architectures), PKGBUILD checks, 20 MiB size gate.
+        # Thirteen assets and ONE SHA256SUMS (both architectures), PKGBUILD and .SRCINFO checks, 20 MiB size gate.
         run: packaging/release/assemble.sh all assets "$VERSION"
       - name: Upload the assets (dry run)
         if: inputs.dry_run

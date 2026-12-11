@@ -39,8 +39,8 @@ src_out=("$(src_name "$v")")
 tarball_out=("$(tarball_name "$v")")
 deb_out=("$(deb_name "$v")")
 rpm_out=("$(rpm_name "$v")")
-arch_out=(PKGBUILD-tililix PKGBUILD-tililix-bin "tililix-$v-1-x86_64.pkg.tar.zst"
-  "tililix-bin-$v-1-x86_64.pkg.tar.zst")
+arch_out=(PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin
+  "tililix-$v-1-x86_64.pkg.tar.zst" "tililix-bin-$v-1-x86_64.pkg.tar.zst")
 all_out=("${src_out[@]}" "${tarball_out[@]}" "${deb_out[@]}" "${rpm_out[@]}")
 if [ "$machine" = x86_64 ]; then all_out+=("${arch_out[@]}"); fi
 case "$what" in
@@ -69,9 +69,10 @@ case "$what" in
   all)
     do_src; do_tarball; do_deb; do_rpm
     if [ "$machine" = x86_64 ]; then do_arch; fi
-    # The package names `stale` removed above, minus the Arch packages themselves.
+    # The package names `stale` removed above, minus the Arch packages themselves (the
+    # PKGBUILDs and their .SRCINFO stay on the list).
     sums=("${deb_out[@]}" "${rpm_out[@]}" "${tarball_out[@]}" "${src_out[@]}")
-    if [ "$machine" = x86_64 ]; then sums+=(PKGBUILD-tililix PKGBUILD-tililix-bin); fi
+    if [ "$machine" = x86_64 ]; then sums+=(PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin); fi
     (cd "$TILILIX_DIST" && sha256sum -- "${sums[@]}" >SHA256SUMS)
     ;;
   *) echo "package.sh: unknown target '$what'" >&2; exit 2 ;;

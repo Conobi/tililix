@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Unit tests for packaging/release/assemble.sh on a fake artifact tree: the eleven assets and one
-# SHA256SUMS come out; a missing arm asset or Flatpak bundle, an oversize package, a stale PKGBUILD checksum and an
-# unfilled PKGBUILD token each fail.
+# Unit tests for packaging/release/assemble.sh on a fake artifact tree: the thirteen assets and one
+# SHA256SUMS come out; a missing arm asset or Flatpak bundle, an oversize package, a stale PKGBUILD checksum, an
+# unfilled PKGBUILD token, a stale .SRCINFO checksum and an unfilled .SRCINFO token each fail.
 # Usage: packaging/tests/assemble.sh
 set -euo pipefail
 
@@ -33,6 +33,8 @@ tree() {
   bin_sum="$(sha256sum "$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)" | cut -d' ' -f1)"
   printf "pkgname=tililix\nsha256sums=('%s')\n" "$src_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"
   printf "pkgname=tililix-bin\nsha256sums=('%s')\n" "$bin_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix-bin"
+  printf "pkgbase = tililix\n\tpkgver = %s\n\tsha256sums = %s\n" "$v" "$src_sum" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix"
+  printf "pkgbase = tililix-bin\n\tpkgver = %s\n\tsha256sums = %s\n" "$v" "$bin_sum" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix-bin"
 }
 run() { "$asm" "$tmp/all" "$tmp/out" "$v" >/dev/null 2>&1; }
 expect_fail() { # description
@@ -44,13 +46,13 @@ if run; then
   expected="$(printf '%s\n' "$(deb_name $v x86_64)" "$(deb_name $v aarch64)" "$(rpm_name $v x86_64)" \
     "$(rpm_name $v aarch64)" "$(tarball_name $v x86_64)" "$(tarball_name $v aarch64)" \
     "$(flatpak_name $v x86_64)" "$(flatpak_name $v aarch64)" "$(src_name $v)" \
-    PKGBUILD-tililix PKGBUILD-tililix-bin)"
+    PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin)"
   actual="$(cut -d' ' -f3 "$tmp/out/SHA256SUMS")"
-  if [ "$expected" = "$actual" ]; then echo "ok   SHA256SUMS lists the eleven assets in order"; else
+  if [ "$expected" = "$actual" ]; then echo "ok   SHA256SUMS lists the thirteen assets in order"; else
     echo "FAIL SHA256SUMS content:"; echo "$actual"; fail=1; fi
   if (cd "$tmp/out" && sha256sum -c --quiet SHA256SUMS); then echo "ok   SHA256SUMS verifies"; else
     echo "FAIL SHA256SUMS does not verify"; fail=1; fi
-  if [ "$(find "$tmp/out" -type f | wc -l)" = 12 ]; then echo "ok   eleven assets plus SHA256SUMS"; else
+  if [ "$(find "$tmp/out" -type f | wc -l)" = 14 ]; then echo "ok   thirteen assets plus SHA256SUMS"; else
     echo "FAIL asset count"; fail=1; fi
 else
   echo "FAIL assemble.sh on a complete tree"
@@ -90,6 +92,14 @@ expect_fail "a PKGBUILD that does not match the tarball fails"
 tree
 printf "source=('@BASE_URL@/x')\n" >>"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"
 expect_fail "an unfilled PKGBUILD token fails"
+
+tree
+printf "pkgbase = tililix-bin\n\tsha256sums = %s\n" "0000" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix-bin"
+expect_fail "a .SRCINFO that does not match the tarball fails"
+
+tree
+printf "\tsource = @BASE_URL@/x\n" >>"$tmp/all/dist-arch-x86_64/SRCINFO-tililix"
+expect_fail "an unfilled .SRCINFO token fails"
 
 tree
 mkdir "$tmp/out"

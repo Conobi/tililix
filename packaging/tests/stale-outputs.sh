@@ -17,14 +17,14 @@ v=0.0.1
 deb="$(deb_name "$v")"
 rpm="$(rpm_name "$v")"
 tarball="$(tarball_name "$v")"
-all=("$deb" "$rpm" "$tarball" PKGBUILD-tililix PKGBUILD-tililix-bin
+all=("$deb" "$rpm" "$tarball" PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin
   "tililix-$v-1-x86_64.pkg.tar.zst" "tililix-bin-$v-1-x86_64.pkg.tar.zst" SHA256SUMS)
 # What each target is expected to delete (its own outputs plus SHA256SUMS).
 declare -A own=(
   [deb]="$deb SHA256SUMS"
   [rpm]="$rpm SHA256SUMS"
   [tarball]="$tarball SHA256SUMS"
-  [arch]="$tarball PKGBUILD-tililix PKGBUILD-tililix-bin tililix-$v-1-x86_64.pkg.tar.zst tililix-bin-$v-1-x86_64.pkg.tar.zst SHA256SUMS")
+  [arch]="$tarball PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin tililix-$v-1-x86_64.pkg.tar.zst tililix-bin-$v-1-x86_64.pkg.tar.zst SHA256SUMS")
 targets=(deb rpm tarball)
 # The Arch packages are built on x86_64 only (the archlinux image has no arm64 variant).
 if [ "$(machine_arch)" = x86_64 ]; then targets+=(arch); fi

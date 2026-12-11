@@ -53,6 +53,10 @@ jobs:
             test -f "assets/$f"
             awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' assets/SHA256SUMS
           done
+          for f in PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin; do
+            test -f "assets/$f"
+            awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' assets/SHA256SUMS
+          done
 
   # The repositories are rebuilt from the live site plus this release and every older published release the
   # live site lacks (a publish that GitHub cancelled while queued is brought back by the next one). Only the

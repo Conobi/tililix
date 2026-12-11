@@ -11,6 +11,7 @@ makedepends=(gettext ncurses python-polib rust)
 optdepends=('libcanberra: event sounds'
             'xdg-terminal-exec: set Tililix as the default terminal'
             'nautilus-python: "Open in Tililix" in GNOME Files')
+conflicts=(tililix-bin)
 options=(!lto !debug)
 source=("$pkgname-$pkgver-src.tar.zst::@BASE_URL@/$pkgname-$pkgver-src.tar.zst"
         "zig-x86_64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL@")
@@ -19,17 +20,24 @@ sha256sums=('@SHA256@'
 
 prepare() {
   cd "$pkgname-$pkgver"
+  # Every download happens here; build() runs offline.
   export CARGO_HOME="$srcdir/cargo"
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
+  # Zig packages of libghostty-vt, unpacked into $srcdir/zig-cache/p for `zig build --system`.
+  PATH="$srcdir/zig-x86_64-linux-@ZIG_VERSION@:$PATH" ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache" \
+    sh crates/tililix-vt/ghostty/nix/build-support/fetch-zig-cache.sh \
+    crates/tililix-vt/ghostty/deps/libghostty-vt.txt
 }
 
 build() {
   cd "$pkgname-$pkgver"
   export ZIG_PATH="$srcdir/zig-x86_64-linux-@ZIG_VERSION@/zig"
-  export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache"
+  export TILILIX_ZIG_SYSTEM_DIR="$srcdir/zig-cache/p"
+  # An empty cache of its own, as the offline Zig build requires.
+  export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-build-cache"
   export CARGO_HOME="$srcdir/cargo"
   export TILILIX_VERSION="$pkgver"
-  cargo build --release --locked -p tililix-gtk
+  cargo build --frozen --release -p tililix-gtk
 }
 
 package() {
