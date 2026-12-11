@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://tililix.cono.bi/deb
+Suites: stable
+Components: main
+Signed-By: /etc/apt/keyrings/tililix.asc
