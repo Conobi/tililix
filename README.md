@@ -5,7 +5,9 @@
 <h1 align="center">Tililix</h1>
 
 <p align="center">
-  <a href="https://github.com/Conobi/tililix/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/Conobi/tililix?style=flat-square"></a>
+  <a href="https://github.com/Conobi/tililix/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/Conobi/tililix?style=flat-square&labelColor=282E37&color=b4e1fd&logo=data:image/svg%2bxml;base64,PHN2ZyB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIHZpZXdCb3g9IjAgMCAxNiAxNiIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj48cGF0aCBkPSJNNS4yOSA4LjE1QzUuMzkgOC4wOSA1LjUyIDguMSA1LjYgOC4xOEw3LjA1IDkuNjFDNy4xIDkuNjYgNy4xMiA5LjcyIDcuMTIgOS43OUM3LjEyIDkuODYgNy4xIDkuOTIgNy4wNSA5Ljk3TDUuNiAxMS40QzUuNSAxMS40OSA1LjM1IDExLjQ5IDUuMjUgMTEuNEw0Ljc5IDEwLjk1QzQuNzQgMTAuOSA0LjcyIDEwLjg0IDQuNzIgMTAuNzdDNC43MiAxMC43MSA0Ljc0IDEwLjY0IDQuNzkgMTAuNTlMNS42MSA5Ljc5TDQuNzkgOC45OEM0Ljc0IDguOTMgNC43MiA4Ljg3IDQuNzIgOC44QzQuNzIgOC43MyA0Ljc0IDguNjcgNC43OSA4LjYyTDUuMjUgOC4xOEw1LjI5IDguMTVaIiBmaWxsPSIjRjBGOUZGIi8+PHBhdGggZD0iTTkuMjggMTAuMzVDOS40MiAxMC4zNSA5LjUzIDEwLjQ2IDkuNTMgMTAuNlYxMS4yMkM5LjUzIDExLjM2IDkuNDIgMTEuNDcgOS4yOCAxMS40N0g3LjM3QzcuMjQgMTEuNDcgNy4xMiAxMS4zNiA3LjEyIDExLjIyVjEwLjZDNy4xMiAxMC40NiA3LjI0IDEwLjM1IDcuMzcgMTAuMzVIOS4yOFoiIGZpbGw9IiNGMEY5RkYiLz48cGF0aCBkPSJNNS4wOSAzLjgyQzUuMTggMy43MyA1LjM0IDMuNzMgNS40NCAzLjgyTDYuODggNS4yNUM2LjkzIDUuMyA2Ljk2IDUuMzYgNi45NiA1LjQzQzYuOTYgNS41IDYuOTMgNS41NiA2Ljg4IDUuNjFMNS40NCA3LjA0QzUuMzQgNy4xMyA1LjE4IDcuMTMgNS4wOCA3LjA0TDQuNjIgNi41OUM0LjU4IDYuNTQgNC41NSA2LjQ4IDQuNTUgNi40MUM0LjU1IDYuMzQgNC41OCA2LjI4IDQuNjIgNi4yM0w1LjQ0IDUuNDNMNC42MiA0LjYyQzQuNTggNC41NyA0LjU1IDQuNTEgNC41NSA0LjQ0QzQuNTUgNC4zNyA0LjU4IDQuMzEgNC42MyA0LjI2TDUuMDkgMy44MloiIGZpbGw9IiNGMEY5RkYiLz48cGF0aCBkPSJNOS4xMSA1Ljk5QzkuMjUgNS45OSA5LjM2IDYuMSA5LjM2IDYuMjRWNi44NkM5LjM2IDcgOS4yNSA3LjExIDkuMTEgNy4xMUg3LjIxQzcuMDcgNy4xMSA2Ljk2IDcgNi45NiA2Ljg2VjYuMjRDNi45NiA2LjEgNy4wNyA1Ljk5IDcuMjEgNS45OUg5LjExWiIgZmlsbD0iI0YwRjlGRiIvPjxwYXRoIGZpbGwtcnVsZT0iZXZlbm9kZCIgY2xpcC1ydWxlPSJldmVub2RkIiBkPSJNOCAwQzEyLjQyIDAgMTYgMy41OCAxNiA4QzE2IDEyLjQyIDEyLjQyIDE2IDggMTZDMy41OCAxNiAwIDEyLjQyIDAgOEMwIDMuNTggMy41OCAwIDggMFpNOCAxLjZDNC40NyAxLjYgMS42IDQuNDcgMS42IDhDMS42IDExLjUzIDQuNDcgMTQuNCA4IDE0LjRDOC45NCAxNC40IDkuODQgMTQuMiAxMC42NCAxMy44M0MxMC43OCAxMy43NyAxMC44NyAxMy42MyAxMC44NyAxMy40OFYyLjUyQzEwLjg3IDIuMzcgMTAuNzggMi4yMyAxMC42NCAyLjE3QzkuODQgMS44IDguOTQgMS42IDggMS42Wk0xMi4zMyA3LjRDMTIuMTEgNy40IDExLjkzIDcuNTggMTEuOTMgNy44VjEyLjIzQzExLjkzIDEyLjU2IDEyLjMxIDEyLjc0IDEyLjU1IDEyLjVDMTMuNjkgMTEuMzUgMTQuNCA5Ljc2IDE0LjQgOEMxNC40IDcuOTIgMTQuNCA3Ljg0IDE0LjQgNy43NkMxNC4zOSA3LjU2IDE0LjIxIDcuNCAxNC4wMSA3LjRIMTIuMzNaTTEyLjU1IDMuNUMxMi4zMSAzLjI2IDExLjkzIDMuNDQgMTEuOTMgMy43N1Y1LjkzQzExLjkzIDYuMTUgMTIuMTEgNi4zMyAxMi4zMyA2LjMzSDEzLjY2QzEzLjkyIDYuMzMgMTQuMTEgNi4wOCAxNC4wMiA1Ljg0QzEzLjcxIDQuOTUgMTMuMiA0LjE1IDEyLjU1IDMuNVoiIGZpbGw9IiNGMEY5RkYiLz48L3N2Zz4="></a>
+  <a href="https://github.com/Conobi/tililix/actions/workflows/ci.yml"><img alt="CI status" src="https://img.shields.io/github/actions/workflow/status/Conobi/tililix/ci.yml?branch=main&label=CI&style=flat-square&labelColor=282E37&color=b4e1fd"></a>
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/github/license/Conobi/tililix?style=flat-square&labelColor=282E37&color=b4e1fd"></a>
 </p>
 
 Tililix is yet another customizable terminal emulator, with a cool UX and a really simple UI (in native GTK4).
@@ -170,12 +172,6 @@ I wanted a terminal that works as expected directly, without requiring to read a
 
 What I was looking for is a terminal that gives everything that a modern terminal could offer, but following the GNOME design principles. Here's how Tililix was born!
 
-## AI contributions
-
-Claude Code was used throughout the development, and the code probably feels a bit like it. My approach was to constrain the development to my usual good practices (complete specs, research, hard technical constraints for optimal performance, user feedback, etc). It took more than 4 months for the initial release, to ensure that it was ready to go.
-
-It's not perfect at all, and my aim now is to reduce the size of the repo as much as possible, while retaining all of our nice features. You shouldn't find this software to be poorly designed nor sloppy; if you do, please report it as an issue as soon as possible.
-
 ## Translations
 
 The initial translations were done with the help of LLMs, but I'd love to get the help of some humans here! I'll add a Weblate integration as soon as I can.
@@ -192,6 +188,14 @@ The initial translations were done with the help of LLMs, but I'd love to get th
 - [ ] Memory optimization to reduce Tililix's footprint on your setup
 - [ ] Customizable UI too
 - [ ] Stop relying on ghostty-vt
+
+## AI contributions
+
+> [!NOTE]
+> Claude Code was used throughout the development, and the code probably feels a bit like it. My approach was to constrain the development to my usual good practices (complete specs, research, hard technical constraints for optimal performance, user feedback, etc). It took more than 4 months for the initial release, to ensure that it was ready to go.
+>
+> It's not perfect at all, and my aim now is to reduce the size of the repo as much as possible, while retaining all of our nice features.  
+> You shouldn't find this software to be poorly designed nor sloppy; if you do, please report it as an issue as soon as possible.
 
 ## License
 
