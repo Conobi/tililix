@@ -1,0 +1,140 @@
+app-id: bi.cono.tililix.Tililix
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: tililix
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  - --talk-name=org.freedesktop.Flatpak
+  - --filesystem=host
+modules:
+  # Build-time only: the Zig that libghostty-vt's build accepts (0.17.x). Version and sums
+  # come from packaging/zig.env through the generated zig.json.
+  - name: zig
+    buildsystem: simple
+    cleanup: ['*']
+    # Build-only: flatpak-builder's debug-info split would otherwise rewrite the toolchain's
+    # shared libraries (rustc then fails to load libLLVM).
+    build-options:
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - mkdir -p /app/zig
+      - cp -r ./* /app/zig
+    sources:
+      - zig.json
+
+  # Build-time only: the Rust release pinned by rust-toolchain.toml, as the rustc, cargo and
+  # std tarballs (generated rust.json). The gnu std builds the app; the musl std next to it
+  # builds the static host agent with a plain `cargo build --target`, no rustup needed.
+  - name: rust
+    buildsystem: simple
+    cleanup: ['*']
+    # Build-only: flatpak-builder's debug-info split would otherwise rewrite the toolchain's
+    # shared libraries (rustc then fails to load libLLVM).
+    build-options:
+      strip: false
+      no-debuginfo: true
+    build-commands:
+      - |
+        for part in rustc cargo rust-std-gnu rust-std-musl; do
+          "./$part/install.sh" --prefix=/app/rust --disable-ldconfig
+        done
+    sources:
+      - rust.json
+
+  # Build-time only: stage.sh compiles the translations with python3 + polib (no uv in the SDK).
+  - name: python3-polib
+    buildsystem: simple
+    cleanup: ['*']
+    build-commands:
+      - pip3 install --no-deps --no-index --target=/app/tools/py polib-1.2.0-py2.py3-none-any.whl
+    sources:
+      - type: file
+        url: https://files.pythonhosted.org/packages/6b/99/45bb1f9926efe370c6dbe324741c749658e44cb060124f28dad201202274/polib-1.2.0-py2.py3-none-any.whl
+        sha256: 1c77ee1b81feb31df9bca258cbc58db1bbb32d10214b173882452c73af06d62d
+
+  # The GNOME 51 runtime ships neither libcanberra nor a sound theme; the bell and
+  # notification sounds dlopen libcanberra.so.0 and look the theme up in /app/share/sounds.
+  # Definition follows flathub/shared-modules libcanberra, minus the GTK bits.
+  - name: libcanberra
+    cleanup:
+      - '*.la'
+      - /etc
+      - /include
+      - /libexec
+      - /lib/pkgconfig
+      - /share/doc
+      - /share/gdm
+      - /share/gnome
+      - /share/gtk-doc
+      - /share/man
+      - /share/vala
+    config-opts:
+      - --disable-static
+      - --disable-gtk-doc
+      - --disable-gtk
+      - --disable-gtk3
+      - --disable-oss
+      - --disable-alsa
+      - --disable-gstreamer
+      - --disable-tdb
+      - --disable-udev
+      - --disable-lynx
+      - --enable-pulse
+    post-install:
+      - install -Dm644 LGPL /app/share/licenses/bi.cono.tililix.Tililix/libcanberra.LGPL
+    sources:
+      - type: archive
+        url: https://0pointer.de/lennart/projects/libcanberra/libcanberra-0.30.tar.xz
+        mirror-urls:
+          - https://ftp2.osuosl.org/pub/blfs/conglomeration/libcanberra/libcanberra-0.30.tar.xz
+          - https://slackware.nl/slackware/slackware-15.0/source/l/libcanberra/libcanberra-0.30.tar.xz
+        sha256: c2b671e67e0c288a69fc33dc1b6f1b534d07882c2aceed37004bf48c601afa72
+
+  # Installed by hand: its configure needs intltool only to translate the theme name.
+  - name: sound-theme-freedesktop
+    buildsystem: simple
+    build-commands:
+      - install -d /app/share/sounds/freedesktop/stereo
+      - install -m644 stereo/*.oga /app/share/sounds/freedesktop/stereo/
+      - sed 's/^_Name=/Name=/' index.theme.in >/app/share/sounds/freedesktop/index.theme
+      - install -Dm644 COPYING /app/share/licenses/bi.cono.tililix.Tililix/sound-theme-freedesktop.COPYING
+    sources:
+      - type: archive
+        url: https://people.freedesktop.org/~mccann/dist/sound-theme-freedesktop-0.8.tar.bz2
+        sha256: cb518b20eef05ec2e82dda1fa89a292c1760dc023aba91b8aa69bafac85e8a14
+
+  - name: tililix
+    buildsystem: simple
+    build-options:
+      append-path: /app/rust/bin:/app/zig
+      env:
+        CARGO_HOME: /run/build/tililix/cargo
+        CARGO_NET_OFFLINE: 'true'
+        ZIG_PATH: /app/zig/zig
+        TILILIX_ZIG_SYSTEM_DIR: /run/build/tililix/vendor/p
+        ZIG_GLOBAL_CACHE_DIR: /run/build/tililix/_zig-global
+        PYTHONPATH: /app/tools/py
+    build-commands:
+      - mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
+      - cargo --offline fetch --locked
+      - cargo --offline build --release --locked -p tililix-gtk
+      - install -Dm755 target/release/tililix /app/bin/tililix
+      # The host helper: a static musl binary, built against the musl std of the rust module.
+      # Its release number is compiled in from TILILIX_VERSION, taken from the tarball's VERSION.
+      - install -Dm755 "$(TILILIX_VERSION="$(cat VERSION)" scripts/build-agent.sh)" /app/libexec/tililix-agent
+      # stage.sh wipes its destination: stage into a scratch dir and copy. The release
+      # number is the tarball's VERSION file, the same one the compiler reads.
+      - TILILIX_VERSION="$(cat VERSION)" bash packaging/build/stage.sh --dest /run/build/tililix/_stage --prefix . --licdir share/licenses/bi.cono.tililix.Tililix
+      - cp -r _stage/share/. /app/share/
+      # A Flatpak cannot install into the host's Files extension directory.
+      - rm -rf /app/share/nautilus-python
+    sources:
+      - tililix-src.json
+      - cargo-sources.json
+      - zig-packages-vt.json

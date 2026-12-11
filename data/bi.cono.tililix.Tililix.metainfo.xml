@@ -29,6 +29,52 @@
   <url type="bugtracker">https://github.com/Conobi/tililix/issues</url>
   <url type="vcs-browser">https://github.com/Conobi/tililix</url>
   <content_rating type="oars-1.1"/>
+  <branding>
+    <color type="primary" scheme_preference="light">#b4e1fd</color>
+    <color type="primary" scheme_preference="dark">#0d1926</color>
+  </branding>
+  <screenshots>
+    <screenshot type="default">
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/tiling.png</image>
+      <caption>Split a tab into panes and tint each one</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/notifications.png</image>
+      <caption>Follow progress and notifications from every pane</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/shaders.png</image>
+      <caption>Animate the background with shaders</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/search.png</image>
+      <caption>Find text in the scrollback</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/paste-warning.png</image>
+      <caption>Get warned before pasting commands that could harm your system</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/images.png</image>
+      <caption>Images, true colour and every underline style</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/font-features.png</image>
+      <caption>Switch on your font's alternative characters</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/shader-list.png</image>
+      <caption>Stack several shaders on one profile</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/fonts.png</image>
+      <caption>Choose a font with a live preview</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/new-tab-menu.png</image>
+      <caption>Hold the new tab button to pick a profile or colour</caption>
+    </screenshot>
+  </screenshots>
   <supports>
     <control>keyboard</control>
     <control>pointing</control>
