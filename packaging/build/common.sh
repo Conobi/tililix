@@ -98,6 +98,13 @@ tarball_name() {
   printf 'tililix-%s-%s-linux.tar.zst\n' "$1" "$a"
 }
 
+# flatpak_name X.Y.Z [ARCH]: file name of the Flatpak bundle for ARCH.
+flatpak_name() {
+  local a
+  a="$(machine_arch "${2:-}")" || return 1
+  printf 'tililix-%s-%s.flatpak\n' "$1" "$a"
+}
+
 # File name of the source tarball (the same for every architecture).
 src_name() {
   printf 'tililix-%s-src.tar.zst\n' "$1"

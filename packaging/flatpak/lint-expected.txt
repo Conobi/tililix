@@ -1,0 +1,3 @@
+# Linter warnings the Flatpak accepts. Errors are never listed here.
+# A terminal runs the user's shell on the host through flatpak-spawn.
+finish-args-flatpak-spawn-access

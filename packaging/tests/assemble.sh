@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Unit tests for packaging/release/assemble.sh on a fake artifact tree: the nine assets and one
-# SHA256SUMS come out; a missing arm asset, an oversize package, a stale PKGBUILD checksum and an
+# Unit tests for packaging/release/assemble.sh on a fake artifact tree: the eleven assets and one
+# SHA256SUMS come out; a missing arm asset or Flatpak bundle, an oversize package, a stale PKGBUILD checksum and an
 # unfilled PKGBUILD token each fail.
 # Usage: packaging/tests/assemble.sh
 set -euo pipefail
@@ -21,6 +21,7 @@ tree() {
   for spec in "dist-deb-x86_64:$(deb_name $v x86_64)" "dist-deb-aarch64:$(deb_name $v aarch64)" \
     "dist-rpm-x86_64:$(rpm_name $v x86_64)" "dist-rpm-aarch64:$(rpm_name $v aarch64)" \
     "dist-arch-x86_64:$(tarball_name $v x86_64)" "dist-tarball-aarch64:$(tarball_name $v aarch64)" \
+    "flatpak-x86_64:$(flatpak_name $v x86_64)" "flatpak-aarch64:$(flatpak_name $v aarch64)" \
     "dist-arch-x86_64:$(src_name $v)"; do
     d="$tmp/all/${spec%%:*}"
     f="${spec#*:}"
@@ -41,14 +42,15 @@ expect_fail() { # description
 tree
 if run; then
   expected="$(printf '%s\n' "$(deb_name $v x86_64)" "$(deb_name $v aarch64)" "$(rpm_name $v x86_64)" \
-    "$(rpm_name $v aarch64)" "$(tarball_name $v x86_64)" "$(tarball_name $v aarch64)" "$(src_name $v)" \
+    "$(rpm_name $v aarch64)" "$(tarball_name $v x86_64)" "$(tarball_name $v aarch64)" \
+    "$(flatpak_name $v x86_64)" "$(flatpak_name $v aarch64)" "$(src_name $v)" \
     PKGBUILD-tililix PKGBUILD-tililix-bin)"
   actual="$(cut -d' ' -f3 "$tmp/out/SHA256SUMS")"
-  if [ "$expected" = "$actual" ]; then echo "ok   SHA256SUMS lists the nine assets in order"; else
+  if [ "$expected" = "$actual" ]; then echo "ok   SHA256SUMS lists the eleven assets in order"; else
     echo "FAIL SHA256SUMS content:"; echo "$actual"; fail=1; fi
   if (cd "$tmp/out" && sha256sum -c --quiet SHA256SUMS); then echo "ok   SHA256SUMS verifies"; else
     echo "FAIL SHA256SUMS does not verify"; fail=1; fi
-  if [ "$(find "$tmp/out" -type f | wc -l)" = 10 ]; then echo "ok   nine assets plus SHA256SUMS"; else
+  if [ "$(find "$tmp/out" -type f | wc -l)" = 12 ]; then echo "ok   eleven assets plus SHA256SUMS"; else
     echo "FAIL asset count"; fail=1; fi
 else
   echo "FAIL assemble.sh on a complete tree"
@@ -62,6 +64,20 @@ expect_fail "a missing arm64 deb fails"
 tree
 rm "$tmp/all/dist-tarball-aarch64/$(tarball_name $v aarch64)"
 expect_fail "a missing aarch64 tarball fails"
+
+tree
+rm "$tmp/all/flatpak-x86_64/$(flatpak_name $v x86_64)"
+expect_fail "a missing x86_64 Flatpak bundle fails"
+
+tree
+rm "$tmp/all/flatpak-aarch64/$(flatpak_name $v aarch64)"
+expect_fail "a missing aarch64 Flatpak bundle fails"
+
+# The 20 MiB limit is the package host's; bundles are served from the release page only.
+tree
+truncate -s $((20 * 1024 * 1024 + 1)) "$tmp/all/flatpak-x86_64/$(flatpak_name $v x86_64)"
+if run; then echo "ok   an oversize Flatpak bundle is not held to the package-host limit"; else
+  echo "FAIL an oversize Flatpak bundle failed the size gate"; fail=1; fi
 
 tree
 truncate -s $((20 * 1024 * 1024 + 1)) "$tmp/all/dist-rpm-aarch64/$(rpm_name $v aarch64)"

@@ -48,7 +48,8 @@ jobs:
           (cd assets && sha256sum -c SHA256SUMS)
           for f in "tililix_${version}_amd64.deb" "tililix_${version}_arm64.deb" \
                    "tililix-${version}-1.x86_64.rpm" "tililix-${version}-1.aarch64.rpm" \
-                   "tililix-${version}-x86_64-linux.tar.zst" "tililix-${version}-aarch64-linux.tar.zst"; do
+                   "tililix-${version}-x86_64-linux.tar.zst" "tililix-${version}-aarch64-linux.tar.zst" \
+                   "tililix-${version}-x86_64.flatpak" "tililix-${version}-aarch64.flatpak"; do
             test -f "assets/$f"
             awk -v f="$f" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' assets/SHA256SUMS
           done

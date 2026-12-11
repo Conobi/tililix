@@ -192,9 +192,19 @@ jobs:
           fi
           nix run .#smoke-vm -- both --require-kvm
 
+  flatpak:
+    name: Flatpak
+    needs: verify
+    permissions:
+      contents: read
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      ref: ${{ needs.verify.outputs.ref }}
+      version: ${{ needs.verify.outputs.version }}
+
   draft:
     name: Draft release
-    needs: [verify, package, smoke, nix]
+    needs: [verify, package, smoke, nix, flatpak]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -212,8 +222,12 @@ jobs:
         with:
           pattern: dist-*
           path: all
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: flatpak-*
+          path: all
       - name: Assemble the release assets
-        # Nine assets and ONE SHA256SUMS (both architectures), PKGBUILD checks, 20 MiB size gate.
+        # Eleven assets and ONE SHA256SUMS (both architectures), PKGBUILD checks, 20 MiB size gate.
         run: packaging/release/assemble.sh all assets "$VERSION"
       - name: Upload the assets (dry run)
         if: inputs.dry_run

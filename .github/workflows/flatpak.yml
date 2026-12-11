@@ -1,0 +1,155 @@
+name: Flatpak
+
+# Builds the Flatpak offline on both architectures, lints it the way Flathub does,
+# measures wall time, and uploads the .flatpak bundle as an artifact. The build runs in
+# Flathub's builder image for the manifest's GNOME runtime, which carries the SDK,
+# flatpak-builder and the linter.
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'Commit or tag to build'
+        required: true
+        type: string
+      version:
+        description: 'X.Y.Z written into the build'
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit, branch or tag to build'
+        required: true
+        default: main
+        type: string
+      version:
+        description: 'X.Y.Z written into the build'
+        required: true
+        default: 1.1.0
+        type: string
+  # A push to main rebuilds the Flatpak when one of its inputs changed.
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/flatpak/**'
+      - 'packaging/build/**'
+      - 'scripts/*flatpak*'
+      - 'scripts/tests/test_flatpak_*'
+      - 'data/**'
+      - 'Cargo.lock'
+      - '.github/workflows/flatpak.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'packaging/flatpak/**'
+      - 'packaging/build/**'
+      - 'scripts/*flatpak*'
+      - 'scripts/tests/test_flatpak_*'
+      - 'data/**'
+      - 'Cargo.lock'
+      - '.github/workflows/flatpak.yml'
+
+permissions: {}
+
+concurrency:
+  group: flatpak-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    name: Flatpak checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      runtime: ${{ steps.runtime.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - name: GNOME runtime of the manifest
+        # The builder image is tagged gnome-<runtime-version>; read it here, once.
+        id: runtime
+        run: |
+          set -euo pipefail
+          version=$(sed -n "s/^runtime-version: *['\"]\{0,1\}\([0-9][0-9]*\)['\"]\{0,1\} *$/\1/p" \
+            packaging/flatpak/bi.cono.tililix.Tililix.yml)
+          [[ "$version" =~ ^[0-9]+$ ]] || { echo "no numeric runtime-version in the manifest" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Python tests
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet pytest==8.3.4 pyyaml==6.0.2
+          "$RUNNER_TEMP/venv/bin/pytest" -p no:cacheprovider -q scripts/tests/test_flatpak_sources.py \
+            scripts/tests/test_flatpak_manifest.py scripts/tests/test_flatpak_assemble.py \
+            scripts/tests/test_flatpak_lint.py
+      - name: Shell scripts
+        run: |
+          set -euo pipefail
+          shellcheck -x packaging/flatpak/build.sh packaging/flatpak/lint.sh packaging/tests/flatpak-bundle.sh
+          packaging/tests/flatpak-bundle.sh
+
+  build:
+    name: Flatpak (${{ matrix.arch }})
+    needs: checks
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    permissions:
+      contents: read
+    # Flathub's builder image: flatpak-builder, the linter and the manifest's GNOME SDK.
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-${{ needs.checks.outputs.runtime }}
+      options: --privileged
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    env:
+      VERSION: ${{ inputs.version || '0.0.0' }}
+      # A literal path: in a container job `github.workspace` names the host's directory,
+      # not the container's, so the upload below would miss files or nest them.
+      WORK: /tmp/flatpak-work
+    steps:
+      - name: The runner is the architecture the leg names
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          [ "$(uname -m)" = "$ARCH" ] || { echo "runner is $(uname -m), expected $ARCH" >&2; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version" >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
+      - name: Source tarball and manifest directory
+        run: |
+          set -euo pipefail
+          # The checkout is owned by the runner user; git must trust it inside the container.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          mkdir -p "$WORK"
+          TILILIX_VERSION="$VERSION" TILILIX_DIST="$WORK/dist" packaging/build/src.sh
+          python3 -I scripts/flatpak-assemble.py --out "$WORK/asm" --version "$VERSION" \
+            --tarball "$WORK/dist/tililix-${VERSION}-src.tar.zst"
+      - name: Build (offline, timed)
+        # flatpak-builder needs a session bus; the image has no systemd, so give it a private one.
+        run: dbus-run-session -- packaging/flatpak/build.sh "$WORK/asm" "$WORK/out" "$VERSION"
+      - name: Lint (Flathub linter)
+        run: packaging/flatpak/lint.sh "$WORK/asm" "$WORK/out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: flatpak-${{ matrix.arch }}
+          path: |
+            /tmp/flatpak-work/out/*.flatpak
+            /tmp/flatpak-work/out/time.log
+            /tmp/flatpak-work/out/lint-*.json
+          if-no-files-found: error
+          retention-days: 30

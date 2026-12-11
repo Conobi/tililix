@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the release assets from the per-job artifact directories downloaded by the
 # `draft` job (ALL_DIR/dist-<format>-<arch>/): both architectures' deb, rpm and
-# tarball, the source tarball, the two PKGBUILDs, and ONE SHA256SUMS over all nine.
+# tarball, the Flatpak bundle of each architecture (flatpak-<arch>/), the source
+# tarball, the two PKGBUILDs, and ONE SHA256SUMS over all eleven.
 # The PKGBUILD checksums must be those of the files attached, no PKGBUILD may keep an
 # @TOKEN@, and the size gate must pass. Any problem is fatal; OUT_DIR must be empty.
 # Usage: assemble.sh ALL_DIR OUT_DIR X.Y.Z
@@ -33,6 +34,8 @@ pick dist-rpm-x86_64 "$(rpm_name "$v" x86_64)"
 pick dist-rpm-aarch64 "$(rpm_name "$v" aarch64)"
 pick dist-arch-x86_64 "$(tarball_name "$v" x86_64)"
 pick dist-tarball-aarch64 "$(tarball_name "$v" aarch64)"
+pick flatpak-x86_64 "$(flatpak_name "$v" x86_64)"
+pick flatpak-aarch64 "$(flatpak_name "$v" aarch64)"
 pick dist-arch-x86_64 "$(src_name "$v")"
 pick dist-arch-x86_64 PKGBUILD-tililix
 pick dist-arch-x86_64 PKGBUILD-tililix-bin
@@ -48,5 +51,5 @@ grep -q "$bin_sum" "$out/PKGBUILD-tililix-bin" || die "PKGBUILD-tililix-bin does
 "$here/size-gate.sh" "$out"
 
 (cd "$out" && sha256sum -- "${files[@]}" >SHA256SUMS)
-[ "$(wc -l <"$out/SHA256SUMS")" = 9 ] || die "SHA256SUMS does not list nine assets"
+[ "$(wc -l <"$out/SHA256SUMS")" = 11 ] || die "SHA256SUMS does not list eleven assets"
 cat "$out/SHA256SUMS"
