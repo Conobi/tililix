@@ -25,46 +25,124 @@ We offer pretty cool features:
 - A good CLI for scripting everything you want!
 
 ## Demo
-[tililix-demo.webm](https://github.com/user-attachments/assets/fb48cf70-e517-4dc9-a792-eedc88afadbe)
 
+[tililix-demo.webm](https://github.com/user-attachments/assets/fb48cf70-e517-4dc9-a792-eedc88afadbe)
 
 ## Install
 
-Packages are attached to every [release](https://github.com/Conobi/tililix/releases/latest). Download the one for your system, then install it from the folder you saved it in. Upgrading works the same way, with the newer package.
+Tililix runs on x86_64 and arm64 Linux, and needs GTK 4.16 and libadwaita 1.6 or newer.
 
-### Debian 13, Ubuntu 26.04 and later
+The apt and dnf repositories are signed with the key `7C57 B09E 53EB 0ECE E2C7 0578 027A FD31 F3F0 EA26`.
 
-```sh
-sudo apt install ./tililix_*_amd64.deb
-```
+<details>
+<summary>Debian 13, Ubuntu 26.04 and later</summary>
 
-### Fedora 43 and later
-
-```sh
-sudo dnf install ./tililix-*.x86_64.rpm
-```
-
-### NixOS and Nix
+Add the repository once, then `apt` installs and upgrades Tililix like any other package:
 
 ```sh
-nix run github:Conobi/tililix
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo curl -fsSL https://tililix.cono.bi/gpg.key -o /etc/apt/keyrings/tililix.asc
+sudo curl -fsSL https://tililix.cono.bi/tililix.sources -o /etc/apt/sources.list.d/tililix.sources
+sudo apt update
+sudo apt install tililix
 ```
 
-### Other Linux
+</details>
 
-Each release has a `tililix-<version>-x86_64-linux.tar.zst` for any glibc at least as new as Debian 13's. `SHA256SUMS` is attached to every release.
+<details>
+<summary>Fedora 43 and later</summary>
 
-Tililix needs GTK 4.16 and libadwaita 1.6 or newer.
-
-### Over SSH
-
-Tililix sets `TERM=xterm-tililix-256color` when its terminfo entry is installed. To use it on a server:
+Add the repository once, then `dnf` installs and upgrades Tililix like any other package:
 
 ```sh
-infocmp -x xterm-tililix-256color | ssh HOST -- tic -x -
+sudo curl -fsSL https://tililix.cono.bi/tililix.repo -o /etc/yum.repos.d/tililix.repo
+sudo dnf install tililix
 ```
 
-or set `TERM=xterm-256color` for that host (`SetEnv TERM=xterm-256color` in `~/.ssh/config`).
+The first install asks you to import the repository key: check that its fingerprint is the one above.
+
+</details>
+
+<details>
+<summary>Flatpak</summary>
+
+Download the bundle for your machine from the [latest release](https://github.com/Conobi/tililix/releases/latest), `tililix-<version>-x86_64.flatpak` or `tililix-<version>-aarch64.flatpak`, then install it from the folder you saved it in:
+
+```sh
+flatpak install --user --reinstall ./tililix-*.flatpak
+```
+
+The first install also fetches the GNOME runtime from Flathub. Install a newer bundle the same way to upgrade. Your shells still run on your system, not in the sandbox.
+
+</details>
+
+<details>
+<summary>Arch Linux</summary>
+
+Tililix is not on the AUR yet. Until it is, every release carries its PKGBUILDs, for x86_64:
+
+```sh
+mkdir tililix-bin && cd tililix-bin
+curl -fsSL -o PKGBUILD https://github.com/Conobi/tililix/releases/latest/download/PKGBUILD-tililix-bin
+makepkg -si
+```
+
+`PKGBUILD-tililix` builds Tililix from source instead.
+
+</details>
+
+<details>
+<summary>NixOS and Nix</summary>
+
+```sh
+nix run --accept-flake-config github:Conobi/tililix
+```
+
+Nix then downloads Tililix from its cache, `tililix.cachix.org`, instead of building it. On a multi-user install it only does so for trusted users. Everyone else can add the cache once with `cachix use tililix`, or on NixOS in `nix.settings.substituters` and `nix.settings.trusted-public-keys` with the key `tililix.cachix.org-1:M6Ef0+L1XHOi1j+uHvKqPCKkLoiqC0Gs6bz+QV2G0LA=`. Otherwise Nix builds Tililix, which takes a few minutes.
+
+</details>
+
+<details>
+<summary>Other Linux</summary>
+
+Each release has a `tililix-<version>-<arch>-linux.tar.zst` (`x86_64` or `aarch64`) for any glibc at least as new as Debian 13's. `SHA256SUMS` lists every file attached to a release.
+
+</details>
+
+### Build from source
+
+With [Nix](https://nixos.org/download/), `nix develop` provides the Rust, Zig and GTK versions the project is built and tested with:
+
+```sh
+git clone --recurse-submodules https://github.com/Conobi/tililix
+cd tililix
+nix develop -c cargo build --release
+nix develop -c ./target/release/tililix
+```
+
+<details>
+<summary>Without Nix</summary>
+
+You need [rustup](https://rustup.rs) (it installs the Rust version the repo pins), [Zig 0.17](https://ziglang.org/download/) on your `PATH`, and the GTK development files:
+
+```sh
+# Debian, Ubuntu
+sudo apt install build-essential gettext git pkgconf libadwaita-1-dev libgtk-4-dev \
+  libcairo2-dev libfontconfig-dev libglib2.0-dev libgraphene-1.0-dev libharfbuzz-dev \
+  libpango1.0-dev libwayland-dev
+# Fedora
+sudo dnf install gcc gcc-c++ gettext git pkgconf-pkg-config libadwaita-devel gtk4-devel \
+  cairo-devel cairo-gobject-devel fontconfig-devel glib2-devel graphene-devel harfbuzz-devel \
+  libepoxy-devel pango-devel wayland-devel
+# Arch
+sudo pacman -S base-devel gettext git gtk4 libadwaita
+```
+
+Then run the same `git clone` and `cargo build --release` as above.
+
+</details>
+
+The first build takes a few minutes, while Zig compiles libghostty-vt. This binary is in English only: the packages also install the translations.
 
 ## Why another terminal?
 
