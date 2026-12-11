@@ -1,6 +1,13 @@
 {
   description = "Tililix: pinned toolchain for building, packaging and testing";
 
+  # CI uploads the package of every main commit and release here, so `nix run` downloads it instead
+  # of building. Nix asks before using these settings, and only trusted users can add a cache this way.
+  nixConfig = {
+    extra-substituters = [ "https://tililix.cachix.org" ];
+    extra-trusted-public-keys = [ "tililix.cachix.org-1:M6Ef0+L1XHOi1j+uHvKqPCKkLoiqC0Gs6bz+QV2G0LA=" ];
+  };
+
   inputs = {
     # Ghostty's sources for the package, pinned to the submodule's commit (CI
     # checks they match): GitHub tarballs, which `nix run github:Conobi/tililix`

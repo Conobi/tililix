@@ -93,6 +93,8 @@ jobs:
     with:
       tag: ${{ needs.next.outputs.tag }}
       dry_run: ${{ inputs.dry_run }}
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   build-tag:
     name: Build (tag push)
@@ -103,3 +105,5 @@ jobs:
     with:
       tag: ${{ github.ref_name }}
       dry_run: false
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
