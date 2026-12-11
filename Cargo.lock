@@ -2166,6 +2166,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tililix-agent"
+version = "0.0.0-dev"
+dependencies = [
+ "libc",
+ "log",
+ "tililix-pty",
+]
+
+[[package]]
 name = "tililix-core"
 version = "0.0.0-dev"
 dependencies = [

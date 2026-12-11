@@ -507,6 +507,58 @@ pub(crate) fn socket_from_raw_fd(raw: std::os::unix::io::RawFd) -> std::io::Resu
     Ok(fd)
 }
 
+/// `close_range(2)` flag: mark the range close-on-exec instead of closing it.
+const CLOSE_RANGE_CLOEXEC: libc::c_uint = 4;
+
+/// Marks every open descriptor `>= first` close-on-exec: one `close_range`
+/// call, or a walk of `/proc/self/fd` on kernels older than 5.11.
+pub(crate) fn cloexec_fds_from(first: u32) -> std::io::Result<()> {
+    // SAFETY: close_range takes no pointers; with CLOEXEC it closes nothing.
+    let done = unsafe {
+        libc::syscall(
+            libc::SYS_close_range,
+            libc::c_uint::from(first),
+            libc::c_uint::MAX,
+            CLOSE_RANGE_CLOEXEC,
+        )
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::ENOSYS | libc::EINVAL | libc::EPERM) => cloexec_fds_from_proc(first),
+        _ => Err(err),
+    }
+}
+
+/// [`cloexec_fds_from`] without `close_range`: lists `/proc/self/fd` first, so
+/// the directory's own descriptor is only marked, never raced.
+pub(crate) fn cloexec_fds_from_proc(first: u32) -> std::io::Result<()> {
+    let mut open = Vec::new();
+    for entry in std::fs::read_dir("/proc/self/fd")? {
+        let name = entry?.file_name();
+        if let Some(fd) = name.to_str().and_then(|n| n.parse::<u32>().ok()) {
+            if fd >= first {
+                open.push(fd);
+            }
+        }
+    }
+    for fd in open {
+        let Ok(raw) = libc::c_int::try_from(fd) else {
+            continue;
+        };
+        // SAFETY: F_GETFD/F_SETFD only touch the flags; a closed fd fails with EBADF.
+        unsafe {
+            let flags = libc::fcntl(raw, libc::F_GETFD);
+            if flags != -1 {
+                libc::fcntl(raw, libc::F_SETFD, flags | libc::FD_CLOEXEC);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Blocks `signals` in the calling thread (and every thread it creates later)
 /// and returns a non-blocking, close-on-exec signalfd that receives them.
 pub(crate) fn block_signals_fd(signals: &[libc::c_int]) -> std::io::Result<OwnedFd> {
@@ -831,5 +883,44 @@ pub fn trim_heap() {
     // SAFETY: `malloc_trim` takes no pointers and is safe to call from any thread.
     unsafe {
         libc::malloc_trim(0);
+    }
+}
+
+#[cfg(test)]
+mod cloexec_tests {
+    use super::*;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// A pipe end duplicated to a number `>= 200`, left inheritable.
+    fn inheritable_high_fd() -> OwnedFd {
+        let (r, _w) = std::io::pipe().expect("pipe");
+        // SAFETY: F_DUPFD returns a new fd (without CLOEXEC) that we own.
+        let raw = unsafe { libc::fcntl(r.as_raw_fd(), libc::F_DUPFD, 200) };
+        assert!(raw >= 200, "no descriptor at 200 or above");
+        // SAFETY: `raw` is a fresh descriptor nobody else owns.
+        unsafe { OwnedFd::from_raw_fd(raw) }
+    }
+
+    fn cloexec(fd: &OwnedFd) -> bool {
+        // SAFETY: F_GETFD only reads the flags of a valid fd.
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        flags != -1 && flags & libc::FD_CLOEXEC != 0
+    }
+
+    #[test]
+    fn an_inheritable_descriptor_becomes_close_on_exec() {
+        let fd = inheritable_high_fd();
+        assert!(!cloexec(&fd), "the helper must start inheritable");
+        let first = u32::try_from(fd.as_raw_fd()).expect("positive");
+        cloexec_fds_from(first).expect("close_range or fallback");
+        assert!(cloexec(&fd));
+    }
+
+    #[test]
+    fn the_proc_walk_marks_descriptors_too() {
+        let fd = inheritable_high_fd();
+        let first = u32::try_from(fd.as_raw_fd()).expect("positive");
+        cloexec_fds_from_proc(first).expect("proc walk");
+        assert!(cloexec(&fd));
     }
 }

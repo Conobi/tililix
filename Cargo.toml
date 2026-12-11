@@ -4,6 +4,7 @@ members = [
     "crates/tililix-vt",
     "crates/tililix-core",
     "crates/tililix-pty",
+    "crates/tililix-agent",
     "crates/tililix-term",
     "crates/tililix-render",
     "crates/tililix-gtk",
@@ -72,3 +73,13 @@ libc = "0.2"
 sha2 = "0.11"
 # Surfaceless EGL for the renderer's GL tests; libEGL is opened at run time.
 khronos-egl = { version = "6", default-features = false, features = ["dynamic", "1_5"] }
+
+# The host agent is a static, size-sensitive binary shipped in the Flatpak: the
+# release profile with size optimisation, whole-program LTO and no unwinding.
+[profile.agent]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -50,6 +50,16 @@ pub fn socket_from_fd(raw: i32) -> std::io::Result<UnixStream> {
     crate::ffi::socket_from_raw_fd(raw).map(UnixStream::from)
 }
 
+/// Marks every inherited descriptor from 3 up close-on-exec, so no shell the
+/// agent starts inherits a stray one from whoever launched it. Call before serving.
+///
+/// # Errors
+///
+/// The `close_range` failure, or the `/proc/self/fd` walk's on older kernels.
+pub fn cloexec_inherited_fds() -> std::io::Result<()> {
+    crate::ffi::cloexec_fds_from(3)
+}
+
 /// Waits until at least one of `fds` is readable, hung up or in error; the
 /// result is in the order of `fds`.
 ///
