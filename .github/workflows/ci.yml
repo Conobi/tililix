@@ -60,6 +60,8 @@ jobs:
           done
       - name: Smoke script self-test
         run: nix build --no-link -L .#checks.x86_64-linux.smoke-script
+      - name: AUR scripts
+        run: packaging/tests/aur.sh
 
   clippy:
     name: Clippy

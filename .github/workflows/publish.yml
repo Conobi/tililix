@@ -340,3 +340,62 @@ jobs:
             exit 1
           fi
           npx --no-install wrangler rollback "$PREVIOUS" --yes --message "install check failed for ${TAG}"
+
+  # Pushes the verified PKGBUILD + .SRCINFO of the release to the two AUR repositories.
+  # The `aur` environment holds the SSH key (secret AUR_SSH_PRIVATE_KEY) and the owner's AUR
+  # user name (variable AUR_USERNAME); give it a required reviewer so the key is only used
+  # after the owner approves. Off until the repository variable AUR_ENABLED is 'true' (a repository
+  # variable: a job-level `if` cannot see environment variables). Re-running the job is safe: an unchanged package pushes nothing.
+  aur:
+    if: vars.AUR_ENABLED == 'true'
+    name: Publish to the AUR
+    needs: guard
+    runs-on: ubuntu-24.04
+    environment: aur
+    permissions:
+      contents: read
+    concurrency:
+      group: aur
+      cancel-in-progress: false
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+      GH_TOKEN: ${{ github.token }}
+      AUR_USERNAME: ${{ vars.AUR_USERNAME }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: refs/tags/${{ github.event.release.tag_name }}
+      - name: Download and verify the assets
+        run: |
+          set -euo pipefail
+          mkdir assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets \
+            -p SHA256SUMS -p 'PKGBUILD-tililix*' -p 'SRCINFO-tililix*'
+          cd assets
+          for f in PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin; do
+            grep -E "  ${f}\$" SHA256SUMS | sha256sum -c -
+          done
+      - name: Check that the AUR names are still ours
+        run: |
+          set -euo pipefail
+          : "${AUR_USERNAME:?set the AUR_USERNAME variable of the aur environment}"
+          packaging/aur/check-names.sh "$AUR_USERNAME" tililix tililix-bin
+      - name: Push
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          : "${AUR_SSH_PRIVATE_KEY:?set the AUR_SSH_PRIVATE_KEY secret of the aur environment}"
+          key="$RUNNER_TEMP/aur_key"
+          trap 'rm -f "$key"' EXIT
+          (umask 077 && printf '%s\n' "$AUR_SSH_PRIVATE_KEY" >"$key")
+          ssh-keygen -y -f "$key" >/dev/null
+          export AUR_SSH_KEY_FILE="$key" AUR_KNOWN_HOSTS="$PWD/packaging/aur/known_hosts"
+          # The AUR answers `help` only to an accepted key: fail here, before any clone.
+          ssh -F /dev/null -i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$AUR_KNOWN_HOSTS" -o GlobalKnownHostsFile=/dev/null \
+            aur@aur.archlinux.org help >/dev/null
+          for pkg in tililix tililix-bin; do
+            packaging/aur/push.sh "$pkg" assets "$TAG"
+          done
