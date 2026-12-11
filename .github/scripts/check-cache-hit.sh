@@ -15,7 +15,8 @@ if ! [[ $ref =~ $ref_re ]]; then
 fi
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+# Nix leaves the store paths it fetched read-only, and a failed removal must not fail the check.
+trap 'chmod -R u+w "$tmp" 2>/dev/null; rm -rf "$tmp" || echo "warning: could not remove $tmp" >&2' EXIT
 
 # An empty chroot store: nothing is valid locally, so the dry run lists what would be fetched or built.
 # --accept-flake-config applies the flake's nixConfig without the interactive prompt.

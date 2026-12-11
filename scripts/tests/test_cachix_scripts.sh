@@ -7,7 +7,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 check="$root/.github/scripts/check-cache-hit.sh"
 push="$root/.github/scripts/cachix-push.sh"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 mkdir "$work/bin"
 rev=0123456789abcdef0123456789abcdef01234567
 out_path=/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-tililix-dev
@@ -26,7 +26,10 @@ case "\$*" in
   *--print-out-paths*)
     [ "\${FAKE_FAIL:-}" = nix ] && exit 1
     echo "\${FAKE_OUT:-$out_path}" ;;
-  *--dry-run*) [ "\${FAKE_FAIL:-}" = dry ] && { echo "error: boom" >&2; exit 1; }; cat "\$DRY_OUT" ;;
+  *--dry-run*)
+    [ "\${FAKE_FAIL:-}" = dry ] && { echo "error: boom" >&2; exit 1; }
+    for a in "\$@"; do case "\$a" in local\?root=*) r="\${a#local?root=}"; mkdir -p "\$r/nix/store/x-source/sub"; touch "\$r/nix/store/x-source/sub/f"; chmod -R a-w "\$r/nix/store/x-source" ;; esac; done
+    cat "\$DRY_OUT" ;;
   *path-info*) printf '%s\t12345\n' $out_path ;;
 esac
 EOF
@@ -55,6 +58,9 @@ test_check() {
   expect_fail "check: fails when nothing is fetched" "$check" "$ref"
   printf 'this path will be fetched (9 MiB download, 30 MiB unpacked):\n  %s\n' "$out_path" > "$DRY_OUT"
   expect_pass "check: passes on download only" "$check" "$ref"
+  mkdir -p "$work/tmp"
+  expect_pass "check: passes although nix left read-only store paths" env TMPDIR="$work/tmp" "$check" "$ref"
+  if [ -z "$(ls -A "$work/tmp")" ]; then ok "check: removes its temporary store"; else bad "check: removes its temporary store"; fi
   # shellcheck disable=SC2016  # the literal $( ) is the injection attempt
   expect_fail "check: refuses a malformed ref" "$check" 'github:a/b/$(id)'
   expect_fail "check: a failing dry run fails" env FAKE_FAIL=dry "$check" "$ref"
