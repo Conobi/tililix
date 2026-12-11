@@ -48,3 +48,7 @@ Thumbs.db
 /dist/
 /.stage/
 /VERSION
+
+# scripts/demo-video.sh default outputs
+/demo.webm
+/screenshots/

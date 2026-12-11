@@ -1,0 +1,36 @@
+# Demo scene profiles for scripts/demo-video.sh. @REPO@ becomes the checkout path.
+default_profile = "Tililix"
+
+# Opaque: the window's transparency comes only from its rounded corners (see demo-video.sh).
+[appearance]
+background_opacity = 1.0
+
+[behavior]
+# No close dialog: it would name the pane's real working directory.
+prompt_on_close_process = false
+
+[notifications]
+routing = "prefer-in-window"
+
+[profiles."Tililix"]
+context_tint = 0.2
+color_scheme = "tililix"
+font_family = "CaskaydiaCove Nerd Font"
+cursor_style = "block"
+custom_shaders = ["@REPO@/data/shaders/fractal-worlds.glsl"]
+custom_shader_animation = "always"
+
+[profiles."Rose Pine Dawn"]
+context_tint = 0.2
+color_scheme = "rose-pine-dawn"
+font_family = "ComicShannsMono Nerd Font Mono"
+
+[profiles."Tokyo Night"]
+context_tint = 0.2
+color_scheme = "tokyo-night"
+font_family = "CaskaydiaCove Nerd Font"
+
+[profiles."Gruvbox"]
+context_tint = 0.2
+color_scheme = "gruvbox-dark"
+font_family = "CaskaydiaCove Nerd Font"

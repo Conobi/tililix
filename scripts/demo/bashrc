@@ -1,0 +1,11 @@
+# Prompt and aliases for the demo panes' bash (HOME is a scratch dir: nothing personal shows).
+HISTFILE=/dev/null
+PS1='\[\e[1;36m\]\w\[\e[0m\] \[\e[1;35m\]❯\[\e[0m\] '
+if [ -n "${DEMO_FASTFETCH:-}" ]; then
+  alias fastfetch='command fastfetch -c "$DEMO_FASTFETCH" --logo-type kitty-direct'
+else
+  alias fastfetch='command fastfetch --logo-type kitty-direct'
+fi
+# Replaces the system's array of hooks. The title would otherwise carry user, host and the real
+# directory; OSC 7 (host left empty) tells Tililix, and so the shaders, where `cd` went.
+PROMPT_COMMAND=('printf "\e]0;%s\a\e]7;file://%s\a" "${PWD/#$HOME/\~}" "$PWD"')
