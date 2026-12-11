@@ -39,12 +39,28 @@ impl Launch {
     /// [`PtyError::BadCwd`] if `cwd` is not a directory; [`PtyError::CommandNotFound`]
     /// if `argv` is empty or `argv[0]` is not an executable file.
     pub fn command(argv: &[OsString], cwd: &Path) -> Result<Self, PtyError> {
+        let path = std::env::var_os("PATH");
+        Self::command_with_path(argv, cwd, path.as_deref())
+    }
+
+    /// [`Launch::command`] searching `search_path` (`None` meaning the default
+    /// path) instead of this process's `PATH`: the host agent resolves against
+    /// the environment its child will get.
+    ///
+    /// # Errors
+    ///
+    /// As [`Launch::command`].
+    pub fn command_with_path(
+        argv: &[OsString],
+        cwd: &Path,
+        search_path: Option<&OsStr>,
+    ) -> Result<Self, PtyError> {
         check_dir(cwd)?;
         let name = argv
             .first()
             .ok_or_else(|| PtyError::CommandNotFound(OsString::new()))?;
         Ok(Self {
-            program: resolve(name, cwd)?,
+            program: resolve(name, cwd, search_path)?,
             argv: argv.to_vec(),
             cwd: cwd.to_path_buf(),
             login_shell: false,
@@ -57,8 +73,22 @@ impl Launch {
     ///
     /// As [`Launch::command`].
     pub fn login_shell(shell: &OsStr, cwd: &Path) -> Result<Self, PtyError> {
+        let path = std::env::var_os("PATH");
+        Self::login_shell_with_path(shell, cwd, path.as_deref())
+    }
+
+    /// [`Launch::login_shell`] searching `search_path`; see [`Launch::command_with_path`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Launch::command`].
+    pub fn login_shell_with_path(
+        shell: &OsStr,
+        cwd: &Path,
+        search_path: Option<&OsStr>,
+    ) -> Result<Self, PtyError> {
         check_dir(cwd)?;
-        let program = resolve(shell, cwd)?;
+        let program = resolve(shell, cwd, search_path)?;
         let mut argv0 = OsString::from("-");
         argv0.push(program.file_name().unwrap_or(shell));
         Ok(Self {
@@ -120,7 +150,7 @@ fn check_dir(cwd: &Path) -> Result<(), PtyError> {
 }
 
 /// Finds `program`: against `cwd` if it contains a `/`, else on `PATH`.
-fn resolve(program: &OsStr, cwd: &Path) -> Result<PathBuf, PtyError> {
+fn resolve(program: &OsStr, cwd: &Path, search_path: Option<&OsStr>) -> Result<PathBuf, PtyError> {
     let not_found = || PtyError::CommandNotFound(program.to_os_string());
     if program.is_empty() {
         return Err(not_found());
@@ -133,7 +163,7 @@ fn resolve(program: &OsStr, cwd: &Path) -> Result<PathBuf, PtyError> {
             Err(not_found())
         };
     }
-    let search = std::env::var_os("PATH").unwrap_or_else(|| OsString::from(DEFAULT_PATH));
+    let search = search_path.map_or_else(|| OsString::from(DEFAULT_PATH), OsStr::to_os_string);
     std::env::split_paths(&search)
         .filter(|dir| dir.is_absolute())
         .map(|dir| dir.join(program))
@@ -142,7 +172,7 @@ fn resolve(program: &OsStr, cwd: &Path) -> Result<PathBuf, PtyError> {
 }
 
 /// A regular file (after symlinks) with at least one execute bit.
-fn is_executable(path: &Path) -> bool {
+pub(crate) fn is_executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -150,6 +180,37 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_given_path_decides_where_a_bare_name_resolves() {
+        let dir = std::env::temp_dir().join(format!("tililix-path-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let exe = dir.join("tililix-only-here");
+        std::fs::write(&exe, "#!/bin/sh\n").expect("write");
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let path = std::ffi::OsString::from(dir.as_os_str());
+        let found = Launch::command_with_path(
+            &["tililix-only-here".into()],
+            Path::new("/"),
+            Some(path.as_os_str()),
+        )
+        .expect("found on the given path");
+        let missing =
+            Launch::command_with_path(&["tililix-only-here".into()], Path::new("/"), None);
+        std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(found.program(), exe);
+        assert!(matches!(missing, Err(PtyError::CommandNotFound(_))));
+    }
+
+    #[test]
+    fn a_login_shell_resolves_on_the_given_path_too() {
+        let path = std::ffi::OsString::from("/bin");
+        let launch =
+            Launch::login_shell_with_path(OsStr::new("sh"), Path::new("/"), Some(path.as_os_str()))
+                .expect("sh in /bin");
+        assert_eq!(launch.program(), Path::new("/bin/sh"));
+        assert_eq!(launch.argv().to_vec(), vec![OsString::from("-sh")]);
+    }
 
     #[test]
     fn a_bare_name_resolves_on_path_and_keeps_argv_verbatim() {

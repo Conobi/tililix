@@ -50,6 +50,7 @@ pub use ffi::trim_heap;
 
 pub mod eventfd;
 pub mod frame;
+pub mod host;
 pub mod lock_flag;
 pub mod reader;
 pub mod sched;

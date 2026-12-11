@@ -481,6 +481,141 @@ pub(crate) fn is_pty_master(fd: std::os::unix::io::BorrowedFd<'_>) -> bool {
     unsafe { libc::ioctl(fd.as_raw_fd(), libc::TIOCGPTN, &mut index) == 0 }
 }
 
+/// Adopts the descriptor numbered `raw`, inherited from the parent, if it is an
+/// open socket; marks it close-on-exec so no child inherits it.
+///
+/// Call at most once per number: the returned `OwnedFd` closes it on drop.
+pub(crate) fn socket_from_raw_fd(raw: std::os::unix::io::RawFd) -> std::io::Result<OwnedFd> {
+    // SAFETY: a zeroed stat is a valid out buffer; fstat only writes it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat on any integer is safe; an invalid fd just fails with EBADF.
+    if unsafe { libc::fstat(raw, &mut st) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if st.st_mode & libc::S_IFMT != libc::S_IFSOCK {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a socket",
+        ));
+    }
+    // SAFETY: fstat succeeded, so `raw` is open; the caller hands over its ownership.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: F_SETFD only changes the descriptor flags of an open fd.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(fd)
+}
+
+/// Blocks `signals` in the calling thread (and every thread it creates later)
+/// and returns a non-blocking, close-on-exec signalfd that receives them.
+pub(crate) fn block_signals_fd(signals: &[libc::c_int]) -> std::io::Result<OwnedFd> {
+    // SAFETY: the set is initialised by sigemptyset before use and only read afterwards.
+    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut set);
+        for &signo in signals {
+            libc::sigaddset(&mut set, signo);
+        }
+    }
+    // SAFETY: `set` is initialised and valid for both calls.
+    let rc = unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) };
+    if rc != 0 {
+        return Err(std::io::Error::from_raw_os_error(rc));
+    }
+    // SAFETY: signalfd(-1, ..) creates a fresh descriptor, which nothing else owns.
+    let fd = unsafe { libc::signalfd(-1, &set, libc::SFD_NONBLOCK | libc::SFD_CLOEXEC) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `fd` was just returned by signalfd and is owned by no one else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+/// Drains the signal numbers pending on a signalfd.
+pub(crate) fn read_signals(fd: std::os::unix::io::BorrowedFd<'_>) -> Vec<libc::c_int> {
+    let mut found = Vec::new();
+    loop {
+        // SAFETY: a zeroed siginfo is a valid out buffer for read(2).
+        let mut info: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
+        let size = std::mem::size_of::<libc::signalfd_siginfo>();
+        // SAFETY: `info` is valid for `size` writable bytes; `fd` is open for the call.
+        let n = unsafe { libc::read(fd.as_raw_fd(), (&raw mut info).cast(), size) };
+        if n != size as isize {
+            return found;
+        }
+        found.push(info.ssi_signo as libc::c_int);
+    }
+}
+
+/// poll(2) on `fds` for readability, waiting `timeout_ms` (negative: forever);
+/// the result says which are ready (readable, hung up or in error). EINTR is retried.
+pub(crate) fn poll_read_ready(
+    fds: &[std::os::unix::io::BorrowedFd<'_>],
+    timeout_ms: libc::c_int,
+) -> std::io::Result<Vec<bool>> {
+    let mut polls: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|fd| libc::pollfd {
+            fd: fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    loop {
+        // SAFETY: `polls` holds `polls.len()` initialised pollfd entries for the call.
+        let rc = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, timeout_ms) };
+        if rc >= 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+    Ok(polls.iter().map(|p| p.revents != 0).collect())
+}
+
+/// The calling user's login shell from the passwd database (`getpwuid_r`).
+/// A static musl build reads `/etc/passwd` only, never NSS.
+pub(crate) fn passwd_shell() -> Option<std::ffi::OsString> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut buf = vec![0 as libc::c_char; 4096];
+    // SAFETY: a zeroed passwd is a valid out buffer; getpwuid_r fills it.
+    let mut pwd: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    loop {
+        // SAFETY: `pwd`, `buf` and `found` are valid for the call; `buf.len()` is its true size.
+        let rc = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                &mut pwd,
+                buf.as_mut_ptr(),
+                buf.len(),
+                &mut found,
+            )
+        };
+        if rc == libc::ERANGE && buf.len() < (1 << 16) {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if rc != 0 || found.is_null() || pwd.pw_shell.is_null() {
+            return None;
+        }
+        break;
+    }
+    // SAFETY: on success `pw_shell` points at a NUL-terminated string inside `buf`, which is alive.
+    let shell = unsafe { CStr::from_ptr(pwd.pw_shell) }.to_bytes();
+    (!shell.is_empty()).then(|| std::ffi::OsString::from_vec(shell.to_vec()))
+}
+
+/// Signals the calling thread; the signalfd tests use it with the signal blocked.
+#[cfg(test)]
+pub(crate) fn raise_in_thread(signo: libc::c_int) -> libc::c_int {
+    // SAFETY: raise delivers the signal to the calling thread only.
+    unsafe { libc::raise(signo) }
+}
+
 // == writer ==
 
 /// Sets `O_NONBLOCK` on the open file description behind `fd`, which every
