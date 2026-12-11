@@ -266,7 +266,24 @@ impl Out {
     }
 }
 
-/// Encodes `message` with request id `id` (0 for events).
+/// `text` cut on a char boundary, with a trailing "…", to fit [`MAX_TEXT_LEN`].
+///
+/// Free-text fields the peer builds from untrusted input (an error naming a
+/// path) must never make a reply the other side refuses to decode.
+fn clip_text(text: &str) -> std::borrow::Cow<'_, str> {
+    const ELLIPSIS: &str = "…";
+    if text.len() <= MAX_TEXT_LEN {
+        return text.into();
+    }
+    let mut end = MAX_TEXT_LEN - ELLIPSIS.len();
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{ELLIPSIS}", &text[..end]).into()
+}
+
+/// Encodes `message` with request id `id` (0 for events). An `Error` message
+/// longer than [`MAX_TEXT_LEN`] is clipped.
 pub fn encode(id: u32, message: &Message) -> Vec<u8> {
     let mut out = Out(Vec::new());
     let kind = match message {
@@ -350,7 +367,7 @@ pub fn encode(id: u32, message: &Message) -> Vec<u8> {
         Message::Shell { path } => out.os(path),
         Message::Error { code, message } => {
             out.u8(*code as u8);
-            out.bytes(message.as_bytes());
+            out.bytes(clip_text(message).as_bytes());
         }
         Message::Exited { pane, status } => {
             out.u64(*pane);
@@ -760,6 +777,24 @@ mod tests {
             path: OsString::from_vec(vec![b'/', 0xff]),
         };
         assert!(decode(&encode(1, &path)).is_ok());
+    }
+
+    #[test]
+    fn an_over_long_error_message_is_cut_so_it_still_decodes() {
+        for message in ["a".repeat(5000), "é".repeat(3000)] {
+            let bytes = encode(
+                1,
+                &Message::Error {
+                    code: ErrorCode::Spawn,
+                    message,
+                },
+            );
+            let (_, Message::Error { message, .. }) = decode(&bytes).expect("decodes") else {
+                panic!("not an error")
+            };
+            assert!(message.len() <= MAX_TEXT_LEN, "{}", message.len());
+            assert!(message.ends_with('…'));
+        }
     }
 
     #[test]

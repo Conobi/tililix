@@ -122,6 +122,16 @@ fn fill(sock: &UnixStream, buf: &mut [u8], fds: &mut Vec<OwnedFd>) -> Result<usi
     Ok(filled)
 }
 
+/// Sends `raw` bytes with `fds` attached, with none of `write_frame`'s checks.
+/// For adversarial tests of the reader on the other end; not for production use.
+#[doc(hidden)]
+pub fn send_unchecked_for_tests(sock: &UnixStream, raw: &[u8], fds: &[BorrowedFd<'_>]) {
+    let mut sent = crate::ffi::send_with_fds(sock.as_fd(), raw, fds).expect("raw send");
+    while sent < raw.len() {
+        sent += crate::ffi::send_with_fds(sock.as_fd(), &raw[sent..], &[]).expect("raw send");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
