@@ -8,6 +8,7 @@
 use std::ffi::{CString, OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::{Launch, PtyError};
@@ -23,6 +24,9 @@ pub struct PtyProcess {
     master_fd: Arc<OwnedFd>,
     /// PID of the child (shell) process.
     child_pid: libc::pid_t,
+    /// Set once the child was reaped (by `wait`, `try_wait` or `Drop`), so its
+    /// pid, which the kernel may hand to another process, is never signalled.
+    reaped: AtomicBool,
 }
 
 impl PtyProcess {
@@ -93,7 +97,8 @@ impl PtyProcess {
         process_name(self.child_pid)
     }
 
-    /// Waits for the child process to exit, returning its exit status.
+    /// Waits for the child process to exit, returning its exit status and
+    /// recording that it was reaped.
     ///
     /// This is a blocking call. Returns the raw status from `waitpid`.
     ///
@@ -101,17 +106,53 @@ impl PtyProcess {
     ///
     /// Returns [`PtyError::WaitPid`] if `waitpid` fails.
     pub fn wait(&self) -> Result<i32, PtyError> {
-        crate::ffi::waitpid(self.child_pid, 0)
-            .map(|(_, status)| status)
-            .map_err(PtyError::WaitPid)
+        let (_, status) = crate::ffi::waitpid(self.child_pid, 0).map_err(PtyError::WaitPid)?;
+        self.reaped.store(true, Ordering::Release);
+        Ok(status)
+    }
+
+    /// Reaps the child if it already exited, without blocking: its raw wait
+    /// status, or `None` while it runs (and after it was reaped).
+    ///
+    /// # Errors
+    ///
+    /// [`PtyError::WaitPid`] if `waitpid` fails for another reason than a signal.
+    pub fn try_wait(&self) -> Result<Option<i32>, PtyError> {
+        if self.is_reaped() {
+            return Ok(None);
+        }
+        match crate::ffi::waitpid(self.child_pid, libc::WNOHANG) {
+            Ok((0, _)) => Ok(None),
+            Ok((_, status)) => {
+                self.reaped.store(true, Ordering::Release);
+                Ok(Some(status))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(None),
+            Err(e) => Err(PtyError::WaitPid(e)),
+        }
+    }
+
+    /// Whether the child was already reaped.
+    pub(crate) fn is_reaped(&self) -> bool {
+        self.reaped.load(Ordering::Acquire)
     }
 
     /// Sends a signal to the child process.
     ///
     /// # Errors
     ///
-    /// Returns [`PtyError::Ioctl`] if the `kill` syscall fails.
+    /// Returns [`PtyError::Ioctl`] if the `kill` syscall fails, or if the child
+    /// was already reaped (its pid may belong to another process now).
+    ///
+    /// The reaped check and `kill(2)` are two steps: call this from the thread
+    /// that owns the process, never concurrently with `wait`, `try_wait` or
+    /// drop on another thread, or a just-reaped pid could still be signalled.
     pub fn kill(&self, signal: libc::c_int) -> Result<(), PtyError> {
+        if self.is_reaped() {
+            return Err(PtyError::Ioctl(std::io::Error::from_raw_os_error(
+                libc::ESRCH,
+            )));
+        }
         crate::ffi::kill(self.child_pid, signal).map_err(PtyError::Ioctl)
     }
 
@@ -126,8 +167,14 @@ impl PtyProcess {
     fn reap_within(&self, attempts: u32) -> bool {
         for _ in 0..attempts {
             match crate::ffi::waitpid(self.child_pid, libc::WNOHANG) {
-                Ok((pid, _)) if pid > 0 => return true,
-                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => return true,
+                Ok((pid, _)) if pid > 0 => {
+                    self.reaped.store(true, Ordering::Release);
+                    return true;
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => {
+                    self.reaped.store(true, Ordering::Release);
+                    return true;
+                }
                 _ => {}
             }
             std::thread::sleep(std::time::Duration::from_micros(2_000));
@@ -172,6 +219,9 @@ impl Drop for PtyProcess {
     /// this method; the fd closes once every [`PtyProcess::master`] clone has
     /// dropped too.
     fn drop(&mut self) {
+        if self.is_reaped() {
+            return;
+        }
         // `child_pid` is the pid forked in `ffi::fork_pty_execve`, a child not yet
         // reaped, so both signals target it and no reused pid.
         let _ = crate::ffi::kill(self.child_pid, libc::SIGHUP);
@@ -263,6 +313,7 @@ pub(crate) fn spawn(
     let process = PtyProcess {
         master_fd: Arc::new(master_fd),
         child_pid,
+        reaped: AtomicBool::new(false),
     };
     // The reader and the writer rely on EAGAIN rather than blocking. On
     // failure, dropping `process` hangs up and reaps the child.
@@ -481,5 +532,30 @@ mod tests {
             Some(own.trim_end_matches('\n'))
         );
         assert_eq!(process_name(-1), None);
+    }
+
+    /// `try_wait` reports a running child as `None`, then its status once it is gone.
+    #[test]
+    fn try_wait_reaps_without_blocking() {
+        let process = spawn_argv(&["/bin/sh", "-c", "exit 3"]);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = process.try_wait().expect("try_wait") {
+                break status;
+            }
+            assert!(std::time::Instant::now() < deadline, "never exited");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(libc::WEXITSTATUS(status), 3);
+        assert_eq!(process.try_wait().expect("second call"), None);
+    }
+
+    /// A reaped child's pid may be reused: neither `kill` nor drop may signal it again.
+    #[test]
+    fn a_reaped_child_is_never_signalled() {
+        let process = spawn_argv(&["/bin/true"]);
+        process.wait().expect("child exits");
+        assert!(process.kill(libc::SIGTERM).is_err());
+        assert!(process.is_reaped());
     }
 }

@@ -12,7 +12,7 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 /// never saw EOF while that child lived).
 ///
 /// Between fork and exec the child only makes plain system calls (`setsid`,
-/// `ioctl`, `dup2`, `setpriority`, `signal`, `chdir`, `execve`, `write`,
+/// `ioctl`, `dup2`, `sigprocmask`, `setpriority`, `signal`, `chdir`, `execve`, `write`,
 /// `_exit`) on memory prepared before the fork: it takes the slave as its
 /// controlling terminal and stdio, resets its nice to 0, ignoring a refusal,
 /// so a boosted Tililix never boosts its programs, and restores SIGPIPE's
@@ -32,6 +32,9 @@ pub(crate) fn fork_pty_execve(
     debug_assert!(envp.last().is_some_and(|p| p.is_null()));
     let (master, slave) = open_pty(size)?;
     let slave_raw = slave.as_raw_fd();
+    // SAFETY: sigemptyset initialises the set it is given.
+    let mut no_signals: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe { libc::sigemptyset(&mut no_signals) };
     // SAFETY: fork has no preconditions; the child below only runs async-signal-safe calls.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -50,6 +53,9 @@ pub(crate) fn fork_pty_execve(
             {
                 libc::_exit(126);
             }
+            // The agent blocks signals to read them from a signalfd, and execve
+            // keeps the blocked mask: a shell must start with none blocked.
+            libc::sigprocmask(libc::SIG_SETMASK, &no_signals, std::ptr::null_mut());
             // A boosted parent (rtkit, renice, ananicy) must not hand a
             // negative nice to the shell. Raising nice back to 0 needs no
             // privilege; from a positive nice it fails with EPERM and the
@@ -316,6 +322,32 @@ mod child_signal_tests {
             .expect("a SigIgn line");
         let mask = u64::from_str_radix(mask.trim(), 16).expect("a hex mask");
         assert_eq!(mask & (1 << (libc::SIGPIPE - 1)), 0, "SIGPIPE is ignored");
+    }
+
+    /// The agent blocks signals to read them from a signalfd; the shell must not inherit that.
+    #[test]
+    fn the_child_starts_with_no_blocked_signals() {
+        // SAFETY: the set is initialised by sigemptyset/sigaddset before use; only this
+        // thread's mask changes, and it is restored before the test ends.
+        let mut old: libc::sigset_t = unsafe { std::mem::zeroed() };
+        unsafe {
+            let mut set: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut set);
+            libc::sigaddset(&mut set, libc::SIGUSR2);
+            libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
+        }
+        let status = child_status();
+        // SAFETY: `old` was filled by the call above.
+        unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut()) };
+        let blocked = status
+            .lines()
+            .find_map(|l| l.strip_prefix("SigBlk:"))
+            .expect("a SigBlk line");
+        let blocked = u64::from_str_radix(blocked.trim(), 16).expect("a hex mask");
+        assert_eq!(
+            blocked, 0,
+            "the child inherited blocked signals: {blocked:x}"
+        );
     }
 }
 
