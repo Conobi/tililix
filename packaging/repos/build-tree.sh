@@ -74,7 +74,7 @@ fi
 py index --tree "$tree" --state "$state"
 cp "$pubkey" "$tree/gpg.key"
 cp "$repo/tililix.repo" "$repo/tililix.sources" "$tree/"
-cp "$repo/_headers" "$tree/_headers"
+cp "$repo/_headers" "$repo/_redirects" "$tree/"
 py check --tree "$tree" --key "$pubkey" --expect-version "$version"
 
 db="$(mktemp -d)"

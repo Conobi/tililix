@@ -234,7 +234,7 @@ def test_first_publish_layout_and_signatures(first, keys):
         ring.verify_detached((repodata / "repomd.xml").read_bytes(), (repodata / "repomd.xml.asc").read_bytes())
     assert (first / "gpg.key").read_bytes() == (keys["dir"] / "pub.asc").read_bytes()
     assert (first / "tililix.repo").is_file() and (first / "tililix.sources").is_file()
-    assert (first / "_headers").is_file()
+    assert (first / "_headers").is_file() and (first / "_redirects").is_file()
     assert not (first / "deb/dists/stable/by-hash").exists()
 
 

@@ -1,0 +1,2 @@
+# Only the bare root redirects, to the install instructions; every repository path is served as a file.
+/ https://github.com/Conobi/tililix#install 302

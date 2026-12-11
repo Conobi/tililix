@@ -53,6 +53,11 @@ def test_headers_stay_within_cloudflare_limits():
     assert all(r.count("*") <= 1 for r in rules)
 
 
+def test_only_the_root_redirects_to_the_install_instructions():
+    rules = [l.split() for l in (REPO / "_redirects").read_text().splitlines() if l.strip() and not l.startswith("#")]
+    # One exact rule: a wildcard or a placeholder could shadow a repository file.
+    assert rules == [["/", "https://github.com/Conobi/tililix#install", "302"]]
+
 def test_worker_config_serves_a_route_not_a_host():
     config = json.loads((REPO / "wrangler.jsonc").read_text())
     assert config["name"] == "tililix"
