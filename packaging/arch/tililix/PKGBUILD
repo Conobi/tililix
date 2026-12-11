@@ -3,7 +3,7 @@ pkgname=tililix
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Fast, customizable tiling terminal'
-arch=(x86_64)
+arch=(x86_64 aarch64)
 url='https://github.com/Conobi/tililix'
 license=(MIT)
 depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
@@ -13,10 +13,13 @@ optdepends=('libcanberra: event sounds'
             'nautilus-python: "Open in Tililix" in GNOME Files')
 conflicts=(tililix-bin)
 options=(!lto !debug)
-source=("$pkgname-$pkgver-src.tar.zst::@BASE_URL@/$pkgname-$pkgver-src.tar.zst"
-        "zig-x86_64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL@")
-sha256sums=('@SHA256@'
-            '@ZIG_SHA256@')
+source=("$pkgname-$pkgver-src.tar.zst::@BASE_URL@/$pkgname-$pkgver-src.tar.zst")
+sha256sums=('@SHA256@')
+# The pinned Zig of each architecture; prepare() and build() use the one matching $CARCH.
+source_x86_64=("zig-x86_64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL_X86_64@")
+sha256sums_x86_64=('@ZIG_SHA256_X86_64@')
+source_aarch64=("zig-aarch64-linux-@ZIG_VERSION@.tar.xz::@ZIG_URL_AARCH64@")
+sha256sums_aarch64=('@ZIG_SHA256_AARCH64@')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -24,14 +27,14 @@ prepare() {
   export CARGO_HOME="$srcdir/cargo"
   cargo fetch --locked --target "$CARCH-unknown-linux-gnu"
   # Zig packages of libghostty-vt, unpacked into $srcdir/zig-cache/p for `zig build --system`.
-  PATH="$srcdir/zig-x86_64-linux-@ZIG_VERSION@:$PATH" ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache" \
+  PATH="$srcdir/zig-$CARCH-linux-@ZIG_VERSION@:$PATH" ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-cache" \
     sh crates/tililix-vt/ghostty/nix/build-support/fetch-zig-cache.sh \
     crates/tililix-vt/ghostty/deps/libghostty-vt.txt
 }
 
 build() {
   cd "$pkgname-$pkgver"
-  export ZIG_PATH="$srcdir/zig-x86_64-linux-@ZIG_VERSION@/zig"
+  export ZIG_PATH="$srcdir/zig-$CARCH-linux-@ZIG_VERSION@/zig"
   export TILILIX_ZIG_SYSTEM_DIR="$srcdir/zig-cache/p"
   # An empty cache of its own, as the offline Zig build requires.
   export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-build-cache"

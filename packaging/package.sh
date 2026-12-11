@@ -2,8 +2,10 @@
 # Builds release artifacts into $TILILIX_DIST (default <repo>/dist) from HEAD:
 # the source tarball on the host, everything else inside the build containers
 # (podman), named for this machine's architecture (x86_64 or aarch64, see
-# packaging/build/common.sh). `arch` is x86_64-only; `all` skips it on arm.
-# `all` also writes SHA256SUMS. Entry point of `nix run .#package`.
+# packaging/build/common.sh). `arch` is x86_64-only and needs the aarch64 tarball already in
+# TILILIX_DIST (the PKGBUILD of tililix-bin carries its sum; CI downloads the arm job's), so
+# `all`, which builds for one machine only, leaves Arch out. `all` also writes SHA256SUMS.
+# Entry point of `nix run .#package`.
 # Usage: package.sh <deb|rpm|tarball|src|arch|all>
 # Environment: TILILIX_VERSION=X.Y.Z (required), TILILIX_DIST, REBUILD_IMAGES=1.
 set -euo pipefail
@@ -20,6 +22,9 @@ if [ "$what" = arch ] && [ "$machine" != x86_64 ]; then
   die "the Arch packages are built on x86_64 only (this is $machine)"
 fi
 mkdir -p "$TILILIX_DIST"
+if [ "$what" = arch ] && [ ! -f "$TILILIX_DIST/$(tarball_name "$TILILIX_VERSION" aarch64)" ]; then
+  die "the Arch PKGBUILDs carry the aarch64 tarball's sum: put $(tarball_name "$TILILIX_VERSION" aarch64) in $TILILIX_DIST first (the aarch64 tarball job builds it)"
+fi
 if [ "$what" != src ]; then
   command -v podman >/dev/null 2>&1 ||
     { echo "package.sh: podman not found (owner prerequisite: sudo pacman -S podman)" >&2; exit 2; }
@@ -42,7 +47,6 @@ rpm_out=("$(rpm_name "$v")")
 arch_out=(PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin
   "tililix-$v-1-x86_64.pkg.tar.zst" "tililix-bin-$v-1-x86_64.pkg.tar.zst")
 all_out=("${src_out[@]}" "${tarball_out[@]}" "${deb_out[@]}" "${rpm_out[@]}")
-if [ "$machine" = x86_64 ]; then all_out+=("${arch_out[@]}"); fi
 case "$what" in
   src) stale=("${src_out[@]}") ;;
   tarball) stale=("${src_out[@]}" "${tarball_out[@]}") ;;
@@ -68,11 +72,7 @@ case "$what" in
   arch) do_src; do_tarball; do_arch ;;
   all)
     do_src; do_tarball; do_deb; do_rpm
-    if [ "$machine" = x86_64 ]; then do_arch; fi
-    # The package names `stale` removed above, minus the Arch packages themselves (the
-    # PKGBUILDs and their .SRCINFO stay on the list).
     sums=("${deb_out[@]}" "${rpm_out[@]}" "${tarball_out[@]}" "${src_out[@]}")
-    if [ "$machine" = x86_64 ]; then sums+=(PKGBUILD-tililix PKGBUILD-tililix-bin SRCINFO-tililix SRCINFO-tililix-bin); fi
     (cd "$TILILIX_DIST" && sha256sum -- "${sums[@]}" >SHA256SUMS)
     ;;
   *) echo "package.sh: unknown target '$what'" >&2; exit 2 ;;

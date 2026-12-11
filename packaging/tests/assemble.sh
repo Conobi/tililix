@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Unit tests for packaging/release/assemble.sh on a fake artifact tree: the thirteen assets and one
-# SHA256SUMS come out; a missing arm asset or Flatpak bundle, an oversize package, a stale PKGBUILD checksum, an
-# unfilled PKGBUILD token, a stale .SRCINFO checksum and an unfilled .SRCINFO token each fail.
+# SHA256SUMS come out; a missing arm asset or Flatpak bundle, an oversize package, a stale PKGBUILD checksum (either
+# binary tarball's), an unfilled PKGBUILD token, a stale .SRCINFO checksum (either) and an unfilled .SRCINFO token each fail.
 # Usage: packaging/tests/assemble.sh
 set -euo pipefail
 
@@ -28,13 +28,14 @@ tree() {
     mkdir -p "$d"
     printf '%s' "$f" >"$d/$f"
   done
-  local src_sum bin_sum
+  local src_sum bin_sum arm_sum
   src_sum="$(sha256sum "$tmp/all/dist-arch-x86_64/$(src_name $v)" | cut -d' ' -f1)"
   bin_sum="$(sha256sum "$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)" | cut -d' ' -f1)"
   printf "pkgname=tililix\nsha256sums=('%s')\n" "$src_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"
-  printf "pkgname=tililix-bin\nsha256sums=('%s')\n" "$bin_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix-bin"
+  arm_sum="$(sha256sum "$tmp/all/dist-tarball-aarch64/$(tarball_name $v aarch64)" | cut -d' ' -f1)"
+  printf "pkgname=tililix-bin\nsha256sums_x86_64=('%s')\nsha256sums_aarch64=('%s')\n" "$bin_sum" "$arm_sum" >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix-bin"
   printf "pkgbase = tililix\n\tpkgver = %s\n\tsha256sums = %s\n" "$v" "$src_sum" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix"
-  printf "pkgbase = tililix-bin\n\tpkgver = %s\n\tsha256sums = %s\n" "$v" "$bin_sum" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix-bin"
+  printf "pkgbase = tililix-bin\n\tpkgver = %s\n\tsha256sums_x86_64 = %s\n\tsha256sums_aarch64 = %s\n" "$v" "$bin_sum" "$arm_sum" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix-bin"
 }
 run() { "$asm" "$tmp/all" "$tmp/out" "$v" >/dev/null 2>&1; }
 expect_fail() { # description
@@ -88,6 +89,21 @@ expect_fail "an oversize rpm fails the size gate"
 tree
 printf 'changed' >"$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)"
 expect_fail "a PKGBUILD that does not match the tarball fails"
+
+# A render made without the aarch64 tarball would leave its sum out of tililix-bin.
+tree
+printf "pkgname=tililix-bin\nsha256sums_x86_64=('%s')\n" "$(sha256sum "$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)" | cut -d' ' -f1)" \
+  >"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix-bin"
+expect_fail "a tililix-bin PKGBUILD without the aarch64 sum fails"
+
+tree
+printf "pkgbase = tililix-bin\n\tpkgver = %s\n\tsha256sums_x86_64 = %s\n" "$v" \
+  "$(sha256sum "$tmp/all/dist-arch-x86_64/$(tarball_name $v x86_64)" | cut -d' ' -f1)" >"$tmp/all/dist-arch-x86_64/SRCINFO-tililix-bin"
+expect_fail "a tililix-bin .SRCINFO without the aarch64 sum fails"
+
+tree
+printf 'changed' >"$tmp/all/dist-tarball-aarch64/$(tarball_name $v aarch64)"
+expect_fail "a PKGBUILD that does not match the aarch64 tarball fails"
 
 tree
 printf "source=('@BASE_URL@/x')\n" >>"$tmp/all/dist-arch-x86_64/PKGBUILD-tililix"

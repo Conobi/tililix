@@ -3,7 +3,7 @@ pkgname=tililix-bin
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Fast, customizable tiling terminal (prebuilt)'
-arch=(x86_64)
+arch=(x86_64 aarch64)
 url='https://github.com/Conobi/tililix'
 license=(MIT)
 depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
@@ -13,11 +13,13 @@ optdepends=('libcanberra: event sounds'
 provides=(tililix)
 conflicts=(tililix)
 options=(!debug)
-source=("tililix-$pkgver-x86_64-linux.tar.zst::@BASE_URL@/tililix-$pkgver-x86_64-linux.tar.zst")
-sha256sums=('@SHA256@')
+source_x86_64=("tililix-$pkgver-x86_64-linux.tar.zst::@BASE_URL@/tililix-$pkgver-x86_64-linux.tar.zst")
+sha256sums_x86_64=('@SHA256_X86_64@')
+source_aarch64=("tililix-$pkgver-aarch64-linux.tar.zst::@BASE_URL@/tililix-$pkgver-aarch64-linux.tar.zst")
+sha256sums_aarch64=('@SHA256_AARCH64@')
 
 package() {
-  cd "tililix-$pkgver-x86_64-linux"
+  cd "tililix-$pkgver-$CARCH-linux"
   install -Dm755 bin/tililix "$pkgdir/usr/bin/tililix"
   cp -a share "$pkgdir/usr/share"
   install -d "$pkgdir/usr/share/licenses/$pkgname"

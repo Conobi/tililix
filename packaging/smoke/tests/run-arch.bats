@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# run.sh picks the package glob for the machine and keeps the Arch cells on x86_64.
+# run.sh picks the package glob for the machine; on aarch64 an Arch cell looks for a package
+# its build step leaves behind.
 
 setup() {
   bin="$BATS_TEST_TMPDIR/bin"
@@ -11,10 +12,21 @@ setup() {
   RUN="$BATS_TEST_DIRNAME/../run.sh"
 }
 
-@test "an Arch cell refuses on aarch64" {
-  FAKE_UNAME_M=aarch64 run bash "$RUN" arch-src
+@test "an Arch cell on aarch64 builds first, then looks for an aarch64 package" {
+  mkdir "$BATS_TEST_TMPDIR/dist"
+  FAKE_UNAME_M=aarch64 TILILIX_DIST="$BATS_TEST_TMPDIR/dist" SMOKE_ALLOW_HOME_STORAGE=1 \
+    run bash "$RUN" arch-bin
   [ "$status" -eq 2 ]
-  [[ "$output" == *"x86_64 only"* ]]
+  [[ "$output" == *"== build tililix-bin from PKGBUILD-tililix-bin"* ]]
+  [[ "$output" == *"tililix-bin-[0-9]*-aarch64.pkg.tar.zst"* ]]
+}
+
+@test "an Arch cell on x86_64 wants the prebuilt x86_64 package" {
+  mkdir "$BATS_TEST_TMPDIR/dist"
+  FAKE_UNAME_M=x86_64 TILILIX_DIST="$BATS_TEST_TMPDIR/dist" SMOKE_ALLOW_HOME_STORAGE=1 \
+    run bash "$RUN" arch-src
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"tililix-[0-9]*-x86_64.pkg.tar.zst"* ]]
 }
 
 @test "the arm64 deb is the one a Debian cell looks for" {
