@@ -16,7 +16,7 @@ use tililix_i18n::{gettext_in, gettext_in_f, Lang};
 
 use std::collections::HashMap;
 
-use tililix_render::shader::header::{header_description, header_sentence, HEADER_READ_BYTES};
+use tililix_render::shader::header::{header_sentence, HEADER_READ_BYTES};
 use tililix_render::text::display_safe;
 
 use crate::shader_loader::{
@@ -186,8 +186,8 @@ pub(crate) fn openable_folder(dir: &Path) -> Result<&Path, OpenFolderError> {
 /// Descriptions already read, by path, with the stamp of the file they were read from.
 pub(crate) type DescriptionCache = HashMap<PathBuf, (FileStamp, Option<String>)>;
 
-/// The description of the shader file at `path` (see `header::header_description`), or
-/// `None`. `stat` (which never opens) skips anything but a regular file; the first 8 KiB are
+/// The description of the shader file at `path` (`header::header_sentence`, not capped: the
+/// caller caps it once it has dropped the row's title), or `None`. `stat` (which never opens) skips anything but a regular file; the first 8 KiB are
 /// then read with the loader's rules, so a file swapped for a device or FIFO meanwhile is
 /// still refused unread. Cached per path while the file's stamp (device, inode, change and
 /// modification times, size, from `fstat` on the `O_PATH` fd) holds, so a file replaced in
@@ -212,7 +212,7 @@ pub(crate) fn describe_with(
     }
     let description = read_prefix_of(ops, &fd, HEADER_READ_BYTES)
         .ok()
-        .and_then(|bytes| header_description(&bytes));
+        .and_then(|bytes| header_sentence(&bytes));
     lock().insert(path.to_path_buf(), (stamp, description.clone()));
     description
 }

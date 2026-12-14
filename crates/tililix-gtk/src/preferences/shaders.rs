@@ -25,6 +25,7 @@ use tililix_core::shader_chain::{
 };
 use tililix_core::{ShaderAnimation, ShaderPath};
 use tililix_i18n::{gettext, gettext_f, gettext_noop, ngettext_f, Lang};
+use tililix_render::shader::header::cap_description;
 use tililix_render::text::display_safe;
 
 use super::{profile_editor, DraftState, ProfileEdit};
@@ -461,6 +462,35 @@ struct ShaderDrag {
     entry: ShaderPath,
 }
 
+/// `name` lowercased, with each run of `-`, `_` and whitespace made one space.
+fn title_key(name: &str) -> String {
+    let spaced = name.replace(['-', '_'], " ");
+    spaced
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// `description` without a leading "<title>:" (equal to the title once case, whitespace runs,
+/// `-` and `_` are ignored) and with the first letter of what remains capitalised; unchanged
+/// when it does not start that way or nothing would remain.
+fn without_title(title: &str, description: &str) -> String {
+    let title = title_key(title);
+    let rest = description
+        .split_once(':')
+        .filter(|(head, _)| !title.is_empty() && title_key(head) == title)
+        .map(|(_, rest)| rest.trim());
+    match rest {
+        Some(rest) if !rest.is_empty() => {
+            let mut chars = rest.chars();
+            let first = chars.next().expect("rest is not empty");
+            first.to_uppercase().chain(chars).collect()
+        }
+        _ => description.to_owned(),
+    }
+}
+
 /// A row on screen and the shader it shows, which identifies it across rebuilds.
 struct Shown {
     key: String,
@@ -835,11 +865,13 @@ impl ShaderRows {
         );
     }
 
-    /// Puts each shown row's description in its subtitle.
+    /// Puts each shown row's description in its subtitle: without the row's own title when it
+    /// starts with it, then cut to the length cap.
     fn show_descriptions(&self) {
         let known = self.descriptions.borrow();
         for shown in self.shown.borrow().iter() {
             let text = known.get(&shown.key).cloned().flatten().unwrap_or_default();
+            let text = cap_description(&without_title(&shown.row.title(), &text));
             shown.row.set_subtitle(&display_safe(&text));
         }
     }
@@ -1206,6 +1238,50 @@ impl ShaderRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_description_drops_a_leading_copy_of_the_row_title() {
+        assert_eq!(
+            without_title("Koi pond", "Koi pond: a few koi swim."),
+            "A few koi swim."
+        );
+        assert_eq!(
+            without_title(" koi POND ", "Koi pond : a few koi swim."),
+            "A few koi swim.",
+            "case and surrounding whitespace do not matter"
+        );
+        assert_eq!(
+            without_title("Rain", "Koi pond: a few koi swim."),
+            "Koi pond: a few koi swim.",
+            "another name stays"
+        );
+        assert_eq!(
+            without_title("Koi", "Koi pond: a few koi swim."),
+            "Koi pond: a few koi swim.",
+            "only the whole title before the colon counts"
+        );
+        assert_eq!(
+            without_title("Glitch in", "Glitch-in: new text decodes."),
+            "New text decodes.",
+            "a hyphen or underscore reads as a space"
+        );
+        assert_eq!(without_title("Typed  sparks", "typed_sparks: x"), "X");
+        let long = format!(
+            "Typed sparks: {}.",
+            "every key throws sparks ".repeat(5).trim_end()
+        );
+        assert!(long.chars().count() > tililix_render::shader::header::MAX_DESCRIPTION_CHARS);
+        let shown = cap_description(&without_title("Typed sparks", &long));
+        assert!(
+            !shown.ends_with('…') && shown.ends_with("sparks."),
+            "the cap applies after the title is dropped: {shown}"
+        );
+        assert_eq!(without_title("Rain", "Rain:"), "Rain:");
+        assert_eq!(without_title("Rain", "Rain:  "), "Rain:  ");
+        assert_eq!(without_title("", ": x"), ": x");
+        assert_eq!(without_title("Rain", ""), "");
+        assert_eq!(without_title("Éclair", "éclair: ünique."), "Ünique.");
+    }
 
     /// Import… opens in the home folder.
     #[test]

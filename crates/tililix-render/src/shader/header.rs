@@ -1,5 +1,6 @@
-//! A shader file's one-line description, taken from its leading comment: shown under its name
-//! in the profile editor. The bytes are untrusted; the result is plain, safe-to-show text.
+//! A shader file's description, taken from its leading comment: shown under its name in the
+//! profile editor (capped) and in the first-run setup (whole). The bytes are untrusted; the
+//! result is plain, safe-to-show text.
 
 /// Most bytes of a file read for its description.
 pub const HEADER_READ_BYTES: usize = 8 * 1024;
@@ -7,35 +8,26 @@ pub const HEADER_READ_BYTES: usize = 8 * 1024;
 /// Longest description, in characters, the ellipsis included.
 pub const MAX_DESCRIPTION_CHARS: usize = 120;
 
-/// The first non-empty line of the file's leading comment (a block of `//` lines, or one
-/// `/* */`), which may sit before or right after a leading `#pragma tililix` line, its markers
-/// trimmed, made safe to show (no control or format characters, invalid UTF-8 replaced) and
-/// cut to [`MAX_DESCRIPTION_CHARS`] with an ellipsis. `None` when the file does not start with
-/// a comment, or its first comment says nothing. Reads at most [`HEADER_READ_BYTES`] of
-/// `bytes`; never panics.
+/// [`header_sentence`] cut by [`cap_description`], for a view with little room.
 pub fn header_description(bytes: &[u8]) -> Option<String> {
-    let head = &bytes[..bytes.len().min(HEADER_READ_BYTES)];
-    let text = String::from_utf8_lossy(head);
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    let rest = after_marker(text.trim_start());
-    if rest.starts_with("//") {
-        rest.lines()
-            .map_while(|line| line.trim_start().strip_prefix("//"))
-            .find_map(|line| shown(line.trim_start_matches('/')))
-    } else if let Some(body) = rest.strip_prefix("/*") {
-        let body = body.split("*/").next().unwrap_or_default();
-        body.lines()
-            .find_map(|line| shown(line.trim().trim_start_matches('*')))
-    } else {
-        None
-    }
+    header_sentence(bytes).map(|sentence| cap_description(&sentence))
 }
 
-/// The first sentence of the file's leading comment, for a view with room for it (the
-/// first-run setup): the comment's first paragraph (its lines up to the first empty one,
-/// joined with spaces), cut after the first `.`, `!` or `?` that ends a word. Made safe to show
-/// like [`header_description`] but not capped: only [`HEADER_READ_BYTES`] bounds it. `None` as
-/// for [`header_description`].
+/// `text` cut to [`MAX_DESCRIPTION_CHARS`] characters, the ellipsis included, when longer.
+pub fn cap_description(text: &str) -> String {
+    if text.chars().count() <= MAX_DESCRIPTION_CHARS {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(MAX_DESCRIPTION_CHARS - 1).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// The first sentence of the file's leading comment (a block of `//` lines, or one `/* */`,
+/// which may sit before or right after a leading `#pragma tililix` line): its first paragraph
+/// (lines up to the first empty one, markers trimmed, joined with spaces), cut after the first
+/// `.`, `!` or `?` that ends a word. Made safe to show (no control or format characters,
+/// invalid UTF-8 replaced) but not capped: only [`HEADER_READ_BYTES`] bounds it. `None` when
+/// the file does not start with a comment, or its first comment says nothing. Never panics.
 pub fn header_sentence(bytes: &[u8]) -> Option<String> {
     let head = &bytes[..bytes.len().min(HEADER_READ_BYTES)];
     let text = String::from_utf8_lossy(head);
@@ -141,21 +133,6 @@ fn cleaned(line: &str) -> String {
     crate::text::display_safe(&spaced).trim().to_owned()
 }
 
-/// One comment line as shown: whitespace made plain spaces, control and format characters
-/// dropped, trimmed, capped; `None` when nothing is left.
-fn shown(line: &str) -> Option<String> {
-    let safe = cleaned(line);
-    let safe = safe.as_str();
-    if safe.is_empty() {
-        return None;
-    }
-    if safe.chars().count() <= MAX_DESCRIPTION_CHARS {
-        return Some(safe.to_owned());
-    }
-    let kept: String = safe.chars().take(MAX_DESCRIPTION_CHARS - 1).collect();
-    Some(format!("{}…", kept.trim_end()))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -190,6 +167,37 @@ mod tests {
             Some("a[31mb.")
         );
         assert_eq!(header_sentence(b"void main() {}\n"), None);
+    }
+
+    #[test]
+    fn a_sentence_wrapped_over_lines_is_joined_and_cut_at_its_end() {
+        assert_eq!(
+            describe("// Koi pond: a few koi swim\n// behind the text. More.\n//\n// Next.\n"),
+            Some("Koi pond: a few koi swim behind the text.".into())
+        );
+        assert_eq!(
+            describe("/* Rain: drops fall\n * slowly. Then more. */"),
+            Some("Rain: drops fall slowly.".into())
+        );
+    }
+
+    #[test]
+    fn cap_description_cuts_only_what_is_longer_than_the_cap() {
+        let fits = "a".repeat(MAX_DESCRIPTION_CHARS);
+        assert_eq!(cap_description(&fits), fits);
+        let cut = cap_description(&format!("{fits}b"));
+        assert_eq!(cut.chars().count(), MAX_DESCRIPTION_CHARS);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
+    fn a_long_sentence_is_cut_with_an_ellipsis_across_lines() {
+        let line = "word ".repeat(15);
+        let text = format!("// {line}\n// {line}\n// end.\n");
+        let cut = describe(&text).expect("a description");
+        assert!((MAX_DESCRIPTION_CHARS - 1..=MAX_DESCRIPTION_CHARS).contains(&cut.chars().count()));
+        assert!(cut.ends_with('…'));
+        assert!(header_sentence(text.as_bytes()).is_some_and(|s| s.ends_with("end.")));
     }
 
     #[test]
@@ -241,14 +249,15 @@ mod tests {
     }
 
     #[test]
-    fn the_first_line_of_a_leading_line_comment_block() {
+    fn the_first_paragraph_of_a_leading_line_comment_block() {
         assert_eq!(
             describe("// CRT effect with scanlines\n// by someone\nvoid main() {}"),
-            Some("CRT effect with scanlines".into())
+            Some("CRT effect with scanlines by someone".into()),
+            "no sentence end: the whole first paragraph"
         );
         assert_eq!(
-            describe("\n\n   //\n///   Glow around text  \n// more\n"),
-            Some("Glow around text".into()),
+            describe("\n\n   //\n///   Glow around text.  \n// more\n"),
+            Some("Glow around text.".into()),
             "blank lines and an empty comment line are skipped; extra slashes trimmed"
         );
         assert_eq!(
@@ -258,10 +267,10 @@ mod tests {
     }
 
     #[test]
-    fn the_first_line_of_a_leading_block_comment() {
+    fn the_first_sentence_of_a_leading_block_comment() {
         assert_eq!(
-            describe("/*\n * Sonic boom cursor\n * second line\n */\nvoid f(){}"),
-            Some("Sonic boom cursor".into())
+            describe("/*\n * Sonic boom cursor.\n * second line\n */\nvoid f(){}"),
+            Some("Sonic boom cursor.".into())
         );
         assert_eq!(describe("/* one line */ float x;"), Some("one line".into()));
         assert_eq!(
