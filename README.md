@@ -166,6 +166,27 @@ Then run the same `git clone` and `cargo build --release` as above.
 
 The first build takes a few minutes, while Zig compiles libghostty-vt. This binary is in English only: the packages also install the translations.
 
+## Known issues
+
+### Over SSH
+
+Tililix sets `TERM=xterm-tililix-256color`.
+
+A server without this terminfo entry doesn't know the terminal: `less` warns `terminal is not fully functional`, prompts and colours break.
+
+To fix it, copy the entry to the server once:
+
+```sh
+infocmp -x xterm-tililix-256color | ssh <YOUR SSH SERVER> -- tic -x -
+```
+
+Or send the generic `xterm-256color` to that server instead, in `~/.ssh/config` (OpenSSH 8.7 or newer):
+
+```
+Host <YOUR SSH SERVER>
+  SetEnv TERM=xterm-256color
+```
+
 ## Why another terminal?
 
 I wanted a terminal that works as expected directly, without requiring to read a documentation to know how to customize it. I really loved how simple Tilix was, but it had a huge technical debt. The Ghostty and Kitty projects are really interesting, but they aren't giving the best UX.
