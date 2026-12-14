@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 22:23+0100\n"
+"POT-Creation-Date: 2026-12-14 22:50+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -1279,6 +1279,7 @@ msgid ""
 "in time."
 msgstr ""
 
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells belongs to another Tililix version than the app.
 #: crates/tililix-gtk/src/host_mode.rs:158
 msgid ""
 "Panes run inside the Flatpak sandbox because the host helper is from another "
@@ -3088,7 +3089,7 @@ msgctxt "main-menu"
 msgid "About Tililix"
 msgstr ""
 
-#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. {title}: the selected tab's title, e.g. `vim notes.md`. Keep `Tililix` untranslated; the order of the two parts may change.
+#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. Keep `Tililix` untranslated; the order of the two parts may change. {title}: the selected tab's title, e.g. `htop`.
 #: crates/tililix-gtk/src/window.rs:3227
 #, rust-format
 msgid "{title} — Tililix"

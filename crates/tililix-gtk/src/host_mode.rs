@@ -153,8 +153,8 @@ fn notice_body(reason: &FallbackReason) -> String {
             gettext("Panes run inside the Flatpak sandbox because the host helper did not answer in time.")
         }
         FallbackReason::VersionMismatch => {
-            // Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells belongs to another Tililix version than the app.
             gettext(
+                // Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells belongs to another Tililix version than the app.
                 "Panes run inside the Flatpak sandbox because the host helper is from another Tililix version.",
             )
         }

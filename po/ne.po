@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 22:23+0100\n"
-"PO-Revision-Date: 2026-12-14 12:50+0000\n"
+"POT-Creation-Date: 2026-12-14 22:50+0100\n"
+"PO-Revision-Date: 2026-12-14 21:51+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: ne\n"
@@ -1744,13 +1744,13 @@ msgid ""
 "in time."
 msgstr "होस्ट सहायकले समयमै जवाफ नदिएकाले खण्डहरू Flatpak स्यान्डबक्सभित्र चल्छन्।"
 
-# tililix-mt: state=machine model=command/claude date=2026-12-14 src=138a47d020cb30e7 note=e3b0c44298fc1c14 out=7eaf8c198439e7e1
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=138a47d020cb30e7 note=1e5e2526b0837c04 out=bf56d6e6b359118d
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells belongs to another Tililix version than the app.
 #: crates/tililix-gtk/src/host_mode.rs:158
 msgid ""
 "Panes run inside the Flatpak sandbox because the host helper is from another "
 "Tililix version."
-msgstr ""
-"होस्ट सहायक Tililix को अर्कै संस्करणको भएकाले खण्डहरू Flatpak स्यान्डबक्सभित्र चल्छन्।"
+msgstr "होस्ट सहायक अर्को Tililix संस्करणको भएकाले खण्डहरू Flatpak स्यान्डबक्सभित्र चल्छन्।"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=68115c7de379373f note=ad82dd770824b786 out=4a1b2759bc5185aa
@@ -4226,11 +4226,12 @@ msgctxt "main-menu"
 msgid "About Tililix"
 msgstr "Tililix को बारेमा"
 
-#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. {title}: the selected tab's title, e.g. `vim notes.md`. Keep `Tililix` untranslated; the order of the two parts may change.
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=b28bac5a80b982e2 note=d5903563dabc08ef out=d99d73ac36f064ce
+#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. Keep `Tililix` untranslated; the order of the two parts may change. {title}: the selected tab's title, e.g. `htop`.
 #: crates/tililix-gtk/src/window.rs:3227
 #, rust-format
 msgid "{title} — Tililix"
-msgstr ""
+msgstr "{title} — Tililix"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=042db854621498d0 note=6a5a251c58d439fb out=d45bc38312d31633
