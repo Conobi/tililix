@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 13:48+0100\n"
+"POT-Creation-Date: 2026-12-14 22:23+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -390,8 +390,8 @@ msgstr ""
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1804
-#: crates/tililix-gtk/src/window.rs:2463
+#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1805
+#: crates/tililix-gtk/src/window.rs:2469
 #, rust-format
 msgid "Tab {n}"
 msgstr ""
@@ -1294,7 +1294,7 @@ msgstr ""
 #: crates/tililix-gtk/src/preferences.rs:453
 #: crates/tililix-gtk/src/preferences.rs:624
 #: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:359
-#: crates/tililix-gtk/src/preferences/shaders.rs:342
+#: crates/tililix-gtk/src/preferences/shaders.rs:343
 #: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:100
 msgid "Cancel"
 msgstr ""
@@ -2380,7 +2380,7 @@ msgstr ""
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1121
+#: crates/tililix-gtk/src/preferences/shaders.rs:1132
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr ""
@@ -2388,7 +2388,7 @@ msgstr ""
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1126
+#: crates/tililix-gtk/src/preferences/shaders.rs:1137
 msgid "Reorder"
 msgstr ""
 
@@ -2420,133 +2420,133 @@ msgid "{font} — {scheme}"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:108
+#: crates/tililix-gtk/src/preferences/shaders.rs:109
 msgid "Off"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:110
+#: crates/tililix-gtk/src/preferences/shaders.rs:111
 msgid "When focused"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:112
+#: crates/tililix-gtk/src/preferences/shaders.rs:113
 msgid "Always"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader was added or changed and Apply was not pressed yet. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:207
+#: crates/tililix-gtk/src/preferences/shaders.rs:208
 msgid "Not applied yet"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader is being compiled. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:210
+#: crates/tililix-gtk/src/preferences/shaders.rs:211
 msgid "Compiling…"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader compiled and runs. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:212
+#: crates/tililix-gtk/src/preferences/shaders.rs:213
 msgid "Ready"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader file is missing, so the shader is left out. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:214
+#: crates/tililix-gtk/src/preferences/shaders.rs:215
 msgid "Skipped: file not found"
 msgstr ""
 
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Keep “GLSL”: a language name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:262
+#: crates/tililix-gtk/src/preferences/shaders.rs:263
 msgid "GLSL shaders"
 msgstr ""
 
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Shows every file. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:266
+#: crates/tililix-gtk/src/preferences/shaders.rs:267
 msgid "All files"
 msgstr ""
 
 #. Translators: [window-title] Import Shader dialog. Picks a shader file to copy into the shader library. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:273
+#: crates/tililix-gtk/src/preferences/shaders.rs:274
 msgid "Import Shader"
 msgstr ""
 
 #. Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:275
+#: crates/tililix-gtk/src/preferences/shaders.rs:276
 msgid "Import"
 msgstr ""
 
 #. Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:333
+#: crates/tililix-gtk/src/preferences/shaders.rs:334
 #, rust-format
 msgid "Replace “{name}”?"
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.
-#: crates/tililix-gtk/src/preferences/shaders.rs:338
+#: crates/tililix-gtk/src/preferences/shaders.rs:339
 msgid "The shader library already has a shader with this name."
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:344
+#: crates/tililix-gtk/src/preferences/shaders.rs:345
 msgid "Replace"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
-#: crates/tililix-gtk/src/preferences/shaders.rs:434
+#: crates/tililix-gtk/src/preferences/shaders.rs:435
 msgid ""
 "When shaders animate: in the focused pane only, in every visible pane, or "
 "never."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
-#: crates/tililix-gtk/src/preferences/shaders.rs:440
+#: crates/tililix-gtk/src/preferences/shaders.rs:441
 msgid "No shaders yet. Import a .glsl file or drop it into the shader folder."
 msgstr ""
 
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
-#: crates/tililix-gtk/src/preferences/shaders.rs:446
+#: crates/tililix-gtk/src/preferences/shaders.rs:447
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:539
+#: crates/tililix-gtk/src/preferences/shaders.rs:550
 msgid "Shaders"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:544
+#: crates/tililix-gtk/src/preferences/shaders.rs:555
 msgid "Open shader folder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:549
+#: crates/tililix-gtk/src/preferences/shaders.rs:560
 msgid "Reload shaders"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:559
+#: crates/tililix-gtk/src/preferences/shaders.rs:570
 msgid "Shaders list"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:565
+#: crates/tililix-gtk/src/preferences/shaders.rs:576
 msgid "Import…"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:575
+#: crates/tililix-gtk/src/preferences/shaders.rs:586
 msgid "Shaders animation"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:661
+#: crates/tililix-gtk/src/preferences/shaders.rs:672
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:947
+#: crates/tililix-gtk/src/preferences/shaders.rs:958
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -2554,13 +2554,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:973
+#: crates/tililix-gtk/src/preferences/shaders.rs:984
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1208
+#: crates/tililix-gtk/src/preferences/shaders.rs:1219
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -3086,6 +3086,12 @@ msgstr ""
 #: crates/tililix-gtk/src/window.rs:1144
 msgctxt "main-menu"
 msgid "About Tililix"
+msgstr ""
+
+#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. {title}: the selected tab's title, e.g. `vim notes.md`. Keep `Tililix` untranslated; the order of the two parts may change.
+#: crates/tililix-gtk/src/window.rs:3227
+#, rust-format
+msgid "{title} — Tililix"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The thinnest font weight (100), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.

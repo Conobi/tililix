@@ -5669,6 +5669,56 @@ mod tests {
         assert_eq!(shown(), [family; 3], "joiners stay");
     }
 
+    /// The window's own title follows the selected tab: a program's title, a
+    /// custom name, a tab switch, and a bare "Tililix" for an untitled tab.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh window_title_follows_the_selected_tab"]
+    fn window_title_follows_the_selected_tab() {
+        let (app, tid, tab) = seeded_app();
+        let mut config = app.config();
+        let profile = config.default_profile.clone();
+        config.profiles.entry(profile).or_default().shell = "cat".into();
+        app.set_config_for_test(config);
+        let wid = app.workspace().borrow().windows()[0].id;
+        let window = app.window_widget(wid).expect("the window");
+        let terminal = tab.terminal_for(tab.focused_pane()).expect("a terminal");
+        let title_is = |want: &str| {
+            pump_until(WAIT, || {
+                settle();
+                window.title().as_deref() == Some(want)
+            })
+        };
+
+        terminal.set_title_for_test("vim notes");
+        assert!(title_is("vim notes — Tililix"), "{:?}", window.title());
+
+        let summary = app
+            .workspace()
+            .borrow_mut()
+            .set_custom_title(tid, Some("deploy".into()))
+            .expect("rename");
+        crate::reconcile::apply(&app, &summary);
+        assert!(title_is("deploy — Tililix"), "{:?}", window.title());
+
+        let created = app
+            .workspace()
+            .borrow_mut()
+            .new_tab_in_window(wid, 1, None)
+            .expect("a second tab");
+        crate::reconcile::apply(&app, &created);
+        let other = app.tab_widget(created.created_tabs[0]).expect("its widget");
+        window.select_tab_page_if_needed(&other);
+        let other_terminal = other.terminal_for(other.focused_pane()).expect("terminal");
+        other_terminal.set_title_for_test("htop");
+        assert!(title_is("htop — Tililix"), "{:?}", window.title());
+
+        other_terminal.set_title_for_test("");
+        assert!(title_is("Tililix"), "an untitled tab: {:?}", window.title());
+
+        window.select_tab_page_if_needed(&tab);
+        assert!(title_is("deploy — Tililix"), "back: {:?}", window.title());
+    }
+
     /// Pumps until `pane`'s terminal has a font and a grid; returns it.
     fn laid_out_terminal(tab: &TabWidget, pane: PaneId) -> TerminalWidget {
         let ready = || {

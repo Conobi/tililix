@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 13:48+0100\n"
+"POT-Creation-Date: 2026-12-14 22:23+0100\n"
 "PO-Revision-Date: 2026-12-14 12:50+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -519,8 +519,8 @@ msgstr "Trocar para a aba 9"
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1804
-#: crates/tililix-gtk/src/window.rs:2463
+#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1805
+#: crates/tililix-gtk/src/window.rs:2469
 #, rust-format
 msgid "Tab {n}"
 msgstr "Aba {n}"
@@ -1773,7 +1773,7 @@ msgstr ""
 #: crates/tililix-gtk/src/preferences.rs:453
 #: crates/tililix-gtk/src/preferences.rs:624
 #: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:359
-#: crates/tililix-gtk/src/preferences/shaders.rs:342
+#: crates/tililix-gtk/src/preferences/shaders.rs:343
 #: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:100
 msgid "Cancel"
 msgstr "Cancelar"
@@ -3287,7 +3287,7 @@ msgstr "Atual"
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1121
+#: crates/tililix-gtk/src/preferences/shaders.rs:1132
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr "Arraste para reordenar ({keys})"
@@ -3297,7 +3297,7 @@ msgstr "Arraste para reordenar ({keys})"
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1126
+#: crates/tililix-gtk/src/preferences/shaders.rs:1137
 msgid "Reorder"
 msgstr "Reordenar"
 
@@ -3341,84 +3341,84 @@ msgstr "{font} — {scheme}"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=f89cb35a2edd1fd6 note=edb50341e4662b84 out=f47dfde9cb6fd44e
 #. Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:108
+#: crates/tililix-gtk/src/preferences/shaders.rs:109
 msgid "Off"
 msgstr "Desativado"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=b28b8840ecb0981f note=3ca32ff2fc5f15f0 out=423da93293d0b106
 #. Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:110
+#: crates/tililix-gtk/src/preferences/shaders.rs:111
 msgid "When focused"
 msgstr "Quando em foco"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=78a60b1936358121 note=9a89fa89cc9007ac out=dd0ab3e4c0ecd7d5
 #. Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:112
+#: crates/tililix-gtk/src/preferences/shaders.rs:113
 msgid "Always"
 msgstr "Sempre"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=f8ada3c53cf68592 note=14232a1c4fe6fe72 out=ef08c0600bf52d15
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader was added or changed and Apply was not pressed yet. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:207
+#: crates/tililix-gtk/src/preferences/shaders.rs:208
 msgid "Not applied yet"
 msgstr "Ainda não aplicado"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=26cf164d32029c35 note=9f4a5036519f6a45 out=17ff13dec1905a75
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader is being compiled. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:210
+#: crates/tililix-gtk/src/preferences/shaders.rs:211
 msgid "Compiling…"
 msgstr "Compilando…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=69617e3f717ef20f note=5575eb360f623943 out=039eb59231cce07c
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader compiled and runs. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:212
+#: crates/tililix-gtk/src/preferences/shaders.rs:213
 msgid "Ready"
 msgstr "Pronto"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=f59f08445f64d430 note=57b2dc11a4daaf7a out=9549899fb70387a1
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader file is missing, so the shader is left out. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:214
+#: crates/tililix-gtk/src/preferences/shaders.rs:215
 msgid "Skipped: file not found"
 msgstr "Ignorado: arquivo não encontrado"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=b7c75f32770c0e21 note=ff38f14200b703ab out=0169e8831970dc72
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Keep “GLSL”: a language name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:262
+#: crates/tililix-gtk/src/preferences/shaders.rs:263
 msgid "GLSL shaders"
 msgstr "Shaders GLSL"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=11f9699d3f87c7c3 note=d1d0d3121f3ceb1d out=0d4623424b45d03b
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Shows every file. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:266
+#: crates/tililix-gtk/src/preferences/shaders.rs:267
 msgid "All files"
 msgstr "Todos os arquivos"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=b2a065a9bb38776a note=2d2e543c9b23eea1 out=0a19798ae4af2dc9
 #. Translators: [window-title] Import Shader dialog. Picks a shader file to copy into the shader library. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:273
+#: crates/tililix-gtk/src/preferences/shaders.rs:274
 msgid "Import Shader"
 msgstr "Importar shader"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=74ddf731165df28a note=bc513a2ce6935d20 out=e7f0e6d956c17ec8
 #. Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:275
+#: crates/tililix-gtk/src/preferences/shaders.rs:276
 msgid "Import"
 msgstr "Importar"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=3493875a9270e497 note=57c7f421db875a92 out=b334723f126df84a
 #. Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:333
+#: crates/tililix-gtk/src/preferences/shaders.rs:334
 #, rust-format
 msgid "Replace “{name}”?"
 msgstr "Substituir “{name}”?"
@@ -3426,21 +3426,21 @@ msgstr "Substituir “{name}”?"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=a527da6a9694479f note=438be60028540cc1 out=39d8f39ed0653184
 #. Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.
-#: crates/tililix-gtk/src/preferences/shaders.rs:338
+#: crates/tililix-gtk/src/preferences/shaders.rs:339
 msgid "The shader library already has a shader with this name."
 msgstr "A biblioteca de shaders já tem um shader com este nome."
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=a769a61a84e084d4 note=4f1e13615a99c6b3 out=c4ff3cce3fdea42e
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:344
+#: crates/tililix-gtk/src/preferences/shaders.rs:345
 msgid "Replace"
 msgstr "Substituir"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=17bbcf5203841977 note=eae65d3b177b615e out=a6686a617311bd7c
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
-#: crates/tililix-gtk/src/preferences/shaders.rs:434
+#: crates/tililix-gtk/src/preferences/shaders.rs:435
 msgid ""
 "When shaders animate: in the focused pane only, in every visible pane, or "
 "never."
@@ -3451,7 +3451,7 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=3c8e642c6b694826 note=337ff856e958507d out=9a6acc4b0aec95f5
 #. Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
-#: crates/tililix-gtk/src/preferences/shaders.rs:440
+#: crates/tililix-gtk/src/preferences/shaders.rs:441
 msgid "No shaders yet. Import a .glsl file or drop it into the shader folder."
 msgstr ""
 "Ainda não há shaders. Importe um arquivo .glsl ou solte-o na pasta de "
@@ -3460,7 +3460,7 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=c1ab6c55f0aeb66b note=25733a2358ac382a out=2a419f3af12d1918
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
-#: crates/tililix-gtk/src/preferences/shaders.rs:446
+#: crates/tililix-gtk/src/preferences/shaders.rs:447
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
@@ -3471,49 +3471,49 @@ msgstr ""
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=ad33fc67b9ab0530 note=452dbd56edf884d1 out=ce323f074444c4ff
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:539
+#: crates/tililix-gtk/src/preferences/shaders.rs:550
 msgid "Shaders"
 msgstr "Shaders"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=56cdab7b2ce83f95 note=60d8d9e6793880e6 out=3e6094e1ff44b54a
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:544
+#: crates/tililix-gtk/src/preferences/shaders.rs:555
 msgid "Open shader folder"
 msgstr "Abrir pasta de shaders"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=e9c44dbafad14bd9 note=0582a4f6571df0cb out=bb0dfa8148811aa3
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:549
+#: crates/tililix-gtk/src/preferences/shaders.rs:560
 msgid "Reload shaders"
 msgstr "Recarregar shaders"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=a66e043a1730e2b5 note=fe136dca6b60e415 out=3067a0f383446fd6
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:559
+#: crates/tililix-gtk/src/preferences/shaders.rs:570
 msgid "Shaders list"
 msgstr "Lista de shaders"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=a6e859d426112454 note=3895e1f08ab13231 out=8eee59c7d91a634f
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:565
+#: crates/tililix-gtk/src/preferences/shaders.rs:576
 msgid "Import…"
 msgstr "Importar…"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=f05d0f2ff5957b83 note=ab3db90b03b5b552 out=79d2f49eb32090e4
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:575
+#: crates/tililix-gtk/src/preferences/shaders.rs:586
 msgid "Shaders animation"
 msgstr "Animação dos shaders"
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=06038e3461629e29 note=57fe505d9f7b14de out=d246adbc4068c365
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:661
+#: crates/tililix-gtk/src/preferences/shaders.rs:672
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr "Não foi possível abrir a pasta: {reason}"
@@ -3521,7 +3521,7 @@ msgstr "Não foi possível abrir a pasta: {reason}"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=564445dd9e2f7aa9 note=988659b086cb6a65 out=603e45fd7ab7b431
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:947
+#: crates/tililix-gtk/src/preferences/shaders.rs:958
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -3531,7 +3531,7 @@ msgstr[1] "{name} importado; não adicionado: a cadeia já contém {n} shaders"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=88aeb1df7cde4ffc note=2719c95563f76277 out=02d6652ae2e8a189
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:973
+#: crates/tililix-gtk/src/preferences/shaders.rs:984
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr "Falha na importação: {reason}"
@@ -3539,7 +3539,7 @@ msgstr "Falha na importação: {reason}"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=1bf406f0a9d06383 note=9d1227ff2fe29333 out=d1416c107f808860
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1208
+#: crates/tililix-gtk/src/preferences/shaders.rs:1219
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -4261,6 +4261,12 @@ msgstr "Atalhos de teclado"
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr "Sobre o Tililix"
+
+#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. {title}: the selected tab's title, e.g. `vim notes.md`. Keep `Tililix` untranslated; the order of the two parts may change.
+#: crates/tililix-gtk/src/window.rs:3227
+#, rust-format
+msgid "{title} — Tililix"
+msgstr ""
 
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=042db854621498d0 note=6a5a251c58d439fb out=e838fb751f4c3362

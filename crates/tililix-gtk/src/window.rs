@@ -1777,10 +1777,11 @@ impl Window {
     }
 
     /// Wires the **model's active** tab's `focused-title-changed` signal
-    /// to its page title and the header subtitle.
+    /// to its page title, the header subtitle and the window's own title
+    /// (what Alt+Tab and window switchers show, see [`window_title_for`]).
     ///
     /// Disconnects from the previously wired tab, connects to `tab`,
-    /// and immediately sets the current title on the tab page.
+    /// and immediately sets the current title on all three.
     ///
     /// The old handler is taken out in a statement of its own. An `if let`
     /// would keep the `RefMut` alive across `disconnect`, and this now sits on
@@ -1808,6 +1809,7 @@ impl Window {
         let page_weak = page.downgrade();
         let fallback_clone = fallback.clone();
         let title_weak = imp.title_widget.borrow().as_ref().map(|w| w.downgrade());
+        let window_weak = self.downgrade();
         let handler_id = tab.connect_local("focused-title-changed", false, move |values| {
             let title = values[1].get::<String>().unwrap_or_default();
             if let Some(page) = page_weak.upgrade() {
@@ -1819,6 +1821,9 @@ impl Window {
             }
             if let Some(Some(tw)) = title_weak.as_ref().map(|w| w.upgrade()) {
                 tw.set_subtitle(&title);
+            }
+            if let Some(window) = window_weak.upgrade() {
+                window.set_title(Some(&window_title_for(&title)));
             }
             None
         });
@@ -1837,6 +1842,7 @@ impl Window {
         if let Some(tw) = title_widget {
             tw.set_subtitle(&title);
         }
+        self.set_title(Some(&window_title_for(&title)));
     }
 
     /// The `restrip` active-tab hook: from the model's `active`,
@@ -3211,11 +3217,27 @@ fn restore_position_soon(view: &adw::TabView, page: &adw::TabPage, position: i32
     });
 }
 
+/// The window title the compositor shows for a window whose selected tab is
+/// titled `tab_title`; just the app name when the tab has no title of its own.
+pub(crate) fn window_title_for(tab_title: &str) -> String {
+    if tab_title.is_empty() {
+        return "Tililix".to_owned();
+    }
+    // Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. Keep `Tililix` untranslated; the order of the two parts may change. {title}: the selected tab's title, e.g. `htop`.
+    gettext_f("{title} — Tililix", &[("title", &tab_title)])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
+
+    #[test]
+    fn window_title_names_the_tab_or_just_the_app() {
+        assert_eq!(window_title_for(""), "Tililix");
+        assert_eq!(window_title_for("x"), "x — Tililix");
+    }
 
     /// A page closed with the handler blocked must not re-enter it; the
     /// default class handler completes the close.

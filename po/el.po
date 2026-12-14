@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 13:48+0100\n"
+"POT-Creation-Date: 2026-12-14 22:23+0100\n"
 "PO-Revision-Date: 2026-12-14 12:50+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -517,8 +517,8 @@ msgstr "Μετάβαση στην καρτέλα 9"
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1804
-#: crates/tililix-gtk/src/window.rs:2463
+#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1805
+#: crates/tililix-gtk/src/window.rs:2469
 #, rust-format
 msgid "Tab {n}"
 msgstr "Καρτέλα {n}"
@@ -1777,7 +1777,7 @@ msgstr ""
 #: crates/tililix-gtk/src/preferences.rs:453
 #: crates/tililix-gtk/src/preferences.rs:624
 #: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:359
-#: crates/tililix-gtk/src/preferences/shaders.rs:342
+#: crates/tililix-gtk/src/preferences/shaders.rs:343
 #: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:100
 msgid "Cancel"
 msgstr "Ακύρωση"
@@ -3300,7 +3300,7 @@ msgstr "Τρέχον προφίλ"
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1121
+#: crates/tililix-gtk/src/preferences/shaders.rs:1132
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr "Σύρετε για να αλλάξετε τη σειρά ({keys})"
@@ -3310,7 +3310,7 @@ msgstr "Σύρετε για να αλλάξετε τη σειρά ({keys})"
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1126
+#: crates/tililix-gtk/src/preferences/shaders.rs:1137
 msgid "Reorder"
 msgstr "Αναδιάταξη"
 
@@ -3354,84 +3354,84 @@ msgstr "{font} — {scheme}"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=f89cb35a2edd1fd6 note=edb50341e4662b84 out=5212c084eb40ceb1
 #. Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:108
+#: crates/tililix-gtk/src/preferences/shaders.rs:109
 msgid "Off"
 msgstr "Απενεργοποιημένο"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=b28b8840ecb0981f note=3ca32ff2fc5f15f0 out=6790f64b609c54f0
 #. Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:110
+#: crates/tililix-gtk/src/preferences/shaders.rs:111
 msgid "When focused"
 msgstr "Με εστίαση"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=78a60b1936358121 note=9a89fa89cc9007ac out=03de334d798487b0
 #. Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:112
+#: crates/tililix-gtk/src/preferences/shaders.rs:113
 msgid "Always"
 msgstr "Πάντα"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=f8ada3c53cf68592 note=14232a1c4fe6fe72 out=262b05fc26dc1b36
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader was added or changed and Apply was not pressed yet. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:207
+#: crates/tililix-gtk/src/preferences/shaders.rs:208
 msgid "Not applied yet"
 msgstr "Δεν έχει εφαρμοστεί ακόμα"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=26cf164d32029c35 note=9f4a5036519f6a45 out=245b2d20af056bc1
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader is being compiled. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:210
+#: crates/tililix-gtk/src/preferences/shaders.rs:211
 msgid "Compiling…"
 msgstr "Μεταγλώττιση…"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=69617e3f717ef20f note=5575eb360f623943 out=b798ffdcef6542fe
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader compiled and runs. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:212
+#: crates/tililix-gtk/src/preferences/shaders.rs:213
 msgid "Ready"
 msgstr "Έτοιμο"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=f59f08445f64d430 note=57b2dc11a4daaf7a out=d67386dab3b2e1c7
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader file is missing, so the shader is left out. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:214
+#: crates/tililix-gtk/src/preferences/shaders.rs:215
 msgid "Skipped: file not found"
 msgstr "Παραλείφθηκε: δεν βρέθηκε το αρχείο"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=b7c75f32770c0e21 note=ff38f14200b703ab out=0970a989647992c7
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Keep “GLSL”: a language name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:262
+#: crates/tililix-gtk/src/preferences/shaders.rs:263
 msgid "GLSL shaders"
 msgstr "Σκιαστές GLSL"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=11f9699d3f87c7c3 note=d1d0d3121f3ceb1d out=f753ed19c7394c0c
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Shows every file. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:266
+#: crates/tililix-gtk/src/preferences/shaders.rs:267
 msgid "All files"
 msgstr "Όλα τα αρχεία"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=b2a065a9bb38776a note=2d2e543c9b23eea1 out=4e161e7cbe7df03a
 #. Translators: [window-title] Import Shader dialog. Picks a shader file to copy into the shader library. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:273
+#: crates/tililix-gtk/src/preferences/shaders.rs:274
 msgid "Import Shader"
 msgstr "Εισαγωγή σκιαστή"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=74ddf731165df28a note=bc513a2ce6935d20 out=6c5f2c03596845b0
 #. Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:275
+#: crates/tililix-gtk/src/preferences/shaders.rs:276
 msgid "Import"
 msgstr "Εισαγωγή"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=3493875a9270e497 note=57c7f421db875a92 out=4daf106964a4560b
 #. Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:333
+#: crates/tililix-gtk/src/preferences/shaders.rs:334
 #, rust-format
 msgid "Replace “{name}”?"
 msgstr "Αντικατάσταση «{name}»;"
@@ -3439,21 +3439,21 @@ msgstr "Αντικατάσταση «{name}»;"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a527da6a9694479f note=438be60028540cc1 out=435152b897e60f4a
 #. Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.
-#: crates/tililix-gtk/src/preferences/shaders.rs:338
+#: crates/tililix-gtk/src/preferences/shaders.rs:339
 msgid "The shader library already has a shader with this name."
 msgstr "Η βιβλιοθήκη σκιαστών έχει ήδη σκιαστή με αυτό το όνομα."
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a769a61a84e084d4 note=4f1e13615a99c6b3 out=e837b53822fd3976
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:344
+#: crates/tililix-gtk/src/preferences/shaders.rs:345
 msgid "Replace"
 msgstr "Αντικατάσταση"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=17bbcf5203841977 note=eae65d3b177b615e out=0dea234242bca9fa
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
-#: crates/tililix-gtk/src/preferences/shaders.rs:434
+#: crates/tililix-gtk/src/preferences/shaders.rs:435
 msgid ""
 "When shaders animate: in the focused pane only, in every visible pane, or "
 "never."
@@ -3464,7 +3464,7 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=3c8e642c6b694826 note=337ff856e958507d out=1ba5a118c6d11739
 #. Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
-#: crates/tililix-gtk/src/preferences/shaders.rs:440
+#: crates/tililix-gtk/src/preferences/shaders.rs:441
 msgid "No shaders yet. Import a .glsl file or drop it into the shader folder."
 msgstr ""
 "Δεν υπάρχουν σκιαστές ακόμα. Εισαγάγετε ένα αρχείο .glsl ή αφήστε το στον "
@@ -3473,7 +3473,7 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=c1ab6c55f0aeb66b note=25733a2358ac382a out=4db224e70c84350d
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
-#: crates/tililix-gtk/src/preferences/shaders.rs:446
+#: crates/tililix-gtk/src/preferences/shaders.rs:447
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
@@ -3485,49 +3485,49 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=ad33fc67b9ab0530 note=452dbd56edf884d1 out=39e6237f3ad3220d
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:539
+#: crates/tililix-gtk/src/preferences/shaders.rs:550
 msgid "Shaders"
 msgstr "Σκιαστές"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=56cdab7b2ce83f95 note=60d8d9e6793880e6 out=25f54cdbf4e59fbf
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:544
+#: crates/tililix-gtk/src/preferences/shaders.rs:555
 msgid "Open shader folder"
 msgstr "Άνοιγμα φακέλου σκιαστών"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=e9c44dbafad14bd9 note=0582a4f6571df0cb out=c67caac2f70895d2
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:549
+#: crates/tililix-gtk/src/preferences/shaders.rs:560
 msgid "Reload shaders"
 msgstr "Επαναφόρτωση σκιαστών"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a66e043a1730e2b5 note=fe136dca6b60e415 out=e2b5fe557cf7c2a7
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:559
+#: crates/tililix-gtk/src/preferences/shaders.rs:570
 msgid "Shaders list"
 msgstr "Λίστα σκιαστών"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a6e859d426112454 note=3895e1f08ab13231 out=f34f41904e88a829
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:565
+#: crates/tililix-gtk/src/preferences/shaders.rs:576
 msgid "Import…"
 msgstr "Εισαγωγή…"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=f05d0f2ff5957b83 note=ab3db90b03b5b552 out=48ed2b28b247c4a9
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:575
+#: crates/tililix-gtk/src/preferences/shaders.rs:586
 msgid "Shaders animation"
 msgstr "Κίνηση σκιαστών"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=06038e3461629e29 note=57fe505d9f7b14de out=fbfd0c3cb083f00c
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:661
+#: crates/tililix-gtk/src/preferences/shaders.rs:672
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr "Αδύνατο το άνοιγμα του φακέλου: {reason}"
@@ -3535,7 +3535,7 @@ msgstr "Αδύνατο το άνοιγμα του φακέλου: {reason}"
 # tililix-mt: state=machine model=command/claude date=2026-11-06
 # src=564445dd9e2f7aa9 note=988659b086cb6a65 out=97dde7955bd00694
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:947
+#: crates/tililix-gtk/src/preferences/shaders.rs:958
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -3547,7 +3547,7 @@ msgstr[1] ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=88aeb1df7cde4ffc note=2719c95563f76277 out=c1f8724ee22e8274
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:973
+#: crates/tililix-gtk/src/preferences/shaders.rs:984
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr "Η εισαγωγή απέτυχε: {reason}"
@@ -3555,7 +3555,7 @@ msgstr "Η εισαγωγή απέτυχε: {reason}"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=1bf406f0a9d06383 note=9d1227ff2fe29333 out=c55a3963306657be
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1208
+#: crates/tililix-gtk/src/preferences/shaders.rs:1219
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -4282,6 +4282,12 @@ msgstr "Συντομεύσεις πληκτρολογίου"
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr "Σχετικά με το Tililix"
+
+#. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. {title}: the selected tab's title, e.g. `vim notes.md`. Keep `Tililix` untranslated; the order of the two parts may change.
+#: crates/tililix-gtk/src/window.rs:3227
+#, rust-format
+msgid "{title} — Tililix"
+msgstr ""
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=042db854621498d0 note=6a5a251c58d439fb out=d1e84d7311ec0950
