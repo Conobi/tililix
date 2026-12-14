@@ -235,6 +235,7 @@ capture_mask() {
     | awk -F'[,:() ]+' 'NR > 1 && $3 + 0 < 40 && !r { r = $1 } END { print r }')"
   [ -n "$r" ] && [ "$r" -gt 0 ] || r=$(( 12 * DEMO_SCALE ))
   echo "demo: window corner radius ${r}px"
+  mkdir -p "$DEMO_OUT/raw" && echo "$r" >"$DEMO_OUT/raw/corner-radius"
   magick -size "${WIN_W}x${WIN_H}" xc:black -fill white \
     -draw "roundrectangle 0,0 $(( WIN_W - 1 )),$(( WIN_H - 1 )) $r,$r" \
     -colorspace Gray "$DEMO_TMP/mask.png"

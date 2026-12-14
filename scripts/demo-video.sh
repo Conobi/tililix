@@ -18,11 +18,17 @@
 #   DEMO_FASTFETCH path of a fastfetch config for the `fastfetch` typed on camera. No default:
 #                  without it the plain `fastfetch` runs. Also read from ~/.config/tililix-demo.env
 #                  (a shell file of VAR="value" lines, outside the repo), before HOME is swapped.
+#   DEMO_LOGO      (screenshots) picture for the fastfetch logo; required
+#   DEMO_PREVIEW   (screenshots) picture yazi previews in the profiles shot; required
+#   DEMO_PICTURE   (screenshots) picture shown by the images shot; required
+#   DEMO_MDD       (screenshots) path of the mdd Markdown viewer (default: mdd on PATH)
+#   DEMO_TRANSLUCENT=1, DEMO_OPACITY  (screenshots) the translucent pass, window opacity (default 0.90);
+#                  scripts/demo/translucent-compose.sh then composites it over DEMO_WALLPAPER
 #   SHADER_SETTLE  seconds to let shaders link before acting (default 3)
 #   KEEP=1         keep the scratch directory on success too (it is always kept on failure)
 #
-# GPU runs spike memory: the script refuses to start below 3000 MB available and re-runs itself
-# in a systemd scope capped at 3 GB with no swap, so a runaway cannot take the session down.
+# GPU runs spike memory: the script refuses to start below 2000 MB available and re-runs itself
+# in a systemd scope capped at 2 GB with no swap, so a runaway cannot take the session down.
 set -euo pipefail
 
 # Nothing here may reach the developer's session: no Wayland socket, no X display, and SDL
@@ -54,10 +60,10 @@ DEMO_FASTFETCH="${env_fastfetch:-${DEMO_FASTFETCH:-}}"
   || { echo "demo-video: fastfetch config $DEMO_FASTFETCH not found" >&2; exit 2; }
 # Memory guard: GPU spikes once crashed a developer's session out of memory.
 avail_mb="$(free -m | awk '/^Mem:/{print $7}')"
-[ "$avail_mb" -ge 3000 ] || { echo "demo-video: only $avail_mb MB available, need 3000 (close something)" >&2; exit 2; }
+[ "$avail_mb" -ge 2000 ] || { echo "demo-video: only $avail_mb MB available, need 2000 (close something)" >&2; exit 2; }
 if [ -z "${TILILIX_DEMO_GUARDED:-}" ]; then
   export TILILIX_DEMO_GUARDED=1
-  exec systemd-run --user --scope --quiet -p MemoryMax=3G -p MemorySwapMax=0 \
+  exec systemd-run --user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0 \
     --unit="tililix-demo-$$" -- "${BASH_SOURCE[0]}" --scale "$SCALE" --stage "$STAGE" "$OUT"
 fi
 
@@ -86,7 +92,8 @@ else
   ln -s "$HOME/.local/share/fonts" "$DEMO_HOME/.local/share/fonts"
   [ -d "$HOME/.fonts" ] && ln -s "$HOME/.fonts" "$DEMO_HOME/.fonts"
 fi
-for font in 'CaskaydiaCove Nerd Font' 'ComicShannsMono Nerd Font Mono'; do
+for font in 'CaskaydiaCove Nerd Font' 'ComicShannsMono Nerd Font Mono' 'Hack Nerd Font' 'Fira Code' \
+  'Fantasque Sans Mono' 'Inconsolata' 'MesloLGS NF' 'Cascadia Code' 'DepartureMono Nerd Font' 'JetBrains Mono'; do
   if [ "$STAGE" = screenshots ]; then got="$(fc-match -f '%{family}' "$font")"
   else got="$(HOME="$DEMO_HOME" XDG_DATA_HOME="$DEMO_HOME/.local/share" fc-match -f '%{family}' "$font")"; fi
   case ",$got," in
@@ -104,8 +111,19 @@ if [ "$STAGE" = screenshots ]; then
   mkdir -p "$REPO_FOR_CONFIG/data" "$DEMO_TMP/demo"
   cp -r "$ROOT/data/shaders" "$REPO_FOR_CONFIG/data/shaders"
   cp "$ROOT"/scripts/demo/* "$DEMO_TMP/demo/"
+  # The fastfetch demo goes into the scratch home as ~/Documents/fastfetch-demo: the
+  # given config, rewritten by fastfetch-stage.py (narrower, pride-flag colours, a portrait logo that
+  # keeps its aspect ratio), with the logo picture copied next to it.
+  [ -n "$DEMO_FASTFETCH" ] || { echo "demo-video: the screenshots need DEMO_FASTFETCH (fastfetch config)" >&2; exit 2; }
+  mkdir -p "$DEMO_HOME/Documents/fastfetch-demo"
+  [ -n "${DEMO_LOGO:-}" ] || { echo "demo-video: the screenshots need DEMO_LOGO (fastfetch logo picture)" >&2; exit 2; }
+  magick "$DEMO_LOGO" PNG32:"$DEMO_HOME/Documents/fastfetch-demo/logo.png"
+  python3 -I "$ROOT/scripts/demo/fastfetch-stage.py" "$DEMO_FASTFETCH" \
+    "$DEMO_HOME/Documents/fastfetch-demo/demo.jsonc" "$REAL_HOME/Documents/fastfetch-demo/logo.png"
 fi
 sed "s|@REPO@|$REPO_FOR_CONFIG|g" "$CONFIG_SRC" >"$DEMO_TMP/config/tililix/config.toml"
+# DEMO_TRANSLUCENT=1 (screenshots): the translucent pass, window opacity DEMO_OPACITY (default 0.90).
+[ -z "${DEMO_TRANSLUCENT:-}" ] || sed -i 's/^background_opacity = 1.0$/background_opacity = '"${DEMO_OPACITY:-0.90}"'/' "$DEMO_TMP/config/tililix/config.toml"
 cp "$ROOT/scripts/demo/bashrc" "$DEMO_HOME/.bashrc"
 printf '. ~/.bashrc\n' >"$DEMO_HOME/.bash_profile"
 
@@ -114,8 +132,8 @@ printf '. ~/.bashrc\n' >"$DEMO_HOME/.bash_profile"
 WIN_LW=1600
 WIN_LH=1200
 MARGIN=40
-# Flathub takes at most 2000x1400: 900x600 plus the margin is 980x680 logical, 1960x1360 at 2x.
-if [ "$STAGE" = screenshots ]; then WIN_LW=900; WIN_LH=600; fi
+# Flathub takes at most 2000x1400: 900x600 plus a 20 px margin is 940x640 logical, 1880x1280 at 2x.
+if [ "$STAGE" = screenshots ]; then WIN_LW=900; WIN_LH=600; MARGIN=20; fi
 SCREEN_W=$(( (WIN_LW + 2 * MARGIN) * SCALE ))
 SCREEN_H=$(( (WIN_LH + 2 * MARGIN) * SCALE ))
 # Screenshots: 80 logical px of spare screen below, so a popup that hangs under the window stays on screen.
@@ -202,6 +220,7 @@ BG_BLACK_ID="$(xdotool search --name demo-bg-black | head -n 1)"
 
 export LC_ALL=en_US.UTF-8 LANGUAGE=en   # the README is English
 export GDK_BACKEND=x11 GDK_SCALE="$SCALE"
+[ "$STAGE" != screenshots ] || DEMO_FASTFETCH="$REAL_HOME/Documents/fastfetch-demo/demo.jsonc"
 export DEMO_FASTFETCH DEMO_REPO="$ROOT" MARGIN BG_BLACK_ID WIN_LW WIN_LH
 [ "$STAGE" = screenshots ] && DEMO_SCRIPTS="$DEMO_TMP/demo" || DEMO_SCRIPTS="$ROOT/scripts/demo"
 export DEMO_OUT="$OUT" DEMO_DIR="$DEMO_SCRIPTS" DEMO_TMP DEMO_SCALE="$SCALE" DEMO_STAGE="$STAGE"
@@ -214,7 +233,19 @@ if [ "$STAGE" = screenshots ]; then
   # real home exists inside. DEMO_HOME is checked by shots.sh (.demo-home) before it writes.
   # The picture for images.png is converted to RGBA outside the namespace (the original is only
   # read), because the real home is hidden inside.
-  magick "${DEMO_PICTURE:-$REAL_HOME/Images/thumb-up-emoji.png}" PNG32:"$DEMO_TMP/emoji.png"
+  [ -n "${DEMO_PICTURE:-}" ] || { echo "demo-video: the screenshots need DEMO_PICTURE (picture shown by the images shot)" >&2; exit 2; }
+  magick "$DEMO_PICTURE" PNG32:"$DEMO_TMP/emoji.png"
+  # mdd (a static binary, copied read-only) and the repo's README, for the tiling shot's viewer pane.
+  DEMO_MDD="${DEMO_MDD:-$(command -v mdd || true)}"
+  [ -n "$DEMO_MDD" ] || { echo "demo-video: the screenshots need mdd (put it on PATH or set DEMO_MDD)" >&2; exit 2; }
+  install -m 0555 "$DEMO_MDD" "$DEMO_TMP/mdd"
+  cp -- "$ROOT/README.md" "$DEMO_TMP/README.md"
+  cp -- "$ROOT/data/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg" "$DEMO_TMP/logo.svg"
+  # (tililix.png is no longer previewed.)
+  rsvg-convert -w 480 -h 480 "$ROOT/data/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg" -o "$DEMO_TMP/tililix.png"
+  # The picture yazi previews in the profiles shot, converted before the real home is hidden.
+  [ -n "${DEMO_PREVIEW:-}" ] || { echo "demo-video: the screenshots need DEMO_PREVIEW (picture yazi previews)" >&2; exit 2; }
+  magick "$DEMO_PREVIEW" PNG32:"$DEMO_TMP/cat.png"
   bwrap_args=(--dev-bind / / --ro-bind "$REAL_HOME/.local/share/fonts" "$DEMO_TMP/fonts-a")
   [ ! -d "$REAL_HOME/.fonts" ] || bwrap_args+=(--ro-bind "$REAL_HOME/.fonts" "$DEMO_TMP/fonts-b")
   bwrap_args+=(--bind "$DEMO_HOME" "$REAL_HOME")

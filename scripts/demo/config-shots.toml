@@ -4,6 +4,9 @@ default_profile = "Tililix"
 # Opaque: the window's transparency comes only from its rounded corners (see demo-video.sh).
 [appearance]
 background_opacity = 1.0
+# Unfocused panes keep their full colour: dimmed text made the powerline prompt look wrong.
+unfocused_text_transparency = 0.0
+unfocused_text_desaturation = 0.0
 
 [behavior]
 # No close dialog: it would name the pane's real working directory.
@@ -15,43 +18,64 @@ routing = "prefer-in-window"
 toast_position = "bottom-right"
 
 [profiles."Tililix"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "tililix"
 font_family = "CaskaydiaCove Nerd Font"
 cursor_style = "block"
-scrollback_lines = 100000
 
 [profiles."Tokyo Night"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "tokyo-night"
-font_family = "CaskaydiaCove Nerd Font"
+font_family = "Hack Nerd Font"
 
 [profiles."Rose Pine Dawn"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "rose-pine-dawn"
-font_family = "CaskaydiaCove Nerd Font"
-
-[profiles."Gruvbox"]
-context_tint = 0.2
-color_scheme = "gruvbox-dark"
 font_family = "Fira Code"
 
+[profiles."Gruvbox"]
+scrollback_lines = 0   # unlimited
+context_tint = 0.2
+color_scheme = "gruvbox-dark"
+font_family = "Fantasque Sans Mono"
+
 [profiles."Dracula"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "dracula"
-font_family = "CaskaydiaCove Nerd Font"
+font_family = "Inconsolata"
 
 [profiles."Nord"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "nord"
-font_family = "CaskaydiaCove Nerd Font"
+font_family = "MesloLGS NF"
 # Three bundled shaders by library name, so the editor's list shows each once.
 custom_shaders = ["koi-pond", "typewriter", "typed-sparks"]
 
 [profiles."Koi Pond"]
+scrollback_lines = 0   # unlimited
 context_tint = 0.2
 color_scheme = "tililix"
-font_family = "CaskaydiaCove Nerd Font"
+font_family = "Cascadia Code"
 cursor_style = "block"
 custom_shaders = ["koi-pond"]
 custom_shader_animation = "always"
+
+[profiles."Koi Pond Light"]
+scrollback_lines = 0   # unlimited
+context_tint = 0.2
+color_scheme = "rose-pine-dawn"
+font_family = "DepartureMono Nerd Font"
+cursor_style = "block"
+custom_shaders = ["koi-pond"]
+custom_shader_animation = "always"
+
+[profiles."Catppuccin Latte"]
+scrollback_lines = 0   # unlimited
+context_tint = 0.2
+color_scheme = "catppuccin-latte"
+font_family = "JetBrains Mono"

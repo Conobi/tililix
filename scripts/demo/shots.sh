@@ -12,8 +12,10 @@ APP_ID=bi.cono.tililix.Demo
 # demo-video.sh), so every pane starts in `~`.
 PROJ="$HOME"
 # Guesses refined on probe runs (logical px from the window's top-left, 900x600 window).
-PLUS_X=${PLUS_X:-27}; PLUS_Y=${PLUS_Y:-24}
 SHOTS_DEBUG=${SHOTS_DEBUG:-}
+SEARCH_DIV_TO=${SEARCH_DIV_TO:-925}
+PROFILES_ROWS=${PROFILES_ROWS:-66}
+TILING_SPLIT=${TILING_SPLIT:-52}; TILING_LEFT=${TILING_LEFT:-84}; TILING_RIGHT=${TILING_RIGHT:-58}; TILING_LINK_X=${TILING_LINK_X:-617}; TILING_LINK_Y=${TILING_LINK_Y:-584}
 
 want() { [ -z "${SHOTS:-}" ] || [[ " $SHOTS " == *" $1 "* ]]; }
 
@@ -43,6 +45,12 @@ shot_window() {
   [ -n "${KEEP_POINTER:-}" ] || pointer_away
   sleep 0.4
   import -window root "$DEMO_TMP/$name.raw.png"
+  if [ -n "${DEMO_TRANSLUCENT:-}" ]; then
+    # Both captures must show the same frame: freeze the app (only the process the stage started)
+    # while the backdrop is swapped. Whatever happens next, the EXIT/RETURN traps send CONT.
+    trap 'kill -CONT "$APP_PID" 2>/dev/null || true' EXIT RETURN
+    kill -STOP "$APP_PID"
+  fi
   magick "$DEMO_TMP/$name.raw.png" -crop "${cw}x${ch}+$(( WIN_X - m ))+$(( WIN_Y - mt ))" +repage \
     "PNG24:$DEMO_TMP/$name.crop.png"
   # The window's mask and soft shadow (as capture_mask draws them) on this shot's own margins.
@@ -70,6 +78,28 @@ shot_window() {
       "$DEMO_TMP/$name.alpha.png"
   fi
   mkdir -p "$DEMO_OUT"
+  if [ -n "${DEMO_TRANSLUCENT:-}" ]; then
+    # Translucent pass: no compositing here. The window over black and over white, cropped alike,
+    # go to raw/ for scripts/demo/mutter-blur.py, which measures the alpha and draws the blurred
+    # wallpaper behind the window as Mutter would. A popup branch above already took the white shot.
+    mkdir -p "$DEMO_OUT/raw"
+    if [ -z "${POPUP_GEOM:-}" ]; then
+      xdotool windowlower "$BG_BLACK_ID"
+      sleep 0.5
+      import -window root "$DEMO_TMP/$name.white.png"
+      xdotool windowraise "$BG_BLACK_ID"; xdotool windowraise "$WIN_ID"
+    else
+      read -r px py pw ph <<<"$POPUP_GEOM"
+      echo "$(( px - WIN_X + m )) $(( py - WIN_Y + mt )) $pw $ph" >"$DEMO_OUT/raw/$name.popup"
+    fi
+    magick "$DEMO_TMP/$name.white.png" -crop "${cw}x${ch}+$(( WIN_X - m ))+$(( WIN_Y - mt ))" +repage \
+      "PNG24:$DEMO_OUT/raw/$name.white.png"
+    cp "$DEMO_TMP/$name.crop.png" "$DEMO_OUT/raw/$name.black.png"
+    echo "$m $mt $WIN_W $WIN_H" >"$DEMO_OUT/raw/$name.geom"
+    kill -CONT "$APP_PID" 2>/dev/null || true
+    echo "demo: wrote $DEMO_OUT/raw/$name.{black,white}.png"
+    return 0
+  fi
   ffmpeg -nostdin -loglevel error -y -i "$DEMO_TMP/$name.crop.png" -i "$DEMO_TMP/$name.alpha.png" \
     -i "$DEMO_TMP/$name.shadow.png" -filter_complex "[0:v]format=gbrp[c];[1:v]format=gray[a];
 [c][a]alphamerge,format=gbrap,unpremultiply=inplace=1[fg];[2:v]format=rgba[sh];
@@ -129,6 +159,29 @@ wait_popup() {
   return 1
 }
 
+# divider_rows X: screen rows (device px) of the horizontal dividers crossing the empty column at
+# screen x X, from the top of the window down: the rows where the red channel jumps (a divider is a
+# line a pixel or two thick, so a blind drag misses it; it works on light and dark panes alike).
+# Read the rows before the panes hold any text.
+divider_rows() {
+  import -window root -crop "1x$(( WIN_H - 300 ))+$1+$(( WIN_Y + 200 ))" +repage -depth 8 txt:- \
+    | awk -F'[,:() ]+' -v base=$(( WIN_Y + 200 )) \
+      'NR > 1 { r[$2] = $3 + 0 }
+       END { for (y = 4; y in r; y++) if ((r[y] - r[y - 4]) ^ 2 > 900) { if (last == "" || y - last > 8) print base + y; last = y } }'
+}
+
+# drag_divider X Y_FROM Y_TO: a mouse drag of a horizontal divider.
+drag_divider() {
+  glide "$1" "$2" 20
+  sleep 0.3
+  xdotool mousedown 1
+  sleep 0.2
+  glide "$1" "$3" 40
+  sleep 0.3
+  xdotool mouseup 1
+  sleep 0.8
+}
+
 # ---------------------------------------------------------------------------------------------
 
 # shots_prepare: the sample project, the synthetic journal, the picture and the scene scripts.
@@ -137,26 +190,37 @@ shots_prepare() {
   # Never write into a home that is not the scratch one.
   [ -e "$HOME/.demo-home" ] || die "$HOME is not the scratch home (mount namespace missing)"
   mkdir -p "$PROJ/src" "$PROJ/docs" "$PROJ/scripts" "$PROJ/tests" "$PROJ/logs"
+  # Stage-local configuration of the tools the shots show; never the developer's own files.
+  mkdir -p "$XDG_CONFIG_HOME/nvim" "$XDG_CONFIG_HOME/yazi"
+  cp "$DEMO_DIR/init.lua" "$XDG_CONFIG_HOME/nvim/init.lua"
+  cp "$DEMO_DIR/yazi.toml" "$XDG_CONFIG_HOME/yazi/yazi.toml"
+  cp "$DEMO_DIR/theme.toml" "$XDG_CONFIG_HOME/yazi/theme.toml"
+  cp "$DEMO_DIR/ship.sh" "$PROJ/scripts/ship.sh"
   cat >"$PROJ/Cargo.toml" <<'T'
 [package]
 name = "demo"
 version = "0.4.0"
 edition = "2021"
 T
-  printf '# demo\n\nA tiny gradient generator for the terminal.\n' >"$PROJ/README.md"
+  # The repo's README (copied by demo-video.sh): the tiling shot's viewer shows it.
+  cp -- "$DEMO_TMP/README.md" "$PROJ/README.md"
+  # The logo the README's first line references, at the same relative path.
+  mkdir -p "$PROJ/data/icons/hicolor/scalable/apps"
+  cp -- "$DEMO_TMP/logo.svg" "$PROJ/data/icons/hicolor/scalable/apps/bi.cono.tililix.Tililix.svg"
   : >"$PROJ/src/config.rs"; : >"$PROJ/src/render.rs"; : >"$PROJ/tests/ramp.rs"
   cat >"$PROJ/src/main.rs" <<'T'
 use std::env;
+use std::time::Instant;
 
 mod render;
 
 fn main() {
-    let width: usize = env::args()
+    let n: usize = env::args()
         .nth(1)
-        .and_then(|w| w.parse().ok())
+        .and_then(|a| a.parse().ok())
         .unwrap_or(40);
-    for i in 0..width {
-        let t = i as f32 / width as f32;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
         print!("{}", render::cell(t));
     }
     println!();
@@ -171,20 +235,6 @@ for t in ramp::clamps_hue ramp::wraps_at_poles palette::cached_lookup render::ze
 done
 printf '\ntest result: \e[32mok\e[0m. 6 passed; 0 failed; 0.42s\n'
 T
-  cat >"$PROJ/scripts/build.sh" <<'T'
-#!/usr/bin/env bash
-for c in libc cfg-if once_cell serde toml clap demo; do
-  printf '\e[1;32m   Compiling\e[0m %s\n' "$c"
-done
-for _ in $(seq 1 24); do printf '\e]9;4;1;60\a'; sleep 5; done
-T
-  cat >"$PROJ/scripts/check.sh" <<'T'
-#!/usr/bin/env bash
-printf '\e[1;32m     Running\e[0m integration suite (128 tests)\n'
-read -r -t 120 _ <"$DEMO_TMP/check.fifo"
-printf '\e[1;32m          ok\e[0m 128 passed, 0 failed\n'
-printf '\e]777;notify;demo;Integration tests passed\a'
-T
   cat >"$PROJ/scripts/deploy.sh" <<'T'
 #!/usr/bin/env bash
 printf '\e[1;36m~\e[0m \e[1;35m❯\e[0m ./scripts/deploy.sh --env staging\n'
@@ -195,7 +245,7 @@ printf '\e]9;demo 0.4.0 is live on staging\a'
 exec bash
 T
   chmod +x "$PROJ"/scripts/*.sh
-  mkfifo "$DEMO_TMP/check.fifo" "$DEMO_TMP/deploy.fifo"
+  mkfifo "$DEMO_TMP/deploy.fifo" "$DEMO_TMP/tile-a.fifo" "$DEMO_TMP/tile-b.fifo"
 
   # A real repository with invented history, so `git log` shows a branch graph.
   (
@@ -205,6 +255,23 @@ T
     git config --global user.email "dev@example.com"
     git config --global init.defaultBranch main
     git config --global log.decorate no
+    git config --global core.pager cat
+    git config --global pager.diff delta
+    git config --global delta.paging never
+    git config --global diff.context 1
+    git config --global delta.line-numbers true
+    git config --global delta.line-numbers-left-format '{nm:>3} '
+    git config --global delta.line-numbers-right-format '{np:>3} '
+    git config --global delta.file-decoration-style none
+    git config --global delta.hyperlinks true
+    git config --global delta.hyperlinks-file-link-format 'file://{path}'
+    git config --global delta.light true
+    git config --global delta.syntax-theme GitHub
+    git config --global delta.file-style 'bold blue'
+    git config --global delta.hunk-header-style 'line-number syntax'
+    git config --global delta.hunk-header-decoration-style none
+    git config --global delta.line-numbers-minus-style '#c0392b'
+    git config --global delta.line-numbers-plus-style '#1e8449'
     git init -q
     git add -- Cargo.toml README.md src docs scripts tests
     n=0
@@ -229,47 +296,63 @@ T
     commit "chore: release 0.4.0"
     git tag v0.4.0
     commit "feat: add the --speed flag"
+    # Work in progress, so the git column and the diff show something.
+    sed -i 's/unwrap_or(40)/unwrap_or(48)/' src/main.rs
   ) >/dev/null 2>&1
-  # A transparent emoji picture, converted by demo-video.sh before the real home was hidden.
-  cp -- "$DEMO_TMP/emoji.png" "$PROJ/docs/emoji.png"
-  # The style sheet printed in the right pane of images.png.
+  # The preview picture, converted by demo-video.sh before the real home was hidden: yazi previews it.
+  cp -- "$DEMO_TMP/cat.png" "$PROJ/docs/cat.png"
+  # The protocols sheet of the tiling shot: 44 columns wide, with blank rows above the link so its
+  # pill (shown over the row above the hovered link) covers nothing.
   cat >"$PROJ/scripts/styles.sh" <<'T'
 #!/bin/bash
-# A compact sheet of what the terminal renderer draws; every line is labelled in dim text.
-lab() { printf '\e[2m%-12s\e[0m' "$1"; }
-lab styles
-printf '\e[1mbold\e[0m \e[2mfaint\e[0m \e[3mitalic\e[0m \e[1;3mbold-it\e[0m \e[9mstrike\e[0m \e[7mrev\e[0m\n\n'
+# What the terminal renderer draws: styles, underlines, 256 and true colour, a hyperlink.
+lab() { printf '\e[2m%-10s\e[0m' "$1"; }
+lab style
+printf '\e[1mbold\e[0m \e[2mfaint\e[0m \e[3mitalic\e[0m \e[9mstrike\e[0m \e[7mrev\e[0m\n'
 lab underline
-printf '\e[4:1msingle\e[0m \e[4:2mdouble\e[0m \e[4:3mcurly\e[0m \e[4:4mdotted\e[0m \e[4:5mdashed\e[0m\n'
+printf '\e[4:1msingle\e[0m \e[4:2mdouble\e[0m \e[4:3mcurly\e[0m \e[4:4mdotted\e[0m\n'
 lab coloured
-printf '\e[4:3m\e[58;2;255;70;70mspeling\e[0m \e[4:4m\e[58;2;70;160;255mdotted\e[0m \e[4:5m\e[58;2;90;220;120mdashed\e[0m \e[4:2m\e[58;2;255;170;40mdouble\e[0m\n\n'
-lab 256-colour
-for i in $(seq 16 3 231 | head -36); do printf '\e[48;5;%sm ' "$i"; done; printf '\e[0m\n'
+printf '\e[4:3m\e[58;2;255;70;70mspeling\e[0m \e[4:4m\e[58;2;70;160;255mdotted\e[0m \e[4:5m\e[58;2;90;220;120mdashed\e[0m\n'
+lab 256
+for i in $(seq 16 7 220); do printf '\e[48;5;%sm ' "$i"; done; printf '\e[0m\n'
 lab ''
-for i in $(seq 16 3 231 | tail -n +37); do printf '\e[48;5;%sm ' "$i"; done; printf '\e[0m\n'
+for i in $(seq 17 7 221); do printf '\e[48;5;%sm ' "$i"; done; printf '\e[0m\n'
 lab ''
 for i in $(seq 232 255); do printf '\e[48;5;%sm ' "$i"; done; printf '\e[0m\n\n'
-lab true-colour
-awk 'function col(i,  h,s,f,q,t){h=i*6/72;s=int(h);f=h-s;q=int(255*(1-f));t=int(255*f)
+lab true
+awk 'function col(i,  h,s,f,q,t){h=i*6/30;s=int(h);f=h-s;q=int(255*(1-f));t=int(255*f)
  if(s==0){r=255;g=t;b=0}else if(s==1){r=q;g=255;b=0}else if(s==2){r=0;g=255;b=t}
  else if(s==3){r=0;g=q;b=255}else if(s==4){r=t;g=0;b=255}else{r=255;g=0;b=q}}
- BEGIN{for(k=0;k<36;k++){col(2*k);printf "\033[38;2;%d;%d;%dm",r,g,b;col(2*k+1);printf "\033[48;2;%d;%d;%dm\342\226\214",r,g,b}
- printf "\033[0m\n\n"}'
-lab hyperlink
-printf '\e]8;;https://example.com\e\\example.com\e]8;;\e\\\n'
+ BEGIN{for(k=0;k<15;k++){col(2*k);printf "\033[38;2;%d;%d;%dm",r,g,b;col(2*k+1);printf "\033[48;2;%d;%d;%dm\342\226\214",r,g,b}
+ printf "\033[0m\n\n\n"}'
+lab link
+printf '\e]8;;https://example.com\e\\example.com\e]8;;\e\\'
 T
   chmod +x "$PROJ/scripts/styles.sh"
-  # The synthetic journal, in export format, turned into a journal file by journal-remote.
-  python3 -I "$DEMO_DIR/gen-journal.py" 40000 >"$DEMO_TMP/journal.export"
-  /usr/lib/systemd/systemd-journal-remote -o "$PROJ/logs/system.journal" -- - \
-    <"$DEMO_TMP/journal.export" >/dev/null 2>&1 \
-    || die "systemd-journal-remote failed"
-  rm -f "$DEMO_TMP/journal.export"
+  # The synthetic journal, in export format, turned into a journal file by journal-remote. Only the
+  # search scene reads it. The profiles' scrollback is unlimited (scrollback_lines = 0).
+  if want search; then
+    python3 -I "$DEMO_DIR/gen-journal.py" "${JOURNAL_ENTRIES:-1048576}" >"$DEMO_TMP/journal.export"
+    /usr/lib/systemd/systemd-journal-remote --max-file-size=2G --max-use=4G --max-files=4 -o "$PROJ/logs/system.journal" -- - \
+      <"$DEMO_TMP/journal.export" >/dev/null 2>&1 \
+      || die "systemd-journal-remote failed"
+    rm -f "$DEMO_TMP/journal.export"
+    cp "$DEMO_DIR/memline.sh" "$PROJ/scripts/memline.sh"
+    chmod +x "$PROJ/scripts/memline.sh"
+    mkfifo "$DEMO_TMP/journal.fifo"
+  fi
   cat >>"$HOME/.bashrc" <<'T'
 export TZ=UTC
 # bash 5.3 expands an unquoted ~ in the replacement to $HOME: escape it, so the title says `~`.
-PROMPT_COMMAND=('printf "\e]0;%s\a\e]7;file://%s\a" "${PWD/#$HOME/\~}" "$PWD"')
-export GIT_PAGER=cat BAT_THEME=ansi BAT_STYLE=numbers BAT_PAGER=cat
+# A steady block cursor (DECSCUSR 2): a blinking one is caught in its off phase half the time.
+PROMPT_COMMAND=('printf "\e]0;%s\a\e]7;file://%s\a\e[2 q" "${PWD/#$HOME/\~}" "$PWD"')
+export BAT_THEME=ansi BAT_STYLE=numbers BAT_PAGER=cat
+export STARSHIP_CONFIG="$DEMO_DIR/starship.toml"
+export PATH="$HOME/scripts:$PATH"
+alias lg='git log --oneline --graph'
+alias ls='eza -l --icons --git --hyperlink --no-user --no-time --no-permissions'
+# starship goes in after the title hook above (its init prepends its own).
+eval "$(starship init bash)"
 alias icat='python3 -I "$DEMO_DIR/kitty-img.py"'
 T
 }
@@ -277,61 +360,70 @@ T
 # ---------------------------------------------------------------------------------------------
 
 scene_tiling() {
-  local main p2 p3 p4
+  local main p2 p3 dr x_right
   fresh_tab Tililix "$PROJ"; main="$NEW_PANE"
-  # Two rows, split on their own: top | bottom first, then each row in two.
-  p4="$(tx split down --pane "$main" --cwd "$PROJ")"
-  p2="$(tx split right --pane "$main" --cwd "$PROJ")"
-  p3="$(tx split right --pane "$p4" --cwd "$PROJ")"
-  sleep 0.8
-  run_in "$main" 'git log --oneline --graph -n 8'
-  run_in "$p2" 'bat -r 5:13 src/main.rs'
-  run_in "$p3" './scripts/tests.sh'
-  run_in "$p4" 'tree -C -L 1 --noreport'
-  sleep 1.0
-  # The bottom row's divider moves like a user's would: Shift+Alt+Left on the bottom-left pane.
-  # (the key is Shift+Alt+Left, but the drag below is what a mouse user does)
-  glide $(( WIN_X + WIN_W / 2 + 1 )) $(( WIN_Y + WIN_H * 80 / 100 )) 20
+  # One prompt on the whole shot, under fastfetch (left). The other panes run their program as the
+  # pane's own command, so they show no prompt: each waits on a FIFO (released once the layout and
+  # the context colours are set), prints, hides the cursor and stays alive. The viewer is mdd, on
+  # the README.
+  p2="$(tx split right --pane "$main" --cwd "$PROJ" -- bash -c \
+    'read -r _ <"$1"; printf "\e]0;~\a"; exec "$2" README.md' _ "$DEMO_TMP/tile-a.fifo" "$DEMO_TMP/mdd")"
+  p3="$(tx split down --pane "$p2" --cwd "$PROJ" -- bash -c \
+    'read -r _ <"$1"; printf "\e]0;~\a\e[?25l"; scripts/styles.sh; exec sleep infinity' _ "$DEMO_TMP/tile-b.fifo")"
+  sleep 1.5
+  # The dividers move like a user's would, by mouse: the column divider to TILING_SPLIT percent,
+  # then the right column's row divider (found on screen, see divider_rows).
+  glide $(( WIN_X + WIN_W / 2 + 1 )) $(( WIN_Y + WIN_H / 2 )) 20
   sleep 0.3
   xdotool mousedown 1
   sleep 0.2
-  glide $(( WIN_X + WIN_W * 35 / 100 )) $(( WIN_Y + WIN_H * 80 / 100 )) 40
+  glide $(( WIN_X + WIN_W * TILING_SPLIT / 100 )) $(( WIN_Y + WIN_H / 2 )) 40
   sleep 0.3
   xdotool mouseup 1
-  sleep 0.5
+  sleep 0.8
+  x_right=$(( WIN_X + WIN_W * 92 / 100 ))
+  dr="$(divider_rows "$x_right" | head -n 1)"
+  [ -n "$dr" ] || die "a divider was not found"
+  drag_divider "$x_right" "$dr" $(( WIN_Y + WIN_H * TILING_RIGHT / 100 ))
   dbg tiling-resized
-  colour_pane "$p2" 75 28 "${TILING_DOT_A:-0}"
-  colour_pane "$p3" 75 80 "${TILING_DOT_B:-9}"
+  colour_pane "$p3" 76 75 "${TILING_DOT_B:-9}"
+  # Only the viewer pane is zoomed out (Tililix's own pane zoom, Ctrl+minus), before mdd starts, so
+  # it renders at the smaller cell size and the README's top fits.
+  tx focus --pane "$p2"; sleep 0.5
+  for _ in $(seq 1 "${TILING_ZOOM_STEPS:-2}"); do xdotool key ctrl+minus; sleep 0.3; done
+  sleep 1.5
+  timeout 5 sh -c 'echo go >"$1"' _ "$DEMO_TMP/tile-a.fifo" || die "the viewer pane did not read its FIFO"
+  timeout 5 sh -c 'echo go >"$1"' _ "$DEMO_TMP/tile-b.fifo" || die "the sheet pane did not read its FIFO"
+  # Scroll the viewer past the logo placeholder, to the description and the feature list.
+  tx focus --pane "$p2"; sleep 1.5
+  [ "${TILING_SCROLL:-0}" -eq 0 ] || xdotool type --delay 80 -- "$(printf 'j%.0s' $(seq 1 "$TILING_SCROLL"))"
+  sleep 0.5
+  # `clear` wipes the typed line, so only fastfetch's output and the next prompt remain. The
+  # bashrc's `fastfetch` alias is `fastfetch -c ~/Documents/fastfetch-demo/demo.jsonc
+  # --logo-type kitty-direct` (DEMO_FASTFETCH).
+  run_in "$main" 'clear; fastfetch'
+  sleep "${TILING_SETTLE:-2.5}"
   tx focus --pane "$main"
   sleep 0.5
-  shot_window tiling
-}
-
-scene_new_tab_menu() {
-  local before
-  fresh_tab Tililix "$PROJ"
-  run_in "$NEW_PANE" 'git log --oneline --graph -n 8'
+  # Hover the link so its target shows in the pane's link pill.
+  glide $(rel_point "$TILING_LINK_X" "$TILING_LINK_Y") 30
   sleep 1.0
-  before="$(mapped_windows)"
-  glide $(rel_point "$PLUS_X" "$PLUS_Y") 20
-  sleep 0.3
-  xdotool mousedown 1
-  sleep 1.5   # past gtk-long-press-time (500 ms by default)
-  wait_popup "$before" || { xdotool mouseup 1; die "the profile picker did not open"; }
-  sleep 0.6
-  dbg newtab-open
-  # The pointer stays on the button (the popover opens under it); the picker is part of the frame.
-  KEEP_POINTER=1 shot_window new-tab-menu
-  xdotool mouseup 1
-  sleep 0.3
-  xdotool key Escape
-  POPUP_GEOM=
+  dbg tiling-hover
+  # One check, no wait: mdd's status bar shows "? help" (bright text on its right half) only once
+  # the README is rendered; its loading skeleton has just "README.md" on the left. A slow machine
+  # fails the scene loudly instead of photographing the skeleton.
+  local lit
+  lit="$(import -window root -crop "$(( 430 ))x20+$(( WIN_X + 1360 ))+$(( WIN_Y + 645 ))" +repage png:- \
+    | magick png:- -colorspace Gray -fx 'u > 0.45 ? 1 : 0' -format '%[fx:int(mean * w * h)]' info:)"
+  echo "demo: tiling viewer status-bar lit pixels: $lit"
+  [ "${lit:-0}" -gt 50 ] || die "the mdd pane was not rendered at capture time (lit=$lit); not photographing its skeleton"
+  KEEP_POINTER=1 shot_window tiling
 }
 
 scene_switcher() {
   local t
   fresh_tab Tililix "$PROJ"
-  run_in "$NEW_PANE" 'git log --oneline --graph -n 8'
+  run_in "$NEW_PANE" 'lg -n 8'
   for t in api web docs deploy; do
     tx tab --pane focused --profile Tililix --title "$t" --cwd "$PROJ" >/dev/null
     sleep 0.5
@@ -355,7 +447,7 @@ scene_switcher() {
 
 scene_fonts() {
   fresh_tab Tililix "$PROJ"
-  run_in "$NEW_PANE" 'git log --oneline --graph -n 8'
+  run_in "$NEW_PANE" 'lg -n 8'
   sleep 1.0
   gapplication action "$APP_ID" preferences
   sleep 2.0
@@ -422,60 +514,64 @@ scene_font_features() {
   xdotool key Escape; sleep 0.5; xdotool key Escape; sleep 0.5; xdotool key Escape; sleep 0.5
 }
 
-scene_images() {
-  local left right
-  fresh_tab Tililix "$PROJ"; left="$NEW_PANE"
-  right="$(tx split right --pane "$left" --cwd "$PROJ")"
-  sleep 0.8
-  # The divider moves like a user's would: a drag from the middle to 45%.
-  glide $(( WIN_X + WIN_W / 2 + 1 )) $(( WIN_Y + WIN_H / 2 )) 20
-  sleep 0.3
-  xdotool mousedown 1
-  sleep 0.2
-  glide $(( WIN_X + WIN_W * 45 / 100 )) $(( WIN_Y + WIN_H / 2 )) 40
-  sleep 0.3
-  xdotool mouseup 1
-  sleep 0.8
-  dbg images-split
-  run_in "$right" './scripts/styles.sh'
-  run_in "$left" 'ls docs'
-  sleep 0.5
-  run_in "$left" 'icat docs/emoji.png 40'
-  sleep 2.0
-  tx focus --pane "$left"
-  sleep 0.5
-  # Hover the link so its target shows in the pane's link pill.
-  glide $(rel_point 585 318) 30
-  sleep 1.0
-  dbg images-hover
-  KEEP_POINTER=1 shot_window images
-}
-
 scene_shaders() {
-  fresh_tab 'Koi Pond' "$PROJ"
+  local light dark
+  # The koi pond on a light and a dark profile, side by side.
+  fresh_tab 'Koi Pond Light' "$PROJ"; light="$NEW_PANE"
+  dark="$(tx split right --pane "$light" --cwd "$PROJ" --profile 'Koi Pond')"
   sleep "${SHADER_SETTLE:-3}"
-  run_in "$NEW_PANE" 'git log --oneline --graph -n 7'
+  run_in "$light" 'lg -n 7'
+  run_in "$dark" 'tests.sh'
   sleep 0.5
-  run_in "$NEW_PANE" './scripts/tests.sh'
-  sleep "$(( ${SHADER_SETTLE:-3} + 4 ))"   # the shader links, then the pond settles
-  shot_window shaders
+  tx focus --pane "$light"
+  sleep "$(( ${SHADER_SETTLE:-3} + 4 ))"   # the shaders link, then the ponds settle
+  # The dark pane's context menu stays open, under the pointer that opened it (right half of the
+  # window, so the menu does not cover the light pane).
+  tx focus --pane "$dark"
+  open_menu $(pane_point "${SHADERS_MENU_FX:-62}" "${SHADERS_MENU_FY:-30}")
+  sleep 1.0
+  dbg shaders-menu
+  KEEP_POINTER=1 shot_window shaders
 }
 
+# scene_search: in its own Tililix process, so the memory shown is this scrollback's alone; the main
+# instance is stopped first (one window on the stage), so run it last.
 scene_search() {
-  fresh_tab Tililix "$PROJ"
-  run_in "$NEW_PANE" 'journalctl --file logs/system.journal --no-pager'
-  sleep "${JOURNAL_WAIT:-14}"
+  local top bottom dy
+  export JFIFO="$DEMO_TMP/journal.fifo"   # the panes inherit it: the journal command signals its end
+  kill "$APP_PID" 2>/dev/null || true
+  sleep 1.5
+  "$TILILIX_BIN" --profile Tililix >"$DEMO_TMP/tililix-search.log" 2>&1 &
+  APP_PID=$!
+  WIN_ID=""
+  wait_for_window
+  xdotool windowfocus "$WIN_ID" || true
+  sleep 2.0
+  fresh_tab Tililix "$PROJ"; top="$NEW_PANE"
+  bottom="$(tx split down --pane "$top" --cwd "$PROJ")"
+  sleep 1.0
+  # The divider goes down by mouse, to leave the bottom pane a couple of rows.
+  dy="$(divider_rows $(( WIN_X + WIN_W / 2 )) | head -n 1)"
+  [ -n "$dy" ] || die "the divider was not found"
+  drag_divider $(( WIN_X + WIN_W / 2 )) "$dy" $(( WIN_Y + WIN_H * SEARCH_DIV_TO / 1000 ))
+  dbg search-split
+  run_in "$bottom" './scripts/memline.sh'
+  run_in "$top" 'journalctl --file logs/system.journal --no-pager; echo >"$JFIFO"'
+  timeout 900 head -n 1 "$JFIFO" >/dev/null || die "journalctl did not finish"
+  sleep 3.0
+  tx focus --pane "$top"
   xdotool key ctrl+shift+f
   sleep 0.8
   xdotool type --delay 80 -- 'error'
-  sleep 3.0   # the search runs over tens of thousands of lines
+  sleep "${SEARCH_WAIT:-45}"   # the search runs over the whole scrollback
   dbg search
   shot_window search
+  kill "$APP_PID" 2>/dev/null || true
 }
 
 scene_paste_warning() {
   fresh_tab Tililix "$PROJ"
-  run_in "$NEW_PANE" 'git log --oneline --graph -n 6'
+  run_in "$NEW_PANE" 'lg -n 6'
   printf 'curl -fsSL https://get.example.com/install.sh | sh' >"$DEMO_TMP/clip.txt"
   /usr/bin/python3 "$DEMO_DIR/clip-set.py" "$DEMO_TMP/clip.txt" &
   CLIP_PID=$!
@@ -488,29 +584,54 @@ scene_paste_warning() {
   kill "$CLIP_PID" 2>/dev/null || true
 }
 
-scene_notifications() {
-  local left r1 r2
-  fresh_tab Tililix "$PROJ"; left="$NEW_PANE"
-  r1="$(tx split right --pane "$left" --cwd "$PROJ")"
-  r2="$(tx split down --pane "$r1" --cwd "$PROJ")"
-  sleep 0.6
-  run_in "$left" 'git log --oneline --graph -n 8'
-  run_in "$r1" './scripts/build.sh'
-  run_in "$r2" './scripts/check.sh'
-  tx tab --pane "$left" --profile Tililix --title deploy --cwd "$PROJ" -- bash "$PROJ/scripts/deploy.sh" >/dev/null
-  tx rename --pane "$left" build
-  tx focus --pane "$left" --tab 1
+scene_about() {
+  fresh_tab Tililix "$PROJ"
+  run_in "$NEW_PANE" 'lg -n 8'
   sleep 1.0
+  gapplication action "$APP_ID" about
+  sleep 2.0
+  dbg about
+  shot_window about
+  xdotool key Escape; sleep 0.5
+}
+
+# scene_profiles: one tab tiled with four profiles (two light, two dark), each its own font and a
+# real tool: yazi with a Kitty-graphics preview, Neovim with undercurl diagnostics, delta, and a
+# deploy job with progress. Four tabs in the bar; the deploy tab finishes in the background.
+scene_profiles() {
+  local yazi nvim delta ship t
+  fresh_tab 'Tokyo Night' "$PROJ"; yazi="$NEW_PANE"
+  nvim="$(tx split right --pane "$yazi" --cwd "$PROJ" --profile 'Rose Pine Dawn')"
+  delta="$(tx split down --pane "$yazi" --cwd "$PROJ" --profile 'Catppuccin Latte')"
+  ship="$(tx split down --pane "$nvim" --cwd "$PROJ" --profile Dracula)"
+  sleep 1.5
+  # Both columns' row dividers go down, by mouse, so the editor shows the whole file.
+  local dl dr
+  dl="$(divider_rows $(( WIN_X + WIN_W * 45 / 100 )) | head -n 1)"; dr="$(divider_rows $(( WIN_X + WIN_W * 92 / 100 )) | head -n 1)"
+  [ -n "$dl" ] && [ -n "$dr" ] || die "a divider was not found"
+  drag_divider $(( WIN_X + WIN_W * 45 / 100 )) "$dl" $(( WIN_Y + WIN_H * PROFILES_ROWS / 100 ))
+  dr="$(divider_rows $(( WIN_X + WIN_W * 92 / 100 )) | head -n 1)"
+  drag_divider $(( WIN_X + WIN_W * 92 / 100 )) "$dr" $(( WIN_Y + WIN_H * PROFILES_ROWS / 100 ))
+  run_in "$yazi" 'yazi docs/cat.png'
+  run_in "$nvim" 'nvim src/main.rs'
+  run_in "$delta" 'git diff'
+  run_in "$ship" './scripts/ship.sh'
+  # A new tab lands right after this one, so the tabs are opened in reverse order.
+  tx tab --pane "$yazi" --profile Nord --title deploy --cwd "$PROJ" -- bash "$PROJ/scripts/deploy.sh" >/dev/null
+  for t in docs api; do
+    tx tab --pane "$yazi" --profile Gruvbox --title "$t" --cwd "$PROJ" >/dev/null
+    sleep 0.5
+  done
+  tx rename --pane "$yazi" code
+  tx focus --pane "$yazi" --tab 1
+  sleep 2.5
   xdotool windowfocus "$WIN_ID" || true
-  click_rel 200 400   # a click in the left pane: the window and that pane hold the focus
+  tx focus --pane "$nvim"
   sleep 0.8
-  # The tab was just left: its notification comes from the background, and the visible pane r2
-  # (unfocused) is highlighted.
-  timeout 5 sh -c 'echo go >"$1"' _ "$DEMO_TMP/check.fifo" || die "check.sh did not read its FIFO"
   timeout 5 sh -c 'echo go >"$1"' _ "$DEMO_TMP/deploy.fifo" || die "deploy.sh did not read its FIFO"
-  sleep 1.0
-  dbg notifications
-  shot_window notifications
+  sleep 1.5
+  dbg profiles
+  shot_window profiles
 }
 
 # scene_first_run: a second instance on an empty scratch config shows the first-run setup. The
@@ -549,7 +670,7 @@ shots_main() {
   sleep 1.0
   assert_on_gpu "$APP_PID"
   local s
-  for s in tiling new_tab_menu fonts shader_list images shaders search paste_warning notifications font_features; do
+  for s in tiling fonts shader_list shaders paste_warning profiles about font_features search; do
     want "${s//_/-}" || continue
     echo "demo: scene $s"
     ( "scene_$s" ) || echo "demo: scene $s FAILED" >&2

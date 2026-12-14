@@ -1,0 +1,5 @@
+# Yazi for the screenshots stage: read from $XDG_CONFIG_HOME/yazi (the stage's scratch directory).
+# No parent column, so the file list keeps its full names.
+[mgr]
+ratio = [0, 2, 3]
+show_hidden = false

@@ -1,0 +1,20 @@
+# Prompt of the screenshots stage (scripts/demo-video.sh --stage screenshots): two compact powerline
+# segments in the last two stripes of the lesbian pride flag, the folder and the git branch. No
+# user, host, language or character module; the folder shows `~`. Set through STARSHIP_CONFIG by
+# shots.sh; never the developer's own starship.toml.
+add_newline = false
+command_timeout = 800
+format = "$directory$git_branch$git_status[](fg:#A30262) "
+
+[directory]
+style = "bg:#B55690 fg:#FFFFFF"
+format = "[  $path ]($style)"
+home_symbol = "~"
+truncation_length = 2
+
+[git_branch]
+symbol = " "
+format = "[](fg:#B55690 bg:#A30262)[ $symbol$branch](bg:#A30262 fg:#FFFFFF)"
+
+[git_status]
+format = "[( $all_status$ahead_behind)](bg:#A30262 fg:#FFE6F2)"

@@ -1,0 +1,12 @@
+# Yazi theme of the screenshots stage: a status bar that reads on dark and light backgrounds.
+[mode]
+normal_main = { fg = "#1a1b26", bg = "#7aa2f7", bold = true }
+normal_alt  = { fg = "#c0caf5", bg = "#3b4261" }
+
+[status]
+overall = { fg = "#c0caf5", bg = "#24283b" }
+perm_type = { fg = "#9ece6a" }
+perm_read = { fg = "#e0af68" }
+perm_write = { fg = "#f7768e" }
+perm_exec = { fg = "#9ece6a" }
+perm_sep = { fg = "#a9b1d6" }
