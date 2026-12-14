@@ -5420,8 +5420,8 @@ mod selection_tests {
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unfocused_middle_click_does_not_paste"]
-    fn an_unfocused_middle_click_does_not_paste() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unfocused_middle_click_focuses_and_pastes"]
+    fn an_unfocused_middle_click_focuses_and_pastes() {
         let (app, _wid, tid) = seeded_app();
         let first = focused_pane(&app, tid);
         split(&app, tid, first);
@@ -5430,15 +5430,37 @@ mod selection_tests {
         assert!(!term.has_focus(), "precondition: the split took the focus");
         let recorder = record_writes(&term);
         term.primary_clipboard().set_text("from-primary");
-        let (x, y) = cell_point(&term, 0, 0);
-        term.imp().on_press(gdk4::BUTTON_MIDDLE, 1, x, y, NONE);
-        term.imp().on_release(gdk4::BUTTON_MIDDLE, x, y, NONE);
+        middle_click(&term);
         assert!(term.has_focus(), "the click focused the pane");
+        assert!(
+            pump_until(Duration::from_secs(5), || written(&recorder)
+                == b"from-primary"),
+            "the first click did not paste: {:?}",
+            written(&recorder)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_unfocused_middle_click_focuses_but_pastes_nothing_when_primary_paste_is_off"]
+    fn an_unfocused_middle_click_focuses_but_pastes_nothing_when_primary_paste_is_off() {
+        let (app, _wid, tid) = seeded_app();
+        let first = focused_pane(&app, tid);
+        split(&app, tid, first);
+        let term = terminal(&app, tid, first);
+        wait_for("the split took no focus", || !term.has_focus());
+        assert!(!term.has_focus(), "precondition: the split took the focus");
+        let recorder = record_writes(&term);
+        term.primary_clipboard().set_text("from-primary");
+        term.settings().set_gtk_enable_primary_paste(false);
+        middle_click(&term);
+        term.settings().set_gtk_enable_primary_paste(true);
+        assert!(term.has_focus(), "the click focused the pane");
+        // A later paste proves the earlier click wrote nothing (writes arrive in order).
         term.primary_clipboard().set_text("MARK");
         middle_click(&term);
         assert!(
             pump_until(Duration::from_secs(5), || written(&recorder) == b"MARK"),
-            "an unfocused middle click pasted: {:?}",
+            "pasted with primary paste off: {:?}",
             written(&recorder)
         );
     }

@@ -281,8 +281,8 @@ impl super::TerminalWidget {
     /// refreshes) and a secondary one shows the context menu. Otherwise a
     /// click on an unfocused pane focuses it first, as Ghostty does, and that
     /// primary click goes no further; then a tracking program gets the press,
-    /// or a right-click shows the menu, or a primary press selects. A middle click on a focused
-    /// pane that no program tracks pastes PRIMARY.
+    /// or a right-click shows the menu, or a primary press selects. A middle click on a pane
+    /// that no program tracks focuses it if needed and pastes PRIMARY in the same click.
     pub(in crate::terminal_widget) fn on_press(
         &self,
         gdk_button: u32,
@@ -343,13 +343,10 @@ impl super::TerminalWidget {
             return;
         }
 
-        // Middle click on a focused pane pastes PRIMARY, unless GTK's setting is off or a
-        // selection drag is under way; on an unfocused one it only focused the pane.
+        // Middle click pastes PRIMARY (focusing the pane first, as Ghostty and kitty do), unless
+        // GTK's setting is off or a selection drag is under way.
         if gdk_button == gdk4::BUTTON_MIDDLE {
-            if focused
-                && !self.sel.is_selecting.get()
-                && widget.settings().is_gtk_enable_primary_paste()
-            {
+            if !self.sel.is_selecting.get() && widget.settings().is_gtk_enable_primary_paste() {
                 self.paste_from_clipboard(&widget, &widget.primary_clipboard());
             }
             return;
