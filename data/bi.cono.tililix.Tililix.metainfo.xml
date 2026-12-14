@@ -35,44 +35,40 @@
   </branding>
   <screenshots>
     <screenshot type="default">
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/tiling.png</image>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/tiling.png</image>
       <caption>Split a tab into panes and tint each one</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/notifications.png</image>
-      <caption>Follow progress and notifications from every pane</caption>
-    </screenshot>
-    <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/shaders.png</image>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/shaders.png</image>
       <caption>Animate the background with shaders</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/search.png</image>
-      <caption>Find text in the scrollback</caption>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/profiles.png</image>
+      <caption>Give each pane its own profile, and follow its progress</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/paste-warning.png</image>
-      <caption>Get warned before pasting commands that could harm your system</caption>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/search.png</image>
+      <caption>Search millions of scrollback lines</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/images.png</image>
-      <caption>Images, true colour and every underline style</caption>
-    </screenshot>
-    <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/font-features.png</image>
-      <caption>Switch on your font's alternative characters</caption>
-    </screenshot>
-    <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/shader-list.png</image>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/shader-list.png</image>
       <caption>Stack several shaders on one profile</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/fonts.png</image>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/fonts.png</image>
       <caption>Choose a font with a live preview</caption>
     </screenshot>
     <screenshot>
-      <image type="source" width="1960" height="1360">https://raw.githubusercontent.com/Conobi/tililix/91ae698f627ae6572b6b0ce5c7af0cf1fa17e16f/data/screenshots/new-tab-menu.png</image>
-      <caption>Hold the new tab button to pick a profile or colour</caption>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/font-features.png</image>
+      <caption>Switch on your font's alternative characters</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/paste-warning.png</image>
+      <caption>Get warned before pasting commands that could harm your system</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source" width="1880" height="1280">https://raw.githubusercontent.com/Conobi/tililix/d98370c65ef9135e9720bda5e49f78fb9b0cb51e/data/screenshots/about.png</image>
+      <caption>Find the source code, licences and how to help translate</caption>
     </screenshot>
   </screenshots>
   <supports>
