@@ -612,6 +612,8 @@ scene_profiles() {
   drag_divider $(( WIN_X + WIN_W * 45 / 100 )) "$dl" $(( WIN_Y + WIN_H * PROFILES_ROWS / 100 ))
   dr="$(divider_rows $(( WIN_X + WIN_W * 92 / 100 )) | head -n 1)"
   drag_divider $(( WIN_X + WIN_W * 92 / 100 )) "$dr" $(( WIN_Y + WIN_H * PROFILES_ROWS / 100 ))
+  # The deploy pane is tagged red (the first context colour), before its script runs.
+  colour_pane "$ship" 76 $(( (PROFILES_ROWS + 100) / 2 )) 0
   run_in "$yazi" 'yazi docs/cat.png'
   run_in "$nvim" 'nvim src/main.rs'
   run_in "$delta" 'git diff'

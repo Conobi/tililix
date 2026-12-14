@@ -44,7 +44,7 @@ font_family = "Fantasque Sans Mono"
 
 [profiles."Dracula"]
 scrollback_lines = 0   # unlimited
-context_tint = 0.2
+context_tint = 0.6     # Tililix's default: the profiles shot's red deploy pane shows its tint
 color_scheme = "dracula"
 font_family = "Inconsolata"
 
