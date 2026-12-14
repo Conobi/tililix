@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 12:07+0100\n"
+"POT-Creation-Date: 2026-12-14 13:48+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -390,8 +390,8 @@ msgstr ""
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1743 crates/tililix-gtk/src/window.rs:1789
-#: crates/tililix-gtk/src/window.rs:2448
+#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1804
+#: crates/tililix-gtk/src/window.rs:2463
 #, rust-format
 msgid "Tab {n}"
 msgstr ""
@@ -1260,6 +1260,31 @@ msgstr ""
 msgid "_Quit"
 msgstr ""
 
+#. Translators: [toast] Sandbox shell notification › Title. Shown once when Tililix, running as a Flatpak, cannot use the host shell: new panes run inside its sandbox, where the user's own shell (zsh, fish…) and installed programs are missing. Max 40 chars.
+#: crates/tililix-gtk/src/host_mode.rs:142
+msgid "Your shell and programs are unavailable"
+msgstr ""
+
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells could not be started, most likely because Tililix lost its permission to talk to org.freedesktop.Flatpak; keep that name as written.
+#: crates/tililix-gtk/src/host_mode.rs:149
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper did not start. "
+"Check that Tililix may talk to org.freedesktop.Flatpak."
+msgstr ""
+
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells did not answer in time.
+#: crates/tililix-gtk/src/host_mode.rs:153
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper did not answer "
+"in time."
+msgstr ""
+
+#: crates/tililix-gtk/src/host_mode.rs:158
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper is from another "
+"Tililix version."
+msgstr ""
+
 #. Translators: [dialog-response] Open Link dialog. Closes the dialog and does nothing. Max 20 chars.
 #. Translators: [dialog-response] Font dialog › Header bar. Closes the dialog and keeps the font. Max 20 chars.
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
@@ -1510,19 +1535,19 @@ msgstr ""
 msgid "The color palette for this terminal."
 msgstr ""
 
-#. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Lowercase in English like the config value; translate as a plain noun. Max 20 chars.
+#. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Translate as a plain noun. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:898
-msgid "block"
+msgid "Block"
 msgstr ""
 
-#. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Lowercase in English like the config value. Max 20 chars.
+#. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:900
-msgid "bar"
+msgid "Bar"
 msgstr ""
 
-#. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Lowercase in English like the config value. Max 20 chars.
+#. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:902
-msgid "underline"
+msgid "Underline"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Appearance. Picks how the text cursor is drawn. Max 30 chars.
@@ -2355,7 +2380,7 @@ msgstr ""
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1100
+#: crates/tililix-gtk/src/preferences/shaders.rs:1121
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr ""
@@ -2363,7 +2388,7 @@ msgstr ""
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1105
+#: crates/tililix-gtk/src/preferences/shaders.rs:1126
 msgid "Reorder"
 msgstr ""
 
@@ -2485,43 +2510,43 @@ msgid ""
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:520
+#: crates/tililix-gtk/src/preferences/shaders.rs:539
 msgid "Shaders"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:525
+#: crates/tililix-gtk/src/preferences/shaders.rs:544
 msgid "Open shader folder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:530
+#: crates/tililix-gtk/src/preferences/shaders.rs:549
 msgid "Reload shaders"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:540
+#: crates/tililix-gtk/src/preferences/shaders.rs:559
 msgid "Shaders list"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:546
+#: crates/tililix-gtk/src/preferences/shaders.rs:565
 msgid "Import…"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:556
+#: crates/tililix-gtk/src/preferences/shaders.rs:575
 msgid "Shaders animation"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:642
+#: crates/tililix-gtk/src/preferences/shaders.rs:661
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:926
+#: crates/tililix-gtk/src/preferences/shaders.rs:947
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -2529,13 +2554,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:952
+#: crates/tililix-gtk/src/preferences/shaders.rs:973
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1187
+#: crates/tililix-gtk/src/preferences/shaders.rs:1208
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -2982,13 +3007,13 @@ msgid ""
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane. Read by screen readers; the number tells panes apart and matches `tililix list`. {n}: the pane's number, e.g. `2`.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:52
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:55
 #, rust-format
 msgid "Terminal pane {n}"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane. Read by screen readers for a pane that has no number yet.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:54
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:57
 msgid "Terminal pane"
 msgstr ""
 
@@ -3033,32 +3058,32 @@ msgid "Tab Overview"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:1106
+#: crates/tililix-gtk/src/window.rs:1121
 msgctxt "main-menu"
 msgid "New Tab"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
-#: crates/tililix-gtk/src/window.rs:1111
+#: crates/tililix-gtk/src/window.rs:1126
 msgctxt "main-menu"
 msgid "New Window"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
-#: crates/tililix-gtk/src/window.rs:1118
+#: crates/tililix-gtk/src/window.rs:1133
 msgctxt "main-menu"
 msgid "Preferences"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the window listing
 #. every keyboard shortcut.
-#: crates/tililix-gtk/src/window.rs:1124
+#: crates/tililix-gtk/src/window.rs:1139
 msgctxt "main-menu"
 msgid "Keyboard Shortcuts"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
-#: crates/tililix-gtk/src/window.rs:1129
+#: crates/tililix-gtk/src/window.rs:1144
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr ""

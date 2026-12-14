@@ -894,12 +894,12 @@ fn build_profile_editor(
 
     // Cursor Shape combo — Fix #7: add subtitle.
     let cursor_labels = [
-        // Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Lowercase in English like the config value; translate as a plain noun. Max 20 chars.
-        gettext("block"),
-        // Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Lowercase in English like the config value. Max 20 chars.
-        gettext("bar"),
-        // Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Lowercase in English like the config value. Max 20 chars.
-        gettext("underline"),
+        // Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Translate as a plain noun. Max 20 chars.
+        gettext("Block"),
+        // Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Max 20 chars.
+        gettext("Bar"),
+        // Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Max 20 chars.
+        gettext("Underline"),
     ];
     let cursor_list =
         gtk4::StringList::new(&cursor_labels.iter().map(String::as_str).collect::<Vec<_>>());

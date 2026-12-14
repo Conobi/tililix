@@ -7,8 +7,8 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-01 12:07+0100\n"
-"PO-Revision-Date: 2026-12-01 10:41+0000\n"
+"POT-Creation-Date: 2026-12-14 13:48+0100\n"
+"PO-Revision-Date: 2026-12-14 12:50+0000\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
 "Language: he\n"
@@ -517,8 +517,8 @@ msgstr "מעבר ללשונית 9"
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
 #: crates/tililix-core/src/notify/sanitize.rs:159
 #: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1743 crates/tililix-gtk/src/window.rs:1789
-#: crates/tililix-gtk/src/window.rs:2448
+#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1804
+#: crates/tililix-gtk/src/window.rs:2463
 #, rust-format
 msgid "Tab {n}"
 msgstr "לשונית {n}"
@@ -1713,6 +1713,40 @@ msgstr "OpenGL לא זמין"
 msgid "_Quit"
 msgstr "_יציאה"
 
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=28e5947368ac5c9c note=41d66ad30462fe51 out=aa06fb8badcaa138
+#. Translators: [toast] Sandbox shell notification › Title. Shown once when Tililix, running as a Flatpak, cannot use the host shell: new panes run inside its sandbox, where the user's own shell (zsh, fish…) and installed programs are missing. Max 40 chars.
+#: crates/tililix-gtk/src/host_mode.rs:142
+msgid "Your shell and programs are unavailable"
+msgstr "המעטפת והתוכניות שלך אינן זמינות"
+
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=6b754dbe8d283f96 note=99a795513a3e7de4 out=53cd87430a368cda
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells could not be started, most likely because Tililix lost its permission to talk to org.freedesktop.Flatpak; keep that name as written.
+#: crates/tililix-gtk/src/host_mode.rs:149
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper did not start. "
+"Check that Tililix may talk to org.freedesktop.Flatpak."
+msgstr ""
+"הפנלים פועלים בתוך ארגז החול של Flatpak כי רכיב העזר של המארח לא הופעל. יש "
+"לוודא ש־Tililix רשאי לתקשר עם org.freedesktop.Flatpak."
+
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=9f0a7ea9321ead88 note=37ae27b65aea7810 out=aa7636f47f9fad3d
+#. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells did not answer in time.
+#: crates/tililix-gtk/src/host_mode.rs:153
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper did not answer "
+"in time."
+msgstr ""
+"הפנלים פועלים בתוך ארגז החול של Flatpak כי רכיב העזר של המארח לא ענה בזמן."
+
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=138a47d020cb30e7 note=e3b0c44298fc1c14 out=1431fdefb81acc92
+#: crates/tililix-gtk/src/host_mode.rs:158
+msgid ""
+"Panes run inside the Flatpak sandbox because the host helper is from another "
+"Tililix version."
+msgstr ""
+"הפנלים פועלים בתוך ארגז החול של Flatpak כי רכיב העזר של המארח שייך לגרסה "
+"אחרת של Tililix."
+
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=68115c7de379373f note=ad82dd770824b786 out=801b3f107cbc96e5
 #. Translators: [dialog-response] Open Link dialog. Closes the dialog and does nothing. Max 20 chars.
@@ -2049,25 +2083,22 @@ msgstr "ערכת צבעים"
 msgid "The color palette for this terminal."
 msgstr "פלטת הצבעים של מסוף זה."
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06
-# src=0ea2c2636d93ec1e note=f8e27661ff6f5b1f out=fab55540a5470b44
-#. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Lowercase in English like the config value; translate as a plain noun. Max 20 chars.
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=1193256c710d48cd note=bfa44e9bc5c53153 out=fab55540a5470b44
+#. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Translate as a plain noun. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:898
-msgid "block"
+msgid "Block"
 msgstr "מלבן"
 
-# tililix-mt: state=machine model=command/claude date=2026-11-06
-# src=5c5e211a3cd512fc note=3d39b57265bcc16c out=6bcb83e7e87205ef
-#. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Lowercase in English like the config value. Max 20 chars.
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=12eb0cdf9784842b note=47aa189646bc7df0 out=2baf2659909db99a
+#. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:900
-msgid "bar"
-msgstr "קו אנכי"
+msgid "Bar"
+msgstr "פס"
 
-# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
-# src=719a3ad7a0f3d9e3 note=08354e1a55f79863 out=b3316af5c4931f50
-#. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Lowercase in English like the config value. Max 20 chars.
+# tililix-mt: state=machine model=command/claude date=2026-12-14 src=4b590413d25ca8a8 note=9d44564059f5cabd out=b3316af5c4931f50
+#. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Max 20 chars.
 #: crates/tililix-gtk/src/preferences.rs:902
-msgid "underline"
+msgid "Underline"
 msgstr "קו תחתי"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
@@ -3213,7 +3244,7 @@ msgstr "נוכחי"
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1100
+#: crates/tililix-gtk/src/preferences/shaders.rs:1121
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr "יש לגרור כדי לסדר מחדש ({keys})"
@@ -3223,7 +3254,7 @@ msgstr "יש לגרור כדי לסדר מחדש ({keys})"
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
 #: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1105
+#: crates/tililix-gtk/src/preferences/shaders.rs:1126
 msgid "Reorder"
 msgstr "סידור מחדש"
 
@@ -3394,49 +3425,49 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=ad33fc67b9ab0530 note=452dbd56edf884d1 out=44bcdb5969a1371e
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:520
+#: crates/tililix-gtk/src/preferences/shaders.rs:539
 msgid "Shaders"
 msgstr "שיידרים"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=56cdab7b2ce83f95 note=60d8d9e6793880e6 out=bd54cdd106c22a3f
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:525
+#: crates/tililix-gtk/src/preferences/shaders.rs:544
 msgid "Open shader folder"
 msgstr "פתיחת תיקיית שיידרים"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=e9c44dbafad14bd9 note=0582a4f6571df0cb out=fcf7163e29aa75b5
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:530
+#: crates/tililix-gtk/src/preferences/shaders.rs:549
 msgid "Reload shaders"
 msgstr "טעינה מחדש של שיידרים"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a66e043a1730e2b5 note=fe136dca6b60e415 out=1b1d9178f2f11ebc
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:540
+#: crates/tililix-gtk/src/preferences/shaders.rs:559
 msgid "Shaders list"
 msgstr "רשימת שיידרים"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=a6e859d426112454 note=3895e1f08ab13231 out=464e8762bbeb8a6d
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:546
+#: crates/tililix-gtk/src/preferences/shaders.rs:565
 msgid "Import…"
 msgstr "ייבוא…"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=f05d0f2ff5957b83 note=ab3db90b03b5b552 out=bfffa21b1ba7c20e
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:556
+#: crates/tililix-gtk/src/preferences/shaders.rs:575
 msgid "Shaders animation"
 msgstr "אנימציית שיידרים"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=06038e3461629e29 note=57fe505d9f7b14de out=62adba5345fa9d25
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:642
+#: crates/tililix-gtk/src/preferences/shaders.rs:661
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr "לא ניתן לפתוח את התיקייה: {reason}"
@@ -3444,7 +3475,7 @@ msgstr "לא ניתן לפתוח את התיקייה: {reason}"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=564445dd9e2f7aa9 note=988659b086cb6a65 out=51a7999611b9e102
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:926
+#: crates/tililix-gtk/src/preferences/shaders.rs:947
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -3454,7 +3485,7 @@ msgstr[1] "יובא {name}; לא נוסף: השרשרת כבר מכילה {n} ש
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=88aeb1df7cde4ffc note=2719c95563f76277 out=a62e356f1d71bbe7
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:952
+#: crates/tililix-gtk/src/preferences/shaders.rs:973
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr "הייבוא נכשל: {reason}"
@@ -3462,7 +3493,7 @@ msgstr "הייבוא נכשל: {reason}"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=1bf406f0a9d06383 note=9d1227ff2fe29333 out=84c02197b6c1016c
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1187
+#: crates/tililix-gtk/src/preferences/shaders.rs:1208
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -4074,7 +4105,7 @@ msgstr ""
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=179d20792fd4afe0 note=7964002d767183e9 out=79061606fcb1c8ec
 #. Translators: [a11y-name] Terminal pane. Read by screen readers; the number tells panes apart and matches `tililix list`. {n}: the pane's number, e.g. `2`.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:52
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:55
 #, rust-format
 msgid "Terminal pane {n}"
 msgstr "פנל מסוף {n}"
@@ -4082,7 +4113,7 @@ msgstr "פנל מסוף {n}"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=f44942c5d9306c33 note=73311596003d79d3 out=b211401d6eee5bb9
 #. Translators: [a11y-name] Terminal pane. Read by screen readers for a pane that has no number yet.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:54
+#: crates/tililix-gtk/src/terminal_widget/mod.rs:57
 msgid "Terminal pane"
 msgstr "פנל מסוף"
 
@@ -4143,7 +4174,7 @@ msgstr "תצוגת-על של לשוניות"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=69e284369106c7df note=4b7715ed34f5a656 out=49fdea63138c87a3
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:1106
+#: crates/tililix-gtk/src/window.rs:1121
 msgctxt "main-menu"
 msgid "New Tab"
 msgstr "לשונית חדשה"
@@ -4151,7 +4182,7 @@ msgstr "לשונית חדשה"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=dd91ee0497de136b note=d58726b1edd95954 out=0314d573896e0510
 #. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
-#: crates/tililix-gtk/src/window.rs:1111
+#: crates/tililix-gtk/src/window.rs:1126
 msgctxt "main-menu"
 msgid "New Window"
 msgstr "חלון חדש"
@@ -4159,7 +4190,7 @@ msgstr "חלון חדש"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=e29736c59d53d50b note=bced60ec2b196ed2 out=8bc1bc38b9060e35
 #. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
-#: crates/tililix-gtk/src/window.rs:1118
+#: crates/tililix-gtk/src/window.rs:1133
 msgctxt "main-menu"
 msgid "Preferences"
 msgstr "העדפות"
@@ -4168,7 +4199,7 @@ msgstr "העדפות"
 # src=ae81405056bf6c91 note=945cd2d3931f9fcb out=43c114f21a80f9b1
 #. Translators: [menu-item] Header bar › Main menu. Opens the window listing
 #. every keyboard shortcut.
-#: crates/tililix-gtk/src/window.rs:1124
+#: crates/tililix-gtk/src/window.rs:1139
 msgctxt "main-menu"
 msgid "Keyboard Shortcuts"
 msgstr "קיצורי מקשים"
@@ -4176,7 +4207,7 @@ msgstr "קיצורי מקשים"
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-06
 # src=20a62eb453dc95ba note=eab1c99f5b824e88 out=466d76d4e2253ffc
 #. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
-#: crates/tililix-gtk/src/window.rs:1129
+#: crates/tililix-gtk/src/window.rs:1144
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr "אודות Tililix"
@@ -4593,6 +4624,21 @@ msgstr "פתיחה ב־Tililix"
 msgctxt "files-menu"
 msgid "Open Tililix Here"
 msgstr "פתיחת Tililix כאן"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-06
+# src=0ea2c2636d93ec1e note=f8e27661ff6f5b1f out=fab55540a5470b44
+#~ msgid "block"
+#~ msgstr "מלבן"
+
+# tililix-mt: state=machine model=command/claude date=2026-11-06
+# src=5c5e211a3cd512fc note=3d39b57265bcc16c out=6bcb83e7e87205ef
+#~ msgid "bar"
+#~ msgstr "קו אנכי"
+
+# tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
+# src=719a3ad7a0f3d9e3 note=08354e1a55f79863 out=b3316af5c4931f50
+#~ msgid "underline"
+#~ msgstr "קו תחתי"
 
 # tililix-mt: state=machine model=openai/mistral-large-4 date=2026-11-04
 # src=e3159781e60bae62 note=5d68e5b6839184a8 out=75cfdfdbb0756111
