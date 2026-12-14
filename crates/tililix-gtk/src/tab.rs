@@ -29,6 +29,12 @@ mod imp {
         pub(super) next_pane_number: Cell<u32>,
         /// The pane ID currently being dragged, if any.
         pub(super) dragging_pane: Cell<Option<PaneId>>,
+        /// Tells real pointer movement from the motion events GTK sends
+        /// after a relayout under a resting pointer. Per tab: crossing from
+        /// one pane into another is movement.
+        pub(super) pointer_gate: RefCell<tililix_core::PointerGate>,
+        /// The unfocused pane whose header the pointer's movement revealed.
+        pub(super) hover_revealed: Cell<Option<PaneId>>,
         /// Registry mapping each pane ID to its header maximize/restore button.
         pub(super) maximize_buttons: RefCell<HashMap<PaneId, gtk4::Button>>,
         /// Registry mapping each pane ID to its header title label.
@@ -114,6 +120,8 @@ mod imp {
                 wrappers: RefCell::new(HashMap::new()),
                 next_pane_number: Cell::new(1),
                 dragging_pane: Cell::new(None),
+                pointer_gate: RefCell::new(tililix_core::PointerGate::new()),
+                hover_revealed: Cell::new(None),
                 maximize_buttons: RefCell::new(HashMap::new()),
                 header_labels: RefCell::new(HashMap::new()),
                 badges: RefCell::new(HashMap::new()),
@@ -193,6 +201,20 @@ mod imp {
             // arrival maps the tab, so the push runs again on map — from an
             // idle, because map is emitted inside page transfers and
             // selections, where a caller may still hold the workspace.
+            // A hidden window or tab, or one that changes activation, may
+            // come back under a pointer that moved meanwhile: its next
+            // motion event only records where the pointer is.
+            widget.connect_unmap(|tab| tab.reset_pointer_gate());
+            widget.connect_root_notify(|tab| {
+                if let Some(window) = tab.root().and_downcast::<gtk4::Window>() {
+                    let tab = tab.downgrade();
+                    window.connect_is_active_notify(move |_| {
+                        if let Some(tab) = tab.upgrade() {
+                            tab.reset_pointer_gate();
+                        }
+                    });
+                }
+            });
             widget.connect_map(|tab| {
                 tab.queue_shader_layout();
                 let tab = tab.downgrade();
@@ -654,17 +676,14 @@ pub(crate) fn apply_font_family(label: &gtk4::Label, font_family: &str) {
     label.set_attributes(Some(&attrs));
 }
 
-/// Whether the pointer is over `widget`, as its motion controllers (the
-/// header hover among them) last saw it.
-fn pointer_over(widget: &gtk4::Overlay) -> bool {
-    widget
-        .observe_controllers()
-        .iter::<glib::Object>()
-        .flatten()
-        .any(|c| {
-            c.downcast_ref::<gtk4::EventControllerMotion>()
-                .is_some_and(|m| m.contains_pointer())
-        })
+/// (`x`, `y`) of `widget`'s own space in its window's surface coordinates,
+/// which a relayout does not change for a pointer that did not move. `None`
+/// outside a window.
+fn surface_position(widget: &gtk4::Widget, x: f64, y: f64) -> Option<(f64, f64)> {
+    let native = widget.native()?;
+    let point = widget.compute_point(&native, &gtk4::graphene::Point::new(x as f32, y as f32))?;
+    let (dx, dy) = native.surface_transform();
+    Some((f64::from(point.x()) + dx, f64::from(point.y()) + dy))
 }
 
 /// The status widgets of `pane` in the tab `weak`, if the tab lives and the
@@ -2063,25 +2082,34 @@ impl TabWidget {
         let hide_timeout: Rc<std::cell::Cell<Option<glib::SourceId>>> =
             Rc::new(std::cell::Cell::new(None));
 
-        // On motion: reveal header when hovering anywhere in the pane (2+ panes).
-        // The focused pane's header is always visible via update_focus_css,
-        // so this only matters for unfocused panes.
+        // On real pointer movement: reveal the header when hovering anywhere
+        // in the pane (2+ panes). The focused pane's header is always visible
+        // via update_focus_css, so this only matters for unfocused panes.
+        // GTK also reports a resting pointer as a motion event after a
+        // relayout (a focus switch, a split, a window coming back); the gate
+        // sees the unchanged surface position and lets those pass.
         let ht = hide_timeout.clone();
         let rw = revealer_weak.clone();
         let weak_tab_motion = self.downgrade();
-        motion.connect_motion(move |_ctrl, _x, _y| {
+        motion.connect_motion(move |ctrl, x, y| {
             let Some(revealer) = rw.upgrade() else {
                 return;
             };
             let Some(tab) = weak_tab_motion.upgrade() else {
                 return;
             };
-            if tab.imp().model.borrow().pane_count() < 2 {
+            let moved = match ctrl.widget().and_then(|w| surface_position(&w, x, y)) {
+                Some(pos) => tab.imp().pointer_gate.borrow_mut().moved_to(pos),
+                // Outside any window: no way to tell, so no reveal.
+                None => false,
+            };
+            if !moved || tab.imp().model.borrow().pane_count() < 2 {
                 return;
             }
             if let Some(id) = ht.take() {
                 id.remove();
             }
+            tab.imp().hover_revealed.set(Some(pane_id));
             revealer.set_reveal_child(true);
             revealer.set_can_target(true);
         });
@@ -2095,6 +2123,12 @@ impl TabWidget {
             let Some(revealer) = rw.upgrade() else {
                 return;
             };
+            if let Some(tab) = weak_tab_leave.upgrade() {
+                let hovered = &tab.imp().hover_revealed;
+                if hovered.get() == Some(pane_id) {
+                    hovered.set(None);
+                }
+            }
             if dragging.get().is_some() {
                 return;
             }
@@ -3855,6 +3889,14 @@ impl TabWidget {
         }
     }
 
+    /// Forgets where the pointer was and which header it revealed: the next
+    /// motion event only records, so a pointer that did not move reveals
+    /// nothing.
+    fn reset_pointer_gate(&self) {
+        self.imp().pointer_gate.borrow_mut().reset();
+        self.imp().hover_revealed.set(None);
+    }
+
     /// Whether `pane`'s header stays revealed without the pointer over it:
     /// it is split off and either focused or showing attention or progress.
     ///
@@ -3901,7 +3943,7 @@ impl TabWidget {
     /// indicators. A pane with a header (split off, or maximized) flashes
     /// only its header, the bell in it; a hidden header is revealed for the
     /// flash and hidden again once the bell has gone, unless focus, a pin or
-    /// the pointer now keeps it up. A lone pane flashes the window bar, the
+    /// a hover (the pointer really moved over it meanwhile) now keeps it up. A lone pane flashes the window bar, the
     /// bell in its corner; a pane hidden behind a maximized one does not
     /// flash.
     pub(crate) fn flash_pane(&self, pane: PaneId) {
@@ -3940,7 +3982,7 @@ impl TabWidget {
             let (Some(tab), Some(wrapper)) = (tab.upgrade(), weak_wrapper.upgrade()) else {
                 return;
             };
-            if tab.header_should_show(pane) || pointer_over(&wrapper) {
+            if tab.header_should_show(pane) || tab.imp().hover_revealed.get() == Some(pane) {
                 return;
             }
             Self::set_revealer_state(&wrapper, false);
@@ -4134,6 +4176,9 @@ impl TabWidget {
             }
         }
 
+        // Every revealer is set from focus and pins below, which ends any
+        // hover reveal.
+        imp.hover_revealed.set(None);
         for ((id, wrapper), show) in wrappers.iter().zip(shown) {
             let is_focused = multi_pane && *id == focused_id;
             Self::set_revealer_state(wrapper, show);
@@ -7746,6 +7791,243 @@ mod tests {
         assert!(
             tab.header_revealed(focused),
             "the focused pane's header stays up"
+        );
+    }
+
+    /// Splits the tab and returns `(resting, other, rest)`: the pointer rests
+    /// at `rest` (window surface pixels) over the centre of `resting`, which
+    /// is the focused pane, and `other` is the pane that is not.
+    fn two_panes_pointer_resting_on_the_focused(tab: &TabWidget) -> (PaneId, PaneId, (f64, f64)) {
+        tab.split_focused(SplitDirection::Horizontal, None);
+        settle();
+        let resting = tab.focused_pane();
+        let other = tab
+            .imp()
+            .model
+            .borrow()
+            .leaves()
+            .into_iter()
+            .find(|&p| p != resting)
+            .expect("a second pane");
+        let wrapper = tab.wrapper_for(resting).expect("its wrapper");
+        crate::test_display::point_at(&wrapper);
+        settle();
+        pump_for(std::time::Duration::from_millis(50));
+        (resting, other, pointer_position())
+    }
+
+    /// Where the X pointer is, in root pixels: the window's surface pixels,
+    /// as the window sits at the root origin.
+    fn pointer_position() -> (f64, f64) {
+        let out = std::process::Command::new("xdotool")
+            .args(["getmouselocation", "--shell"])
+            .output()
+            .expect("xdotool runs");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let coord = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .and_then(|v| v.parse::<f64>().ok())
+                .expect("xdotool reports the pointer")
+        };
+        (coord("X="), coord("Y="))
+    }
+
+    /// What GTK does on Wayland after a relayout under a resting pointer:
+    /// reports the pointer again, at the same window position, as a motion
+    /// event in the pane's current coordinates (which a relayout may have
+    /// shifted). Emits `motion` on `pane`'s controller for `rest`.
+    fn re_report_resting_pointer(tab: &TabWidget, pane: PaneId, rest: (f64, f64)) {
+        let wrapper = tab.wrapper_for(pane).expect("its wrapper");
+        let motion = wrapper
+            .observe_controllers()
+            .iter::<glib::Object>()
+            .filter_map(Result::ok)
+            .find_map(|c| c.downcast::<gtk4::EventControllerMotion>().ok())
+            .expect("the wrapper tracks the pointer");
+        let native = wrapper.native().expect("a native");
+        let (dx, dy) = native.surface_transform();
+        let local = native
+            .compute_point(
+                &wrapper,
+                &gtk4::graphene::Point::new((rest.0 - dx) as f32, (rest.1 - dy) as f32),
+            )
+            .expect("the window position is inside the pane");
+        motion.emit_by_name::<()>("motion", &[&f64::from(local.x()), &f64::from(local.y())]);
+        settle();
+    }
+
+    /// Nudges the pointer a few pixels: real movement, same pane.
+    fn nudge_pointer() {
+        crate::test_display::xdotool(&["mousemove_relative", "--", "6", "0"]);
+        settle();
+    }
+
+    /// A keyboard focus switch leaves the pointer where it rests: the pane
+    /// it rests over loses its header until the pointer really moves.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_keyboard_switch_under_a_resting_pointer_reveals_no_header"]
+    fn a_keyboard_switch_under_a_resting_pointer_reveals_no_header() {
+        let (_app, _tid, tab) = seeded_app();
+        let (resting, other, rest) = two_panes_pointer_resting_on_the_focused(&tab);
+        assert!(tab.header_revealed(resting), "precondition: it is focused");
+
+        tab.request_focus(other);
+        settle();
+        pump_for(std::time::Duration::from_millis(450));
+        assert!(
+            !tab.header_revealed(resting),
+            "the header under the resting pointer came back without movement"
+        );
+        assert!(tab.header_revealed(other), "the focused header is up");
+        re_report_resting_pointer(&tab, resting, rest);
+        pump_for(std::time::Duration::from_millis(50));
+        assert!(
+            !tab.header_revealed(resting),
+            "a motion event at the pointer's unchanged place revealed the header"
+        );
+
+        nudge_pointer();
+        assert!(
+            pump_until(WAIT, || tab.header_revealed(resting)),
+            "a real pointer move reveals the header"
+        );
+    }
+
+    /// A window that comes back under a still pointer reveals nothing until
+    /// the pointer moves: the first motion after it only records.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_window_coming_back_reveals_no_header_under_a_resting_pointer"]
+    fn a_window_coming_back_reveals_no_header_under_a_resting_pointer() {
+        let (_app, _tid, tab) = seeded_app();
+        let (resting, other, rest) = two_panes_pointer_resting_on_the_focused(&tab);
+        tab.request_focus(other);
+        settle();
+        pump_for(std::time::Duration::from_millis(100));
+        assert!(!tab.header_revealed(resting), "precondition: hidden");
+        let window = tab
+            .root()
+            .and_then(|r| r.downcast::<gtk4::Window>().ok())
+            .expect("the window");
+
+        // The drop-down goes away and comes back.
+        window.notify("is-active");
+        window.set_visible(false);
+        settle();
+        window.set_visible(true);
+        window.present();
+        settle();
+        pump_for(std::time::Duration::from_millis(100));
+        re_report_resting_pointer(&tab, resting, rest);
+        assert!(
+            !tab.header_revealed(resting),
+            "the window coming back revealed a header under a still pointer"
+        );
+
+        nudge_pointer();
+        assert!(
+            pump_until(WAIT, || tab.header_revealed(resting)),
+            "a real pointer move reveals the header"
+        );
+    }
+
+    /// A header showing attention stays up through the pointer passing over
+    /// it and leaving, and through keyboard switches between other panes; it
+    /// is the focus that ends the mark, and a focused header stays up.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_marked_header_stays_up_whatever_the_pointer_does"]
+    fn a_marked_header_stays_up_whatever_the_pointer_does() {
+        let (app, _tid, tab) = seeded_app();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        settle();
+        tab.split_focused(SplitDirection::Horizontal, None);
+        settle();
+        let focused = tab.focused_pane();
+        let others: Vec<PaneId> = tab
+            .imp()
+            .model
+            .borrow()
+            .leaves()
+            .into_iter()
+            .filter(|&p| p != focused)
+            .collect();
+        let (marked, third) = (others[0], others[1]);
+        // The real path: the notifier marks the pane, then repaints every pane.
+        crate::notifications::on_bell(&app, marked);
+        settle();
+        assert!(tab.header_revealed(marked), "the mark reveals the header");
+
+        let wrapper = tab.wrapper_for(marked).expect("its wrapper");
+        crate::test_display::point_at(&wrapper);
+        settle();
+        nudge_pointer();
+        crate::test_display::xdotool(&["mousemove", "1279", "799"]);
+        pump_for(std::time::Duration::from_millis(450));
+        assert!(
+            tab.header_revealed(marked),
+            "the pointer leaving hid a marked header"
+        );
+
+        tab.request_focus(third);
+        settle();
+        tab.request_focus(focused);
+        settle();
+        pump_for(std::time::Duration::from_millis(450));
+        assert!(
+            tab.header_revealed(marked),
+            "a switch between other panes hid a marked header"
+        );
+
+        tab.request_focus(marked);
+        settle();
+        pump_for(std::time::Duration::from_millis(450));
+        assert!(
+            tab.header_revealed(marked),
+            "the focused pane's header stays up once its mark is gone"
+        );
+    }
+
+    /// A bell reveals a hidden header for the flash only. A pointer resting
+    /// over the pane keeps nothing up; one that really moved there does.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_bell_flash_ends_under_a_resting_pointer_but_not_under_a_hover"]
+    fn a_bell_flash_ends_under_a_resting_pointer_but_not_under_a_hover() {
+        let (_app, _tid, tab) = seeded_app();
+        let (resting, other, _rest) = two_panes_pointer_resting_on_the_focused(&tab);
+        tab.request_focus(other);
+        settle();
+        pump_for(std::time::Duration::from_millis(100));
+        assert!(!tab.header_revealed(resting), "precondition: hidden");
+        let widgets = tab.pane_status_widgets(resting).expect("its status");
+
+        tab.flash_pane(resting);
+        settle();
+        assert!(tab.header_revealed(resting), "the bell reveals the header");
+        assert!(
+            pump_until(WAIT, || !widgets.bell_running()),
+            "the bell never ended"
+        );
+        settle();
+        assert!(
+            !tab.header_revealed(resting),
+            "the header stayed up after the bell under a resting pointer"
+        );
+
+        nudge_pointer();
+        assert!(
+            pump_until(WAIT, || tab.header_revealed(resting)),
+            "a real pointer move reveals the header"
+        );
+        tab.flash_pane(resting);
+        settle();
+        assert!(
+            pump_until(WAIT, || !widgets.bell_running()),
+            "the bell never ended"
+        );
+        settle();
+        assert!(
+            tab.header_revealed(resting),
+            "a hovered header was hidden by the bell's end"
         );
     }
 

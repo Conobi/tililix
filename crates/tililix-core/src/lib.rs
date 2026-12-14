@@ -44,6 +44,7 @@ pub mod pane_indicators;
 pub mod pane_numbers;
 pub mod paned_model;
 pub mod paste_risk;
+pub mod pointer_gate;
 pub mod preedit;
 pub mod profile;
 #[cfg(test)]
@@ -93,6 +94,7 @@ pub use paned_model::{
     PaneNode, PanedModel, RemoveLeafError, Shape, TerminalLeaf, TopEdgePane, MAX_RATIO, MIN_RATIO,
     RATIO_NOISE,
 };
+pub use pointer_gate::PointerGate;
 pub use profile::{
     resolve_profile, FeatureTag, Profile, ShaderAnimation, ShaderPath, DEFAULT_BOLD_WEIGHT,
     DEFAULT_FONT_WEIGHT, MAX_FONT_SIZE, MAX_FONT_WEIGHT, MIN_FONT_SIZE, MIN_FONT_WEIGHT,

@@ -210,12 +210,17 @@ class AtSpiHelper:
         """Move the pointer onto a node, `from_top` pixels below its top edge.
 
         Used to reveal hover-only chrome such as a pane's floating header.
+        A header reveals on movement, not on the first event that places the
+        pointer, so the pointer is nudged after it lands.
         """
         x, y = self.screen_center(node)
         rect = node.get_component_iface().get_extents(Atspi.CoordType.WINDOW)
         subprocess.run(
             ["xdotool", "mousemove", str(x), str(y - rect.height // 2 + from_top)],
             check=True, timeout=5,
+        )
+        subprocess.run(
+            ["xdotool", "mousemove_relative", "--", "3", "0"], check=True, timeout=5
         )
         time.sleep(0.3)
 
