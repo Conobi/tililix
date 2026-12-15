@@ -134,7 +134,7 @@ fn dependencies_are_the_declared_set_and_come_from_the_workspace() {
     let manifest = read(&crate_dir().join("Cargo.toml"));
     assert_eq!(
         dependency_names(&manifest, "[dependencies]"),
-        ["lz4_flex", "miniz_oxide", "png"]
+        ["lz4_flex", "miniz_oxide", "png", "simdutf8"]
     );
     assert_eq!(
         dependency_names(&manifest, "[dev-dependencies]"),

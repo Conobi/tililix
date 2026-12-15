@@ -3,9 +3,6 @@
 mod account;
 mod base64;
 mod host_text;
-// `clippy.toml` flags `crate::sync::{Arc, atomic}` too, because the re-export resolves to the `std`
-// originals; only `sync.rs` may name them. These provisional stubs need the cancel flag's type.
-#[allow(clippy::disallowed_types)]
 mod kitty_stubs;
 mod list;
 #[cfg(test)]
@@ -17,6 +14,7 @@ mod table;
 mod types;
 mod writer;
 
+pub use crate::graphics::response::{KittyMessage, KittyResponse};
 pub use account::{account, drain_reset, Accounted};
 pub use host_text::{HostText, HostTextError, HOST_TEXT_MAX};
 pub use kitty_stubs::*;

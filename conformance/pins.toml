@@ -1,0 +1,12 @@
+# External corpora and tools, fetched on demand and never vendored. Each pin is one archive:
+# its size and sha256 are checked before anything is extracted, so a changed archive is refused.
+# GitHub does not promise byte-stable archives: a mismatch means "re-pin on purpose", never
+# "skip the check".
+
+[[pin]]
+name = "esctest2"
+url = "https://github.com/ThomasDickey/esctest2/archive/2798f12149a19c3295e9b4853ab2da4b2eff1b2b.tar.gz"
+commit = "2798f12149a19c3295e9b4853ab2da4b2eff1b2b"
+sha256 = "04b01a8343045a6801ea9a2a849b339e1b41179197102363a43fab13b25a2e1e"
+size = 77783
+licence = "GPL-2.0"

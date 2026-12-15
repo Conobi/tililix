@@ -81,6 +81,8 @@ khronos-egl = { version = "6", default-features = false, features = ["dynamic", 
 # tililix-engine. lz4_flex keeps its safe codec: no C, no unsafe, no `frame` (twox-hash).
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 miniz_oxide = "0.8"
+# Runtime-detected SIMD UTF-8 validation for the parser's text runs; no dependencies.
+simdutf8 = "0.1"
 # Engine tests only; shuttle replaces std's thread primitives under `--cfg shuttle`.
 proptest = "1.11"
 dhat = "0.3"
@@ -91,6 +93,10 @@ shuttle = "0.9"
 # tililix-agent never depends on the engine, so [profile.agent] needs no override.
 [profile.release.package.tililix-engine]
 overflow-checks = true
+
+# The engine's property and exhaustive tests walk millions of inputs; optimise them in debug test builds.
+[profile.test.package.tililix-engine]
+opt-level = 2
 
 # The host agent is a static, size-sensitive binary shipped in the Flatpak: the
 # release profile with size optimisation, whole-program LTO and no unwinding.

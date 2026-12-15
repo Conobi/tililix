@@ -41,3 +41,12 @@ proptest! {
         prop_assert_eq!(a + b, b + a);
     }
 }
+
+#[test]
+fn simdutf8_compat_reports_the_std_error_positions() {
+    let bytes = std::hint::black_box(&b"ab\xE3\x81"[..]);
+    let fast = simdutf8::compat::from_utf8(bytes).expect_err("truncated scalar");
+    let std = std::str::from_utf8(bytes).expect_err("truncated scalar");
+    assert_eq!(fast.valid_up_to(), std.valid_up_to());
+    assert_eq!(fast.error_len(), std.error_len());
+}

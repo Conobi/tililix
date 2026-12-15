@@ -1,26 +1,9 @@
 //! Provisional parser-owned value types: the replies and effects need them before the parser
-//! directory exists. Each is replaced by a `pub use` of its real definition at the wave merge.
+//! directory exists. `Terminator` is the parser's own type, re-exported here.
 
 use std::borrow::Cow;
 
-/// How an OSC, DCS or APC string ended; `St` always means a real `ESC \`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Terminator {
-    /// `BEL` (0x07).
-    Bel,
-    /// `ESC \`.
-    St,
-}
-
-impl Terminator {
-    /// The bytes a reply ends with when it echoes the request's terminator kind.
-    pub const fn bytes(self) -> &'static [u8] {
-        match self {
-            Terminator::Bel => b"\x07",
-            Terminator::St => b"\x1b\\",
-        }
-    }
-}
+pub use crate::parser::Terminator;
 
 /// The pane's colour scheme as reported by `CSI ? 996 n` and mode 2031.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

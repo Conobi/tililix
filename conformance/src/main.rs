@@ -1,8 +1,8 @@
-//! The `conformance` command line; its subcommands arrive with the harness plan.
+//! The `conformance` command line.
 
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    eprintln!("conformance: not implemented yet");
-    ExitCode::FAILURE
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    ExitCode::from(tililix_conformance::cli::run(&args))
 }

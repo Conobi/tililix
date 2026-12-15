@@ -1,8 +1,6 @@
 //! Provisional Kitty and clipboard types. The writer uses only: `ClipboardLocation::letter`, the
-//! `KittyResponse` fields, `KittyMessage::text`, the `Osc5522Reply` fields and `Status5522::name`.
+//! `Osc5522Reply` fields and `Status5522::name`.
 //! The Kitty plans replace this file's definitions by `pub use` and keep those members.
-
-use std::num::NonZeroU32;
 
 use super::types::Terminator;
 use crate::sync::atomic::AtomicBool;
@@ -133,58 +131,6 @@ pub struct Osc5522Reply {
     pub loc_primary: bool,
     /// The request's terminator kind.
     pub terminator: Terminator,
-}
-
-/// A closed set of Kitty graphics response messages (stub subset).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KittyMessage {
-    /// `OK`.
-    Ok,
-    /// Image not found.
-    NoEnt,
-    /// Invalid data.
-    Inval,
-    /// File could not be read.
-    BadFile,
-    /// Out of space.
-    NoSpace,
-    /// Too big.
-    TooBig,
-    /// Read cancelled.
-    Cancelled,
-    /// No data.
-    NoData,
-}
-
-impl KittyMessage {
-    /// The message text, at most 64 bytes.
-    pub const fn text(self) -> &'static str {
-        match self {
-            KittyMessage::Ok => "OK",
-            KittyMessage::NoEnt => "ENOENT: image not found",
-            KittyMessage::Inval => "EINVAL: invalid data",
-            KittyMessage::BadFile => "EBADF:file could not be read",
-            KittyMessage::NoSpace => "ENOSPC: out of space",
-            KittyMessage::TooBig => "EFBIG: too big",
-            KittyMessage::Cancelled => "ECANCELED:read cancelled, retry",
-            KittyMessage::NoData => "ENODATA: no data",
-        }
-    }
-}
-
-/// A typed Kitty graphics response.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct KittyResponse {
-    /// `i=`.
-    pub id: Option<NonZeroU32>,
-    /// `I=`.
-    pub number: Option<NonZeroU32>,
-    /// `p=`.
-    pub placement: Option<NonZeroU32>,
-    /// `r=`.
-    pub frame: Option<NonZeroU32>,
-    /// The closed message.
-    pub message: KittyMessage,
 }
 
 /// A byte charge against the graphics pool (stub: a number, released by nothing).

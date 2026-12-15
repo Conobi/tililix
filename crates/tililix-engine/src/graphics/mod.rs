@@ -9,7 +9,6 @@ pub mod base64;
 pub mod command;
 pub mod response;
 
-#[allow(clippy::disallowed_types)] // crate::sync re-exports the std types; wave 0 aliases them
 pub mod budget;
 
 #[cfg(kani)]

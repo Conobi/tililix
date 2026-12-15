@@ -207,7 +207,10 @@ mod tests {
 
     impl Model {
         fn new() -> Self {
-            Model { slots: [0; 8], pos: 0 }
+            Model {
+                slots: [0; 8],
+                pos: 0,
+            }
         }
 
         fn at(&self) -> usize {
@@ -290,15 +293,29 @@ mod tests {
 
     #[test]
     fn kitty_stack_matches_the_model_to_depth_4() {
-        walk(KittyStack::new(), Model::new(), 4, &alphabet(), &mut Vec::new());
+        walk(
+            KittyStack::new(),
+            Model::new(),
+            4,
+            &alphabet(),
+            &mut Vec::new(),
+        );
     }
 
     #[test]
     #[ignore = "long: about 64 million operations, run in release"]
     fn kitty_stack_matches_the_model_to_depth_6() {
-        walk(KittyStack::new(), Model::new(), 6, &alphabet(), &mut Vec::new());
+        walk(
+            KittyStack::new(),
+            Model::new(),
+            6,
+            &alphabet(),
+            &mut Vec::new(),
+        );
     }
 
+    // proptest's `prop_oneof!` expands to `std::sync::Arc`, which the engine lint list bans.
+    #[allow(clippy::disallowed_types)]
     fn any_op() -> impl Strategy<Value = Op> {
         prop_oneof![
             any::<u8>().prop_map(Op::Push),

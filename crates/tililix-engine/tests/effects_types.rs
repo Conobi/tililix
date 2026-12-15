@@ -1,6 +1,4 @@
 //! Value types, stubs, `HostText` and the request vocabulary.
-// `clippy.toml` flags `sync::{Arc, atomic}` even through the re-export (see `src/effects/mod.rs`).
-#![allow(clippy::disallowed_types)]
 
 use tililix_engine::effects::{
     Answer, ClipboardId, ClipboardLocation, Da1, DecodeAnswer, DecodeError, DecodeJob, DecodeKind,
@@ -78,16 +76,7 @@ fn da1_lists_features_in_ascending_order_and_ignores_codes_of_64_or_more() {
 
 #[test]
 fn every_kitty_message_fits_the_reservation() {
-    for m in [
-        KittyMessage::Ok,
-        KittyMessage::NoEnt,
-        KittyMessage::Inval,
-        KittyMessage::BadFile,
-        KittyMessage::NoSpace,
-        KittyMessage::TooBig,
-        KittyMessage::Cancelled,
-        KittyMessage::NoData,
-    ] {
+    for m in KittyMessage::ALL {
         assert!(m.text().len() <= 64, "{m:?}");
     }
 }

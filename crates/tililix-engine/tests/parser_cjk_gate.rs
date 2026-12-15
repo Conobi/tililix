@@ -29,13 +29,15 @@ fn corpus() -> Vec<u8> {
 #[ignore = "child of the gate; reads GATE_MODE"]
 fn cjk_gate() {
     let mode = std::env::var("GATE_MODE").unwrap_or_default();
-    let data = if mode == "idle" { Vec::new() } else { corpus() };
+    // The idle run builds the corpus too, so the subtraction leaves only the measured work.
+    let data = corpus();
     match mode.as_str() {
-        "validate" => {
+        "scan" | "validate" => {
+            let validate = mode == "validate";
             let mut scanned = 0usize;
             for line in data.split(|&b| b == b'\n') {
                 let run_end = line.iter().position(|&b| b < 0x20).unwrap_or(line.len());
-                if std::str::from_utf8(&line[..run_end]).is_ok() {
+                if !validate || simdutf8::basic::from_utf8(&line[..run_end]).is_ok() {
                     scanned += run_end;
                 }
             }
@@ -57,15 +59,17 @@ fn cjk_gate() {
 #[ignore = "local speed gate: needs perf and perf_event_paranoid <= 1"]
 fn cjk_validation_stays_under_fifteen_percent_of_feed() {
     let name = GATE;
-    let (Some(idle), Some(validate), Some(feed)) = (
+    let (Some(idle), Some(scan), Some(validate), Some(feed)) = (
         support::perf::instructions(name, "idle"),
+        support::perf::instructions(name, "scan"),
         support::perf::instructions(name, "validate"),
         support::perf::instructions(name, "feed"),
     ) else {
         println!("not run here: no hardware counters");
         return;
     };
-    let (validate, feed) = (validate.saturating_sub(idle), feed.saturating_sub(idle));
+    // Validation is what `validate` adds to the line split and run scan that `scan` does alone.
+    let (validate, feed) = (validate.saturating_sub(scan), feed.saturating_sub(idle));
     let bytes = corpus().len() as f64;
     let ratio = validate as f64 / feed as f64;
     println!(

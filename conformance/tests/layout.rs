@@ -10,13 +10,10 @@ fn both_subjects_are_linked_through_path_dependencies() {
 }
 
 #[test]
-fn the_binary_fails_until_the_harness_exists() {
+fn the_binary_without_a_command_prints_usage_and_exits_2() {
     let out = Command::new(env!("CARGO_BIN_EXE_conformance"))
         .output()
         .expect("run conformance");
-    assert_eq!(out.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&out.stderr).trim(),
-        "conformance: not implemented yet"
-    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("usage:"));
 }

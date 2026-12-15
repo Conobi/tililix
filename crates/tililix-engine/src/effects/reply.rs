@@ -2,10 +2,11 @@
 //! tables or validated host text, so a reply can never echo a request.
 
 use super::host_text::HostText;
-use super::kitty_stubs::{ClipboardLocation, KittyResponse, Osc5522Reply};
+use super::kitty_stubs::{ClipboardLocation, Osc5522Reply};
 use super::types::{
     ColourSlot, Da1, DecrqssReply, ModeState, Scheme, SizeReply, TcapValue, Terminator,
 };
+use crate::graphics::response::KittyResponse;
 
 /// One reply, formatted only by [`write_reply`](super::write_reply).
 #[derive(Clone, Debug)]

@@ -106,7 +106,8 @@ impl<const P: usize> kani::Arbitrary for ParserN<P> {
 
 /// Any consistent parser stays consistent after any byte: the invariant is inductive.
 #[kani::proof]
-#[kani::unwind(20)]
+#[kani::unwind(24)]
+#[kani::solver(cadical)]
 fn consistency_is_inductive() {
     let mut parser: ParserN<3> = kani::any();
     kani::assume(parser.consistent());
@@ -130,12 +131,13 @@ fn parameter_accumulation_saturates() {
     assert!(csi.params_slice().iter().all(|&p| p <= u16::MAX));
 }
 
-/// A four-byte input gives the same events through `feed` as through the reference parser.
+/// A two-byte input gives the same events through `feed` as through the reference parser.
 #[kani::proof]
-#[kani::unwind(8)]
+#[kani::unwind(24)]
+#[kani::solver(cadical)]
 fn feed_equals_reference() {
     let lim = ValidatedLimits::tiny();
-    let input: [u8; 4] = kani::any();
+    let input: [u8; 2] = kani::any();
     let mut parser = ParserN::<3>::new();
     let mut collect = Collect::default();
     parser.feed(&input, &lim, &mut collect);

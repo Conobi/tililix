@@ -156,6 +156,33 @@ jobs:
       - name: workspace-builds-without-zig
         run: nix develop --command scripts/check-layout.sh no-zig -p tililix-engine
 
+  conformance:
+    name: Conformance harness
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          containers: 'false'
+      - id: caches
+        uses: ./.github/actions/build-caches
+        with:
+          job: conformance
+      - name: Harness self-tests and smoke tier
+        run: nix develop --command cargo test --release --manifest-path conformance/Cargo.toml --locked --no-fail-fast
+      - uses: ./.github/actions/save-caches
+        with:
+          vt-key: ${{ steps.caches.outputs.vt-key }}
+          vt-hit: ${{ steps.caches.outputs.vt-hit }}
+          cargo-key: ${{ steps.caches.outputs.cargo-key }}
+          cargo-hit: ${{ steps.caches.outputs.cargo-hit }}
+
   changes:
     name: Packaging changed?
     runs-on: ubuntu-24.04

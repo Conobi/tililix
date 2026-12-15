@@ -1,0 +1,6 @@
+# Reviewed intended differences between the libghostty oracle and tililix-engine.
+#
+# Each entry names the stream that triggers it, the dump fields it may explain, what happens
+# after it fires (`stop` truncates the stream, `mask(f, ...)` also explains those fields) and
+# both values, so a reader sees what each side does. An entry that never fires in a full run
+# is stale and fails the run; `todo` entries explain like the others but fail the gate.

@@ -348,6 +348,12 @@ pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_BYTES_MODE: i32 = 49;
 pub const GHOSTTY_TERMINAL_OPT_SCROLLBACK_RESIDENT_BUDGET: i32 = 50;
 /// Reflow only the newest pages on a column resize (`bool*`; NULL restores off).
 pub const GHOSTTY_TERMINAL_OPT_LAZY_REFLOW: i32 = 51;
+/// Answer DECRQCRA checksum requests (`bool*`; NULL or false disables). Harness only.
+#[cfg(feature = "oracle-checksum")]
+pub const GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_REPORT: i32 = 45;
+/// The XTCHECKSUM bits DECRQCRA uses after a reset (`uint8_t*`, 0..=31). Harness only.
+#[cfg(feature = "oracle-checksum")]
+pub const GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_EXTENSION: i32 = 46;
 /// `GhosttyTerminalData`: the lazy reflow state (`GhosttyTerminalReflowState`, sized).
 pub const GHOSTTY_TERMINAL_DATA_REFLOW_STATE: i32 = 44;
 /// `GhosttyTerminalReflowStepState`: stale history remains.
@@ -2235,6 +2241,8 @@ typed_set!(fn terminal_opt_selection(GhosttyTerminal, Option<&GhosttySelection>)
 typed_set!(fn terminal_opt_terminfo_name(GhosttyTerminal, &GhosttyString) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_TERMINFO_NAME);
 typed_set!(fn terminal_opt_default_cursor_style(GhosttyTerminal, Option<&i32>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_STYLE);
 typed_set!(fn terminal_opt_default_cursor_blink(GhosttyTerminal, Option<&bool>) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK);
+typed_set!(#[cfg(feature = "oracle-checksum")] fn terminal_opt_xt_checksum_report(GhosttyTerminal, &bool) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_REPORT);
+typed_set!(#[cfg(feature = "oracle-checksum")] fn terminal_opt_xt_checksum_extension(GhosttyTerminal, &u8) = ghostty_terminal_set, GHOSTTY_TERMINAL_OPT_XT_CHECKSUM_EXTENSION);
 
 // -- render state, rows, cells
 typed_get!(fn render_data_dirty(GhosttyRenderState) = ghostty_render_state_get, GHOSTTY_RENDER_STATE_DATA_DIRTY -> i32);

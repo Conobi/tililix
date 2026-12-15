@@ -73,7 +73,10 @@ fn set_or_and_not_edit_the_current_entry() {
     stack.set(KittySetMode::Set, KittyFlags::DISAMBIGUATE);
     assert_eq!(stack.current(), KittyFlags::DISAMBIGUATE);
     stack.set(KittySetMode::Or, KittyFlags::REPORT_EVENTS);
-    assert_eq!(stack.current(), KittyFlags::DISAMBIGUATE | KittyFlags::REPORT_EVENTS);
+    assert_eq!(
+        stack.current(),
+        KittyFlags::DISAMBIGUATE | KittyFlags::REPORT_EVENTS
+    );
     stack.set(KittySetMode::Not, KittyFlags::REPORT_EVENTS);
     assert_eq!(stack.current(), KittyFlags::DISAMBIGUATE);
 }

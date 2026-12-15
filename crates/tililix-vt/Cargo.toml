@@ -15,6 +15,11 @@ log = { workspace = true }
 png = { workspace = true }
 unicode-width = "0.2"
 
+[features]
+# Harness only (the conformance workspace turns it on): libghostty's DECRQCRA answers, which the
+# product must never enable because a program could read the whole screen back with them.
+oracle-checksum = []
+
 [dev-dependencies]
 criterion = { workspace = true }
 proptest = "1"

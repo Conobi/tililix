@@ -38,13 +38,19 @@ fn contains_requires_every_bit() {
     assert!(both.contains(both));
     assert!(!Mods::SHIFT.contains(both));
     assert!(!both.contains(Mods::ALT));
-    assert!(both.contains(Mods::default()), "the empty set is in every set");
+    assert!(
+        both.contains(Mods::default()),
+        "the empty set is in every set"
+    );
 }
 
 #[test]
 fn without_clears_only_the_given_bits() {
     let all = Mods::SHIFT | Mods::CTRL | Mods::ALT | Mods::SHIFT_SIDE;
-    assert_eq!(all.without(Mods::SHIFT), Mods::CTRL | Mods::ALT | Mods::SHIFT_SIDE);
+    assert_eq!(
+        all.without(Mods::SHIFT),
+        Mods::CTRL | Mods::ALT | Mods::SHIFT_SIDE
+    );
     assert_eq!(all.without(all), Mods::default());
     assert_eq!(all.without(Mods::SUPER), all);
 }

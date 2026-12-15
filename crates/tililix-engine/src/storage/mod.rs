@@ -7,8 +7,6 @@ pub mod ids;
 pub mod kernels;
 pub mod screen_key;
 pub mod style;
-// `crate::sync` re-exports the std types the lint list bans; the tables only use the re-exports.
-#[allow(clippy::disallowed_types)]
 pub mod tables;
 pub mod usage;
 

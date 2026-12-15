@@ -1,0 +1,78 @@
+# L2 expectations: state read through the reply path on a replayed instance.
+
+[[dump]]
+name = "probe-defaults"
+rows = 3
+cols = 30
+level = "L2"
+input = ""
+[dump.expect]
+"probes.modes.len" = "43"
+"probes.modes.7" = "1"
+"probes.modes.25" = "1"
+"probes.modes.1049" = "2"
+"probes.modes.2004" = "2"
+"probes.modes.ansi.4" = "2"
+"probes.modes.ansi.20" = "2"
+"probes.tabs" = "8,16,24"
+"probes.active.charsets" = "qqqqq"
+"probes.active.saved_cursor" = "0,0"
+
+[[dump]]
+name = "probe-mode-changes"
+rows = 3
+cols = 30
+level = "L2"
+input = "\u001b[?1049h\u001b[?2004h\u001b[4h"
+[dump.expect]
+"probes.modes.1049" = "1"
+"probes.modes.2004" = "1"
+"probes.modes.ansi.4" = "1"
+"screen_key" = "Alternate"
+
+[[dump]]
+name = "probe-margins"
+rows = 6
+cols = 30
+level = "L2"
+input = "\u001b[2;5r"
+[dump.expect]
+'probes.margins.top_bottom' = '\x1bP1$r2;5r\x1b\\'
+
+[[dump]]
+name = "probe-saved-cursor"
+rows = 3
+cols = 30
+level = "L2"
+input = "\u001b[2;5H\u001b7\u001b[1;1H"
+[dump.expect]
+"probes.active.saved_cursor" = "1,4"
+
+[[dump]]
+name = "probe-charset-designation"
+rows = 3
+cols = 30
+level = "L2"
+input = "\u001b(0"
+[dump.expect]
+"probes.active.charsets" = "──qqq"
+
+[[dump]]
+name = "probe-custom-tab-stop"
+rows = 3
+cols = 30
+level = "L2"
+input = "\u001b[1;4H\u001bH\u001b[3g\u001b[1;4H\u001bH"
+[dump.expect]
+"probes.tabs" = "3"
+
+[[dump]]
+name = "probe-inactive-screen"
+rows = 3
+cols = 30
+level = "L2"
+input = "hi\u001b[?1049hxyz"
+[dump.expect]
+"screen_key" = "Alternate"
+"probes.inactive.cells.0.text" = "hi"
+"probes.inactive.cells.len" = "3"

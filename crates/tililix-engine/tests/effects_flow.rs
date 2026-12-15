@@ -1,6 +1,4 @@
 //! The queue and the table used the way the engine will: issue, reserve, hold, resolve.
-// `clippy.toml` flags `sync::{Arc, atomic}` even through the re-export (see `src/effects/mod.rs`).
-#![allow(clippy::disallowed_types)]
 
 use tililix_engine::effects::{
     ClipboardContents, ClipboardLocation, Dropped, EmptyAnswer, Reply, ReplyQueue, Request,

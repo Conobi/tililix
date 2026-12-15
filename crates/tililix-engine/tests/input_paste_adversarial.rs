@@ -11,7 +11,10 @@ const START: &[u8] = b"\x1b[200~";
 const END: &[u8] = b"\x1b[201~";
 
 fn count(haystack: &[u8], needle: &[u8]) -> usize {
-    haystack.windows(needle.len()).filter(|w| *w == needle).count()
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
 }
 
 /// The rule at scalar level, written independently of the byte scan.
@@ -36,11 +39,18 @@ fn assert_frame_invariants(text: &str) {
     let out = encode(text, true);
     assert_eq!(&out[..START.len()], START, "{text:?}");
     assert_eq!(&out[out.len() - END.len()..], END, "{text:?}");
-    assert_eq!(out.iter().filter(|b| **b == 0x1B).count(), 2, "ESC only in the two markers: {text:?}");
+    assert_eq!(
+        out.iter().filter(|b| **b == 0x1B).count(),
+        2,
+        "ESC only in the two markers: {text:?}"
+    );
     assert_eq!(count(&out, END), 1, "one end marker: {text:?}");
     assert!(out.len() <= text.len() + 12, "{text:?}");
     let plain = encode(text, false);
-    assert!(!plain.contains(&0x1B) && !plain.contains(&b'\n'), "{text:?}");
+    assert!(
+        !plain.contains(&0x1B) && !plain.contains(&b'\n'),
+        "{text:?}"
+    );
     assert!(plain.len() <= text.len(), "{text:?}");
 }
 
@@ -85,8 +95,18 @@ fn every_scalar_in_every_context_agrees_with_the_reference() {
     for c in (0..=0x10FFFF).filter_map(char::from_u32) {
         let s: &str = c.encode_utf8(&mut buf);
         let text = format!("x{s}y");
-        assert_eq!(bracketed_body(&text), reference_body(&text, false), "{:#x}", c as u32);
-        assert_eq!(encode(&text, false), reference_body(&text, true), "{:#x}", c as u32);
+        assert_eq!(
+            bracketed_body(&text),
+            reference_body(&text, false),
+            "{:#x}",
+            c as u32
+        );
+        assert_eq!(
+            encode(&text, false),
+            reference_body(&text, true),
+            "{:#x}",
+            c as u32
+        );
     }
 }
 

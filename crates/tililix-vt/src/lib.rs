@@ -40,6 +40,8 @@ pub mod kitty_graphics;
 pub mod kitty_list;
 pub mod lines;
 pub mod log_bridge;
+#[cfg(feature = "oracle-checksum")]
+pub mod oracle_checksum;
 pub mod paste;
 pub mod reader;
 pub mod reflow;

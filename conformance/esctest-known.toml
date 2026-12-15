@@ -1,0 +1,11 @@
+# esctest2 tests the engine is allowed to fail although the oracle passes them, one table each:
+#
+#   [[known]]
+#   test = "ClassTests.test_name"
+#   reason = "what differs"
+#   authority = "who or what decided"
+#   decided = "YYYY-MM-DD"
+#
+# Every listed test must still fail on the engine: a listed test that starts passing fails the
+# run until its entry is removed. The count floor below is 0 unless the owner raises it.
+owner_floor_delta = 0

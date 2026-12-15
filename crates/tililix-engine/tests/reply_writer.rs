@@ -8,6 +8,7 @@ use tililix_engine::effects::{
     KittyMessage, KittyResponse, ModeState, Osc5522Kind, Osc5522Reply, Reply, ReportColour, Scheme,
     SgrReport, SizeReply, Status5522, TcapValue, Terminator,
 };
+use tililix_engine::graphics::response::NoEntWhat;
 
 fn bytes(r: Reply<'_>) -> Vec<u8> {
     reply_bytes(&r)
@@ -275,7 +276,13 @@ fn kitty_graphics_replies_need_an_id_or_a_number() {
         b"\x1b_Gi=7;OK\x1b\\"
     );
     assert_eq!(
-        r(nz(7), nz(3), nz(2), nz(5), KittyMessage::NoEnt),
+        r(
+            nz(7),
+            nz(3),
+            nz(2),
+            nz(5),
+            KittyMessage::NoEnt(NoEntWhat::Image)
+        ),
         b"\x1b_Gi=7,I=3,p=2,r=5;ENOENT: image not found\x1b\\"
     );
     assert_eq!(
@@ -364,4 +371,19 @@ fn a_decrqss_reply_has_no_free_text_field() {
         bytes(Reply::Decrqss(DecrqssReply::Invalid)),
         b"\x1bP0$r\x1b\\"
     );
+}
+
+#[test]
+fn the_reply_writer_delegates_kitty_replies_to_the_typed_encoder() {
+    for message in [
+        KittyMessage::Ok,
+        KittyMessage::NoEnt(NoEntWhat::Image),
+        KittyMessage::Cancelled,
+        KittyMessage::BadFile,
+    ] {
+        let response = KittyResponse::new(7, 3, 2, 5, message);
+        let mut encoded = Vec::new();
+        assert!(response.encode(&mut encoded));
+        assert_eq!(bytes(Reply::KittyGraphics(response)), encoded);
+    }
 }

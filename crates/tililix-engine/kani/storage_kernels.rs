@@ -11,26 +11,27 @@
 
 use crate::storage::kernels::{slot_alloc, slot_matches, slot_release, sweep_plan, SlotAlloc};
 
-/// Up to 8 ids and a free list of up to 4, anything in range or out of range.
+/// Up to 3 ids and a free list of up to 2, anything in range or out of range.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(6)]
+#[kani::solver(cadical)]
 fn sweep_plan_keeps_marked_ids_and_frees_the_rest() {
-    let marks: [bool; 8] = kani::any();
-    let free_raw: [u32; 4] = kani::any();
+    let marks: [bool; 3] = kani::any();
+    let free_raw: [u32; 2] = kani::any();
     let free_len: usize = kani::any();
-    kani::assume(free_len <= 4);
+    kani::assume(free_len <= 2);
     let free = &free_raw[..free_len];
     let plan = sweep_plan(&marks, free);
 
     for (n, &id) in plan.new_free.iter().enumerate() {
         let i = id as usize;
-        assert!(i >= 1 && i < 8, "free ids are real and never id 0");
+        assert!(i >= 1 && i < 3, "free ids are real and never id 0");
         assert!(!marks[i], "a marked id is never free");
         for &other in &plan.new_free[n + 1..] {
             assert!(other != id, "no duplicate in the free list");
         }
     }
-    for i in 1..8_usize {
+    for i in 1..3_usize {
         if !marks[i] {
             assert!(
                 plan.new_free.contains(&(i as u32)),

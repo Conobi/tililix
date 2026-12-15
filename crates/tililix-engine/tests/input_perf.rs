@@ -33,7 +33,13 @@ fn counted_instructions() -> Option<u64> {
     let out = Command::new("perf")
         .args(["stat", "-x,", "-e", "instructions:u", "--"])
         .arg(exe)
-        .args(["--exact", "paste_encode_instruction_count", "--ignored", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "paste_encode_instruction_count",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env(CHILD, "1")
         .output()
         .ok()?;
@@ -49,9 +55,10 @@ fn counted_instructions() -> Option<u64> {
 
 fn read_baseline() -> Option<u64> {
     let text = fs::read_to_string(baseline_path()).ok()?;
-    text.lines()
-        .filter(|l| !l.starts_with('#'))
-        .find_map(|l| l.strip_prefix(&format!("{KEY}=")).and_then(|v| v.trim().parse().ok()))
+    text.lines().filter(|l| !l.starts_with('#')).find_map(|l| {
+        l.strip_prefix(&format!("{KEY}="))
+            .and_then(|v| v.trim().parse().ok())
+    })
 }
 
 #[test]
@@ -69,7 +76,8 @@ fn paste_encode_instruction_count() {
     if std::env::var_os(RECORD).is_some() {
         let path = baseline_path();
         fs::create_dir_all(path.parent().expect("has a parent")).expect("create tests/perf");
-        let body = format!("# instructions:u of the release test binary, recorded locally\n{KEY}={now}\n");
+        let body =
+            format!("# instructions:u of the release test binary, recorded locally\n{KEY}={now}\n");
         fs::write(path, body).expect("write the baseline");
         return;
     }
@@ -91,5 +99,8 @@ fn classify_typed_text_one_kib_commit_time() {
         std::hint::black_box(classify_typed_text(std::hint::black_box(&commit)));
     }
     let ns = start.elapsed().as_nanos() / u128::from(rounds);
-    println!("classify_typed_text, {} bytes: {ns} ns per call (target under 1000)", commit.len());
+    println!(
+        "classify_typed_text, {} bytes: {ns} ns per call (target under 1000)",
+        commit.len()
+    );
 }

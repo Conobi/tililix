@@ -5,6 +5,8 @@
 use proptest::prelude::*;
 
 /// One scalar of a hostile text: ESC, C0, DEL, C1, marker fragments, harmless text, anything.
+// proptest's `prop_oneof!` expands to `std::sync::Arc`, which the engine lint list bans.
+#[allow(clippy::disallowed_types)]
 pub fn hostile_char() -> impl Strategy<Value = char> {
     prop_oneof![
         3 => Just('\u{1b}'),

@@ -60,10 +60,54 @@ impl B64Stream {
     /// Decodes `input`, appending to `out`. Bytes decoded before the first error stay in
     /// `out`: the caller must discard `out` and the stream after an error.
     pub fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(), B64Error> {
-        for &byte in input {
+        let mut rest = input;
+        while let Some((&byte, tail)) = rest.split_first() {
+            if self.at_group_start() {
+                let done = Self::decode_quads(rest, out);
+                if done > 0 {
+                    rest = rest.get(done..).unwrap_or(&[]);
+                    continue;
+                }
+            }
+            // Group boundary, padding, a short tail or a bad byte: one byte at a time.
             self.push(byte, out)?;
+            rest = tail;
         }
         Ok(())
+    }
+
+    /// No group in progress and no padding seen: whole quads can be decoded in bulk.
+    fn at_group_start(&self) -> bool {
+        self.carry_len == 0 && self.pads == 0 && !self.finished
+    }
+
+    /// Decodes the leading run of valid four-character groups of `input` into `out`, returning
+    /// the bytes of input used. Stops before the first group holding a non-alphabet byte
+    /// (`=` included), so the byte-wise path sees it and reports it.
+    // Shifts by constants on 6-bit values widened to u32: no overflow is possible.
+    #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+    fn decode_quads(input: &[u8], out: &mut Vec<u8>) -> usize {
+        let (quads, _) = input.as_chunks::<4>();
+        let start = out.len();
+        out.resize(start.saturating_add(quads.len().saturating_mul(3)), 0);
+        let (dst, _) = out[start..].as_chunks_mut::<3>();
+        let mut done = 0usize;
+        for (quad, slot) in quads.iter().zip(dst.iter_mut()) {
+            // A u8 indexes the 256-entry table, so there is no bounds check.
+            let v = quad.map(|b| DECODE[usize::from(b)]);
+            if (v[0] | v[1] | v[2] | v[3]) & 0x80 != 0 {
+                break;
+            }
+            let word = (u32::from(v[0]) << 18)
+                | (u32::from(v[1]) << 12)
+                | (u32::from(v[2]) << 6)
+                | u32::from(v[3]);
+            let [_, b0, b1, b2] = word.to_be_bytes();
+            *slot = [b0, b1, b2];
+            done += 1;
+        }
+        out.truncate(start.saturating_add(done.saturating_mul(3)));
+        done.saturating_mul(4)
     }
 
     /// Ends the stream: the carry must be empty, or hold two or three characters (an
@@ -134,5 +178,146 @@ impl B64Stream {
         out.extend_from_slice(all.get(..bytes).unwrap_or(&[]));
         self.carry = [0; 4];
         self.carry_len = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{B64Error, B64Stream, ALPHABET, DECODE, INVALID};
+    use proptest::prelude::*;
+
+    /// The byte-at-a-time decoder the quad fast path replaced, kept as the reference.
+    #[derive(Default)]
+    struct ByteWise {
+        carry: [u8; 4],
+        carry_len: u8,
+        pads: u8,
+        finished: bool,
+    }
+
+    impl ByteWise {
+        fn feed(&mut self, input: &[u8], out: &mut Vec<u8>) -> Result<(), B64Error> {
+            for &byte in input {
+                self.push(byte, out)?;
+            }
+            Ok(())
+        }
+
+        fn finish(mut self, out: &mut Vec<u8>) -> Result<(), B64Error> {
+            if self.finished {
+                return Ok(());
+            }
+            if self.pads > 0 {
+                return Err(B64Error::MisplacedPadding);
+            }
+            match self.carry_len {
+                0 => Ok(()),
+                1 => Err(B64Error::TruncatedGroup),
+                held => {
+                    self.emit(out, usize::from(held) - 1);
+                    Ok(())
+                }
+            }
+        }
+
+        fn push(&mut self, byte: u8, out: &mut Vec<u8>) -> Result<(), B64Error> {
+            if self.finished {
+                return Err(B64Error::DataAfterPadding);
+            }
+            if byte == b'=' {
+                let needed = match self.carry_len {
+                    2 => 2,
+                    3 => 1,
+                    _ => return Err(B64Error::MisplacedPadding),
+                };
+                self.pads += 1;
+                if self.pads == needed {
+                    self.emit(out, usize::from(self.carry_len) - 1);
+                    self.finished = true;
+                }
+                return Ok(());
+            }
+            if self.pads > 0 {
+                return Err(B64Error::DataAfterPadding);
+            }
+            let value = DECODE[usize::from(byte)];
+            if value == INVALID {
+                return Err(B64Error::InvalidByte);
+            }
+            self.carry[usize::from(self.carry_len)] = value;
+            self.carry_len += 1;
+            if self.carry_len == 4 {
+                self.emit(out, 3);
+            }
+            Ok(())
+        }
+
+        fn emit(&mut self, out: &mut Vec<u8>, bytes: usize) {
+            let [c0, c1, c2, c3] = self.carry;
+            let word = (u32::from(c0) << 18)
+                | (u32::from(c1) << 12)
+                | (u32::from(c2) << 6)
+                | u32::from(c3);
+            let [_, b0, b1, b2] = word.to_be_bytes();
+            out.extend_from_slice(&[b0, b1, b2][..bytes]);
+            self.carry = [0; 4];
+            self.carry_len = 0;
+        }
+    }
+
+    /// Input that is mostly alphabet characters; when `noisy`, padding and stray bytes are mixed in,
+    /// otherwise zero to two `=` end it.
+    fn payload() -> impl Strategy<Value = Vec<u8>> {
+        (
+            prop::collection::vec((0u8..24, any::<u8>()), 0..300),
+            0usize..3,
+            any::<bool>(),
+        )
+            .prop_map(|(raw, pads, noisy)| {
+                let mut out: Vec<u8> = raw
+                    .into_iter()
+                    .map(|(sel, b)| match sel {
+                        20 if noisy => b'=',
+                        21..=23 if noisy => b,
+                        _ => ALPHABET[usize::from(b % 64)],
+                    })
+                    .collect();
+                if !noisy {
+                    out.extend(std::iter::repeat_n(b'=', pads));
+                }
+                out
+            })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        #[test]
+        fn the_quad_path_matches_the_byte_wise_decoder(
+            data in payload(),
+            cuts in prop::collection::vec(0usize..320, 0..8),
+        ) {
+            let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c.min(data.len())).collect();
+            cuts.sort_unstable();
+            let (mut fast, mut slow) = (B64Stream::new(), ByteWise::default());
+            let (mut fast_out, mut slow_out) = (Vec::new(), Vec::new());
+            let mut from = 0;
+            let mut verdict = Ok(());
+            for end in cuts.into_iter().chain([data.len()]) {
+                let piece = &data[from..end];
+                from = end;
+                let (a, b) = (fast.feed(piece, &mut fast_out), slow.feed(piece, &mut slow_out));
+                prop_assert_eq!(a, b);
+                prop_assert_eq!(&fast_out, &slow_out);
+                if a.is_err() {
+                    verdict = a;
+                    break;
+                }
+            }
+            if verdict.is_ok() {
+                prop_assert_eq!(fast.finish(&mut fast_out), slow.finish(&mut slow_out));
+                prop_assert_eq!(&fast_out, &slow_out);
+            }
+        }
     }
 }

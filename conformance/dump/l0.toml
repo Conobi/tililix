@@ -1,0 +1,80 @@
+# Expected L0 dumps. Every value is derived from the sequence's definition, never copied from a
+# subject's output; a mismatch is investigated, not "fixed" by editing the file to match.
+
+[[dump]]
+name = "print-and-cursor"
+rows = 3
+cols = 8
+level = "L0"
+input = "hi\r\nyou"
+[dump.expect]
+"screen_key" = "Primary"
+"screen.0.text" = "hi"
+"screen.1.text" = "you"
+"screen.2.text" = ""
+"cursor.row" = "1"
+"cursor.col" = "3"
+"cursor.pending_wrap" = "false"
+"history.len" = "0"
+
+[[dump]]
+name = "soft-wrap-sets-the-wrap-flag"
+rows = 2
+cols = 3
+level = "L0"
+input = "abcd"
+[dump.expect]
+"screen.0.text" = "abc"
+"screen.0.wrapped" = "true"
+"screen.1.text" = "d"
+"screen.1.wrapped" = "false"
+"cursor.row" = "1"
+"cursor.col" = "1"
+
+[[dump]]
+name = "pending-wrap-stays-on-the-last-column"
+rows = 2
+cols = 3
+level = "L0"
+input = "abc"
+[dump.expect]
+"cursor.row" = "0"
+"cursor.col" = "2"
+"cursor.pending_wrap" = "true"
+
+[[dump]]
+name = "scrolled-off-lines-go-to-history"
+rows = 2
+cols = 3
+level = "L0"
+input = "ab\r\ncd\r\nef"
+[dump.expect]
+"history.len" = "1"
+"history.0" = "ab"
+"screen.0.text" = "cd"
+"screen.1.text" = "ef"
+"cursor.row" = "1"
+"cursor.col" = "2"
+
+[[dump]]
+name = "title-and-working-directory"
+rows = 3
+cols = 8
+level = "L0"
+input = "\u001b]2;hello\u0007\u001b]7;file:///tmp\u0007"
+[dump.expect]
+"title" = "hello"
+"pwd" = "file:///tmp"
+"events.len" = "2"
+"events.0" = "title:hello"
+"events.1" = "pwd:file:///tmp"
+
+[[dump]]
+name = "cursor-position-report"
+rows = 3
+cols = 8
+level = "L0"
+input = "hi\u001b[6n"
+[dump.expect]
+"replies.len" = "1"
+'replies.0' = '\x1b[1;3R'

@@ -1,7 +1,6 @@
 //! Runs only with `RUSTFLAGS='--cfg shuttle'`: the pool and the generation clock under
 //! shuttle's randomised scheduler (a pass is not a proof; the counter step is proved by Kani).
 #![cfg(shuttle)]
-#![allow(clippy::disallowed_types, clippy::disallowed_methods)] // crate::sync re-exports the std types; wave 0 aliases them
 
 use tililix_engine::graphics::budget::{ChargeKind, Charger, GraphicsPool, NoEvictor, PaneShare};
 use tililix_engine::graphics::limits::GraphicsLimits;

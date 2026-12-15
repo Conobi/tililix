@@ -85,7 +85,8 @@ mod proofs {
     fn sanitize_byte_never_emits_esc() {
         let b: u8 = kani::any();
         assert!(sanitize_byte(b) != 0x1B);
-        if STRIPPED_BYTES.contains(&b) {
+        // Not `contains`: for `u8` it lowers to a word-at-a-time `memchr` the solver cannot unroll.
+        if STRIPPED_BYTES.iter().any(|&s| s == b) {
             assert!(sanitize_byte(b) == b' ');
         } else {
             assert!(sanitize_byte(b) == b);

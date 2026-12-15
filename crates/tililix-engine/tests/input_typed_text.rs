@@ -31,14 +31,27 @@ fn outcome(text: &str) -> Option<String> {
 
 #[test]
 fn the_control_set_is_the_sixty_five_cc_scalars() {
-    let controls: Vec<char> = (0..=0x10FFFF).filter_map(char::from_u32).filter(|c| is_control(*c)).collect();
+    let controls: Vec<char> = (0..=0x10FFFF)
+        .filter_map(char::from_u32)
+        .filter(|c| is_control(*c))
+        .collect();
     assert_eq!(controls.len(), 65);
-    assert!(controls.iter().all(|c| matches!(*c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')));
+    assert!(controls
+        .iter()
+        .all(|c| matches!(*c, '\u{0}'..='\u{1f}' | '\u{7f}'..='\u{9f}')));
 }
 
 #[test]
 fn clean_text_is_borrowed_unchanged() {
-    for text in ["abc", "é", "あい", "", "日本語 ok", "a\u{2028}b\u{2029}", "\u{a0}"] {
+    for text in [
+        "abc",
+        "é",
+        "あい",
+        "",
+        "日本語 ok",
+        "a\u{2028}b\u{2029}",
+        "\u{a0}",
+    ] {
         match classify_typed_text(text) {
             TypedText::Text(Cow::Borrowed(t)) => {
                 assert_eq!(t, text);
@@ -71,7 +84,15 @@ fn controls_are_dropped_and_the_rest_kept_in_order() {
 
 #[test]
 fn newline_cr_and_tab_send_the_commit_to_paste() {
-    for text in ["a\nb", "a\r", "a\tb", "\n", "\x1b\n", "a\n\x1b[201~", "\u{9b}\t"] {
+    for text in [
+        "a\nb",
+        "a\r",
+        "a\tb",
+        "\n",
+        "\x1b\n",
+        "a\n\x1b[201~",
+        "\u{9b}\t",
+    ] {
         assert_eq!(classify_typed_text(text), TypedText::Paste, "{text:?}");
     }
 }
@@ -93,8 +114,27 @@ fn every_scalar_alone_is_classified_by_the_reference() {
 #[test]
 fn every_pair_of_representative_scalars_is_classified_by_the_reference() {
     let alphabet = [
-        '\u{0}', '\u{1}', '\t', '\n', '\r', '\u{1b}', '\u{1f}', ' ', 'a', '~', '\u{7e}', '\u{7f}',
-        '\u{80}', '\u{85}', '\u{9b}', '\u{9f}', '\u{a0}', 'é', '\u{2028}', '日', '\u{10ffff}',
+        '\u{0}',
+        '\u{1}',
+        '\t',
+        '\n',
+        '\r',
+        '\u{1b}',
+        '\u{1f}',
+        ' ',
+        'a',
+        '~',
+        '\u{7e}',
+        '\u{7f}',
+        '\u{80}',
+        '\u{85}',
+        '\u{9b}',
+        '\u{9f}',
+        '\u{a0}',
+        'é',
+        '\u{2028}',
+        '日',
+        '\u{10ffff}',
     ];
     for a in alphabet {
         for b in alphabet {
@@ -112,8 +152,16 @@ fn a_flood_of_escape_is_classified_in_one_pass() {
 
 #[test]
 fn key_text_rejects_every_control_scalar_in_every_position() {
-    for c in (0..=0x10FFFF).filter_map(char::from_u32).filter(|c| is_control(*c)) {
-        for text in [format!("{c}"), format!("a{c}"), format!("{c}b"), format!("a{c}b")] {
+    for c in (0..=0x10FFFF)
+        .filter_map(char::from_u32)
+        .filter(|c| is_control(*c))
+    {
+        for text in [
+            format!("{c}"),
+            format!("a{c}"),
+            format!("{c}b"),
+            format!("a{c}b"),
+        ] {
             assert_eq!(KeyText::new(&text), Err(ControlInText), "{text:?}");
         }
     }

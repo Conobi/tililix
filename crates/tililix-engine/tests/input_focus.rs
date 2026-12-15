@@ -31,7 +31,9 @@ fn the_bytes_equal_the_terminfo_kxin_and_kxout() {
             .map(str::trim)
             .find_map(|l| l.strip_prefix(name))
             .unwrap_or_else(|| panic!("{name} missing"));
-        line.trim_end_matches(',').replace("\\E", "\x1b").into_bytes()
+        line.trim_end_matches(',')
+            .replace("\\E", "\x1b")
+            .into_bytes()
     };
     assert_eq!(cap("kxIN="), focus::encode(true));
     assert_eq!(cap("kxOUT="), focus::encode(false));

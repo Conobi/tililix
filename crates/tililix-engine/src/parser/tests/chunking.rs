@@ -210,6 +210,7 @@ fn stop_exactness_on_realistic_input() {
     }
 }
 
+// proptest's `prop_oneof!` expands to `std::sync::Arc`, which the engine lint list bans.
 #[allow(clippy::disallowed_types)]
 fn byte_strategy() -> impl Strategy<Value = u8> {
     prop_oneof![

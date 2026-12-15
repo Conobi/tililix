@@ -1,0 +1,70 @@
+[[dump]]
+name = "truecolour-and-bold"
+rows = 1
+cols = 6
+level = "L1"
+input = "\u001b[1;38;2;1;2;3;48;2;4;5;6mA\u001b[0m"
+[dump.expect]
+"screen.0.cells.0.text" = "A"
+"screen.0.cells.0.fg" = "#010203"
+"screen.0.cells.0.bg" = "#040506"
+"screen.0.cells.0.attrs" = "1"
+"screen.0.cells.1.text" = " "
+"screen.0.cells.1.fg" = "default"
+"screen.0.cells.1.attrs" = "0"
+
+[[dump]]
+name = "hyperlink-covers-only-linked-cells"
+rows = 1
+cols = 6
+level = "L1"
+input = "\u001b]8;;http://x.test\u001b\\A\u001b]8;;\u001b\\B"
+[dump.expect]
+"screen.0.cells.0.link" = "http://x.test"
+"screen.0.cells.1.link" = ""
+
+[[dump]]
+name = "wide-character-takes-two-cells"
+rows = 1
+cols = 4
+level = "L1"
+input = "一a"
+[dump.expect]
+"screen.0.cells.0.text" = "一"
+"screen.0.cells.0.width" = "wide"
+"screen.0.cells.1.width" = "tail"
+"screen.0.cells.2.text" = "a"
+"screen.0.cells.2.width" = "narrow"
+"cursor.col" = "3"
+
+[[dump]]
+name = "default-and-program-set-colours"
+rows = 3
+cols = 8
+level = "L1"
+input = "\u001b]10;rgb:ff/00/00\u0007"
+[dump.expect]
+"colours.fg" = "#ff0000"
+"colours.bg" = "#111111"
+"colours.cursor" = "none"
+
+[[dump]]
+name = "alternate-screen-switch"
+rows = 3
+cols = 8
+level = "L1"
+input = "hi\u001b[?1049h"
+[dump.expect]
+"screen_key" = "Alternate"
+"modes.alt_screen" = "true"
+"screen.0.text" = ""
+
+[[dump]]
+name = "underline-and-strikethrough-bits"
+rows = 1
+cols = 4
+level = "L1"
+input = "\u001b[4;9mA"
+[dump.expect]
+"screen.0.cells.0.underline" = "1"
+"screen.0.cells.0.attrs" = "4"

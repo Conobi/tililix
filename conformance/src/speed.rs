@@ -1,0 +1,270 @@
+//! The speed gate: instructions per byte of each subject, in separate processes.
+
+use std::path::Path;
+use std::process::Command;
+
+use crate::oracle::OracleSubject;
+use crate::shapes::{generate, SHAPES};
+use crate::subject::{Subject, SubjectNew};
+use crate::types::{Size, SubjectConfig};
+
+/// The result of one shape.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpeedResult {
+    /// The engine/oracle ratio is within its limit.
+    Pass {
+        ratio: f64,
+    },
+    Fail {
+        ratio: f64,
+        limit: f64,
+    },
+    /// Could not be measured; the text says why.
+    NotEvaluated(String),
+}
+
+/// The overall answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateVerdict {
+    Pass,
+    Fail(Vec<String>),
+    /// Nothing failed, but not everything was measured.
+    NotRun(Vec<String>),
+}
+
+/// One result per shape.
+#[derive(Clone, Debug)]
+pub struct GateReport {
+    pub checks: Vec<(String, SpeedResult)>,
+}
+
+/// The instruction count of the first `instructions` line of `perf stat -x,` output.
+///
+/// # Errors
+///
+/// The reason when the counter is unsupported, not counted or absent.
+pub fn parse_perf_csv(text: &str) -> Result<u64, String> {
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+    {
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.get(2).is_some_and(|e| e.starts_with("instructions")) {
+            return fields[0]
+                .trim()
+                .parse()
+                .map_err(|_| format!("instructions counter {}", fields[0]));
+        }
+    }
+    Err("no instructions line in the perf output".to_owned())
+}
+
+/// Judges one shape from per-byte instruction counts (ASCII flood: at most the oracle's; others:
+/// at most 1.25 times).
+pub fn judge(shape: &str, oracle: f64, engine: f64) -> SpeedResult {
+    if oracle <= 0.0 {
+        return SpeedResult::NotEvaluated("the oracle count is zero".to_owned());
+    }
+    if engine <= 0.0 {
+        return SpeedResult::NotEvaluated("the engine count is zero".to_owned());
+    }
+    let limit = if shape == "ascii-flood" { 1.0 } else { 1.25 };
+    let ratio = engine / oracle;
+    if ratio <= limit + f64::EPSILON {
+        SpeedResult::Pass { ratio }
+    } else {
+        SpeedResult::Fail { ratio, limit }
+    }
+}
+
+impl GateReport {
+    /// A report over `checks`, with every shape that is missing marked as not measured.
+    pub fn new(mut checks: Vec<(String, SpeedResult)>) -> Self {
+        for shape in SHAPES {
+            if !checks.iter().any(|(n, _)| n == shape) {
+                checks.push((
+                    shape.to_owned(),
+                    SpeedResult::NotEvaluated("not measured".to_owned()),
+                ));
+            }
+        }
+        Self { checks }
+    }
+
+    /// Every shape not evaluated because the machine has no usable counters.
+    pub fn unavailable(reason: &str) -> Self {
+        Self::new(
+            SHAPES
+                .iter()
+                .map(|s| {
+                    (
+                        (*s).to_owned(),
+                        SpeedResult::NotEvaluated(format!("no hardware counters: {reason}")),
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// `switch_gate` makes "not evaluated" a failure (the run that decides the switch); otherwise it
+    /// is only `NotRun`.
+    pub fn verdict(&self, switch_gate: bool) -> GateVerdict {
+        let fails: Vec<String> = self
+            .checks
+            .iter()
+            .filter_map(|(n, r)| match r {
+                SpeedResult::Fail { ratio, limit } => {
+                    Some(format!("{n}: ratio {ratio:.3} above {limit}"))
+                }
+                _ => None,
+            })
+            .collect();
+        let unmeasured: Vec<String> = self
+            .checks
+            .iter()
+            .filter_map(|(n, r)| match r {
+                SpeedResult::NotEvaluated(why) => Some(format!("{n}: {why}")),
+                _ => None,
+            })
+            .collect();
+        if !fails.is_empty() {
+            return GateVerdict::Fail(fails);
+        }
+        match (unmeasured.is_empty(), switch_gate) {
+            (true, _) => GateVerdict::Pass,
+            (false, true) => GateVerdict::Fail(unmeasured),
+            (false, false) => GateVerdict::NotRun(unmeasured),
+        }
+    }
+
+    /// One line per shape.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for (name, r) in &self.checks {
+            let line = match r {
+                SpeedResult::Pass { ratio } => format!("PASS  {name}: ratio {ratio:.3}"),
+                SpeedResult::Fail { ratio, limit } => {
+                    format!("FAIL  {name}: ratio {ratio:.3}, limit {limit}")
+                }
+                SpeedResult::NotEvaluated(why) => format!("not run here  {name}: {why}"),
+            };
+            out.push_str(&line);
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// Instructions retired in user mode by `exe args...`, from `perf stat`.
+///
+/// # Errors
+///
+/// When `perf` is missing, refused, or reports no usable counter.
+pub fn instructions(exe: &Path, args: &[&str], scratch: &Path) -> Result<u64, String> {
+    instructions_via(Path::new("perf"), exe, args, scratch)
+}
+
+/// [`instructions`] through the `perf` executable at `perf`. A measured child that exits non-zero
+/// fails the measurement even when perf wrote a count: a crashed child's count means nothing.
+///
+/// # Errors
+///
+/// As [`instructions`], plus the child's failure status.
+pub fn instructions_via(
+    perf: &Path,
+    exe: &Path,
+    args: &[&str],
+    scratch: &Path,
+) -> Result<u64, String> {
+    let out = scratch.join("perf.csv");
+    let status = Command::new(perf)
+        .args(["stat", "-e", "instructions:u", "-x,", "-o"])
+        .arg(&out)
+        .arg("--")
+        .arg(exe)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("perf: {e}"))?;
+    let text = std::fs::read_to_string(&out).unwrap_or_default();
+    if !status.success() {
+        return Err(format!("the measured command failed under perf: {status}"));
+    }
+    parse_perf_csv(&text)
+}
+
+/// The oracle's per-byte instruction counts for every shape through `exe speed-child`, or the
+/// reason counters are unusable. The engine side is not measurable yet, so every shape is
+/// `NotEvaluated` with the oracle's figure in the reason.
+pub fn run_speed(exe: &Path, scratch: &Path, shape_len: usize) -> GateReport {
+    let empty = scratch.join("empty.bin");
+    if std::fs::write(&empty, b"").is_err() {
+        return GateReport::unavailable("the scratch directory is not writable");
+    }
+    let base = match instructions(
+        exe,
+        &[
+            "speed-child",
+            "--subject",
+            "oracle",
+            "--input",
+            &empty.to_string_lossy(),
+        ],
+        scratch,
+    ) {
+        Ok(n) => n,
+        Err(e) => return GateReport::unavailable(&e),
+    };
+    let mut checks = Vec::new();
+    for shape in SHAPES {
+        let bytes = generate(shape, 0x5eed, shape_len).expect("a listed shape generates");
+        let path = scratch.join(format!("{shape}.bin"));
+        if std::fs::write(&path, &bytes).is_err() {
+            return GateReport::unavailable("the scratch directory is not writable");
+        }
+        let result = match instructions(
+            exe,
+            &[
+                "speed-child",
+                "--subject",
+                "oracle",
+                "--input",
+                &path.to_string_lossy(),
+            ],
+            scratch,
+        ) {
+            Ok(n) => {
+                let per_byte = n.saturating_sub(base) as f64 / bytes.len() as f64;
+                SpeedResult::NotEvaluated(format!(
+                    "no engine subject yet; the oracle costs {per_byte:.1} instructions per byte"
+                ))
+            }
+            Err(e) => SpeedResult::NotEvaluated(format!("no hardware counters: {e}")),
+        };
+        checks.push((shape.to_owned(), result));
+    }
+    GateReport::new(checks)
+}
+
+/// The body of `speed-child`: feeds the file to one subject in 64 KiB chunks, draining replies.
+///
+/// # Errors
+///
+/// An unknown subject or an unreadable file.
+pub fn speed_child(subject: &str, input: &Path, rows: u16, cols: u16) -> Result<(), String> {
+    let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
+    match subject {
+        "oracle" => {
+            let mut s = OracleSubject::new(Size::new(rows, cols), &SubjectConfig::default());
+            for chunk in bytes.chunks(64 * 1024) {
+                s.feed(chunk);
+                let _ = s.replies();
+                let _ = s.events();
+            }
+            Ok(())
+        }
+        other => Err(format!(
+            "unknown subject {other}: only `oracle` exists until the engine subject lands"
+        )),
+    }
+}

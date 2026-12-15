@@ -232,7 +232,7 @@ impl ReplyQueue {
             (EmptyAnswer::KittyPending, Resolution::Kitty(response)) => {
                 let mut out = Vec::new();
                 if let Some(r) = response {
-                    write_reply(&Reply::KittyGraphics(r), &mut out);
+                    r.encode(&mut out);
                 }
                 if out.len() > reserved {
                     bump(&mut self.stats.oversized_resolutions);

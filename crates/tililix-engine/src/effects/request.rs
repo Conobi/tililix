@@ -2,13 +2,12 @@
 //! The Kitty plans append variants here in separate commits.
 
 use super::kitty_stubs::{
-    ClipboardContents, ClipboardLocation, DecodeAnswer, DecodeJob, FileAnswer, KittyResponse,
-    MediumRead,
+    ClipboardContents, ClipboardLocation, DecodeAnswer, DecodeJob, FileAnswer, MediumRead,
 };
 use super::types::Terminator;
+use crate::graphics::response::KittyResponse;
 
-/// Largest Kitty reply in bytes; what a suspending request's `Pending` slot reserves.
-pub const KITTY_REPLY_MAX: usize = 128;
+pub use crate::graphics::response::KITTY_REPLY_MAX;
 
 /// Largest clipboard answer in raw bytes, and the unflushed total across answers.
 pub const READ_MAX_BYTES: usize = 8_388_608;

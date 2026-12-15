@@ -63,10 +63,8 @@ fn emit_text<S: Sink + ?Sized>(text: &str, sink: &mut S) -> Option<usize> {
         let cut = next_c1(rest);
         let len = cut.unwrap_or(rest.len());
         if len > 0 {
-            let piece = rest
-                .get(..len)
-                .and_then(|p| std::str::from_utf8(p).ok())
-                .unwrap_or("");
+            // Cuts fall on scalar starts of valid UTF-8, so slicing the `str` checks boundaries without revalidating.
+            let piece = text.get(start..start.saturating_add(len)).unwrap_or("");
             if sink.event(Event::Text(piece)) == Flow::Stop {
                 return Some(start.saturating_add(len));
             }
@@ -130,7 +128,9 @@ impl<const P: usize> ParserN<P> {
         while off < run.len() {
             let chunk = run.get(off..).unwrap_or(&[]);
             let base = at.saturating_add(off);
-            match std::str::from_utf8(chunk) {
+            // `basic` is the fast accept path; only a failure pays for `std`, whose error carries the position.
+            let checked = simdutf8::basic::from_utf8(chunk).or_else(|_| std::str::from_utf8(chunk));
+            match checked {
                 Ok(text) => {
                     if let Some(n) = emit_text(text, sink) {
                         return Go::Stop(base.saturating_add(n));
@@ -141,7 +141,7 @@ impl<const P: usize> ParserN<P> {
                     let good = e.valid_up_to();
                     let head = chunk
                         .get(..good)
-                        .and_then(|h| std::str::from_utf8(h).ok())
+                        .and_then(|h| simdutf8::basic::from_utf8(h).ok())
                         .unwrap_or("");
                     if let Some(n) = emit_text(head, sink) {
                         return Go::Stop(base.saturating_add(n));

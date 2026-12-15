@@ -1,6 +1,5 @@
 //! The memory model: leases that travel with their bytes, one pool, one pane share.
 #![cfg(not(shuttle))]
-#![allow(clippy::disallowed_types, clippy::disallowed_methods)] // crate::sync re-exports the std types; wave 0 aliases them
 
 use proptest::prelude::*;
 use tililix_engine::graphics::budget::{
@@ -443,6 +442,8 @@ enum Op {
     DropOldest,
 }
 
+// proptest's `prop_oneof!` expands to `std::sync::Arc`, which the engine lint list bans.
+#[allow(clippy::disallowed_types)]
 fn ops() -> impl Strategy<Value = Vec<Op>> {
     proptest::collection::vec(
         prop_oneof![

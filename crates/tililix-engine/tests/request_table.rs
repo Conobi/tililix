@@ -1,6 +1,4 @@
 //! Ids, the read cap and the suspending chain, through the table's own API plus a queue.
-// `clippy.toml` flags `sync::{Arc, atomic}` even through the re-export (see `src/effects/mod.rs`).
-#![allow(clippy::disallowed_types)]
 
 use tililix_engine::effects::{
     ClipboardLocation, DecodeJob, DecodeKind, EmptyAnswer, FileMedium, KittyMessage, KittyResponse,

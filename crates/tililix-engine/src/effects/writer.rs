@@ -186,26 +186,7 @@ pub fn write_reply(reply: &Reply<'_>, out: &mut Vec<u8>) {
         Reply::KittyKeyboardFlags(flags) => put!(out, "\x1b[?{flags}u"),
         Reply::Answerback(t) => out.extend_from_slice(t.as_str().as_bytes()),
         Reply::KittyGraphics(r) => {
-            if r.id.is_none() && r.number.is_none() {
-                return;
-            }
-            out.extend_from_slice(b"\x1b_G");
-            let mut first = true;
-            for (key, value) in [
-                ('i', r.id),
-                ('I', r.number),
-                ('p', r.placement),
-                ('r', r.frame),
-            ] {
-                if let Some(v) = value {
-                    if !first {
-                        out.push(b',');
-                    }
-                    first = false;
-                    put!(out, "{key}={v}");
-                }
-            }
-            put!(out, ";{}\x1b\\", r.message.text());
+            r.encode(out);
         }
         Reply::ClipboardContents {
             location,

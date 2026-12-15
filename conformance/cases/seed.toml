@@ -1,0 +1,125 @@
+# Seed cases. Expectations are derived from the sequences' definitions; a stream without
+# `expect` is only compared between subjects.
+
+[[case]]
+name = "ascii-print"
+rows = 2
+cols = 10
+input = "hello"
+[case.expect]
+"screen.0.text" = "hello"
+"cursor.col" = "5"
+
+[[case]]
+name = "pending-wrap"
+rows = 2
+cols = 5
+input = "abcde"
+[case.expect]
+"cursor.row" = "0"
+"cursor.col" = "4"
+"cursor.pending_wrap" = "true"
+
+[[case]]
+name = "soft-wrap"
+rows = 2
+cols = 5
+input = "abcdefg"
+[case.expect]
+"screen.0.text" = "abcde"
+"screen.0.wrapped" = "true"
+"screen.1.text" = "fg"
+
+[[case]]
+name = "cup-and-leading-blanks"
+rows = 3
+cols = 10
+input = "\u001b[2;4Hx"
+[case.expect]
+"screen.1.text" = "   x"
+"cursor.row" = "1"
+"cursor.col" = "4"
+
+[[case]]
+name = "erase-to-end-of-line"
+rows = 1
+cols = 10
+input = "abcdef\u001b[1;4H\u001b[K"
+[case.expect]
+"screen.0.text" = "abc"
+
+[[case]]
+name = "erase-display"
+rows = 2
+cols = 5
+input = "ab\r\ncd\u001b[2J"
+[case.expect]
+"screen.0.text" = ""
+"screen.1.text" = ""
+
+[[case]]
+name = "scroll-up-by-linefeed"
+rows = 2
+cols = 4
+input = "1\r\n2\r\n3"
+[case.expect]
+"screen.0.text" = "2"
+"screen.1.text" = "3"
+"history.0" = "1"
+
+[[case]]
+name = "insert-characters"
+rows = 1
+cols = 6
+input = "abcd\u001b[1;2H\u001b[2@"
+[case.expect]
+"screen.0.text" = "a  bcd"
+
+[[case]]
+name = "delete-characters"
+rows = 1
+cols = 6
+input = "abcdef\u001b[1;2H\u001b[2P"
+[case.expect]
+"screen.0.text" = "adef"
+
+[[case]]
+name = "wide-character-wraps-at-the-edge"
+rows = 2
+cols = 3
+input = "ab一"
+[case.expect]
+"screen.0.text" = "ab"
+"screen.0.wrapped" = "true"
+"screen.0.cells.2.width" = "head"
+"screen.1.text" = "一"
+"screen.1.cells.0.width" = "wide"
+
+[[case]]
+name = "tab-to-the-next-stop"
+rows = 1
+cols = 20
+input = "a\tb"
+[case.expect]
+"screen.0.text" = "a       b"
+"cursor.col" = "9"
+
+[[case]]
+name = "scroll-up-sequence"
+rows = 3
+cols = 3
+input = "a\r\nb\r\nc\u001b[1S"
+[case.expect]
+"screen.0.text" = "b"
+"screen.1.text" = "c"
+"screen.2.text" = ""
+"history.0" = "a"
+
+[[case]]
+name = "alternate-screen-keeps-the-main-one"
+rows = 2
+cols = 6
+input = "main\u001b[?1049h\u001b[Halt\u001b[?1049l"
+[case.expect]
+"screen_key" = "Primary"
+"screen.0.text" = "main"

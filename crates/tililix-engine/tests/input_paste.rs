@@ -47,12 +47,22 @@ fn hostile_payloads_have_pinned_outcomes() {
     let cases: [(&str, bool, &[u8], &[u8]); 9] = [
         ("a\rb", false, b"\x1b[200~a\rb\x1b[201~", b"a\rb"),
         ("a\r\nb", false, b"\x1b[200~a\r\nb\x1b[201~", b"a\r\rb"),
-        ("a\x1b[201~b", false, b"\x1b[200~a [201~b\x1b[201~", b"a [201~b"),
+        (
+            "a\x1b[201~b",
+            false,
+            b"\x1b[200~a [201~b\x1b[201~",
+            b"a [201~b",
+        ),
         ("a\0b", true, b"\x1b[200~a b\x1b[201~", b"a b"),
         ("a\r", false, b"\x1b[200~a\r\x1b[201~", b"a\r"),
         ("\r", false, b"\x1b[200~\r\x1b[201~", b"\r"),
         ("", true, b"\x1b[200~\x1b[201~", b""),
-        ("a\u{9b}201~b", true, b"\x1b[200~a 201~b\x1b[201~", b"a 201~b"),
+        (
+            "a\u{9b}201~b",
+            true,
+            b"\x1b[200~a 201~b\x1b[201~",
+            b"a 201~b",
+        ),
         ("a\nb", false, b"\x1b[200~a\nb\x1b[201~", b"a\rb"),
     ];
     for (text, safe, bracketed, plain) in cases {
@@ -204,7 +214,10 @@ fn the_strip_set_is_the_sixteen_xterm_bytes() {
     let mut got = STRIPPED_BYTES;
     got.sort_unstable();
     assert_eq!(got, want);
-    assert!(got.windows(2).all(|w| w[0] != w[1]), "sixteen distinct bytes");
+    assert!(
+        got.windows(2).all(|w| w[0] != w[1]),
+        "sixteen distinct bytes"
+    );
 }
 
 #[test]

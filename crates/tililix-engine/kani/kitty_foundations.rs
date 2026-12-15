@@ -94,7 +94,7 @@ fn expected_len_never_overflows() {
             assert!(w > 0 && h > 0 && w <= max_side && h <= max_side);
             assert!((1..=4).contains(&bpp));
             assert!(u64::from(w) * u64::from(h) <= max_pixels);
-            assert!(len == u64::from(w) * u64::from(h) * u64::from(bpp) || len == u64::MAX);
+            assert!(len == (u64::from(w) * u64::from(h)).saturating_mul(u64::from(bpp)));
         }
         None => {}
     }
@@ -123,7 +123,7 @@ fn base64_lengths_never_overflow() {
 
 /// A chain walk over any parent table of 12 nodes terminates with a root, a cycle or too deep.
 #[kani::proof]
-#[kani::unwind(12)]
+#[kani::unwind(16)]
 fn walk_chain_terminates() {
     let parents: [Option<u8>; 12] = kani::any();
     let start: u8 = kani::any();

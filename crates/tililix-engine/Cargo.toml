@@ -17,6 +17,7 @@ kernel-trace = []
 lz4_flex = { workspace = true }
 miniz_oxide = { workspace = true }
 png = { workspace = true }
+simdutf8 = { workspace = true }
 
 # Library code (`crate::sync`) needs it, so it cannot be a dev-dependency; it is only
 # linked under RUSTFLAGS='--cfg shuttle'.
