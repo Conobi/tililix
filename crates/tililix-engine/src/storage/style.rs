@@ -1,0 +1,287 @@
+//! Colours, attributes and the interned `Style`, plus the pen that holds one across sweeps.
+
+use super::tables::Tables;
+
+/// A foreground, background or underline colour.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub enum Color {
+    /// The theme's own colour for the role.
+    #[default]
+    Default,
+    /// An entry of the 256-colour palette.
+    Palette(u8),
+    /// A 24-bit colour.
+    Rgb(u8, u8, u8),
+}
+
+impl Color {
+    /// `Rgb` mapped to the nearest `Palette` entry of `16..=255`; every other colour unchanged.
+    #[must_use]
+    pub fn quantised(self) -> Color {
+        match self {
+            Color::Rgb(r, g, b) => Color::Palette(nearest_palette(r, g, b)),
+            other => other,
+        }
+    }
+}
+
+/// The nearest xterm entry in `16..=255` (6x6x6 cube, then 24 greys) by squared RGB distance.
+///
+/// The 16 theme colours are skipped because their RGB values belong to the theme. Ties go to
+/// the cube, then to the lower index.
+#[allow(clippy::arithmetic_side_effects)]
+// Reviewed island: every operand is at most 255, indices stay in 16..=255 and a squared
+// distance is at most 3 * 255 * 255 = 195,075, so nothing overflows `u8` or `u32`.
+pub fn nearest_palette(r: u8, g: u8, b: u8) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let distance = |pr: u8, pg: u8, pb: u8| -> u32 {
+        let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+        d(r, pr) + d(g, pg) + d(b, pb)
+    };
+    let mut best = (u32::MAX, 16_u8);
+    for (ri, &pr) in LEVELS.iter().enumerate() {
+        for (gi, &pg) in LEVELS.iter().enumerate() {
+            for (bi, &pb) in LEVELS.iter().enumerate() {
+                let score = distance(pr, pg, pb);
+                if score < best.0 {
+                    best = (score, 16 + (ri * 36 + gi * 6 + bi) as u8);
+                }
+            }
+        }
+    }
+    for step in 0..24_u8 {
+        let level = 8 + 10 * step;
+        let score = distance(level, level, level);
+        if score < best.0 {
+            best = (score, 232 + step);
+        }
+    }
+    best.1
+}
+
+/// The shape of an underline.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Underline {
+    /// No underline.
+    None,
+    /// One line.
+    Single,
+    /// Two lines.
+    Double,
+    /// A wavy line.
+    Curly,
+    /// A dotted line.
+    Dotted,
+    /// A dashed line.
+    Dashed,
+}
+
+const BOLD: u16 = 0x0001;
+const FAINT: u16 = 0x0002;
+const ITALIC: u16 = 0x0004;
+const UNDERLINE_MASK: u16 = 0x0038;
+const UNDERLINE_SHIFT: u32 = 3;
+const BLINK: u16 = 0x0040;
+const INVERSE: u16 = 0x0080;
+const INVISIBLE: u16 = 0x0100;
+const STRIKE: u16 = 0x0200;
+const OVERLINE: u16 = 0x0400;
+
+macro_rules! attr_flags {
+    ($($get:ident, $with:ident, $bit:expr, $what:literal;)*) => {$(
+        #[doc = concat!("Whether the ", $what, " flag is set.")]
+        pub const fn $get(self) -> bool {
+            self.0 & $bit != 0
+        }
+
+        #[doc = concat!("The attributes with the ", $what, " flag set or cleared.")]
+        #[must_use]
+        pub const fn $with(self, on: bool) -> Attrs {
+            Attrs(if on { self.0 | $bit } else { self.0 & !$bit })
+        }
+    )*};
+}
+
+/// Text attributes: eight flags and an underline kind packed in 16 bits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Attrs(u16);
+
+impl Attrs {
+    attr_flags! {
+        bold, with_bold, BOLD, "bold";
+        faint, with_faint, FAINT, "faint";
+        italic, with_italic, ITALIC, "italic";
+        blink, with_blink, BLINK, "blink";
+        inverse, with_inverse, INVERSE, "inverse";
+        invisible, with_invisible, INVISIBLE, "invisible";
+        strike, with_strike, STRIKE, "strike";
+        overline, with_overline, OVERLINE, "overline";
+    }
+
+    /// The underline kind.
+    pub fn underline(self) -> Underline {
+        match (self.0 & UNDERLINE_MASK).wrapping_shr(UNDERLINE_SHIFT) {
+            1 => Underline::Single,
+            2 => Underline::Double,
+            3 => Underline::Curly,
+            4 => Underline::Dotted,
+            5 => Underline::Dashed,
+            _ => Underline::None,
+        }
+    }
+
+    /// The attributes with the underline kind replaced.
+    #[must_use]
+    pub fn with_underline(self, kind: Underline) -> Attrs {
+        Attrs((self.0 & !UNDERLINE_MASK) | (kind as u16).wrapping_shl(UNDERLINE_SHIFT))
+    }
+}
+
+/// A hyperlink handle owned by the link table; 0 means none.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct LinkId(u32);
+
+impl LinkId {
+    /// No link.
+    pub const NONE: LinkId = LinkId(0);
+
+    /// The raw number.
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+
+    pub(crate) const fn from_raw(raw: u32) -> LinkId {
+        LinkId(raw)
+    }
+}
+
+/// Everything that colours a cell. The link is part of the style so a cell stays 8 bytes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct Style {
+    /// Foreground colour.
+    pub fg: Color,
+    /// Background colour.
+    pub bg: Color,
+    /// Underline colour.
+    pub underline_color: Color,
+    /// Attribute flags and underline kind.
+    pub attrs: Attrs,
+    /// The hyperlink the cell belongs to.
+    pub link: LinkId,
+}
+
+/// A style-table index. 0 is the default style and is always valid; other ids are issued by `Tables`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+pub struct StyleId(u16);
+
+impl StyleId {
+    /// The default style.
+    pub const DEFAULT: StyleId = StyleId(0);
+
+    /// The raw number.
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+
+    pub(crate) const fn from_raw(raw: u16) -> StyleId {
+        StyleId(raw)
+    }
+}
+
+/// The text of a hyperlink the pen opened, kept so it can be interned again after a sweep.
+#[derive(Clone, Debug)]
+struct LinkPayload {
+    id: Option<Box<str>>,
+    uri: Box<str>,
+}
+
+/// Holds a `Style` value across sweeps and hands out its id.
+///
+/// Ids are only valid for one table epoch, so external holders (the cursor pen, saved cursors) keep
+/// the style and let the pen intern it again after a sweep or a reset. A hyperlink is held as its
+/// text, never as a bare `LinkId`: a sweep may free the id and another link may reuse it, so after
+/// an epoch change the pen interns the link again from its text, and drops it if the table refuses.
+#[derive(Clone, Debug)]
+pub struct StylePen {
+    style: Style,
+    link: Option<LinkPayload>,
+    link_epoch: u64,
+    cache: Option<(StyleId, u64)>,
+}
+
+impl StylePen {
+    /// A pen holding `style`; any link in it is ignored (use [`StylePen::set_link`]).
+    pub fn new(mut style: Style) -> StylePen {
+        style.link = LinkId::NONE;
+        StylePen {
+            style,
+            link: None,
+            link_epoch: 0,
+            cache: None,
+        }
+    }
+
+    /// The held style.
+    pub fn style(&self) -> Style {
+        self.style
+    }
+
+    /// Edits the held style and forgets the cached id. Edits to `link` are discarded: the pen's
+    /// link only changes through [`StylePen::set_link`] and [`StylePen::clear_link`].
+    pub fn set(&mut self, edit: impl FnOnce(&mut Style)) {
+        let link = self.style.link;
+        edit(&mut self.style);
+        self.style.link = link;
+        self.cache = None;
+    }
+
+    /// Opens a hyperlink: interns it now and keeps its text. If the table refuses, the pen has no link.
+    pub fn set_link(&mut self, tables: &mut Tables, id: Option<&str>, uri: &str) {
+        match tables.intern_link(id, uri) {
+            Some(link) => {
+                self.style.link = link;
+                self.link = Some(LinkPayload {
+                    id: id.filter(|text| !text.is_empty()).map(Box::from),
+                    uri: Box::from(uri),
+                });
+                self.link_epoch = tables.epoch();
+            }
+            None => self.clear_link(),
+        }
+        self.cache = None;
+    }
+
+    /// Closes the hyperlink.
+    pub fn clear_link(&mut self) {
+        self.style.link = LinkId::NONE;
+        self.link = None;
+        self.cache = None;
+    }
+
+    /// The id of the held style in `tables`, interned again if the epoch moved since the last call.
+    ///
+    /// A degrade (full table, or a write the pin cap refused) is cached like any other id until the
+    /// epoch moves, so the style stays degraded until the next sweep or reset.
+    pub fn id(&mut self, tables: &mut Tables) -> StyleId {
+        let epoch = tables.epoch();
+        if let Some((id, cached)) = self.cache {
+            if cached == epoch {
+                return id;
+            }
+        }
+        if self.link_epoch != epoch {
+            self.link_epoch = epoch;
+            let renewed = self
+                .link
+                .as_ref()
+                .and_then(|text| tables.intern_link(text.id.as_deref(), &text.uri));
+            self.style.link = renewed.unwrap_or(LinkId::NONE);
+            if renewed.is_none() {
+                self.link = None;
+            }
+        }
+        let id = tables.intern_style(self.style);
+        self.cache = Some((id, tables.epoch()));
+        id
+    }
+}
