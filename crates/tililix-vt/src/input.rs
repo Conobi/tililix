@@ -384,6 +384,13 @@ impl MouseEncoder {
         ffi::mouse_encoder_set_any_button_pressed(self.encoder, pressed);
     }
 
+    /// Turns motion deduplication on or off (off by default). While on, a
+    /// motion into the cell of the previous reported one encodes to nothing,
+    /// until [`Self::reset`].
+    pub fn set_track_last_cell(&mut self, enabled: bool) {
+        ffi::mouse_encoder_set_track_last_cell(self.encoder, enabled);
+    }
+
     /// Encode a mouse event into a byte sequence.
     ///
     /// Returns the encoded bytes, or an empty vec if no output is generated.

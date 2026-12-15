@@ -1,0 +1,5 @@
+# instructions:u of the release test binary, recorded locally
+clusters_grapheme=48001546
+clusters_legacy=53934857
+str_width=24018589
+replay_zwj=36693524

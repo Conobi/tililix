@@ -395,8 +395,7 @@ impl<const P: usize> Reference<P> {
                 }
             }
             0x40..=0x7E => {
-                if self.saw_colon && (self.leader.is_some() || !self.inter.is_empty() || b != b'm')
-                {
+                if self.saw_colon && b != b'm' {
                     self.stats.csi_colon_dropped += 1;
                 } else {
                     out.push(Ev::Csi {

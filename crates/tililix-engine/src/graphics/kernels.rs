@@ -196,3 +196,58 @@ pub fn walk_chain<K: Copy + PartialEq>(
     }
     Ok(Chain { root: at, links })
 }
+
+/// Widens `pixels` pixels of `bpp` bytes each (1 gray, 2 gray + alpha, 3 RGB, 4 RGBA) stored at
+/// the start of `buf` to RGBA8 in place, last pixel first. False, touching nothing, when `bpp`
+/// is not 1 to 4 or `buf` is shorter than `pixels * 4`.
+///
+/// Correct in place because pixel `i` is read before its destination `[4i, 4i + 4)` is written,
+/// and every pixel `j > i` (the only writers that can overlap `i`'s source, since
+/// `bpp <= 4` puts the source end `(i + 1) * bpp` at or below `4 * (i + 1)`) was consumed earlier.
+// Every index is below `pixels * 4 <= buf.len()` (checked first) and `i * bpp + bpp <= i * 4 + 4`.
+#[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
+pub fn widen_in_place(buf: &mut [u8], pixels: usize, bpp: usize) -> bool {
+    let Some(need) = pixels.checked_mul(4) else {
+        return false;
+    };
+    if !(1..=4).contains(&bpp) || buf.len() < need {
+        return false;
+    }
+    if bpp == 4 {
+        return true;
+    }
+    let mut i = pixels;
+    while i > 0 {
+        i -= 1;
+        let s = i * bpp;
+        let px = match bpp {
+            1 => [buf[s], buf[s], buf[s], 255],
+            2 => [buf[s], buf[s], buf[s], buf[s + 1]],
+            _ => [buf[s], buf[s + 1], buf[s + 2], 255],
+        };
+        buf[i * 4..i * 4 + 4].copy_from_slice(&px);
+    }
+    true
+}
+
+/// The next staging lease size when `held < needed` bytes are charged: the next multiple of
+/// `step` above `held`, never past `max(loading_max, needed)` (so rounding cannot push a transfer
+/// over the per-transfer cap, and a transfer that needs more than the cap is refused for what it
+/// needs). Depends only on its arguments, so the same byte total is charged in the same
+/// sequence however the bytes were sliced. A zero `step` jumps to the ceiling.
+pub const fn staging_next(held: u64, needed: u64, step: u64, loading_max: u64) -> u64 {
+    let ceiling = if loading_max > needed {
+        loading_max
+    } else {
+        needed
+    };
+    let up = match held.checked_div(step) {
+        Some(whole) => whole.saturating_add(1).saturating_mul(step),
+        None => ceiling,
+    };
+    if up < ceiling {
+        up
+    } else {
+        ceiling
+    }
+}

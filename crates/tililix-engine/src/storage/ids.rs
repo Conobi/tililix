@@ -38,6 +38,11 @@ impl RowUid {
     pub const fn get(self) -> u64 {
         self.0
     }
+
+    /// The uid for a counter value; only a grid, which owns the counter, makes them.
+    pub(crate) const fn from_raw(raw: u64) -> RowUid {
+        RowUid(raw)
+    }
 }
 
 /// The stable position of a live row: its line and the offset of its first cell.

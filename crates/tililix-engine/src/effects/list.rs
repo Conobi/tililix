@@ -267,10 +267,6 @@ impl Effects {
 
     /// `id` comes from the engine's `RequestTable`. The host drains after every feed, which bounds
     /// the list: the table allows at most nine outstanding requests.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first caller is the engine glue")
-    )]
     pub(crate) fn push_request(&mut self, id: RequestId, r: Request) {
         self.ordered.push(Effect::Request(id, r));
     }

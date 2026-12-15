@@ -1,12 +1,13 @@
-//! String kinds: one budget slot each, and the hand table that maps numbers and headers to kinds.
+//! String kinds: one budget slot each, and the framing of every string the parser sees.
 //!
-//! The three functions below are the only coupling to the decoder. The registry plan replaces their bodies
-//! with a `const fn` generated from its rows and keeps the signatures.
+//! The three functions below delegate to the `const fn`s the registry generates from its rows, so the
+//! framer and the decoder read one table.
 
 use super::event::StreamKind;
+use super::registry::{apc_handling, dcs_handling, osc_handling};
 
 /// Number of budget slots.
-pub const STR_KINDS: usize = 14;
+pub const STR_KINDS: usize = 13;
 
 /// Every string the parser buffers or streams; the index addresses `ParserStats::strings_over_budget`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +24,6 @@ pub enum StrKind {
     OscHyperlink,
     /// OSC 9, 777.
     OscNotify,
-    /// Progress reports.
-    OscProgress,
     /// OSC 133.
     OscPrompt,
     /// `DCS $ q`.
@@ -50,7 +49,6 @@ impl StrKind {
         StrKind::OscDynamicColour,
         StrKind::OscHyperlink,
         StrKind::OscNotify,
-        StrKind::OscProgress,
         StrKind::OscPrompt,
         StrKind::DcsDecrqss,
         StrKind::DcsXtgettcap,
@@ -93,7 +91,6 @@ impl StrKind {
             StrKind::OscDynamicColour => "osc.dynamic_colour",
             StrKind::OscHyperlink => "osc.hyperlink",
             StrKind::OscNotify => "osc.notify",
-            StrKind::OscProgress => "osc.progress",
             StrKind::OscPrompt => "osc.prompt",
             StrKind::DcsDecrqss => "dcs.decrqss",
             StrKind::DcsXtgettcap => "dcs.xtgettcap",
@@ -107,7 +104,7 @@ impl StrKind {
 
 /// How the framer treats a string once its kind is decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Handling {
+pub enum Handling {
     /// Buffered once, delivered whole at the terminator.
     Small(StrKind),
     /// Delivered as borrowed slices, never buffered.
@@ -118,35 +115,15 @@ pub(crate) enum Handling {
 
 /// Kind of an OSC from its canonical number.
 pub(crate) const fn osc_kind(number: u16) -> Handling {
-    match number {
-        0..=2 => Handling::Small(StrKind::OscTitle),
-        7 => Handling::Small(StrKind::OscPwd),
-        4 | 5 | 104 | 105 => Handling::Small(StrKind::OscPalette),
-        10..=19 | 110..=119 => Handling::Small(StrKind::OscDynamicColour),
-        8 => Handling::Small(StrKind::OscHyperlink),
-        9 | 777 => Handling::Small(StrKind::OscNotify),
-        133 => Handling::Small(StrKind::OscPrompt),
-        52 => Handling::Stream(StrKind::Osc52),
-        5522 => Handling::Stream(StrKind::Osc5522),
-        1337 => Handling::Stream(StrKind::Osc1337),
-        _ => Handling::Skip,
-    }
+    osc_handling(number)
 }
 
 /// Kind of a DCS from its header intermediates and final byte.
 pub(crate) const fn dcs_kind(intermediates: &[u8], final_byte: u8) -> Handling {
-    match (intermediates, final_byte) {
-        ([b'$'], b'q') => Handling::Small(StrKind::DcsDecrqss),
-        ([b'+'], b'q') => Handling::Small(StrKind::DcsXtgettcap),
-        _ => Handling::Skip,
-    }
+    dcs_handling(intermediates, final_byte)
 }
 
 /// Kind of an APC from its first payload byte.
 pub(crate) const fn apc_kind(first: u8) -> Handling {
-    if first == b'G' {
-        Handling::Stream(StrKind::ApcKitty)
-    } else {
-        Handling::Skip
-    }
+    apc_handling(first)
 }

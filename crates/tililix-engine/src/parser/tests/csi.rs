@@ -134,6 +134,44 @@ fn csi_with_embedded_c0_then_refused() {
 }
 
 #[test]
+fn colons_survive_a_leader_or_intermediate_on_m() {
+    assert_eq!(
+        events32(b"\x1b[>4:2m"),
+        [Ev::Csi {
+            leader: Some(Leader::Gt),
+            params: vec![4, 2],
+            colons: 0b1,
+            inter: vec![],
+            fin: b'm'
+        }]
+    );
+    assert_eq!(
+        events32(b"\x1b[?4:2m"),
+        [Ev::Csi {
+            leader: Some(Leader::Question),
+            params: vec![4, 2],
+            colons: 0b1,
+            inter: vec![],
+            fin: b'm'
+        }]
+    );
+    assert_eq!(
+        events32(b"\x1b[4:2 m"),
+        [Ev::Csi {
+            leader: None,
+            params: vec![4, 2],
+            colons: 0b1,
+            inter: vec![b' '],
+            fin: b'm'
+        }]
+    );
+    for refused in [&b"\x1b[4:2h"[..], b"\x1b[>4:2h", b"\x1b[4:2 q"] {
+        assert!(events32(refused).is_empty(), "{refused:?}");
+        assert_eq!(stats32(refused).csi_colon_dropped, 1, "{refused:?}");
+    }
+}
+
+#[test]
 fn colon_rules() {
     assert_eq!(
         events32(b"\x1b[38:2::1:2:3m"),

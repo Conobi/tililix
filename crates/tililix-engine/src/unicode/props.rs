@@ -109,6 +109,12 @@ impl Props {
         }
     }
 
+    /// The raw class number, below 32 (below [`Gb::COUNT`] for every generated word).
+    #[inline]
+    pub(super) const fn gb_bits(self) -> usize {
+        ((self.0 >> 3) & 0x1F) as usize
+    }
+
     /// Whether VS15 or VS16 can follow the scalar (it has a text-style variation sequence).
     pub const fn emoji_vs_base(self) -> bool {
         self.0 & (1 << 8) != 0
@@ -130,6 +136,7 @@ const OUT_OF_RANGE: Props = Props(0b101);
     reason = "the generator writes only in-range indices (test `table_indices_stay_in_range`) \
               and `cp` is bounded by the check above"
 )]
+#[inline]
 pub fn props(cp: u32) -> Props {
     if cp > MAX_CODE_POINT {
         return OUT_OF_RANGE;

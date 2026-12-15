@@ -2,9 +2,10 @@
 
 use tililix_engine::effects::{
     Answer, ClipboardId, ClipboardLocation, Da1, DecodeAnswer, DecodeError, DecodeJob, DecodeKind,
-    EmptyAnswer, FileAnswer, FileMedium, HostText, HostTextError, KittyMessage, Lease, MediumRead,
+    EmptyAnswer, FileAnswer, FileMedium, HostText, HostTextError, KittyMessage, MediumRead,
     Request, RequestKind, Terminator, KITTY_REPLY_MAX,
 };
+use tililix_engine::graphics::request::test_lease;
 use tililix_engine::sync::atomic::AtomicBool;
 use tililix_engine::sync::Arc;
 
@@ -15,7 +16,7 @@ fn medium() -> MediumRead {
         offset: 0,
         size: 0,
         max_bytes: 16,
-        lease: Lease::new(16),
+        lease: test_lease(16),
         cancel: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -24,8 +25,8 @@ fn job() -> DecodeJob {
     DecodeJob {
         kind: DecodeKind::Png,
         input: vec![1, 2, 3],
-        input_lease: Lease::new(3),
-        output_lease: Lease::new(64),
+        input_lease: test_lease(3),
+        output_lease: test_lease(64),
         cancel: Arc::new(AtomicBool::new(false)),
     }
 }
@@ -84,7 +85,9 @@ fn every_kitty_message_fits_the_reservation() {
 #[test]
 fn a_clipboard_id_is_a_short_token() {
     assert!(ClipboardId::new("abc-1.2_x").is_some());
-    for bad in ["", "a b", "a;b", "a\x1bb", &"x".repeat(65)] {
+    assert!(ClipboardId::new("a+b").is_some());
+    assert!(ClipboardId::new(&"x".repeat(256)).is_some());
+    for bad in ["", "a b", "a;b", "a\x1bb", &"x".repeat(257)] {
         assert!(ClipboardId::new(bad).is_none(), "{bad:?}");
     }
 }

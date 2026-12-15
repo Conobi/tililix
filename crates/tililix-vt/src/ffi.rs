@@ -2305,6 +2305,7 @@ typed_set!(fn sys_opt_decode_png(ptr GhosttySysDecodePngFn) = ghostty_sys_set, G
 typed_set!(fn sys_opt_log(ptr GhosttySysLogFn) = ghostty_sys_set, GHOSTTY_SYS_OPT_LOG);
 typed_set!(fn mouse_encoder_opt_size(GhosttyMouseEncoder, &GhosttyMouseEncoderSize) = ghostty_mouse_encoder_set, GHOSTTY_MOUSE_ENCODER_OPT_SIZE);
 typed_set!(fn mouse_encoder_opt_any_button_pressed(GhosttyMouseEncoder, &bool) = ghostty_mouse_encoder_set, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED);
+typed_set!(fn mouse_encoder_opt_track_last_cell(GhosttyMouseEncoder, &bool) = ghostty_mouse_encoder_set, GHOSTTY_MOUSE_ENCODER_OPT_TRACK_LAST_CELL);
 typed_set!(fn formatter_opt_emit(GhosttyFormatter, &i32) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_EMIT);
 typed_set!(fn formatter_opt_unwrap(GhosttyFormatter, &bool) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_UNWRAP);
 typed_set!(fn formatter_opt_trim(GhosttyFormatter, &bool) = ghostty_formatter_set, GHOSTTY_FORMATTER_OPT_TRIM);
@@ -4026,6 +4027,14 @@ pub(crate) fn mouse_encoder_set_any_button_pressed(encoder: GhosttyMouseEncoder,
     log_refused(
         "mouse_encoder_set(ANY_BUTTON_PRESSED)",
         mouse_encoder_opt_any_button_pressed(encoder, &pressed),
+    );
+}
+
+/// Turns motion deduplication by cell on or off for a live `encoder`.
+pub(crate) fn mouse_encoder_set_track_last_cell(encoder: GhosttyMouseEncoder, enabled: bool) {
+    log_refused(
+        "mouse_encoder_set(TRACK_LAST_CELL)",
+        mouse_encoder_opt_track_last_cell(encoder, &enabled),
     );
 }
 

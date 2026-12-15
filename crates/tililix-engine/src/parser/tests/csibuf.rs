@@ -106,14 +106,14 @@ fn colon_bits_follow_the_gaps() {
 }
 
 #[test]
-fn colons_are_legal_only_in_a_plain_m() {
+fn colons_are_legal_only_before_an_m() {
     let plain = collect::<32>(b"1:2", false).0;
     assert!(plain.colon_ok(b'm'));
     assert!(!plain.colon_ok(b'H'));
     let led = collect::<32>(b"?1:2", false).0;
-    assert!(!led.colon_ok(b'm'));
+    assert!(led.colon_ok(b'm') && !led.colon_ok(b'h'));
     let inter = collect::<32>(b"1:2 ", false).0;
-    assert!(!inter.colon_ok(b'm'));
+    assert!(inter.colon_ok(b'm') && !inter.colon_ok(b'q'));
     assert!(collect::<32>(b"1;2", false).0.colon_ok(b'H'));
 }
 

@@ -123,6 +123,9 @@ jobs:
           vt-hit: ${{ steps.caches.outputs.vt-hit }}
           cargo-key: ${{ steps.caches.outputs.cargo-key }}
           cargo-hit: ${{ steps.caches.outputs.cargo-hit }}
+      # The xtask tests fail without the pinned Unicode test files; the fetch checks their sha256.
+      - name: Fetch the Unicode test data
+        run: nix develop --command cargo xtask fetch-test-data
       # Display-gated tests are #[ignore]d and refuse to run without
       # TILILIX_TEST_DISPLAY=1, so this never opens a window. The renderer's GL tests
       # run on the dev shell's pinned Mesa (llvmpipe). All failures are listed at once.

@@ -1,0 +1,163 @@
+kind	key	id	spec	support	caps	doc
+C0	0	NUL	ECMA-48	ignored:no effect on a terminal screen		Ignored, as xterm and Windows Terminal do.
+C0	1	SOH	ECMA-48	ignored:no effect on a terminal screen		Ignored, as Windows Terminal does.
+C0	2	STX	ECMA-48	ignored:no effect on a terminal screen		Ignored, as Windows Terminal does.
+C0	5	ENQ	ECMA-48	supported		Answerback request.
+C0	7	BEL	ECMA-48	supported	bel,fsl	Bell.
+C0	8	BS	ECMA-48	supported	cub1	Backspace.
+C0	9	HT	ECMA-48	supported	ht	Horizontal tab: one tab stop forward.
+C0	10	LF	ECMA-48	supported	cud1,ind	Line feed (also a carriage return in LNM).
+C0	11	VT	ECMA-48	supported		Vertical tab, a line feed.
+C0	12	FF	ECMA-48	supported		Form feed, a line feed.
+C0	13	CR	ECMA-48	supported	cr	Carriage return.
+C0	14	SO	ECMA-48	supported		Shift out: lock G1 into GL.
+C0	15	SI	ECMA-48	supported		Shift in: lock G0 into GL.
+ESC	7	DECSC	DEC	supported	sc	Save cursor.
+ESC	8	DECRC	DEC	supported	rc	Restore cursor.
+ESC	#8	DECALN	DEC	supported		Screen alignment pattern.
+ESC	6	DECBI	DEC	supported		Back index.
+ESC	9	DECFI	DEC	supported		Forward index.
+ESC	D	IND	ECMA-48	supported		Index.
+ESC	E	NEL	ECMA-48	supported		Next line.
+ESC	H	HTS	ECMA-48	supported	hts	Set a tab stop here.
+ESC	M	RI	ECMA-48	supported	ri	Reverse index.
+ESC	N	SS2	ECMA-48	supported		Single shift 2.
+ESC	O	SS3	ECMA-48	supported		Single shift 3.
+ESC	V	SPA	ECMA-48	supported		Start of protected area.
+ESC	W	EPA	ECMA-48	supported		End of protected area.
+ESC	Z	DECID	DEC	supported		Identify terminal: the primary attributes.
+ESC	c	RIS	ECMA-48	supported	rs1	Full reset.
+ESC	n	LS2	ECMA-48	supported		Lock G2 into GL.
+ESC	o	LS3	ECMA-48	supported		Lock G3 into GL.
+ESC	~	LS1R	ECMA-48	supported		Lock G1 into GR.
+ESC	}	LS2R	ECMA-48	supported		Lock G2 into GR.
+ESC	|	LS3R	ECMA-48	supported		Lock G3 into GR.
+ESC	=	DECKPAM	DEC	supported	smkx	Application keypad.
+ESC	>	DECKPNM	DEC	supported	rmkx	Numeric keypad.
+ESC	\	ST	ECMA-48	ignored:a string terminator with no string open		String terminator outside a string.
+ESC	(B	SCS-G0-ASCII	ECMA-48	supported	rmacs,sgr0,sgr	Designate US ASCII to G0.
+ESC	(A	SCS-G0-BRITISH	ECMA-48	supported		Designate the British set to G0.
+ESC	(0	SCS-G0-DECSPECIAL	ECMA-48	supported	smacs,sgr	Designate DEC special graphics to G0.
+ESC	)B	SCS-G1-ASCII	ECMA-48	supported		Designate US ASCII to G1.
+ESC	)A	SCS-G1-BRITISH	ECMA-48	supported		Designate the British set to G1.
+ESC	)0	SCS-G1-DECSPECIAL	ECMA-48	supported		Designate DEC special graphics to G1.
+ESC	*B	SCS-G2-ASCII	ECMA-48	supported		Designate US ASCII to G2.
+ESC	*A	SCS-G2-BRITISH	ECMA-48	supported		Designate the British set to G2.
+ESC	*0	SCS-G2-DECSPECIAL	ECMA-48	supported		Designate DEC special graphics to G2.
+ESC	+B	SCS-G3-ASCII	ECMA-48	supported		Designate US ASCII to G3.
+ESC	+A	SCS-G3-BRITISH	ECMA-48	supported		Designate the British set to G3.
+ESC	+0	SCS-G3-DECSPECIAL	ECMA-48	supported		Designate DEC special graphics to G3.
+CSI	A	CUU	ECMA-48	supported	cuu,cuu1	Cursor up.
+CSI	B	CUD	ECMA-48	supported	cud	Cursor down.
+CSI	C	CUF	ECMA-48	supported	cuf,cuf1	Cursor forward.
+CSI	D	CUB	ECMA-48	supported	cub	Cursor back.
+CSI	E	CNL	ECMA-48	supported		Cursor next line.
+CSI	F	CPL	ECMA-48	supported		Cursor previous line.
+CSI	G	CHA	ECMA-48	supported	hpa	Cursor to column.
+CSI	`	HPA	ECMA-48	supported		Cursor to column, as CHA.
+CSI	a	HPR	ECMA-48	supported		Columns to the right.
+CSI	d	VPA	ECMA-48	supported	vpa	Cursor to row.
+CSI	e	VPR	ECMA-48	supported		Rows down.
+CSI	j	HPB	ECMA-48	supported		Columns back, as CUB.
+CSI	k	VPB	ECMA-48	supported		Rows up, as CUU.
+CSI	I	CHT	ECMA-48	supported		Tab stops forward.
+CSI	Z	CBT	ECMA-48	supported	cbt	Tab stops back.
+CSI	H	CUP	ECMA-48	supported	cup,home,clear	Cursor position, 1-based; a missing or zero value is 1.
+CSI	f	HVP	ECMA-48	supported		Cursor position, as CUP.
+CSI	g	TBC	ECMA-48	supported	tbc	Clear tab stops: 0 here, 3 all.
+CSI	W	CTC	ECMA-48	supported		Tab control: 0 set, 2 clear here, 5 clear all.
+CSI	?W	DECST8C	DEC	supported		Reset tab stops to every eight columns.
+CSI	@	ICH	ECMA-48	supported	ich,ich1	Insert blank characters.
+CSI	P	DCH	ECMA-48	supported	dch,dch1	Delete characters.
+CSI	L	IL	ECMA-48	supported	il,il1	Insert lines.
+CSI	M	DL	ECMA-48	supported	dl,dl1	Delete lines.
+CSI	b	REP	ECMA-48	supported	rep	Repeat the previous graphic character.
+CSI	X	ECH	ECMA-48	supported	ech	Erase characters.
+CSI	S	SU	ECMA-48	supported	indn	Scroll up.
+CSI	T	SD	ECMA-48	supported	rin	Scroll down.
+CSI	'}	DECIC	DEC	supported		Insert columns.
+CSI	'~	DECDC	DEC	supported		Delete columns.
+CSI	J	ED	ECMA-48	supported	ed,E3,clear	Erase in display: 0 below, 1 above, 2 all, 3 scrollback, 22 scroll then clear.
+CSI	?J	DECSED	DEC	supported		Selective erase in display.
+CSI	K	EL	ECMA-48	supported	el,el1	Erase in line: 0 right, 1 left, 2 all.
+CSI	?K	DECSEL	DEC	supported		Selective erase in line.
+CSI	r	DECSTBM	DEC	supported	csr	Top and bottom margins; a missing or zero edge is the default.
+CSI	s	DECSLRM	DEC	supported	Clmg,Cmg	Bare: save cursor or left/right margins by mode 69; with parameters: left/right margins.
+CSI	u	SCORC	DEC	supported		Restore cursor (ANSI.SYS form).
+CSI	!p	DECSTR	DEC	supported		Soft terminal reset.
+CSI	 q	DECSCUSR	DEC	supported	Ss,Se	Cursor style: 0 default, 1 to 6 blinking and steady block, underline, bar.
+CSI	"q	DECSCA	DEC	supported		Character protection: 1 on, 0 and 2 off.
+CSI	$}	DECSASD	DEC	supported		Select the active status display.
+CSI	>s	XTSHIFTESCAPE	xterm	supported		Let the application capture shifted mouse buttons.
+CSI	>m	XTMODKEYS	xterm	supported		modifyOtherKeys: 4;2 numeric, 4 none, 0 to 2 reset.
+CSI	>n	XTMODKEYS-RESET	xterm	supported		Reset modifyOtherKeys to its default.
+CSI	?u	KITTYKB-QUERY	kitty	supported		Kitty keyboard: query the flags.
+CSI	>u	KITTYKB-PUSH	kitty	supported		Kitty keyboard: push flags.
+CSI	<u	KITTYKB-POP	kitty	supported		Kitty keyboard: pop entries.
+CSI	=u	KITTYKB-SET	kitty	supported		Kitty keyboard: set flags (1 replace, 2 or, 3 and not).
+CSI	c	DA1	DEC	supported	u9	Primary device attributes.
+CSI	>c	DA2	DEC	supported	RV	Secondary device attributes.
+CSI	=c	DA3	DEC	supported		Tertiary device attributes.
+CSI	n	DSR	ECMA-48	supported	u7	Device status report: 5 operating status, 6 cursor position.
+CSI	?n	DECDSR	DEC	supported		DEC status report: 6 extended cursor position, 996 colour scheme, 998 visibility.
+CSI	$p	DECRQM-ANSI	DEC	supported		Request an ANSI mode state.
+CSI	?$p	DECRQM	DEC	supported		Request a DEC private mode state.
+CSI	>q	XTVERSION	xterm	supported	XR	Terminal name and version.
+CSI	*y	DECRQCRA	DEC	ignored:no checksum reply exists in the engine		Rectangular checksum request: parsed, never answered.
+CSI	#y	XTCHECKSUM	xterm	ignored:no checksum reply exists in the engine		Checksum variant selection: parsed, ignored.
+CSI	h	SM	ECMA-48	supported	smir	Set ANSI modes.
+CSI	l	RM	ECMA-48	supported	rmir	Reset ANSI modes.
+CSI	?h	DECSET	DEC	supported	smcup,cnorm,cvvis,smam,smkx,fe,BE,Sync,XM,Enmg,flash	Set DEC private modes, in order.
+CSI	?l	DECRST	DEC	supported	rmcup,civis,cnorm,rmam,rmkx,fd,BD,Sync,XM,Dsmg,flash	Reset DEC private modes, in order.
+CSI	?s	XTSAVE	xterm	supported		Save DEC private modes.
+CSI	?r	XTRESTORE	xterm	supported		Restore DEC private modes.
+CSI	m	SGR	ECMA-48	supported	Smulx,Setulc,blink,bold,dim,invis,op,rev,ritm,rmso,rmul,rmxx,setab,setaf,setrgbb,setrgbf,sgr,sgr0,sitm,smso,smul,smxx	Select graphic rendition: the parameter list, iterated by the pen.
+CSI	t	XTWINOPS	xterm	supported		Window operations by first parameter: 8 resize, 14/16/18/19 size reports, 22/23 title stack, 21 ignored.
+OSC	0	OSC0	xterm	supported		Set the title (and the icon name).
+OSC	1	OSC1	xterm	ignored:the icon name is not shown		Set the icon name.
+OSC	2	OSC2	xterm	supported	tsl,dsl	Set the title.
+OSC	4	OSC4	xterm	supported	initc	Set or query palette entries.
+OSC	5	OSC5	xterm	ignored:special colours are not applied		Set or query special colours.
+OSC	7	OSC7	ext:shell integration	supported		Report the working directory (raw, untrusted).
+OSC	8	OSC8	ext:hyperlinks	supported		Start or end a hyperlink.
+OSC	9	OSC9	ext:ConEmu	supported		Notification, progress (9;4), working directory (9;9) and the ConEmu forms.
+OSC	10	OSC10	xterm	supported		Set or query a dynamic colour (foreground), consecutive slots follow.
+OSC	11	OSC11	xterm	supported		Set or query a dynamic colour (background), consecutive slots follow.
+OSC	12	OSC12	xterm	supported		Set or query a dynamic colour (cursor), consecutive slots follow.
+OSC	13	OSC13	xterm	supported		Set or query a dynamic colour (pointerforeground), consecutive slots follow.
+OSC	14	OSC14	xterm	supported		Set or query a dynamic colour (pointerbackground), consecutive slots follow.
+OSC	15	OSC15	xterm	supported		Set or query a dynamic colour (tekforeground), consecutive slots follow.
+OSC	16	OSC16	xterm	supported		Set or query a dynamic colour (tekbackground), consecutive slots follow.
+OSC	17	OSC17	xterm	supported		Set or query a dynamic colour (highlightbackground), consecutive slots follow.
+OSC	18	OSC18	xterm	supported		Set or query a dynamic colour (tekcursor), consecutive slots follow.
+OSC	19	OSC19	xterm	supported		Set or query a dynamic colour (highlightforeground), consecutive slots follow.
+OSC	21	OSC21	kitty	unsupported		Kitty colour protocol: skipped.
+OSC	22	OSC22	xterm	unsupported		Mouse pointer shape: skipped.
+OSC	52	OSC52	xterm	supported	Ms	Clipboard write and read, streamed.
+OSC	66	OSC66	kitty	unsupported		Kitty text sizing: skipped.
+OSC	72	OSC72	kitty	unsupported		Kitty drag and drop: skipped.
+OSC	99	OSC99	kitty	unsupported		Kitty notifications: skipped.
+OSC	104	OSC104	xterm	supported	oc	Reset palette entries; none given resets all.
+OSC	105	OSC105	xterm	ignored:special colours are not applied		Reset special colours.
+OSC	110	OSC110	xterm	supported		Reset a dynamic colour (foreground).
+OSC	111	OSC111	xterm	supported		Reset a dynamic colour (background).
+OSC	112	OSC112	xterm	supported		Reset a dynamic colour (cursor).
+OSC	113	OSC113	xterm	supported		Reset a dynamic colour (pointerforeground).
+OSC	114	OSC114	xterm	supported		Reset a dynamic colour (pointerbackground).
+OSC	115	OSC115	xterm	supported		Reset a dynamic colour (tekforeground).
+OSC	116	OSC116	xterm	supported		Reset a dynamic colour (tekbackground).
+OSC	117	OSC117	xterm	supported		Reset a dynamic colour (highlightbackground).
+OSC	118	OSC118	xterm	supported		Reset a dynamic colour (tekcursor).
+OSC	119	OSC119	xterm	supported		Reset a dynamic colour (highlightforeground).
+OSC	133	OSC133	ext:semantic prompts	supported		Semantic prompt marks.
+OSC	777	OSC777	ext:rxvt	supported		Notification (urxvt and VTE form).
+OSC	1337	OSC1337	ext:iTerm2	supported		iTerm2 clipboard copy, streamed; other keys ignored by the consumer.
+OSC	3008	OSC3008	ext:context signalling	unsupported		Hierarchical context signalling: skipped.
+OSC	5522	OSC5522	kitty	supported		Kitty clipboard protocol, streamed.
+OSC	7501	OSC7501	ext:kitty shell integration	unsupported		Skipped.
+DCS	$q	DECRQSS	DEC	supported		Request status string: m, r, s or a space and q.
+DCS	+q	XTGETTCAP	xterm	supported		Request terminfo capabilities by hex-encoded name.
+DCS	p	DECREGIS	DEC	unsupported		ReGIS graphics and tmux control mode (DCS 1000 p): skipped.
+DCS	q	SIXEL	DEC	unsupported		Sixel graphics: skipped.
+DCS	|	DECUDK	DEC	unsupported		User-defined keys: skipped.
+APC	G	APC-G	kitty	supported		Kitty graphics command, streamed.

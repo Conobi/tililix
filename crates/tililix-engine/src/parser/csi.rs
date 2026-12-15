@@ -171,9 +171,10 @@ impl<const P: usize> CsiBuf<P> {
         Ok(())
     }
 
-    /// Colons are legal only with no leader, no intermediate and a final `m`; decided at the final byte.
+    /// Colons are legal only before a final `m`, whatever the leader or intermediates (as in
+    /// libghostty's `Parser.zig`, which looks at the final byte alone); decided at the final byte.
     pub(super) fn colon_ok(&self, final_byte: u8) -> bool {
-        !self.saw_colon || (self.leader.is_none() && self.inter_len == 0 && final_byte == b'm')
+        !self.saw_colon || final_byte == b'm'
     }
 
     /// The finished sequence as an event payload.

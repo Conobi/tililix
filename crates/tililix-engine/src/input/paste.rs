@@ -15,6 +15,7 @@ pub const STRIPPED_BYTES: [u8; 16] = [
 ];
 
 /// `b` itself, or a space for a byte of [`STRIPPED_BYTES`]; never ESC.
+#[inline(always)]
 pub const fn sanitize_byte(b: u8) -> u8 {
     match b {
         0x00 | 0x03..=0x05 | 0x08 | 0x0F | 0x11..=0x13 | 0x15..=0x17 | 0x1A..=0x1C | 0x7F => b' ',
@@ -23,6 +24,7 @@ pub const fn sanitize_byte(b: u8) -> u8 {
 }
 
 /// True for the two UTF-8 bytes of a C1 scalar (U+0080 to U+009F): `0xC2` is only ever a lead byte.
+#[inline(always)]
 const fn is_c1_pair(lead: u8, next: u8) -> bool {
     lead == 0xC2 && matches!(next, 0x80..=0x9F)
 }
@@ -39,18 +41,34 @@ pub fn has_end_marker(text: &str) -> bool {
 }
 
 /// Appends the sanitised text: one output byte per input byte, one per C1 scalar.
+///
+/// Runs between `0xC2` bytes go through a branch-free map the compiler vectorises; only
+/// a `0xC2` needs the look-ahead for a C1 pair.
 fn write_body(text: &str, lf_to_cr: bool, out: &mut Vec<u8>) {
-    let mut bytes = text.as_bytes().iter().copied().peekable();
-    while let Some(b) = bytes.next() {
-        if bytes.peek().is_some_and(|&next| is_c1_pair(b, next)) {
-            bytes.next();
-            out.push(b' ');
-        } else if lf_to_cr && b == b'\n' {
-            out.push(b'\r');
+    let map = |b: u8| {
+        if lf_to_cr && b == b'\n' {
+            b'\r'
         } else {
-            out.push(sanitize_byte(b));
+            sanitize_byte(b)
+        }
+    };
+    let mut rest = text.as_bytes();
+    while let Some(at) = rest.iter().position(|&b| b == 0xC2) {
+        let (run, tail) = rest.split_at(at);
+        out.extend(run.iter().map(|&b| map(b)));
+        match tail {
+            [lead, next, after @ ..] if is_c1_pair(*lead, *next) => {
+                out.push(b' ');
+                rest = after;
+            }
+            [lead, after @ ..] => {
+                out.push(*lead);
+                rest = after;
+            }
+            [] => break,
         }
     }
+    out.extend(rest.iter().map(|&b| map(b)));
 }
 
 /// Bytes to write to the PTY for a paste of `text`.

@@ -1,0 +1,4 @@
+# instructions:u per row of the release test binary, recorded locally
+freeze_simple_per_row=1633
+freeze_slow_per_row=10256
+scroll_per_row=1530

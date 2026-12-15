@@ -135,6 +135,26 @@ impl Attrs {
     pub fn with_underline(self, kind: Underline) -> Attrs {
         Attrs((self.0 & !UNDERLINE_MASK) | (kind as u16).wrapping_shl(UNDERLINE_SHIFT))
     }
+
+    /// The raw 16 bits (flags and underline kind), for the frozen block format.
+    pub const fn bits(self) -> u16 {
+        self.0
+    }
+
+    /// Rebuilds attributes from [`Attrs::bits`]; `None` for a reserved bit or an underline kind above 5.
+    pub fn from_bits(bits: u16) -> Option<Attrs> {
+        const KNOWN: u16 = BOLD
+            | FAINT
+            | ITALIC
+            | UNDERLINE_MASK
+            | BLINK
+            | INVERSE
+            | INVISIBLE
+            | STRIKE
+            | OVERLINE;
+        let kind = (bits & UNDERLINE_MASK).wrapping_shr(UNDERLINE_SHIFT);
+        (bits & !KNOWN == 0 && kind <= 5).then_some(Attrs(bits))
+    }
 }
 
 /// A hyperlink handle owned by the link table; 0 means none.

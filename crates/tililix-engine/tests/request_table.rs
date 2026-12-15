@@ -2,9 +2,10 @@
 
 use tililix_engine::effects::{
     ClipboardLocation, DecodeJob, DecodeKind, EmptyAnswer, FileMedium, KittyMessage, KittyResponse,
-    Lease, MediumRead, ReplyQueue, Request, RequestId, RequestKind, RequestTable, Resolution,
-    Terminator, DEFAULT_MAX_READS, REPLY_QUEUE_CAP, SUSPEND_CHAIN_MAX,
+    MediumRead, ReplyQueue, Request, RequestId, RequestKind, RequestTable, Resolution, Terminator,
+    DEFAULT_MAX_READS, REPLY_QUEUE_CAP, SUSPEND_CHAIN_MAX,
 };
+use tililix_engine::graphics::request::test_lease;
 use tililix_engine::sync::atomic::AtomicBool;
 use tililix_engine::sync::Arc;
 
@@ -22,7 +23,7 @@ fn file() -> Request {
         offset: 0,
         size: 0,
         max_bytes: 8,
-        lease: Lease::new(8),
+        lease: test_lease(8),
         cancel: Arc::new(AtomicBool::new(false)),
     })
 }
@@ -31,8 +32,8 @@ fn decode() -> Request {
     Request::Decode(DecodeJob {
         kind: DecodeKind::Png,
         input: vec![0],
-        input_lease: Lease::new(1),
-        output_lease: Lease::new(1),
+        input_lease: test_lease(1),
+        output_lease: test_lease(1),
         cancel: Arc::new(AtomicBool::new(false)),
     })
 }

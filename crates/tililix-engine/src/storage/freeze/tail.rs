@@ -1,0 +1,382 @@
+//! The open tail: the open line, the trim and keep rules, pieces, and sealing.
+
+use super::row::{emit_cell, keep_end};
+use super::{FreezeLimits, FreezeReport};
+use crate::storage::block::{
+    Block, BlockWriter, LineFlags, WriterLine, PIECE_PAYLOAD_BYTES, PIECE_SLACK_BYTES,
+};
+use crate::storage::cell::{Cell, Semantic, Wide};
+use crate::storage::grid::{Row, RowFlags, RowPrompt};
+use crate::storage::style::StyleId;
+use crate::storage::tables::Tables;
+
+/// Slots of the style cache: enough for the few styles alternating inside a line.
+const STYLE_CACHE_SLOTS: usize = 8;
+
+/// State to return to when the open line closes as a hard line: the end of the last row's
+/// non-trimmable part.
+#[derive(Clone, Copy, Default, Debug)]
+struct Keep {
+    text_len: usize,
+    cells: u32,
+    runs: u32,
+    run_bytes: usize,
+}
+
+#[derive(Debug)]
+struct OpenLine {
+    cells: u32,
+    runs: u32,
+    last_start: Option<u32>,
+    last_idx: u32,
+    flags: LineFlags,
+    ascii: bool,
+    simple: bool,
+    has_link: bool,
+    keep: Keep,
+}
+
+impl OpenLine {
+    fn new(flags: LineFlags) -> OpenLine {
+        OpenLine {
+            cells: 0,
+            runs: 0,
+            last_start: None,
+            last_idx: 0,
+            flags,
+            ascii: true,
+            simple: true,
+            has_link: false,
+            keep: Keep::default(),
+        }
+    }
+}
+
+fn first_row_flags(f: RowFlags) -> LineFlags {
+    let prompt = match f.semantic_prompt() {
+        RowPrompt::None => 0,
+        RowPrompt::Prompt => 1,
+        RowPrompt::Continuation => 2,
+    };
+    let mut out = LineFlags::empty().with_prompt(prompt);
+    if f.kitty_placeholder() {
+        out = out.with(LineFlags::KITTY_PLACEHOLDER);
+    }
+    if f.legacy_width() {
+        out = out.with(LineFlags::LEGACY_WIDTH);
+    }
+    if f.no_reflow() {
+        out = out.with(LineFlags::NO_REFLOW);
+    }
+    out
+}
+
+/// The writer of closed lines plus at most one open line, and the sealed blocks not yet
+/// handed to the store.
+#[derive(Debug)]
+pub(crate) struct OpenTail {
+    writer: BlockWriter,
+    line: Option<OpenLine>,
+    ready: Vec<Block>,
+    scratch: Vec<u8>,
+    piece_base: usize,
+    limits: FreezeLimits,
+    /// Direct-mapped by style id: `(style, mark, palette index, has link)`.
+    style_cache: [Option<(StyleId, Semantic, u32, bool)>; STYLE_CACHE_SLOTS],
+}
+
+impl OpenTail {
+    pub(crate) fn new(limits: FreezeLimits) -> OpenTail {
+        OpenTail {
+            writer: BlockWriter::new(),
+            line: None,
+            ready: Vec::new(),
+            scratch: Vec::with_capacity(272),
+            piece_base: 0,
+            limits: limits.clamped(),
+            style_cache: [None; STYLE_CACHE_SLOTS],
+        }
+    }
+
+    pub(crate) fn limits(&self) -> &FreezeLimits {
+        &self.limits
+    }
+
+    pub(crate) fn set_limits(&mut self, limits: FreezeLimits) {
+        self.limits = limits.clamped();
+    }
+
+    /// Lines closed in the current writer (not yet sealed).
+    pub(crate) fn closed_lines(&self) -> usize {
+        self.writer.closed_lines()
+    }
+
+    /// Whether an unfinished line is held.
+    pub(crate) fn has_open_line(&self) -> bool {
+        self.line.is_some()
+    }
+
+    /// Cells of the unfinished line (the live prefix the freezer holds).
+    pub(crate) fn open_cells(&self) -> u32 {
+        self.line.as_ref().map_or(0, |l| l.cells)
+    }
+
+    pub(crate) fn closed_line(&self, i: usize) -> Option<WriterLine<'_>> {
+        self.writer.closed_line(i)
+    }
+
+    pub(crate) fn closed_text_bytes(&self) -> u64 {
+        self.writer.closed_text_bytes()
+    }
+
+    pub(crate) fn held_bytes(&self) -> u64 {
+        self.writer.held_bytes()
+    }
+
+    pub(crate) fn drain_ready(&mut self) -> std::vec::Drain<'_, Block> {
+        self.ready.drain(..)
+    }
+
+    /// Forgets the style cache: a sweep between batches may reuse style ids.
+    pub(crate) fn begin_batch(&mut self) {
+        self.style_cache = [None; STYLE_CACHE_SLOTS];
+    }
+
+    fn piece_payload(&self) -> usize {
+        self.writer.payload_len().saturating_sub(self.piece_base)
+    }
+
+    fn fits(&self, add: usize) -> bool {
+        self.writer.open_text_len().saturating_add(add) <= self.limits.max_line_bytes
+            && self
+                .piece_payload()
+                .saturating_add(add)
+                .saturating_add(PIECE_SLACK_BYTES)
+                <= PIECE_PAYLOAD_BYTES
+    }
+
+    fn start_line(&mut self, flags: LineFlags) {
+        self.piece_base = self.writer.payload_len();
+        self.style_cache = [None; STYLE_CACHE_SLOTS];
+        self.line = Some(OpenLine::new(flags));
+    }
+
+    /// Closes the open line; `retrim` first returns it to its `keep` state.
+    pub(crate) fn close_open(&mut self, retrim: bool, extra: LineFlags, report: &mut FreezeReport) {
+        let Some(mut line) = self.line.take() else {
+            return;
+        };
+        if retrim {
+            let k = line.keep;
+            self.writer.truncate_open(k.text_len, k.run_bytes);
+            line.cells = k.cells;
+            line.runs = k.runs;
+        }
+        let mut flags = line.flags.with(extra);
+        if line.ascii {
+            flags = flags.with(LineFlags::ASCII);
+        }
+        if line.simple {
+            flags = flags.with(LineFlags::SIMPLE_WIDTH);
+        }
+        if line.has_link {
+            flags = flags.with(LineFlags::HAS_LINK);
+        }
+        self.writer.close_line(line.cells, flags, line.runs);
+        report.lines_closed = report.lines_closed.saturating_add(1);
+        if self.writer.closed_lines() >= self.limits.seal_lines
+            || self.writer.closed_payload_len() >= self.limits.seal_payload
+        {
+            self.seal(report);
+        }
+    }
+
+    /// Seals the closed lines into a block. Refuses (returns false) while a line is open: the
+    /// open line's bytes live in the writer.
+    pub(crate) fn seal(&mut self, report: &mut FreezeReport) -> bool {
+        if self.line.is_some() || self.writer.closed_lines() == 0 {
+            return false;
+        }
+        let writer = std::mem::take(&mut self.writer);
+        self.ready.push(Block::from_writer(writer));
+        self.piece_base = 0;
+        self.style_cache = [None; STYLE_CACHE_SLOTS];
+        report.blocks_sealed = report.blocks_sealed.saturating_add(1);
+        true
+    }
+
+    fn cut_piece(&mut self, report: &mut FreezeReport) {
+        let Some(line) = self.line.as_ref() else {
+            return;
+        };
+        let inherit = line.flags.without(LineFlags::KITTY_PLACEHOLDER).bits()
+            & (LineFlags::LEGACY_WIDTH.bits() | LineFlags::NO_REFLOW.bits());
+        let carry = LineFlags::from_bits(inherit).unwrap_or_default();
+        self.close_open(false, LineFlags::CONTINUES, report);
+        report.pieces_cut = report.pieces_cut.saturating_add(1);
+        self.start_line(carry);
+    }
+
+    fn snapshot_keep(&mut self) {
+        let text_len = self.writer.open_text_len();
+        let run_bytes = self.writer.open_run_bytes();
+        if let Some(l) = self.line.as_mut() {
+            l.keep = Keep {
+                text_len,
+                cells: l.cells,
+                runs: l.runs,
+                run_bytes,
+            };
+        }
+    }
+
+    /// Appends one pending row to the open line, closing the previous line first when the row
+    /// does not continue it, and closing this one when the row does not wrap.
+    pub(crate) fn append_row(&mut self, row: &Row, tables: &Tables, report: &mut FreezeReport) {
+        let flags = row.flags();
+        if !(self.line.is_some() && flags.wrap_continuation()) {
+            self.close_open(true, LineFlags::empty(), report);
+        }
+        if self.line.is_none() {
+            self.start_line(first_row_flags(flags));
+        }
+        let cells = row.cells();
+        let keep = keep_end(cells, row.extent());
+        self.append_cells(row, 0, keep, tables, report);
+        self.snapshot_keep();
+        if flags.wrap() {
+            self.append_cells(row, keep, cells.len(), tables, report);
+        } else {
+            self.close_open(false, LineFlags::empty(), report);
+        }
+    }
+
+    fn append_cells(
+        &mut self,
+        row: &Row,
+        lo: usize,
+        hi: usize,
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) {
+        let Some(span) = row.cells().get(lo..hi) else {
+            return;
+        };
+        let flags = row.flags();
+        let simple_row =
+            flags.simple() && (!flags.wrap() || usize::from(row.extent()) == row.cells().len());
+        if simple_row && self.fits(span.len()) {
+            self.append_simple(span, row.text_style(), tables);
+            report.simple_rows = report.simple_rows.saturating_add(1);
+            return;
+        }
+        for cell in span {
+            self.append_cell(cell, tables, report);
+        }
+    }
+
+    /// Appends the cells of a SIMPLE row: ASCII scalars and empty cells, all in the row's one style.
+    fn append_simple(&mut self, span: &[Cell], style: StyleId, tables: &Tables) {
+        // A default row only needs a run when the line is currently inside a styled run.
+        let in_run = self.line.as_ref().is_some_and(|l| l.last_idx != 0);
+        if (style != StyleId::DEFAULT || in_run) && !span.is_empty() {
+            self.note_style(style, Semantic::None, tables);
+        }
+        let Some(line) = self.line.as_mut() else {
+            return;
+        };
+        let text = self.writer.text_mut();
+        text.reserve(span.len());
+        text.extend(span.iter().map(|cell| {
+            cell.scalar()
+                .and_then(|c| u8::try_from(c).ok())
+                .unwrap_or(b' ')
+        }));
+        line.cells = line
+            .cells
+            .saturating_add(u32::try_from(span.len()).unwrap_or(u32::MAX));
+    }
+
+    /// Palette index of the cell's style and mark (0 for the default), interning its link too.
+    fn palette_index(
+        &mut self,
+        style: StyleId,
+        semantic: Semantic,
+        tables: &Tables,
+    ) -> (u32, bool) {
+        let slot = usize::from(style.get())
+            .checked_rem(STYLE_CACHE_SLOTS)
+            .unwrap_or(0);
+        if let Some(&Some((s, m, idx, linked))) = self.style_cache.get(slot) {
+            if s == style && m == semantic {
+                return (idx, linked);
+            }
+        }
+        let st = tables.style(style);
+        let (link, linked) = match tables.link(st.link) {
+            Some(l) => (self.writer.intern_link(l.id, l.uri), true),
+            None => (0, false),
+        };
+        let idx = self.writer.intern_style(st, link, semantic);
+        if let Some(entry) = self.style_cache.get_mut(slot) {
+            *entry = Some((style, semantic, idx, linked));
+        }
+        (idx, linked)
+    }
+
+    /// Records a run when the style differs from the previous cell's.
+    fn note_style(&mut self, style: StyleId, semantic: Semantic, tables: &Tables) {
+        let (idx, linked) = self.palette_index(style, semantic, tables);
+        let Some(line) = self.line.as_mut() else {
+            return;
+        };
+        line.has_link |= linked;
+        if idx == line.last_idx {
+            return;
+        }
+        let delta = match line.last_start {
+            None => line.cells,
+            Some(prev) => line.cells.saturating_sub(prev),
+        };
+        self.writer.push_run_raw(delta, idx);
+        line.runs = line.runs.saturating_add(1);
+        line.last_start = Some(line.cells);
+        line.last_idx = idx;
+    }
+
+    fn append_cell(&mut self, cell: &Cell, tables: &Tables, report: &mut FreezeReport) {
+        // The common cell, one printable ASCII scalar, skips the scratch buffer.
+        if cell.wide() == Wide::Narrow {
+            if let Some(byte) = cell
+                .scalar()
+                .filter(|c| matches!(c, ' '..='~'))
+                .and_then(|c| u8::try_from(c).ok())
+            {
+                if !self.fits(1) {
+                    self.cut_piece(report);
+                }
+                self.note_style(cell.style(), cell.semantic(), tables);
+                if let Some(line) = self.line.as_mut() {
+                    self.writer.text_mut().push(byte);
+                    line.cells = line.cells.saturating_add(1);
+                }
+                return;
+            }
+        }
+        self.scratch.clear();
+        let em = emit_cell(&mut self.scratch, cell, tables);
+        if !self.fits(self.scratch.len()) {
+            self.cut_piece(report);
+        }
+        if em.cells > 0 {
+            self.note_style(cell.style(), cell.semantic(), tables);
+        }
+        let Some(line) = self.line.as_mut() else {
+            return;
+        };
+        self.writer.text_mut().extend_from_slice(&self.scratch);
+        line.cells = line.cells.saturating_add(em.cells);
+        line.ascii &= em.ascii;
+        line.simple &= em.simple;
+    }
+}

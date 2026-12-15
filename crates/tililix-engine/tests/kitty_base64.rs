@@ -31,7 +31,7 @@ fn encode(data: &[u8], padded: bool) -> Vec<u8> {
 /// Decodes `text` fed in slices cut at `cuts` (each clamped and kept in order).
 fn decode_in_slices(text: &[u8], cuts: &[usize]) -> Result<Vec<u8>, B64Error> {
     let mut stream = B64Stream::new();
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(B64Stream::max_decoded(text.len()));
     let mut at = 0;
     for &cut in cuts {
         let end = at.max(cut.min(text.len()));

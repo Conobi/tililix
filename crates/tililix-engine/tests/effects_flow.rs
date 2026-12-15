@@ -164,7 +164,8 @@ fn ris_cancels_pending_reads_keeps_held_replies() {
 
 #[test]
 fn a_cancelled_suspending_request_resolves_its_slot_with_the_given_reply() {
-    use tililix_engine::effects::{DecodeJob, DecodeKind, Lease};
+    use tililix_engine::effects::{DecodeJob, DecodeKind};
+    use tililix_engine::graphics::request::test_lease;
     use tililix_engine::sync::atomic::AtomicBool;
     use tililix_engine::sync::Arc;
     let (mut t, mut q) = (
@@ -174,8 +175,8 @@ fn a_cancelled_suspending_request_resolves_its_slot_with_the_given_reply() {
     let job = Request::Decode(DecodeJob {
         kind: DecodeKind::Png,
         input: vec![],
-        input_lease: Lease::new(0),
-        output_lease: Lease::new(0),
+        input_lease: test_lease(0),
+        output_lease: test_lease(0),
         cancel: Arc::new(AtomicBool::new(false)),
     });
     let id = ask(&mut t, &mut q, &job).expect("decode");

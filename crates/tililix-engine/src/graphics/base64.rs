@@ -88,6 +88,10 @@ impl B64Stream {
     #[allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
     fn decode_quads(input: &[u8], out: &mut Vec<u8>) -> usize {
         let (quads, _) = input.as_chunks::<4>();
+        // The bulk path only fills room the caller reserved: a group that turns out to be padding
+        // or invalid cannot make the buffer grow, and what does not fit goes byte by byte.
+        let room = out.capacity().saturating_sub(out.len()) / 3;
+        let quads = quads.get(..room.min(quads.len())).unwrap_or(&[]);
         let start = out.len();
         out.resize(start.saturating_add(quads.len().saturating_mul(3)), 0);
         let (dst, _) = out[start..].as_chunks_mut::<3>();
@@ -296,11 +300,15 @@ mod tests {
         fn the_quad_path_matches_the_byte_wise_decoder(
             data in payload(),
             cuts in prop::collection::vec(0usize..320, 0..8),
+            reserve in 0usize..400,
         ) {
             let mut cuts: Vec<usize> = cuts.into_iter().map(|c| c.min(data.len())).collect();
             cuts.sort_unstable();
             let (mut fast, mut slow) = (B64Stream::new(), ByteWise::default());
-            let (mut fast_out, mut slow_out) = (Vec::new(), Vec::new());
+            // The bulk path fills reserved room only: with room for every input byte it must never
+            // regrow the buffer, whatever the input holds.
+            let (mut fast_out, mut slow_out) = (Vec::with_capacity(reserve), Vec::new());
+            let capacity = fast_out.capacity();
             let mut from = 0;
             let mut verdict = Ok(());
             for end in cuts.into_iter().chain([data.len()]) {
@@ -309,6 +317,9 @@ mod tests {
                 let (a, b) = (fast.feed(piece, &mut fast_out), slow.feed(piece, &mut slow_out));
                 prop_assert_eq!(a, b);
                 prop_assert_eq!(&fast_out, &slow_out);
+                if reserve >= data.len() {
+                    prop_assert_eq!(fast_out.capacity(), capacity);
+                }
                 if a.is_err() {
                     verdict = a;
                     break;

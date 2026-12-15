@@ -1,2 +1,2 @@
 # instructions:u of the release test binary, recorded locally
-paste_encode_10_mib=521903857
+paste_encode_10_mib=441880748

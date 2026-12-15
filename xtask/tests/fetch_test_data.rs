@@ -20,16 +20,16 @@ fn every_pinned_file_is_requested_by_its_url_and_kept_by_its_name() {
     let _ = fs::remove_dir_all(&dir.0);
     // Seed a scratch directory with the right bytes under the right names; the downloader
     // must not run. The real files are in the cache of the machine, so copy them if present.
-    let Ok(cache) = xtask::cache::cache_dir() else {
-        eprintln!("skipped: no cache directory");
-        return;
-    };
+    let cache =
+        xtask::cache::cache_dir().expect("no cache directory: set TILILIX_XTASK_CACHE or HOME");
     let (Some(a), Some(b)) = (
         xtask::fetch::cached(&EMOJI_VARIATION_SEQUENCES, &cache),
         xtask::fetch::cached(&GRAPHEME_BREAK_TEST, &cache),
     ) else {
-        eprintln!("skipped: run `cargo xtask fetch-test-data` once to fill the cache");
-        return;
+        panic!(
+            "the test data is not cached in {}: run `cargo xtask fetch-test-data`",
+            cache.display()
+        );
     };
     fs::create_dir_all(&dir.0).expect("mkdir");
     fs::copy(a, dir.0.join(EMOJI_VARIATION_SEQUENCES.name)).expect("copy");

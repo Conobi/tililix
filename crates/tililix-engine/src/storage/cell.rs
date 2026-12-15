@@ -187,6 +187,11 @@ impl Cell {
         }
     }
 
+    /// Replaces only what the cell shows, keeping its style and flags.
+    pub(crate) fn set_content(&mut self, content: Content) {
+        self.content = content;
+    }
+
     /// What the cell shows.
     pub const fn content(&self) -> Content {
         self.content

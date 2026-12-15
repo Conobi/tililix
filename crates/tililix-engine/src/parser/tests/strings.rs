@@ -4,7 +4,7 @@ use super::{csi_ev, events32, run_chunks, stats32, text, Rec};
 use crate::parser::reference::{normalise, Ev};
 use crate::parser::{
     AbortReason, Event, Flow, Limits, Parser, ParserN, Sink, StrKind, StreamEvent, StreamKind,
-    Terminator, ValidatedLimits,
+    Terminator, ValidatedLimits, STR_KINDS,
 };
 
 fn osc(number: u16, payload: &[u8], term: Terminator) -> Ev {
@@ -270,10 +270,7 @@ fn string_budget_boundary_per_kind() {
     ];
     let covered: Vec<StrKind> = table.iter().map(|(k, _)| *k).collect();
     for kind in StrKind::ALL {
-        assert!(
-            covered.contains(&kind) || kind == StrKind::OscProgress,
-            "{kind:?} has no row"
-        );
+        assert!(covered.contains(&kind), "{kind:?} has no row");
     }
     let lim = five_byte_limits();
     for (kind, prefix) in table {
@@ -479,7 +476,7 @@ fn stream_sink_abort() {
         ]
     );
     assert_eq!(parser.stats().streams_aborted_by_sink, 1);
-    assert_eq!(parser.stats().strings_over_budget, [0; 14]);
+    assert_eq!(parser.stats().strings_over_budget, [0; STR_KINDS]);
 }
 
 #[test]

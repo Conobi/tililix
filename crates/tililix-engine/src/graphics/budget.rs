@@ -619,3 +619,28 @@ impl WorkMeter {
         self.credit = self.credit.saturating_sub(units);
     }
 }
+
+impl Lease {
+    /// Whether this lease was charged on `pool` and `pane`. The loader checks the lease of an
+    /// answer against the budget it issued the job from.
+    pub fn belongs_to(&self, pool: &Arc<GraphicsPool>, pane: &Arc<PaneShare>) -> bool {
+        Arc::ptr_eq(&self.pool, pool) && Arc::ptr_eq(&self.pane, pane)
+    }
+}
+
+impl PixelBuf {
+    /// Whether the buffer's lease was charged on `pool` and `pane`.
+    pub fn belongs_to(&self, pool: &Arc<GraphicsPool>, pane: &Arc<PaneShare>) -> bool {
+        self._lease.belongs_to(pool, pane)
+    }
+
+    /// What the buffer's lease pays for.
+    pub fn lease_kind(&self) -> ChargeKind {
+        self._lease.kind()
+    }
+
+    /// The screen the buffer's lease is charged to.
+    pub fn lease_screen(&self) -> ScreenKey {
+        self._lease.screen()
+    }
+}

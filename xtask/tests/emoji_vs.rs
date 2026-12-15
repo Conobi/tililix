@@ -68,14 +68,13 @@ fn the_checked_in_list_has_the_pinned_counts_and_is_sorted_and_disjoint() {
 
 #[test]
 fn emoji_vs_list_matches_the_pinned_file() {
-    let Ok(dir) = cache_dir() else {
-        eprintln!("skipped: no cache directory");
-        return;
-    };
-    let Ok(text) = fs::read_to_string(dir.join(EMOJI_VARIATION_SEQUENCES.name)) else {
-        eprintln!("skipped: run `cargo xtask fetch-test-data` to fill the cache");
-        return;
-    };
+    let dir = cache_dir().expect("no cache directory: set TILILIX_XTASK_CACHE or HOME");
+    let text = fs::read_to_string(dir.join(EMOJI_VARIATION_SEQUENCES.name)).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; run `cargo xtask fetch-test-data` to fill the cache",
+            dir.join(EMOJI_VARIATION_SEQUENCES.name).display()
+        )
+    });
     assert_eq!(
         sha256_hex(text.as_bytes()),
         EMOJI_VARIATION_SEQUENCES.sha256,

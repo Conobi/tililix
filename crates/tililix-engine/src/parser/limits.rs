@@ -32,8 +32,6 @@ pub struct OscBudgets {
     pub hyperlink: u32,
     /// OSC 9, 777.
     pub notify: u32,
-    /// Progress reports.
-    pub progress: u32,
     /// OSC 133.
     pub prompt: u32,
 }
@@ -81,7 +79,6 @@ impl Limits {
             dynamic_colour: 2048,
             hyperlink: 8704,
             notify: 4096,
-            progress: 64,
             prompt: 1024,
         },
         dcs: DcsBudgets {
@@ -105,7 +102,6 @@ impl Limits {
             StrKind::OscDynamicColour => self.osc.dynamic_colour,
             StrKind::OscHyperlink => self.osc.hyperlink,
             StrKind::OscNotify => self.osc.notify,
-            StrKind::OscProgress => self.osc.progress,
             StrKind::OscPrompt => self.osc.prompt,
             StrKind::DcsDecrqss => self.dcs.decrqss,
             StrKind::DcsXtgettcap => self.dcs.xtgettcap,
@@ -126,7 +122,6 @@ impl Limits {
             StrKind::OscDynamicColour => &mut self.osc.dynamic_colour,
             StrKind::OscHyperlink => &mut self.osc.hyperlink,
             StrKind::OscNotify => &mut self.osc.notify,
-            StrKind::OscProgress => &mut self.osc.progress,
             StrKind::OscPrompt => &mut self.osc.prompt,
             StrKind::DcsDecrqss => &mut self.dcs.decrqss,
             StrKind::DcsXtgettcap => &mut self.dcs.xtgettcap,
