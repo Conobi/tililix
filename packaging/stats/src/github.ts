@@ -31,17 +31,36 @@ function parseReleases(body: unknown): AssetCount[] {
 }
 
 /**
- * Every asset of the repository's releases, following `Link: rel="next"` for at most ten pages; a still-pending eleventh page throws rather than yielding a partial list.
- * A next link that leaves the releases endpoint of `repo` is refused rather than followed.
+ * Why GitHub refused a request, for the run's log: status, remaining quota when GitHub sent it, and the start
+ * of its JSON `message`. Never includes request headers, so the token cannot leak into it.
  */
-export async function fetchAssetCounts(repo: string): Promise<AssetCount[]> {
+async function refusal(response: Response): Promise<string> {
+  const remaining = response.headers.get("x-ratelimit-remaining");
+  let message = "";
+  try {
+    const body: unknown = await response.json();
+    if (isRecord(body) && typeof body.message === "string") message = `: ${body.message.slice(0, 200)}`;
+  } catch {
+    // No JSON body: the status says enough.
+  }
+  return `GitHub releases: HTTP ${response.status}${remaining === null ? "" : ` (rate limit remaining ${remaining})`}${message}`;
+}
+
+/**
+ * Every asset of the repository's releases, following `Link: rel="next"` for at most ten pages; a still-pending eleventh page throws rather than yielding a partial list.
+ * A next link that leaves the releases endpoint of `repo` is refused rather than followed. `token`, when set,
+ * is sent as a Bearer token (5,000 requests an hour instead of the shared anonymous 60).
+ */
+export async function fetchAssetCounts(repo: string, token: string | null): Promise<AssetCount[]> {
+  const headers: Record<string, string> = { "User-Agent": "tililix-stats", Accept: "application/vnd.github+json" };
+  if (token !== null) headers.Authorization = `Bearer ${token}`;
   const first = `https://api.github.com/repos/${repo}/releases?per_page=100`;
   const allowed = `https://api.github.com/repos/${repo}/releases?`.toLowerCase();
   const counts: AssetCount[] = [];
   let url: string | null = first;
   for (let page = 0; url !== null && page < MAX_PAGES; page++) {
-    const response: Response = await fetch(url, { headers: { "User-Agent": "tililix-stats", Accept: "application/vnd.github+json" } });
-    if (!response.ok) throw new Error(`GitHub releases: HTTP ${response.status}`);
+    const response: Response = await fetch(url, { headers });
+    if (!response.ok) throw new Error(await refusal(response));
     let body: unknown;
     try {
       body = await response.json();
@@ -59,6 +78,6 @@ export async function fetchAssetCounts(repo: string): Promise<AssetCount[]> {
 
 /** Fetch the counts, then write today's snapshot; a failure writes nothing. */
 export async function collectGithub(db: D1Database, config: Config, now: Date): Promise<void> {
-  const counts = await fetchAssetCounts(config.repo);
+  const counts = await fetchAssetCounts(config.repo, config.githubToken);
   await writeGithubSnapshot(db, utcDay(now), counts, now.toISOString());
 }

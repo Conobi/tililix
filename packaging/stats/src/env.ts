@@ -2,23 +2,29 @@
 
 import { isDay } from "./days";
 
-/** Bindings declared in wrangler.jsonc plus the `CF_ANALYTICS_TOKEN` secret. */
+/**
+ * Bindings declared in wrangler.jsonc plus the `CF_ANALYTICS_TOKEN` secret and the optional `GITHUB_TOKEN`
+ * secret: Workers share egress IPs, so GitHub's anonymous 60-requests-an-hour limit is usually spent before
+ * our call and a read-only token is what makes the snapshot work on Cloudflare.
+ */
 export interface Env {
   DB: D1Database;
   CF_ANALYTICS_TOKEN: string;
+  GITHUB_TOKEN?: string;
   ZONE_TAG: string;
   HOST: string;
   REPO: string;
   START_DAY: string;
 }
 
-/** Validated settings; nothing in it comes from a default. */
+/** Validated settings; nothing in it comes from a default (an absent GitHub token is `null`, not a guess). */
 export interface Config {
   token: string;
   zoneTag: string;
   host: string;
   repo: string;
   startDay: string;
+  githubToken: string | null;
 }
 
 /** Raised when a var or secret is missing or malformed; the message names the key, never its value. */
@@ -47,5 +53,6 @@ export function readConfig(env: RawEnv): Config {
     host: need(env, "HOST", (v) => HOST.test(v)),
     repo: need(env, "REPO", (v) => REPO.test(v)),
     startDay: need(env, "START_DAY", isDay),
+    githubToken: env.GITHUB_TOKEN === undefined ? null : need(env, "GITHUB_TOKEN", (v) => TOKEN.test(v)),
   };
 }

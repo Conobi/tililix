@@ -2,6 +2,7 @@ import { env } from "cloudflare:workers";
 import type { Env } from "../src/env";
 
 export const TOKEN = "test_token_0123456789abcdef0123456789";
+export const GITHUB_TOKEN = "github_pat_test0123456789abcdefABCDEF";
 export const ZONE = "0123456789abcdef0123456789abcdef";
 
 /** A complete, valid Env on the local D1; `overrides` replace or (with undefined) drop one key. */

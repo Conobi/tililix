@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { collectGithub } from "../src/github";
 import { readConfig } from "../src/env";
 import { getMeta, META_GITHUB_AT, readStoredData } from "../src/store";
-import { makeEnv, resetDb } from "./helpers";
+import { GITHUB_TOKEN, makeEnv, resetDb } from "./helpers";
 
 const config = readConfig(makeEnv());
 const NOW = new Date("2026-12-14T06:00:00.000Z");
@@ -31,6 +31,30 @@ describe("collectGithub", () => {
       { day: "2026-12-14", asset: "SHA256SUMS", downloads: 3 },
     ]);
     expect(data.githubAt).toBe("2026-12-14T06:00:00.000Z");
+  });
+
+  it("sends the GitHub token as a Bearer header when one is configured", async () => {
+    const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(json([release("v1", { a: 1 })]));
+    await collectGithub(env.DB, readConfig(makeEnv({ GITHUB_TOKEN })), NOW);
+    expect(spy.mock.calls[0]![1]?.headers).toEqual({
+      "User-Agent": "tililix-stats",
+      Accept: "application/vnd.github+json",
+      Authorization: `Bearer ${GITHUB_TOKEN}`,
+    });
+  });
+
+  it("explains a refused request with GitHub's message and remaining quota, never the token", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      json({ message: "API rate limit exceeded for 2a06:98c0:3600::103." }, { status: 403, headers: { "x-ratelimit-remaining": "0" } }),
+    );
+    const failure = collectGithub(env.DB, readConfig(makeEnv({ GITHUB_TOKEN })), NOW);
+    await expect(failure).rejects.toThrow("GitHub releases: HTTP 403 (rate limit remaining 0): API rate limit exceeded for 2a06:98c0:3600::103.");
+    await expect(failure).rejects.not.toThrow(GITHUB_TOKEN);
+  });
+
+  it("cuts GitHub's error message to 200 characters", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(json({ message: "x".repeat(500) }, { status: 403 }));
+    await expect(collectGithub(env.DB, config, NOW)).rejects.toThrow(new RegExp(`^GitHub releases: HTTP 403: x{200}$`));
   });
 
   it("follows Link rel=next pages", async () => {

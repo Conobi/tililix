@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError, readConfig } from "../src/env";
-import { makeEnv, TOKEN, ZONE } from "./helpers";
+import { GITHUB_TOKEN, makeEnv, TOKEN, ZONE } from "./helpers";
 
 describe("readConfig", () => {
   it("returns the validated settings", () => {
@@ -10,7 +10,12 @@ describe("readConfig", () => {
       host: "tililix.cono.bi",
       repo: "Conobi/tililix",
       startDay: "2026-12-01",
+      githubToken: null,
     });
+  });
+
+  it("passes an optional GitHub token through", () => {
+    expect(readConfig(makeEnv({ GITHUB_TOKEN: GITHUB_TOKEN })).githubToken).toBe(GITHUB_TOKEN);
   });
 
   it.each([
@@ -38,6 +43,10 @@ describe("readConfig", () => {
     ["START_DAY", "SET_START_DAY"],
     ["START_DAY", "2026-02-30"],
     ["START_DAY", "2026-12-14T00:00:00Z"],
+    ["GITHUB_TOKEN", ""],
+    ["GITHUB_TOKEN", "short"],
+    ["GITHUB_TOKEN", `${GITHUB_TOKEN} extra`],
+    ["GITHUB_TOKEN", 42],
   ] as const)("refuses %s = %j", (key, value) => {
     expect(() => readConfig(makeEnv({ [key]: value }))).toThrow(ConfigError);
   });

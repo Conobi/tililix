@@ -12,14 +12,17 @@
 #   6. deploy.sh migrate     applies migrations/ to the remote database.
 #   7. deploy.sh secret      prompts for the token (never on a command line); if wrangler offers to create
 #                            the Worker, answer yes.
-#   8. deploy.sh deploy      runs `check`, then deploys the Worker with its route and cron trigger.
-#   9. Record the route tililix.cono.bi/stats* wherever the zone's routes are tracked (no DNS change), then
+#   8. Create a GitHub fine-grained token (Settings > Developer settings > Fine-grained tokens): public
+#      repositories, read-only, no permissions, no expiration. Then `deploy.sh github-secret` (prompts for it).
+#      Without it GitHub's shared anonymous limit refuses most runs from Cloudflare's egress IPs.
+#   9. deploy.sh deploy      runs `check`, then deploys the Worker with its route and cron trigger.
+#  10. Record the route tililix.cono.bi/stats* wherever the zone's routes are tracked (no DNS change), then
 #      `wrangler logout`.
 #
 # Code updates: only `deploy.sh deploy`. Afterwards check /stats/badge.json, /stats, and the CPU time of the
 # first scheduled run in the Workers dashboard.
 #
-#   deploy.sh create-db | check [CONFIG] | migrate | secret | deploy
+#   deploy.sh create-db | check [CONFIG] | migrate | secret | github-secret | deploy
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -59,12 +62,13 @@ case "${1:-}" in
   check) check_config "${2:-$here/wrangler.jsonc}" ;;
   migrate) wr d1 migrations apply tililix-stats --remote ;;
   secret) wr secret put CF_ANALYTICS_TOKEN ;;
+  github-secret) wr secret put GITHUB_TOKEN ;;
   deploy)
     check_config "$here/wrangler.jsonc"
     wr deploy
     ;;
   *)
-    echo "usage: deploy.sh create-db | check [CONFIG] | migrate | secret | deploy" >&2
+    echo "usage: deploy.sh create-db | check [CONFIG] | migrate | secret | github-secret | deploy" >&2
     exit 2
     ;;
 esac
