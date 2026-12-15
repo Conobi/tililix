@@ -1,0 +1,18 @@
+{
+  "name": "tililix-stats",
+  "private": true,
+  "type": "module",
+  "description": "Download counts for the Tililix package repositories and GitHub releases",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "dry-run": "wrangler deploy --dry-run --outdir /tmp/tililix-stats-dry-run"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.11.3",
+    "@cloudflare/workers-types": "5.20261211.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.172.1"
+  }
+}

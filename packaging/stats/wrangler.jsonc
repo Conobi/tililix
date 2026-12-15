@@ -1,0 +1,18 @@
+{
+  "name": "tililix-stats",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "tililix.cono.bi/stats*", "zone_name": "cono.bi" }],
+  "triggers": { "crons": ["0 */6 * * *"] },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "tililix-stats", "database_id": "07638e4c-c334-4277-a128-4a771937e9a8", "migrations_dir": "migrations" }
+  ],
+  "vars": {
+    "ZONE_TAG": "23829ad9c248bf87e87ab16c7608594d",
+    "HOST": "tililix.cono.bi",
+    "REPO": "Conobi/tililix",
+    "START_DAY": "2026-12-14"
+  }
+}
