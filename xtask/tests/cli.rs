@@ -17,14 +17,12 @@ fn stderr(o: &Output) -> String {
     String::from_utf8_lossy(&o.stderr).into_owned()
 }
 
+/// Subcommands that are registered but not written yet.
+const STUBS: [&str; 1] = ["diacritics"];
+
 #[test]
-fn every_subcommand_says_it_is_not_implemented_and_fails() {
-    for name in [
-        "gen-unicode",
-        "refresh-emoji-vs",
-        "fetch-test-data",
-        "diacritics",
-    ] {
+fn every_stub_subcommand_says_it_is_not_implemented_and_fails() {
+    for name in STUBS {
         let out = xtask(&[name]);
         assert_eq!(out.status.code(), Some(1), "{name}");
         assert_eq!(
@@ -37,11 +35,32 @@ fn every_subcommand_says_it_is_not_implemented_and_fails() {
 
 #[test]
 fn the_check_flag_does_not_change_the_stub_outcome() {
-    for name in ["gen-unicode", "diacritics"] {
+    for name in STUBS {
         let out = xtask(&[name, "--check"]);
         assert_eq!(out.status.code(), Some(1), "{name} --check");
         assert!(stderr(&out).contains("not implemented yet"));
     }
+}
+
+#[test]
+fn gen_unicode_rejects_unknown_flags() {
+    let out = xtask(&["gen-unicode", "--force"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("usage: cargo xtask gen-unicode [--check]"));
+}
+
+#[test]
+fn refresh_emoji_vs_rejects_arguments() {
+    let out = xtask(&["refresh-emoji-vs", "--now"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("usage: cargo xtask refresh-emoji-vs"));
+}
+
+#[test]
+fn fetch_test_data_rejects_arguments() {
+    let out = xtask(&["fetch-test-data", "--all"]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(stderr(&out).contains("usage: cargo xtask fetch-test-data"));
 }
 
 #[test]

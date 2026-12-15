@@ -1,0 +1,24 @@
+.{
+    .name = .ghostty_props_dump,
+    .version = "0.0.0",
+    .fingerprint = 0x13c872f17a1c3e55,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .uucode = .{
+            // The package Ghostty pins (jacobsandlund/uucode); the same url and hash as
+            // build.zig.zon in the Ghostty checkout.
+            .url = "https://deps.files.ghostty.org/uucode-1fb73433bba5d93366c57f23ff2e9d7939746500.tar.gz",
+            .hash = "uucode-0.2.0-ZZjBPm6FVgBcY-79AHV8ckQj86z0JwOyVyj89VeZrEiv",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "dump.zig",
+        "lut.zig",
+        "props.zig",
+        "props_table.zig",
+        "props_uucode.zig",
+        "uucode_config.zig",
+    },
+}

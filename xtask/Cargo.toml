@@ -6,3 +6,16 @@ license.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 description = "Developer tasks: Unicode table generation, test-data fetching, Kitty diacritics"
+
+[dependencies]
+# Unicode 18.0.0 data. Exact pin: a different release means a different Unicode version, so a
+# bump is a deliberate change (regenerate the tables, review the diff and the golden).
+icu_properties = "=2.4.0"
+sha2 = "0.11"
+
+[dev-dependencies]
+# The independent oracle of the break-step tests (`unicode-break-width-text`).
+icu_segmenter = "=2.4.0"
+# Tests compare the generated table with the engine's own lookups. Never a normal dependency:
+# the generator must run even when a generated file is broken.
+tililix-engine = { path = "../crates/tililix-engine" }
