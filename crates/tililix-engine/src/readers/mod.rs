@@ -1,0 +1,1 @@
+//! Read-side views of the terminal: frame capture, selection, copy formatting and viewport reads.

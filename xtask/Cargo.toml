@@ -1,0 +1,8 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Developer tasks: Unicode table generation, test-data fetching, Kitty diacritics"

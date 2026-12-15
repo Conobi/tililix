@@ -1,0 +1,23 @@
+# Every thread primitive goes through `crate::sync` so shuttle can replace it.
+disallowed-types = [
+    { path = "std::sync::Arc", reason = "use crate::sync::Arc" },
+    { path = "std::sync::Weak", reason = "use crate::sync::Weak" },
+    { path = "std::sync::Mutex", reason = "use crate::sync::Mutex" },
+    { path = "std::sync::RwLock", reason = "use crate::sync::RwLock" },
+    { path = "std::sync::Condvar", reason = "use crate::sync::Condvar" },
+    { path = "std::sync::mpsc::Sender", reason = "use crate::sync::mpsc" },
+    { path = "std::sync::mpsc::SyncSender", reason = "use crate::sync::mpsc" },
+    { path = "std::sync::mpsc::Receiver", reason = "use crate::sync::mpsc" },
+    { path = "std::sync::atomic::AtomicBool", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicU8", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicU16", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicU32", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicU64", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicUsize", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicI32", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicI64", reason = "use crate::sync::atomic" },
+    { path = "std::sync::atomic::AtomicIsize", reason = "use crate::sync::atomic" },
+]
+disallowed-methods = [
+    { path = "std::thread::spawn", reason = "use crate::sync::thread::spawn" },
+]

@@ -1,7 +1,11 @@
 [workspace]
 resolver = "2"
+# conformance/ is its own workspace (own lock): the oracle, Zig and the harness stay out of
+# `cargo test --workspace`, `cargo clippy --workspace` and `cargo fmt --all`.
+exclude = ["conformance"]
 members = [
     "crates/tililix-vt",
+    "crates/tililix-engine",
     "crates/tililix-core",
     "crates/tililix-pty",
     "crates/tililix-agent",
@@ -9,6 +13,7 @@ members = [
     "crates/tililix-render",
     "crates/tililix-gtk",
     "crates/tililix-i18n",
+    "xtask",
 ]
 
 [workspace.package]
@@ -73,6 +78,19 @@ libc = "0.2"
 sha2 = "0.11"
 # Surfaceless EGL for the renderer's GL tests; libEGL is opened at run time.
 khronos-egl = { version = "6", default-features = false, features = ["dynamic", "1_5"] }
+# tililix-engine. lz4_flex keeps its safe codec: no C, no unsafe, no `frame` (twox-hash).
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
+miniz_oxide = "0.8"
+# Engine tests only; shuttle replaces std's thread primitives under `--cfg shuttle`.
+proptest = "1.11"
+dhat = "0.3"
+shuttle = "0.9"
+
+# Arithmetic overflow panics instead of wrapping in the engine only: it promises no wrong
+# cell write on hostile input, and the host contains the panic at the feed boundary.
+# tililix-agent never depends on the engine, so [profile.agent] needs no override.
+[profile.release.package.tililix-engine]
+overflow-checks = true
 
 # The host agent is a static, size-sensitive binary shipped in the Flatpak: the
 # release profile with size optimisation, whole-program LTO and no unwinding.

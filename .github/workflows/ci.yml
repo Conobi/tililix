@@ -129,6 +129,33 @@ jobs:
       - name: Tests
         run: nix develop --command cargo test --workspace --no-fail-fast
 
+  layout:
+    name: Workspace layout
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          free-disk: 'false'
+          containers: 'false'
+      - name: Layout script tests
+        run: bash scripts/tests/test_check_layout.sh
+      - name: Product workspace lists no conformance crate
+        run: nix develop --command scripts/check-layout.sh metadata
+      - name: Conformance workspace resolves on its own lock
+        run: nix develop --command scripts/check-layout.sh conformance
+      - name: Conformance formatting
+        run: nix develop --command cargo fmt --manifest-path conformance/Cargo.toml --check
+      # tililix-vt is still a product member until the cut-over, so only the crates that must
+      # never need Zig are built here; the cut-over turns this into `no-zig --workspace`.
+      - name: workspace-builds-without-zig
+        run: nix develop --command scripts/check-layout.sh no-zig -p tililix-engine
+
   changes:
     name: Packaging changed?
     runs-on: ubuntu-24.04

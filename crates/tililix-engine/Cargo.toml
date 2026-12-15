@@ -1,0 +1,31 @@
+[package]
+name = "tililix-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Pure-Rust VT engine: storage, parser, behaviour, readers and Kitty graphics"
+
+[features]
+# Harness-only dump types (compared by the conformance harness).
+harness = []
+# Counts storage kernel calls in tests.
+kernel-trace = []
+
+[dependencies]
+lz4_flex = { workspace = true }
+miniz_oxide = { workspace = true }
+png = { workspace = true }
+
+# Library code (`crate::sync`) needs it, so it cannot be a dev-dependency; it is only
+# linked under RUSTFLAGS='--cfg shuttle'.
+[target.'cfg(shuttle)'.dependencies]
+shuttle = { workspace = true }
+
+[dev-dependencies]
+dhat = { workspace = true }
+proptest = { workspace = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shuttle)", "cfg(kani)"] }
