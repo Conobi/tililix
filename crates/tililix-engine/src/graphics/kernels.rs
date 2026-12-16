@@ -1,8 +1,7 @@
 //! Pure integer kernels behind the Kitty budgets and size checks.
 //!
-//! Production code calls these functions and keeps no second copy of the arithmetic, so the
-//! Kani harnesses in `kani/kitty_foundations.rs` prove the code that runs. Nothing here
-//! allocates or touches an atomic.
+//! Production code calls these functions and keeps no second copy of the arithmetic.
+//! Nothing here allocates or touches an atomic.
 
 /// Smallest charge of any stored object: a 1x1 image or a placement still pays this much.
 pub const CHARGE_FLOOR: u64 = 256;

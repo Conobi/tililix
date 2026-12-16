@@ -32,7 +32,3 @@ pub fn read_varint(buf: &[u8]) -> Option<(u32, usize)> {
     }
     None
 }
-
-#[cfg(kani)]
-#[path = "../../../kani/storage_block.rs"]
-mod proofs;

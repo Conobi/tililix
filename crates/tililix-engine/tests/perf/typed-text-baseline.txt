@@ -1,0 +1,6 @@
+# instructions:u of 20000 classify_typed_text calls on a 1 KiB commit, release test binary, recorded locally
+# before_* is the code before the byte scan: recorded once, kept by every later record
+before_clean=239380776
+before_dirty=716920728
+clean=51820362
+dirty=173980639

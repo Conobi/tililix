@@ -70,13 +70,71 @@ impl Order {
     }
 }
 
-#[cfg(kani)]
-#[path = "../../../kani/storage_grid.rs"]
-mod proofs;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every permutation of five rows, every region and every count, both ways: the table stays a permutation
+    /// with its inverse, rows outside the region are untouched, and the region is rotated by exactly `n`.
+    #[test]
+    fn rotate_region_over_every_permutation_region_and_count() {
+        fn permutations(n: u16) -> Vec<Vec<u16>> {
+            if n == 0 {
+                return vec![vec![]];
+            }
+            let mut all = Vec::new();
+            for tail in permutations(n - 1) {
+                for at in 0..=tail.len() {
+                    let mut p = tail.clone();
+                    p.insert(at, n - 1);
+                    all.push(p);
+                }
+            }
+            all
+        }
+        const N: u16 = 5;
+        for table in permutations(N) {
+            let mut inverse = vec![0_u16; usize::from(N)];
+            for (row, &slot) in table.iter().enumerate() {
+                inverse[usize::from(slot)] = row as u16;
+            }
+            // Regions past the screen and counts past the region too: they must change nothing.
+            for top in 0..N + 2 {
+                for bottom in 0..N + 2 {
+                    for n in 0..N + 3 {
+                        for up in [true, false] {
+                            let (mut rows, mut inv) = (table.clone(), inverse.clone());
+                            rotate_region(&mut rows, &mut inv, top, bottom, n, up);
+                            let valid = top <= bottom && bottom < N && n <= bottom - top + 1;
+                            if !valid || n == 0 {
+                                assert_eq!((&rows, &inv), (&table, &inverse));
+                                continue;
+                            }
+                            let len = usize::from(bottom - top) + 1;
+                            for i in 0..len {
+                                let k = usize::from(n);
+                                let from = if up {
+                                    (i + k) % len
+                                } else {
+                                    (i + len - k) % len
+                                };
+                                assert_eq!(
+                                    rows[usize::from(top) + i],
+                                    table[usize::from(top) + from]
+                                );
+                            }
+                            for r in 0..usize::from(N) {
+                                if r < usize::from(top) || r > usize::from(bottom) {
+                                    assert_eq!(rows[r], table[r]);
+                                }
+                                assert_eq!(usize::from(inv[usize::from(rows[r])]), r);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// Every `(top, bottom, n, up)` on five rows: a permutation, nothing outside the range touched,
     /// the inverse in step, and the rotation is the stated one.

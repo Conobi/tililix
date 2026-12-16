@@ -11,7 +11,6 @@ pub const MOUSE_OUT_MAX: usize = 32;
 /// set (a held button the program never saw would turn later outside-viewport motion into
 /// reports).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum MouseButton {
     /// A button the toolkit could not name.
     Unknown,
@@ -81,7 +80,6 @@ impl MouseButton {
 /// What happened. A press or release always has a button; only motion can have none, so a
 /// release with no button cannot be built.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum MouseKind {
     /// A button went down.
     Press(MouseButton),
@@ -116,7 +114,6 @@ pub struct MouseEvent {
 
 /// Which events the program asked for (DECSET 9, 1000, 1002, 1003).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum MouseTracking {
     /// No reports.
     #[default]
@@ -133,7 +130,6 @@ pub enum MouseTracking {
 
 /// How a report is written (DECSET 1005, 1006, 1015, 1016; none is the X10 format).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum MouseFormat {
     /// `ESC [ M` and three bytes; columns and rows up to 223.
     #[default]

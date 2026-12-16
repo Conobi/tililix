@@ -267,19 +267,22 @@ impl Transfers {
             drop(pixels);
             return self.say(ctx, KittyMessage::Ok);
         }
-        let message = cx.store.store(Transmitted {
-            ids: Identifiers {
-                image_id: ctx.store_id,
-                image_number: ctx.plan.ids.image_number,
-                placement_id: ctx.plan.ids.placement_id,
+        let message = cx.store.store(
+            Transmitted {
+                ids: Identifiers {
+                    image_id: ctx.store_id,
+                    image_number: ctx.plan.ids.image_number,
+                    placement_id: ctx.plan.ids.placement_id,
+                },
+                width,
+                height,
+                pixels,
+                purpose: ctx.plan.purpose,
+                quiet: ctx.quiet,
+                transient: ctx.plan.t.transient,
             },
-            width,
-            height,
-            pixels,
-            purpose: ctx.plan.purpose,
-            quiet: ctx.quiet,
-            transient: ctx.plan.t.transient,
-        });
+            &mut self.meter,
+        );
         self.say(ctx, message)
     }
 }

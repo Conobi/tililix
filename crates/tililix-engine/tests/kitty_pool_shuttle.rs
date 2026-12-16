@@ -1,5 +1,5 @@
 //! Runs only with `RUSTFLAGS='--cfg shuttle'`: the pool and the generation clock under
-//! shuttle's randomised scheduler (a pass is not a proof; the counter step is proved by Kani).
+//! shuttle's randomised scheduler (a pass is not a proof).
 #![cfg(shuttle)]
 
 use tililix_engine::graphics::budget::{ChargeKind, Charger, GraphicsPool, NoEvictor, PaneShare};

@@ -93,32 +93,3 @@ pub fn encode(text: &str, bracketed: bool) -> Vec<u8> {
     }
     out
 }
-
-#[cfg(kani)]
-mod proofs {
-    use super::*;
-
-    /// The byte map never produces ESC and changes only the sixteen stripped bytes.
-    #[kani::proof]
-    fn sanitize_byte_never_emits_esc() {
-        let b: u8 = kani::any();
-        assert!(sanitize_byte(b) != 0x1B);
-        // Not `contains`: for `u8` it lowers to a word-at-a-time `memchr` the solver cannot unroll.
-        if STRIPPED_BYTES.iter().any(|&s| s == b) {
-            assert!(sanitize_byte(b) == b' ');
-        } else {
-            assert!(sanitize_byte(b) == b);
-        }
-    }
-
-    /// A scalar is C1 exactly when its first two UTF-8 bytes are a C1 pair, so the byte
-    /// scan in `write_body` replaces every C1 scalar and nothing else.
-    #[kani::proof]
-    fn c1_scalars_are_exactly_the_c2_pairs() {
-        let c: char = kani::any();
-        let mut buf = [0_u8; 4];
-        let bytes = c.encode_utf8(&mut buf).as_bytes();
-        let pair = bytes.len() >= 2 && is_c1_pair(bytes[0], bytes[1]);
-        assert!(pair == ('\u{80}'..='\u{9f}').contains(&c));
-    }
-}

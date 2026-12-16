@@ -209,6 +209,12 @@ pub struct Colours {
     pub(crate) defaults: DefaultColours,
 }
 
+impl Default for Colours {
+    fn default() -> Self {
+        Colours::new(DefaultColours::default())
+    }
+}
+
 impl Colours {
     /// Defaults only, generation 0.
     pub(crate) fn new(defaults: DefaultColours) -> Self {
@@ -603,18 +609,5 @@ impl Term {
             return Err(Violation::PwdTooLong);
         }
         Ok(())
-    }
-}
-
-#[cfg(kani)]
-impl RingState {
-    /// A ring in an arbitrary position, for the proofs.
-    pub(crate) fn from_parts_for_proof(top: u8, len: u8) -> Self {
-        RingState { top, len }
-    }
-
-    /// The next slot to write, for the proofs.
-    pub(crate) fn top_for_proof(self) -> u8 {
-        self.top
     }
 }

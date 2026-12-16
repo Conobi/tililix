@@ -1,6 +1,7 @@
 //! Key, mouse, paste and focus encoders and the Kitty keyboard flag stack.
 
 pub mod focus;
+pub(crate) mod kitty_keys;
 pub mod kitty_stack;
 pub mod legacy;
 pub mod mods;

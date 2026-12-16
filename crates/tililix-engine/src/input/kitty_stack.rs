@@ -57,7 +57,6 @@ impl BitOr for KittyFlags {
 
 /// How `CSI = flags ; mode u` combines the argument with the current flags.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum KittySetMode {
     /// Replace the current flags.
     Set,
@@ -144,45 +143,6 @@ impl KittyStack {
 impl Default for KittyStack {
     fn default() -> Self {
         Self::new()
-    }
-}
-
-#[cfg(kani)]
-mod proofs {
-    use super::*;
-
-    fn any_flags() -> KittyFlags {
-        KittyFlags::from_bits_truncate(kani::any())
-    }
-
-    /// Any four operations with any `n` and any flags keep `idx` in `0..8` and flags at most 31.
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn kitty_stack_index_stays_in_range() {
-        let mut stack = KittyStack::new();
-        for _ in 0..4 {
-            match kani::any::<u8>() % 3 {
-                0 => stack.push(any_flags()),
-                1 => stack.pop(kani::any::<usize>()),
-                _ => stack.set(kani::any::<KittySetMode>(), any_flags()),
-            }
-            assert!(stack.idx < 8);
-            assert!(stack.current().bits() <= 31);
-        }
-    }
-
-    /// `pop(n)` for `n >= 8` gives the all-disabled stack from any state.
-    #[kani::proof]
-    #[kani::unwind(10)]
-    fn kitty_stack_pop_flood_resets() {
-        let mut stack = KittyStack::new();
-        for _ in 0..3 {
-            stack.push(any_flags());
-        }
-        let n: usize = kani::any();
-        kani::assume(n >= 8);
-        stack.pop(n);
-        assert!(stack == KittyStack::new());
     }
 }
 

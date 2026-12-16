@@ -164,7 +164,7 @@ fn a_tab_count_flood_returns_after_one_pass() {
     cbt(&mut t, u16::MAX);
     // No wall-clock assert: the count loops break as soon as the cursor stops, which the final
     // position shows; the O(cols + count) bound itself is by construction (each scan resumes at
-    // the previous stop) and the scans' correctness is Kani's `behaviour_state_tab_scans_*`.
+    // the previous stop) and the scans' correctness is the tab-stop tests above.
     assert_eq!(t.screen_state().cursor.col, 0);
 }
 

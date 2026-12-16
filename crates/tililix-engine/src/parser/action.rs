@@ -622,22 +622,24 @@ pub struct Link<'a> {
     pub uri: &'a str,
 }
 
-/// What an OSC 133 mark announces.
+/// What an OSC 133 mark announces. The letters are libghostty's; there is no `M`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptKind {
-    /// `L`.
+    /// `L`: a fresh line; takes no options.
     FreshLine,
-    /// `N`.
-    NewPrompt,
-    /// `M`.
-    NewCommand,
-    /// `A`.
+    /// `A` and ConEmu `9;12`: a fresh line, then the prompt starts.
     PromptStart,
-    /// `B`.
+    /// `N`: a new command; libghostty does exactly what `A` does.
+    NewCommand,
+    /// `P`: the prompt text starts, without a fresh line.
+    PromptText,
+    /// `B`: the prompt ends and input starts, until `C` or another prompt.
     InputStart,
-    /// `C`.
+    /// `I`: as `B`, but the input ends at the end of the line.
+    InputToEol,
+    /// `C`: the input ends and the output starts.
     OutputStart,
-    /// `D`.
+    /// `D`: the command ended; carries the exit code when given.
     CommandEnd,
 }
 

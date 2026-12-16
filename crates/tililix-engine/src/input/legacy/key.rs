@@ -2,7 +2,6 @@
 
 /// Whether a key went down, auto-repeated or came up.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub enum KeyAction {
     /// The key went down.
     Press,
@@ -20,7 +19,6 @@ macro_rules! keys {
         /// Variants run in libghostty's order, so `key as u16` is the key's `GHOSTTY_KEY_*`
         /// value. The conformance differential relies on that; hosts must not.
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-        #[cfg_attr(kani, derive(kani::Arbitrary))]
         #[repr(u16)]
         #[allow(missing_docs, reason = "each variant is named by its W3C code")]
         pub enum Key {

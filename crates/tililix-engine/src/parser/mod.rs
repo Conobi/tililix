@@ -9,21 +9,19 @@ mod limits;
 mod machine;
 mod osc;
 mod protocol;
-#[cfg(any(test, kani))]
+#[cfg(test)]
 mod reference;
 mod registry;
 mod stats;
 mod string;
 mod table;
-mod text;
-
-#[cfg(kani)]
-#[path = "../../kani/parser.rs"]
-mod kani_proofs;
 #[cfg(test)]
 mod tests;
+mod text;
 
 pub use action::*;
+pub use decode::dcs::{TcapIter, TcapName, TcapRequest, TCAP_NAME_MAX};
+pub use decode::sgr::{SgrAttr, SgrColour, SgrIter, UnderlineStyle};
 pub use decode::{DecodeStats, Decoder};
 pub use event::{
     AbortReason, Csi, Dcs, Esc, Event, Flow, Leader, Osc, SepSet, Sink, StreamEvent, StreamKind,
@@ -35,6 +33,10 @@ pub use limits::{
     MAX_PARAMS, PARSER_MAX_BYTES, STRING_BUFFER_MAX,
 };
 pub use machine::{Parser, ParserN};
+pub use osc::colour::{
+    ColourRequest, DynamicItem, DynamicIter, PaletteItem, PaletteIter, PaletteReset,
+    PaletteResetIter,
+};
 pub use protocol::*;
 pub use registry::{
     apc_handling, dcs_handling, osc_handling, Decoded, SeqDef, SeqKind, Skip, Spec, Support,

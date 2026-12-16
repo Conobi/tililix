@@ -41,7 +41,3 @@ pub const fn account(bytes: usize, cap: usize, cost: usize, dropping: bool) -> A
 pub const fn drain_reset(bytes: usize, slots: usize, dropping: bool) -> bool {
     dropping && !(bytes == 0 && slots == 0)
 }
-
-#[cfg(kani)]
-#[path = "../../kani/reply_accounting.rs"]
-mod proofs;

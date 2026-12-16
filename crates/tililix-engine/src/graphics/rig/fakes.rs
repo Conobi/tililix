@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use crate::effects::{Request, RequestId};
-use crate::graphics::budget::{Evictor, GraphicsPool, PaneShare};
+use crate::graphics::budget::{Evictor, GraphicsPool, PaneShare, WorkMeter};
 use crate::graphics::command::Command;
 use crate::graphics::decode::DecodeAnswer;
 use crate::graphics::limits::GraphicsLimits;
@@ -87,7 +87,7 @@ impl TransmitStore for FakeStore {
         self.occupied.contains(&id)
     }
 
-    fn store(&mut self, t: Transmitted) -> KittyMessage {
+    fn store(&mut self, t: Transmitted, _meter: &mut WorkMeter) -> KittyMessage {
         self.occupied.insert(t.ids.image_id);
         self.images.push(t);
         self.reply

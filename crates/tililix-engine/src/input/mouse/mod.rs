@@ -15,7 +15,3 @@ pub use types::{
     GridCell, MouseButton, MouseBytes, MouseEvent, MouseFormat, MouseKind, MouseModes,
     MouseTracking, MOUSE_OUT_MAX,
 };
-
-#[cfg(kani)]
-#[path = "../../../kani/input_mouse.rs"]
-mod proofs;

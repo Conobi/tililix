@@ -29,4 +29,4 @@ dhat = { workspace = true }
 proptest = { workspace = true }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shuttle)", "cfg(kani)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shuttle)"] }

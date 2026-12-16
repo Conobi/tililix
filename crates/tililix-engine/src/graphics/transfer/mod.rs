@@ -59,7 +59,8 @@ pub trait TransmitStore: Evictor {
     fn id_in_use(&self, id: u32) -> bool;
 
     /// Stores (or, for `Purpose::Frame`, applies) a finished transmission and answers for it.
-    fn store(&mut self, t: Transmitted) -> KittyMessage;
+    /// `meter` is the loader's work meter, for the store's own bounded work.
+    fn store(&mut self, t: Transmitted, meter: &mut WorkMeter) -> KittyMessage;
 }
 
 /// What a loader call borrows from the screen it runs on.
@@ -217,6 +218,11 @@ impl Transfers {
     /// Work credit left.
     pub fn credit(&self) -> u64 {
         self.meter.credit()
+    }
+
+    /// The work meter, for the store's placement and delete costs.
+    pub fn meter_mut(&mut self) -> &mut WorkMeter {
+        &mut self.meter
     }
 
     /// Whether an unfinished chunked transfer is held.

@@ -7,7 +7,6 @@ use tililix_engine::graphics::kernels::{
 use tililix_engine::graphics::limits::{GraphicsLimits, LimitsError};
 
 /// Every sequence of five operations from a six-operation alphabet, for every limit up to 6.
-/// The bounded twin of the Kani harness of the same name.
 #[test]
 fn counter_never_exceeds_limit() {
     for limit in 0..=6_u64 {

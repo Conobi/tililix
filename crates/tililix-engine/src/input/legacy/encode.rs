@@ -33,8 +33,8 @@ pub fn encode_key(event: &KeyEvent<'_>, modes: &KeyModes) -> Result<KeyBytes, Ke
     } else {
         seam::encode_kitty(event, modes, unshifted)
     };
-    // The legacy path writes at most 128 bytes, so the buffer cannot fill; TextTooLong is
-    // the only error a host handles.
+    // The legacy path writes at most 128 bytes and the Kitty path at most 32 + 4 per text byte
+    // (544), so the buffer cannot fill; TextTooLong is the only error a host handles.
     out.map_err(|OutputFull| KeyError::TextTooLong)
 }
 

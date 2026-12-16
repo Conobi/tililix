@@ -1,54 +1,26 @@
-//! OSC sub-parsers. The registry rows call these functions by name; the OSC plan fills them in.
+//! OSC sub-parsers. The registry rows call these functions by name; each module owns one family.
+//!
+//! `meta` (title, working directory, hyperlink), `notify` (OSC 9 and its ConEmu forms, progress, OSC 777),
+//! `prompt` (OSC 133) and `colour` (OSC 4, 10 to 19, 104, 110 to 119, with the lazy item iterators), over
+//! `spec` (one colour specification) and `x11` (colour names).
 
-use crate::parser::event::Osc;
-use crate::parser::registry::{Decoded, Skip};
+pub mod colour;
+mod meta;
+mod notify;
+mod prompt;
+mod spec;
+#[cfg(test)]
+mod tests;
+mod x11;
+mod x11_names;
 
-/// OSC 0 and 2.
-pub(crate) fn title<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
+pub(crate) use colour::{dynamic, dynamic_reset, palette, palette_reset};
+pub(crate) use meta::{hyperlink, pwd, title};
+pub(crate) use notify::{conemu, rxvt_notify};
+pub(crate) use prompt::prompt;
 
-/// OSC 4.
-pub(crate) fn palette<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 104.
-pub(crate) fn palette_reset<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 7.
-pub(crate) fn pwd<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 8.
-pub(crate) fn hyperlink<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 9: notification, progress, pwd and the ConEmu forms.
-pub(crate) fn conemu<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 777.
-pub(crate) fn rxvt_notify<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 133.
-pub(crate) fn prompt<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 10 to 19.
-pub(crate) fn dynamic<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
-}
-
-/// OSC 110 to 119.
-pub(crate) fn dynamic_reset<'a>(_osc: &Osc<'a>) -> Decoded<'a> {
-    Err(Skip::Unsupported)
+/// Splits at the first `sep`; `None` when it is absent.
+fn split_once(bytes: &[u8], sep: u8) -> Option<(&[u8], &[u8])> {
+    let at = bytes.iter().position(|&b| b == sep)?;
+    Some((bytes.get(..at)?, bytes.get(at.saturating_add(1)..)?))
 }

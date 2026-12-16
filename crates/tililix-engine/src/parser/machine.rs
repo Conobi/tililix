@@ -5,7 +5,7 @@ use super::event::{Esc, Event, Flow, Sink};
 use super::kinds::{dcs_kind, Handling, StrKind};
 use super::limits::{ValidatedLimits, MAX_INTERMEDIATES, MAX_PARAMS, STRING_BUFFER_MAX};
 use super::stats::{bump, ParserStats};
-#[cfg(any(test, kani, feature = "harness"))]
+#[cfg(any(test, feature = "harness"))]
 use super::table::Role;
 use super::table::{classify, Class, State};
 
@@ -152,11 +152,11 @@ impl<const P: usize> ParserN<P> {
         self.cur == other.cur && self.buf == other.buf && (!dcs || self.csi.live_eq(&other.csi))
     }
 
-    /// The structural invariant every reachable parser satisfies; the proofs show `feed` preserves it.
+    /// The structural invariant every reachable parser satisfies; `feed` preserves it.
     ///
     /// Bounds on the collector, the held bytes and the buffer, and the shape of `cur` for the state's role.
-    /// Public only for tests, Kani and the `harness` feature; the engine's proptest tests and the Kani harnesses check it.
-    #[cfg(any(test, kani, feature = "harness"))]
+    /// Public only for tests and the `harness` feature; the engine's proptest tests check it.
+    #[cfg(any(test, feature = "harness"))]
     pub fn consistent(&self) -> bool {
         let count = usize::try_from(self.cur.count).unwrap_or(usize::MAX);
         let held_ok = usize::from(self.tail_len) <= self.tail.len()

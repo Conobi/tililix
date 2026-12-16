@@ -6,12 +6,8 @@ use super::kinds::StrKind;
 pub const MAX_PARAMS: usize = 32;
 /// Most intermediates an ESC, CSI or DCS header keeps; the next one refuses the sequence.
 pub const MAX_INTERMEDIATES: usize = 2;
-/// Capacity of the one string buffer, allocated once. Small under Kani so the symbolic buffer stays tractable.
-#[cfg(not(kani))]
+/// Capacity of the one string buffer, allocated once.
 pub const STRING_BUFFER_MAX: usize = 9 * 1024;
-/// Capacity of the one string buffer, allocated once. Small under Kani so the symbolic buffer stays tractable.
-#[cfg(kani)]
-pub const STRING_BUFFER_MAX: usize = 16;
 /// Parser memory: the string buffer plus the state.
 pub const PARSER_MAX_BYTES: usize = 10 * 1024;
 
@@ -113,7 +109,7 @@ impl Limits {
     }
 
     /// A copy with one budget replaced (tests and proofs).
-    #[cfg(any(test, kani))]
+    #[cfg(test)]
     pub(crate) fn with_budget(mut self, kind: StrKind, value: u32) -> Limits {
         let slot = match kind {
             StrKind::OscTitle => &mut self.osc.title,
@@ -167,7 +163,7 @@ impl ValidatedLimits {
     }
 
     /// Every budget two bytes, so every boundary is reachable in a few bytes.
-    #[cfg(any(test, kani))]
+    #[cfg(test)]
     pub(crate) fn tiny() -> ValidatedLimits {
         let mut limits = Limits::DEFAULT;
         for kind in StrKind::ALL {

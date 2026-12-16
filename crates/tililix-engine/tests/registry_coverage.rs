@@ -4,6 +4,8 @@
 use std::collections::BTreeSet;
 use tililix_engine::parser::{Action, REGISTRY};
 
+mod decode_support;
+
 #[test]
 fn every_action_variant_has_a_row_or_is_internal() {
     const INTERNAL_ONLY: &[(&str, &str)] = &[
@@ -95,17 +97,27 @@ fn every_action_variant_has_a_row_or_is_internal() {
         "Prompt",
         "Stream",
     ];
-    let produced: BTreeSet<&str> = REGISTRY
+    let mut produced: BTreeSet<&str> = REGISTRY
         .iter()
         .filter_map(|d| d.expect.as_ref())
         .map(name)
         .collect();
+    // No row's `expect` produces these: XTWINOPS probes `ESC[18t` and OSC 9 probes a notification.
+    const SUB_FORMS: &[(&[u8], &str)] = &[
+        (b"\x1b[22;0t", "Window"),
+        (b"\x1b]9;4;1;50\x07", "Progress"),
+    ];
+    for (sample, variant) in SUB_FORMS {
+        assert!(
+            decode_support::one(sample).starts_with(&format!("Ok({variant}(")),
+            "{variant} sample does not decode to it"
+        );
+        produced.insert(variant);
+    }
     for variant in ALL {
         let internal = INTERNAL_ONLY.iter().any(|(n, _)| n == variant);
-        // `Window` (title push and pop, resize) is produced by the window-operation plan's decoder only.
-        let later = *variant == "Window" || *variant == "Progress";
         assert!(
-            produced.contains(variant) || internal || later,
+            produced.contains(variant) || internal,
             "no row produces {variant}"
         );
     }

@@ -320,11 +320,3 @@ pub(crate) fn decrqm(term: &Term, ansi: bool, n: u16) -> ModeState {
         ModeState::Reset
     }
 }
-
-#[cfg(kani)]
-impl ModeSet {
-    /// A set from raw bits, for the proofs.
-    pub(crate) fn from_bits_for_proof(bits: u64) -> ModeSet {
-        ModeSet(bits)
-    }
-}

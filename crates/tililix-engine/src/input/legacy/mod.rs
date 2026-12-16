@@ -16,7 +16,3 @@ pub use bytes::KeyBytes;
 pub use encode::encode_key;
 pub use event::{KeyError, KeyEvent, KeyModes, KEY_OUT_MAX, MAX_KEY_TEXT};
 pub use key::{Key, KeyAction};
-
-#[cfg(kani)]
-#[path = "../../../kani/legacy_keys.rs"]
-mod proofs;

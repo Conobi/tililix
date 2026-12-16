@@ -1,6 +1,6 @@
 //! Width arithmetic over stored line text: how many rows a line needs at a width, where each
 //! cluster lands, and the byte/cell offsets that connect them. Pure functions over
-//! `unicode::clusters`; no storage types, so the Kani harnesses see only integers.
+//! `unicode::clusters`; no storage types.
 
 use crate::unicode::{clusters, ClusterLimits, Clusters, WidthMode};
 
@@ -208,7 +208,3 @@ pub fn byte_of_cell(text: &str, mode: WidthMode, cell: u32) -> Option<u32> {
         .find(|s| s.cell >= cell)
         .and_then(|s| (s.cell == cell).then_some(s.byte))
 }
-
-#[cfg(kani)]
-#[path = "../../kani/storage_wrap.rs"]
-mod proofs;

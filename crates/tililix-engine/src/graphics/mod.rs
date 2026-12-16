@@ -12,17 +12,12 @@ pub mod response;
 pub mod budget;
 
 pub mod decode;
+mod delete;
+pub mod placement;
 pub mod request;
+pub mod store;
 pub mod streams;
 pub mod transfer;
 
 #[doc(hidden)]
 pub mod rig;
-
-#[cfg(kani)]
-#[path = "../../kani/kitty_foundations.rs"]
-mod proofs;
-
-#[cfg(kani)]
-#[path = "../../kani/kitty_loader.rs"]
-mod loader_proofs;

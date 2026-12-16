@@ -1,4 +1,4 @@
-//! Sequence properties the Kani harnesses cannot cover (they are listed with the proofs).
+//! Properties of whole operation sequences.
 
 // proptest's `prop_oneof!` expands to `std::sync::Arc`, which `crate::sync` forbids elsewhere.
 #![allow(clippy::disallowed_types)]
@@ -104,7 +104,7 @@ proptest! {
     /// (0..40 against an 8 x 20 grid, so most are out of range), sequence length 0..60, and the
     /// cursor and margins the earlier steps left. Fixed, with reasons: the 8 x 20 primary screen (small,
     /// so margins, edges and pending wrap are hit every few steps; the integer ranges beyond it are
-    /// the Kani coordinate proofs); the driver never switches screens (follow-ups go to `NoHost`; the alternate
+    /// covered by the unit tests of each operation); the driver never switches screens (follow-ups go to `NoHost`; the alternate
     /// screen's state is covered by the save and reset tests); `Print` moves the cursor without writing cells
     /// (cell writes belong to the printer, DECALN is the only grid writer here); the pen and charsets are left
     /// at their defaults except through DECSC/DECRC; no resize (the facade).

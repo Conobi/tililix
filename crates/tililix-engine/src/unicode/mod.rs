@@ -14,7 +14,3 @@ pub use cluster::{cluster_width, ClusterLimits, ClusterScan, ClusterWidth, ScanS
 pub use grapheme_break::{grapheme_break, width_effect, BreakState, WidthEffect};
 pub use props::{print_width, props, Gb, Props};
 pub use text::{clusters, is_simple_width, legacy_attaches, str_width, Clusters, WidthMode};
-
-#[cfg(kani)]
-#[path = "../../kani/unicode_cluster.rs"]
-mod proofs;

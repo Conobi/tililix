@@ -41,7 +41,7 @@ pub(crate) enum Role {
 
 impl State {
     /// Every state.
-    #[cfg(any(test, kani))]
+    #[cfg(test)]
     pub(crate) const ALL: [State; 21] = [
         State::Ground,
         State::Escape,

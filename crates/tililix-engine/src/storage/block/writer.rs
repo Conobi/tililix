@@ -161,6 +161,7 @@ impl BlockWriter {
     }
 
     /// Appends one run (start delta from the previous run, palette index) to the open line.
+    #[inline]
     pub fn push_run_raw(&mut self, delta: u32, idx: u32) {
         encode_varint(delta, &mut self.runs);
         encode_varint(idx, &mut self.runs);

@@ -86,11 +86,6 @@ fn lib_rs_has_a_docstring_and_forbids_unsafe_code() {
 }
 
 #[test]
-fn the_kani_directory_exists() {
-    assert!(crate_dir().join("kani").is_dir());
-}
-
-#[test]
 fn the_engine_alone_gets_overflow_checks_in_release() {
     let root = read(&crate_dir().join("../../Cargo.toml"));
     let engine = section(&root, "[profile.release.package.tililix-engine]");

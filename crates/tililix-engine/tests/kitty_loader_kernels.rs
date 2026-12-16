@@ -22,7 +22,7 @@ fn widen_reference(src: &[u8], pixels: usize, bpp: usize) -> Vec<u8> {
     out
 }
 
-/// The bounded twin of the Kani harness `widen_in_place_reads_before_it_writes`.
+/// Widening in place reads every source byte before the write reaches it.
 #[test]
 fn widening_in_place_matches_a_reference_for_every_bpp_and_size() {
     for bpp in 1..=4_usize {

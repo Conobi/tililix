@@ -17,7 +17,3 @@ pub use state::{Colours, CursorView};
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(kani)]
-#[path = "../../kani/behaviour_state.rs"]
-mod proofs;

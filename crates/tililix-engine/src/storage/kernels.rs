@@ -1,4 +1,4 @@
-//! Pure kernels that production code calls and Kani proves. No hashing, `Arc` or locks in here,
+//! Pure kernels that production code calls. No hashing, `Arc` or locks in here,
 //! and no second copy of their arithmetic anywhere else in the crate.
 
 /// Counts kernel calls in a thread-local (feature `kernel-trace`), so tests can check that
@@ -183,10 +183,6 @@ pub fn slot_matches(gens: &[u32], slot: u32, generation: u32) -> bool {
             .and_then(|i| gens.get(i))
             .is_some_and(|&current| current == generation)
 }
-
-#[cfg(kani)]
-#[path = "../../kani/storage_kernels.rs"]
-mod proofs;
 
 #[cfg(test)]
 mod tests {
