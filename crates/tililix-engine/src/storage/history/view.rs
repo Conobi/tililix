@@ -3,6 +3,7 @@
 use crate::storage::codec::BlockCodec;
 use crate::storage::freeze::{id_of, FrozenLine};
 use crate::storage::ids::LineId;
+use crate::storage::line_api::{BlockCache, MIN_CACHE_BYTES};
 use crate::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use crate::sync::{lock, Arc, Mutex};
 
@@ -39,6 +40,17 @@ pub enum ReadError {
     },
 }
 
+/// Counters of a snapshot's own block cache.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Decoded bytes held.
+    pub bytes: u64,
+    /// Blocks decoded so far.
+    pub decodes: u64,
+    /// Reads served without decoding.
+    pub hits: u64,
+}
+
 /// An immutable published state of the sealed history.
 #[derive(Debug)]
 pub struct HistoryView {
@@ -47,6 +59,8 @@ pub struct HistoryView {
     pub(crate) first_line: u64,
     pub(crate) sealed_end: u64,
     pub(crate) tail_epoch: u64,
+    /// Row counts per block at the last width asked: built once every block is exact.
+    pub(crate) index: Mutex<Option<Arc<crate::storage::line_api::RowIndex>>>,
 }
 
 /// The state one snapshot handle and the engine's registry share.
@@ -56,7 +70,10 @@ pub(crate) struct SnapshotShared {
     clear_epoch: u64,
     revoked: AtomicBool,
     engine_clear_epoch: Arc<AtomicU64>,
-    codec: Arc<dyn BlockCodec>,
+    pub(crate) codec: Arc<dyn BlockCodec>,
+    /// Decoded blocks for the snapshot's own reads. Lock order: this cache, then a block's
+    /// width memo; a memo is never held across a decode.
+    pub(crate) cache: Mutex<BlockCache>,
 }
 
 impl SnapshotShared {
@@ -69,6 +86,7 @@ impl SnapshotShared {
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, Ordering::Release);
         *lock(&self.view) = None;
+        lock(&self.cache).clear();
     }
 }
 
@@ -83,7 +101,7 @@ impl HistorySnapshot {
             || self.0.engine_clear_epoch.load(Ordering::Acquire) != self.0.clear_epoch
     }
 
-    fn view(&self) -> Result<Arc<HistoryView>, ReadError> {
+    pub(crate) fn view(&self) -> Result<Arc<HistoryView>, ReadError> {
         if self.is_stale() {
             return Err(ReadError::Revoked);
         }
@@ -114,8 +132,28 @@ impl HistorySnapshot {
         lock(&self.0.view).as_ref().map_or(0, |v| v.tail_epoch)
     }
 
-    /// Line `id`; `Ok(None)` outside `first_line..sealed_end`.
+    /// Line `id` through the snapshot's own 1 MiB cache; `Ok(None)` outside `first_line..sealed_end`.
     pub fn line(&self, id: LineId) -> Result<Option<FrozenLine>, ReadError> {
+        let mut cache = lock(&self.0.cache);
+        self.line_cached(id, &mut cache)
+    }
+
+    /// Block cache counters of the snapshot's own cache.
+    pub fn cache_stats(&self) -> CacheStats {
+        let c = lock(&self.0.cache);
+        CacheStats {
+            bytes: c.bytes(),
+            decodes: c.decodes(),
+            hits: c.hits(),
+        }
+    }
+
+    /// Line `id` read through the caller's cache; `Ok(None)` outside `first_line..sealed_end`.
+    pub fn line_cached(
+        &self,
+        id: LineId,
+        cache: &mut BlockCache,
+    ) -> Result<Option<FrozenLine>, ReadError> {
         let view = self.view()?;
         let raw = id.get();
         if raw < view.first_line || raw >= view.sealed_end {
@@ -129,7 +167,9 @@ impl HistorySnapshot {
             end_line: id_of(entry.end()),
         };
         let local = usize::try_from(raw.saturating_sub(entry.start)).map_err(|_| corrupt)?;
-        let block = entry.block.decode(&*self.0.codec).map_err(|_| corrupt)?;
+        let block = cache
+            .get(&entry.block, &*self.0.codec)
+            .map_err(|_| corrupt)?;
         let l = block.line(local).ok_or(corrupt)?;
         Ok(Some(FrozenLine {
             id,
@@ -157,6 +197,7 @@ impl Publisher {
             first_line: first,
             sealed_end: first,
             tail_epoch: 0,
+            index: Mutex::new(None),
         };
         Publisher {
             current: Arc::new(view),
@@ -180,6 +221,11 @@ impl Publisher {
         self.clear_epoch.load(Ordering::Acquire)
     }
 
+    /// A handle to the shared clear epoch.
+    pub(crate) fn clear_epoch_handle(&self) -> super::ClearEpoch {
+        super::ClearEpoch(Arc::clone(&self.clear_epoch))
+    }
+
     /// Revokes every snapshot taken so far.
     pub(crate) fn bump_clear_epoch(&self) {
         self.clear_epoch.fetch_add(1, Ordering::AcqRel);
@@ -199,8 +245,14 @@ impl Publisher {
             first_line,
             sealed_end,
             tail_epoch,
+            index: Mutex::new(None),
         });
         self.held.settle();
+    }
+
+    /// The view readers get right now, without registering a snapshot.
+    pub(crate) fn current(&self) -> Arc<HistoryView> {
+        Arc::clone(&self.current)
     }
 
     pub(crate) fn snapshot(&mut self) -> HistorySnapshot {
@@ -211,6 +263,7 @@ impl Publisher {
             revoked: AtomicBool::new(false),
             engine_clear_epoch: Arc::clone(&self.clear_epoch),
             codec: Arc::clone(&self.codec),
+            cache: Mutex::new(BlockCache::new(MIN_CACHE_BYTES)),
         });
         self.held.register(&shared);
         HistorySnapshot(shared)

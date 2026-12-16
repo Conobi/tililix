@@ -1,5 +1,7 @@
 //! Cells, styles, grids, scroll and erase, frozen scrollback blocks, history, resize and anchors.
 
+pub mod anchor;
+pub mod batch;
 pub mod block;
 pub mod budget;
 pub mod cell;
@@ -10,6 +12,7 @@ mod hash;
 pub mod history;
 pub mod ids;
 pub mod kernels;
+pub mod line_api;
 pub mod notice;
 pub mod resize;
 pub mod screen;
@@ -18,8 +21,13 @@ pub mod stamp;
 pub mod style;
 pub mod tables;
 pub mod usage;
+pub mod view;
 pub mod wrap;
 
+pub use anchor::{
+    Anchor, AnchorError, AnchorEvent, AnchorPolicy, AnchorQuota, AnchorState, DropReason,
+    HOST_ANCHORS, MAX_ANCHORS, ROWS_ABOVE_CAP,
+};
 pub use budget::{
     cluster_fits, ClusterBudget, LinkBudget, StyleBudget, TableBudgets, MAX_CLUSTER_BYTES,
     MAX_CLUSTER_SCALARS,
@@ -32,9 +40,15 @@ pub use grid::{
     RowFlags, RowPrompt, Size, SizeError, Stats, MAX_GRID_CELLS,
 };
 pub use history::{
-    BudgetError, HistoryBudget, HistoryMode, HistorySnapshot, HistoryState, HistoryView, ReadError,
+    BudgetError, ClearEpoch, HistoryBudget, HistoryMode, HistorySnapshot, HistoryState,
+    HistoryView, ReadError,
 };
 pub use ids::{Gen, LineId, Pos, RowKey, RowUid};
+pub use line_api::{
+    BlockCache, LineBounds, LineCell, LineRead, LineResume, LineSource, LineWindow, LocateLimits,
+    LocateResume, Located, ReadLimits, RowCount, RowRef, RowSpan, ScreenLines, WidthProgress,
+    WidthStep, DEFAULT_CACHE_BYTES, MAX_READ_BYTES, MIN_CACHE_BYTES,
+};
 pub use notice::{EventFlags, Notice, NoticeKind, NoticeQueue, NoticeRegion, NOTICE_QUEUE_MAX};
 pub use resize::{
     cells_of_line, choose_window, place_cells, CursorTrack, PlacedRow, PromptRedraw, ResizeError,
@@ -48,3 +62,4 @@ pub use tables::{
     LinkRef, Marks, SkipReason, SweepOutcome, SweepReport, TableSnapshot, TableUsage, Tables,
 };
 pub use usage::MemoryUsage;
+pub use view::{HeldRow, RowSink, ViewPlan, ViewTop};

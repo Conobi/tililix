@@ -4,6 +4,7 @@ use super::{Screen, ScrollReport};
 use crate::storage::grid::{Fill, Region, Shift};
 use crate::storage::screen_key::ScreenKey;
 use crate::storage::tables::Tables;
+use crate::storage::DropReason;
 
 /// The report of an operation that changed nothing.
 fn no_scroll(region: Region) -> ScrollReport {
@@ -96,6 +97,9 @@ impl Screen {
             self.grid.scroll_rows(shift, &mut leaving);
             for (slot, row) in leaving.drain(..) {
                 self.departed.push(slot);
+                if self.anchors.has_rows() {
+                    self.anchor_row_left(row.uid(), into_history);
+                }
                 if into_history {
                     self.lines.leave(&row);
                     self.push_pending(row);
@@ -104,6 +108,15 @@ impl Screen {
                 }
             }
             self.leaving = leaving;
+            if !self.anchor_leaving.is_empty() {
+                let pruned = up && history_ok && r.top == 0;
+                let reason = if pruned {
+                    DropReason::Pruned
+                } else {
+                    DropReason::Discarded
+                };
+                self.anchors_leave(up, r, reason);
+            }
         } else {
             self.grid.scroll_band(r, n, up, fill);
         }

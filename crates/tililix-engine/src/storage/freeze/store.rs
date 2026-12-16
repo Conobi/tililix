@@ -1,5 +1,6 @@
 //! The frozen store: sealed blocks, the open tail, line ids and the read seam.
 
+use super::raw::RawLedger;
 use super::tail::OpenTail;
 use super::{FreezeLimits, FreezeReport};
 use crate::storage::block::{Block, LineFlags, StyledRun};
@@ -44,6 +45,10 @@ pub struct Frozen {
     pub(super) tail_epoch: u64,
     pub(super) corrupt_blocks: u64,
     pub(super) publisher: Publisher,
+    /// Decoded blocks for `line`; the store is `Send` but not `Sync`, so a `RefCell` serves.
+    pub(super) cache: std::cell::RefCell<crate::storage::line_api::BlockCache>,
+    pub(super) raw: RawLedger,
+    pub(super) stored_hint: u64,
 }
 
 impl Frozen {
@@ -63,6 +68,11 @@ impl Frozen {
             tail_epoch: 0,
             corrupt_blocks: 0,
             publisher,
+            cache: std::cell::RefCell::new(crate::storage::line_api::BlockCache::new(
+                crate::storage::line_api::DEFAULT_CACHE_BYTES,
+            )),
+            raw: RawLedger::default(),
+            stored_hint: u64::MAX,
         }
     }
 
@@ -80,6 +90,11 @@ impl Frozen {
     /// tail compare it.
     pub fn tail_epoch(&self) -> u64 {
         self.tail_epoch
+    }
+
+    /// A shared handle to the clear epoch, readable without the store.
+    pub fn clear_epoch_handle(&self) -> crate::storage::history::ClearEpoch {
+        self.publisher.clear_epoch_handle()
     }
 
     /// Bumps on ED3, RIS and history off: every older snapshot is revoked.
@@ -153,6 +168,29 @@ impl Frozen {
         self.tail.closed_text_bytes()
     }
 
+    /// Staged plain lines not yet encoded (they count as closed lines).
+    pub fn staged_lines(&self) -> usize {
+        self.tail.staged_lines()
+    }
+
+    /// Bytes the staged lines hold (text plus four per line).
+    pub fn staged_bytes(&self) -> u64 {
+        self.tail.staged_bytes()
+    }
+
+    /// Encodes up to `max_lines` staged lines (oldest first); the report says how many.
+    pub fn flush_stage(&mut self, max_lines: usize) -> FreezeReport {
+        let mut report = FreezeReport::default();
+        self.tail.flush_stage(max_lines, &mut report);
+        self.advance(&mut report, 0);
+        report
+    }
+
+    /// Payload bytes of the closed lines in the open tail's writer.
+    pub fn tail_closed_payload(&self) -> usize {
+        self.tail.closed_payload_len()
+    }
+
     /// Whether an unfinished line is held.
     pub fn has_open_line(&self) -> bool {
         self.tail.has_open_line()
@@ -175,7 +213,8 @@ impl Frozen {
         let i = self.blocks.find(raw)?;
         let entry = self.blocks.get(i)?;
         let local = usize::try_from(raw.saturating_sub(entry.start)).ok()?;
-        Some(entry.block.decode(&*self.codec).and_then(|d| {
+        let decoded = self.cache.borrow_mut().get(&entry.block, &*self.codec);
+        Some(decoded.and_then(|d| {
             let l = d.line(local).ok_or(CodecError::Corrupt)?;
             Ok(FrozenLine {
                 id,
@@ -185,6 +224,22 @@ impl Frozen {
                 runs: l.styled_runs(),
             })
         }))
+    }
+
+    /// Cells of stored line `id`, read from resident metadata only (no decode).
+    pub fn line_cells(&self, id: LineId) -> Option<u32> {
+        let raw = id.get();
+        if raw < self.first_line || raw >= self.next_line {
+            return None;
+        }
+        if raw >= self.sealed_end {
+            let i = usize::try_from(raw.checked_sub(self.sealed_end)?).ok()?;
+            return self.tail.closed_line(i).map(|w| w.cells);
+        }
+        let i = self.blocks.find(raw)?;
+        let entry = self.blocks.get(i)?;
+        let local = usize::try_from(raw.saturating_sub(entry.start)).ok()?;
+        entry.block.cells(local)
     }
 
     /// The unfinished line (id `frozen_end`), decoded; `None` when no line is open.
@@ -201,6 +256,69 @@ impl Frozen {
                 v.palette,
                 v.links,
             ),
+        })
+    }
+
+    /// Blocks decoded through the store's own cache so far.
+    pub fn blocks_decoded(&self) -> u64 {
+        self.cache.borrow().decodes()
+    }
+
+    /// Scans the sealed blocks not yet exact at `width` within `step`, through the store's cache.
+    pub(crate) fn advance_widths(
+        &self,
+        width: u16,
+        step: crate::storage::line_api::WidthStep,
+    ) -> crate::storage::line_api::WidthProgress {
+        let (view, codec) = self.reader_parts();
+        crate::storage::line_api::advance_blocks(
+            &view.list,
+            &*codec,
+            &mut self.cache.borrow_mut(),
+            width,
+            step,
+        )
+    }
+
+    /// The published view and the codec: what a reader needs besides the tail.
+    pub(crate) fn reader_parts(
+        &self,
+    ) -> (
+        crate::sync::Arc<crate::storage::history::HistoryView>,
+        crate::sync::Arc<dyn BlockCodec>,
+    ) {
+        (
+            self.publisher.current(),
+            crate::sync::Arc::clone(&self.codec),
+        )
+    }
+
+    /// Appends the closed tail lines (ids `sealed_end..frozen_end`) as plain text; `None` when
+    /// a reserve fails.
+    pub(crate) fn tail_texts(
+        &self,
+        out: &mut Vec<crate::storage::line_api::LineText>,
+    ) -> Option<()> {
+        let n = usize::try_from(self.next_line.saturating_sub(self.sealed_end)).ok()?;
+        out.try_reserve(n).ok()?;
+        for i in 0..n {
+            let w = self.tail.closed_line(i)?;
+            out.push(crate::storage::line_api::LineText {
+                text: String::from_utf8_lossy(w.text).into_owned(),
+                cells: w.cells,
+                flags: w.flags,
+            });
+        }
+        Some(())
+    }
+
+    /// The unfinished line as plain text.
+    pub(crate) fn open_text(&self) -> Option<crate::storage::line_api::LineText> {
+        let v = self.tail.open_view()?;
+        Some(crate::storage::line_api::LineText {
+            text: String::from_utf8_lossy(v.text).into_owned(),
+            cells: v.cells,
+            flags: v.flags,
         })
     }
 
@@ -274,23 +392,25 @@ impl Frozen {
     pub(super) fn advance(&mut self, report: &mut FreezeReport, lines_before: u64) {
         let closed = report.lines_closed.saturating_sub(lines_before);
         self.next_line = self.next_line.saturating_add(closed);
+        if !self.tail.has_ready() {
+            return;
+        }
         let compress = self.tail.limits().compress_at_seal;
         let max = self.tail.limits().inline_compress_bytes();
         let ready: Vec<Block> = self.tail.drain_ready().collect();
         let sealed_any = !ready.is_empty();
         for block in ready {
             let start = self.sealed_end;
-            let block = match compress
-                .then(|| (block.raw_len() <= max).then(|| block.compressed(&*self.codec)))
-                .flatten()
-                .flatten()
-            {
+            let attempted = compress && block.raw_len() <= max;
+            let block = match attempted.then(|| block.compressed(&*self.codec)).flatten() {
                 Some(packed) => {
                     report.blocks_compressed = report.blocks_compressed.saturating_add(1);
                     packed
                 }
                 None => block,
             };
+            let raw_bytes = (!block.is_packed() && !attempted)
+                .then(|| u64::try_from(block.stored_len()).unwrap_or(u64::MAX));
             self.sealed_end = self
                 .sealed_end
                 .saturating_add(u64::try_from(block.line_count()).unwrap_or(u64::MAX));
@@ -303,8 +423,14 @@ impl Frozen {
             if self.blocks.push_back(entry) {
                 self.chunks_copied = self.chunks_copied.saturating_add(1);
             }
+            if let Some(bytes) = raw_bytes {
+                self.raw.push(start, bytes);
+            }
         }
-        if sealed_any {
+        let step = self.enforce_raw_cap();
+        report.blocks_compressed = report.blocks_compressed.saturating_add(step.blocks);
+        report.compressed_bytes = report.compressed_bytes.saturating_add(step.bytes);
+        if sealed_any || step.blocks > 0 {
             self.publish();
         }
     }

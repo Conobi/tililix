@@ -50,6 +50,13 @@ pub struct Screen {
     pub(crate) mode: HistoryMode,
     pub(crate) notices: NoticeQueue,
     pub(crate) frozen: Frozen,
+    pub(crate) anchors: crate::storage::anchor::Registry,
+    /// Uids of the rows a scroll discarded, awaiting `anchors_leave`.
+    pub(crate) anchor_leaving: Vec<crate::storage::ids::RowUid>,
+    /// Row counts of the newest closed lines, kept for `rows_above_live`.
+    pub(crate) above: std::cell::RefCell<Option<crate::storage::anchor::TailRows>>,
+    /// Times `above` was rebuilt.
+    pub(crate) above_builds: std::cell::Cell<u64>,
 }
 
 impl Screen {
@@ -74,6 +81,10 @@ impl Screen {
             },
             notices: NoticeQueue::default(),
             frozen: Frozen::new(LineId::ORIGIN, FreezeLimits::default(), Arc::new(Lz4Safe)),
+            anchors: crate::storage::anchor::Registry::default(),
+            anchor_leaving: Vec::new(),
+            above: std::cell::RefCell::new(None),
+            above_builds: std::cell::Cell::new(0),
         })
     }
 
@@ -161,6 +172,7 @@ impl Screen {
     pub fn stats(&self) -> Stats {
         let mut s = self.grid.stats();
         s.chunks_copied = self.frozen.chunks_copied();
+        s.blocks_decoded = self.frozen.blocks_decoded();
         s
     }
 
@@ -171,11 +183,6 @@ impl Screen {
     /// Slots of the rows that left the grid in the last scroll, in screen order.
     pub fn departed(&self) -> &[u16] {
         &self.departed
-    }
-
-    #[allow(dead_code)] // read by the freeze and history plans
-    pub(crate) fn lines(&self) -> LiveLines {
-        self.lines
     }
 
     #[allow(dead_code)] // written by the freeze and history plans
@@ -205,6 +212,7 @@ impl Screen {
             let Some(row) = self.pending.pop_oldest() else {
                 break;
             };
+            self.anchors_gone(row.uid(), crate::storage::DropReason::Pruned);
             self.grid.recycle(row);
             let stats = self.grid.stats_mut();
             stats.pending_dropped = stats.pending_dropped.saturating_add(1);

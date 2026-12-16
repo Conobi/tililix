@@ -1,81 +1,10 @@
-//! The slice of a screen that graphics needs, and the anchor types it speaks.
-//!
-//! Until storage's anchors exist these stand-ins have their shapes (an `Anchor` is a slot and
-//! a generation, a dropped anchor carries a reason), and only `graphics` names them: swapping
-//! them for storage's is one `pub use`.
+//! The slice of a screen that graphics needs. The anchor types are storage's; `ScreenPort` is
+//! what graphics asks of a screen.
 
 use std::ops::Range;
 
+pub use crate::storage::{Anchor, AnchorError, AnchorEvent, AnchorPolicy, AnchorState, DropReason};
 use crate::storage::{Pos, Region, ScrollReport, Size};
-
-/// A tracked position in a screen's lines; storage owns where it points.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Anchor {
-    slot: u32,
-    generation: u32,
-}
-
-impl Anchor {
-    /// An anchor value; only a screen implementation makes them.
-    pub const fn new(slot: u32, generation: u32) -> Anchor {
-        Anchor { slot, generation }
-    }
-
-    /// The slot number.
-    pub const fn slot(self) -> u32 {
-        self.slot
-    }
-
-    /// The generation of the slot.
-    pub const fn generation(self) -> u32 {
-        self.generation
-    }
-}
-
-/// Why storage dropped an anchor; Kitty treats every reason alike.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(missing_docs)] // the variant names are storage's reasons
-pub enum DropReason {
-    Pruned,
-    Cleared,
-    Discarded,
-    Stale,
-    RegionChanged,
-}
-
-/// What an anchor does when its line changes under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(missing_docs)] // the variant names are the policies
-pub enum AnchorPolicy {
-    DropOnChange,
-    ClampOnChange,
-}
-
-/// Where an anchor is now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(missing_docs)] // the variant names are the states
-pub enum AnchorState {
-    At(Pos),
-    Clamped(Pos),
-    Dropped(DropReason),
-}
-
-/// Why `track` refused.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(missing_docs)] // the variant names are the reasons
-pub enum AnchorError {
-    Full,
-    AlreadyPruned,
-}
-
-/// An anchor whose state changed, as storage reports it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct AnchorEvent {
-    /// The anchor.
-    pub anchor: Anchor,
-    /// Its new state.
-    pub state: AnchorState,
-}
 
 /// Where an eviction hands back the anchors of the placements it removes.
 pub trait AnchorSink {

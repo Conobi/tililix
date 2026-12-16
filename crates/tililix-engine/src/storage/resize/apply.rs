@@ -5,10 +5,12 @@ use super::fit::choose_window;
 use super::pull::Picked;
 use super::reflow::{collect_lines, map_cursor, place_line, Logical, SrcRow};
 use super::{CursorTrack, ResizeError, ResizeOpts, ResizeReport, MAX_THAW_ROWS};
+use crate::storage::anchor::Landing;
 use crate::storage::block::LineFlags;
 use crate::storage::cell::{Cell, Wide};
 use crate::storage::freeze::FreezeReport;
 use crate::storage::grid::{Grid, Row, RowFlags, RowPrompt, Size};
+use crate::storage::ids::RowUid;
 use crate::storage::screen::live::LiveLines;
 use crate::storage::screen::Screen;
 use crate::storage::screen_key::ScreenKey;
@@ -127,6 +129,7 @@ fn reflow_rows(
     old: Size,
     size: Size,
     tracks: &[CursorTrack],
+    heads: &[usize],
 ) -> Option<(Vec<NewRow>, Vec<Mapped>)> {
     if let Some(Thawed { cells: head, flags }) = thawed {
         let first = lines.first_mut()?;
@@ -153,7 +156,8 @@ fn reflow_rows(
     }
     // Tracks as (line, track, offset in line, old column, old rows of the line), by line.
     let mut todo: Vec<(usize, usize, usize, usize, usize)> = Vec::new();
-    todo.try_reserve_exact(tracks.len()).ok()?;
+    todo.try_reserve_exact(tracks.len().saturating_add(heads.len()))
+        .ok()?;
     for (i, t) in tracks.iter().enumerate() {
         let row = usize::from(t.row.min(old.rows.saturating_sub(1)));
         let li = firsts.partition_point(|&f| f <= row).saturating_sub(1);
@@ -168,13 +172,25 @@ fn reflow_rows(
         let col = usize::from(t.col.min(old.cols.saturating_sub(1)));
         todo.push((li, i, start.saturating_add(col), col, line.row_starts.len()));
     }
+    // Offsets in the rejoined open prefix: offsets of the first logical line.
+    let first_rows = lines.first().map_or(1, |l| l.row_starts.len());
+    for (k, &off) in heads.iter().enumerate() {
+        todo.push((0, tracks.len().saturating_add(k), off, 0, first_rows));
+    }
     todo.sort_unstable();
     let mut mapped: Vec<Mapped> = Vec::new();
-    mapped.try_reserve_exact(tracks.len()).ok()?;
+    mapped
+        .try_reserve_exact(tracks.len().saturating_add(heads.len()))
+        .ok()?;
     mapped.extend(tracks.iter().map(|t| Mapped {
         row: usize::from(t.row),
         col: t.col,
         pending: t.pending_wrap,
+    }));
+    mapped.extend(heads.iter().map(|_| Mapped {
+        row: 0,
+        col: 0,
+        pending: false,
     }));
     let mut rows: Vec<NewRow> = Vec::new();
     let mut next = 0_usize;
@@ -288,13 +304,30 @@ impl Screen {
             None
         };
         let rejoined = thawed.is_some();
+        // Anchors travel as extra tracks through the same mapping as the cursor; everything up
+        // to the commit point is read-only, so a refused resize moves none of them.
+        let probes = self.anchor_probes(rejoined).ok_or(ResizeError::TooLarge)?;
+        let mut all: Vec<CursorTrack> = Vec::new();
+        all.try_reserve_exact(tracks.len().saturating_add(probes.rows.len()))
+            .map_err(|_| ResizeError::TooLarge)?;
+        all.extend_from_slice(tracks);
+        all.extend(probes.rows.iter().map(|&(_, t)| t));
+        let mut head_offs: Vec<usize> = Vec::new();
+        head_offs
+            .try_reserve_exact(probes.heads.len())
+            .map_err(|_| ResizeError::TooLarge)?;
+        head_offs.extend(probes.heads.iter().map(|&(_, o)| o));
         let built = if (opts.reflow && wider) || rejoined {
-            copy_rows(&self.grid)
-                .and_then(|src| reflow_rows(collect_lines(&src), thawed, old, size, tracks))
+            copy_rows(&self.grid).and_then(|src| {
+                reflow_rows(collect_lines(&src), thawed, old, size, &all, &head_offs)
+            })
         } else {
-            cut_rows(&self.grid, size).zip(clamp_tracks(tracks, old, size))
+            cut_rows(&self.grid, size).zip(clamp_tracks(&all, old, size))
         };
-        let (mut rows, mapped) = built.ok_or(ResizeError::TooLarge)?;
+        let (mut rows, mapped_all) = built.ok_or(ResizeError::TooLarge)?;
+        // The first `tracks.len()` entries are the cursors; the rest are the anchors (live rows,
+        // then the open prefix). The blank-tail floor and the window use the cursors only.
+        let (mapped, anchor_mapped) = mapped_all.split_at(tracks.len().min(mapped_all.len()));
         if open && !rejoined {
             // The stored line stays open: the top row keeps continuing it.
             if let Some(first) = rows.first_mut() {
@@ -302,17 +335,26 @@ impl Screen {
             }
         }
         let floor = mapped.iter().map(|m| m.row).max().unwrap_or(0);
+        let full = rows.len();
         trim_blank_tail(&mut rows, floor);
+        let rows_len = rows.len();
         let last = rows.len().saturating_sub(1);
         let cursor = mapped.first().map_or(last, |m| m.row.min(last));
         let pull = opts.pull_history && keep_history && (rejoined || !open);
-        let win = choose_window(
-            rows.len(),
-            usize::from(size.rows),
-            cursor,
-            last.saturating_sub(cursor),
-            pull,
-        );
+        // A grid that does not get shorter keeps the blank rows that were under the cursor, as far as
+        // they fit: an empty screen does not slide over history. A shorter one cuts them first.
+        let (n, below) = if size.rows >= old.rows {
+            let room = usize::from(size.rows)
+                .saturating_sub(1)
+                .saturating_sub(cursor);
+            (
+                full,
+                full.saturating_sub(1).saturating_sub(cursor).min(room),
+            )
+        } else {
+            (rows.len(), last.saturating_sub(cursor))
+        };
+        let win = choose_window(n, usize::from(size.rows), cursor, below, pull);
         let picked = if win.want_pull > 0 {
             self.pick_rows(tables, win.want_pull, size.cols)
         } else {
@@ -326,6 +368,25 @@ impl Screen {
             prefix: cut_prefix,
         } = picked;
         let lead = pulled.len();
+        let prefix_cells = cut_prefix.as_ref().map_or(0, |p| p.cells);
+        let mut landings = self
+            .pulled_landings(&pulled, oldest, prefix_cells, size.cols)
+            .ok_or(ResizeError::TooLarge)?;
+        landings
+            .try_reserve(anchor_mapped.len())
+            .map_err(|_| ResizeError::TooLarge)?;
+        let slots = probes
+            .rows
+            .iter()
+            .map(|&(s, _)| s)
+            .chain(probes.heads.iter().map(|&(s, _)| s));
+        for (slot, m) in slots.zip(anchor_mapped) {
+            landings.push(Landing {
+                slot,
+                idx: lead.saturating_add(m.row),
+                col: m.col,
+            });
+        }
         let (lo, hi) = (
             win.start,
             win.start.saturating_add(win.keep).saturating_add(lead),
@@ -342,6 +403,10 @@ impl Screen {
         let mut shown: Vec<Row> = Vec::new();
         head.try_reserve_exact(lo)
             .map_err(|_| ResizeError::TooLarge)?;
+        let mut head_uids: Vec<RowUid> = Vec::new();
+        head_uids
+            .try_reserve_exact(lo)
+            .map_err(|_| ResizeError::TooLarge)?;
         shown
             .try_reserve_exact(hi.saturating_sub(lo))
             .map_err(|_| ResizeError::TooLarge)?;
@@ -351,6 +416,7 @@ impl Screen {
                 .mint_row(&nr.cells, nr.flags)
                 .map_err(|_| ResizeError::TooLarge)?;
             if i < lo {
+                head_uids.push(row.uid());
                 head.push(row);
             } else {
                 shown.push(row);
@@ -366,25 +432,28 @@ impl Screen {
         } else if rejoined {
             self.frozen.drop_open_line();
         }
+        self.land_anchors(&landings, &head_uids, lo, keep_history);
         let mut freeze = FreezeReport::default();
         self.frozen.begin_batch();
         for row in head {
             if keep_history {
+                let at = self.freeze_start(&row);
+                let cuts = freeze.pieces_cut;
                 self.frozen.freeze_row(&row, tables, &mut freeze);
+                self.land_frozen(at, freeze.pieces_cut.saturating_sub(cuts));
                 freeze.rows = freeze.rows.saturating_add(1);
             }
             self.grid.recycle(row);
         }
         self.after_freeze(&freeze);
         self.frozen.note(&freeze);
-        // anchors: the reflow inputs (`Logical::row_starts`, `PlacedRow::start`) are remapped here.
         self.lines = LiveLines {
             first: self.frozen.frozen_end(),
             prefix_cells: self.frozen.open_cells(),
         };
         self.bump_layout_gen();
         let bottom = usize::from(size.rows.saturating_sub(1));
-        for (t, m) in tracks.iter_mut().zip(&mapped) {
+        for (t, m) in tracks.iter_mut().zip(mapped) {
             let row = m.row.saturating_add(lead).saturating_sub(lo);
             t.row = u16::try_from(row.min(bottom)).unwrap_or(u16::MAX);
             t.col = m.col.min(size.cols.saturating_sub(1));
@@ -396,7 +465,8 @@ impl Screen {
             self.frozen.note_corrupt();
         }
         report.pull_stopped_at = stopped_at;
-        report.dropped_rows = u16::try_from(win.dropped).unwrap_or(u16::MAX);
+        let dropped = rows_len.saturating_sub(win.start.saturating_add(win.keep));
+        report.dropped_rows = u16::try_from(dropped).unwrap_or(u16::MAX);
         Ok(())
     }
 }

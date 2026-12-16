@@ -6,7 +6,7 @@ use crate::storage::tables::Tables;
 
 /// Whether the cell may be dropped from the end of a hard line: a default-style, unmarked
 /// blank (empty or a space). A spacer head is a blank; a spacer tail belongs to its wide cell.
-pub(super) fn trimmable(cell: &Cell) -> bool {
+pub(crate) fn trimmable(cell: &Cell) -> bool {
     cell.style() == StyleId::DEFAULT
         && cell.semantic() == Semantic::None
         && match cell.wide() {
@@ -19,7 +19,7 @@ pub(super) fn trimmable(cell: &Cell) -> bool {
 }
 
 /// Index after the last cell that must be kept; cells from `extent` on are known blank.
-pub(super) fn keep_end(cells: &[Cell], extent: u16) -> usize {
+pub(crate) fn keep_end(cells: &[Cell], extent: u16) -> usize {
     let mut end = cells.len().min(usize::from(extent));
     while end > 0 && cells.get(end.saturating_sub(1)).is_some_and(trimmable) {
         end = end.saturating_sub(1);
@@ -29,7 +29,7 @@ pub(super) fn keep_end(cells: &[Cell], extent: u16) -> usize {
 
 /// What one cell added to the line text.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Emitted {
+pub(crate) struct Emitted {
     /// Cells the cell adds to the unwrapped line (0 for a spacer).
     pub cells: u32,
     /// Every emitted byte is ASCII.
@@ -38,7 +38,7 @@ pub(super) struct Emitted {
     pub simple: bool,
 }
 
-fn push_scalar(out: &mut Vec<u8>, c: char) -> bool {
+pub(super) fn push_scalar(out: &mut Vec<u8>, c: char) -> bool {
     if c.is_ascii() {
         out.push(if c.is_ascii_control() {
             b' '
@@ -55,7 +55,7 @@ fn push_scalar(out: &mut Vec<u8>, c: char) -> bool {
 
 /// Appends the text of `cell` to `out`: controls and empty or dead cells become a space,
 /// a cluster is copied scalar by scalar, spacers add nothing.
-pub(super) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emitted {
+pub(crate) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emitted {
     let width = match cell.wide() {
         Wide::SpacerTail | Wide::SpacerHead => {
             return Emitted {
@@ -91,5 +91,40 @@ pub(super) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emit
         cells: width,
         ascii,
         simple,
+    }
+}
+
+/// Appends the text of a `SIMPLE` span: a SIMPLE cell holds one printable ASCII scalar or nothing, so its low
+/// byte is the character and zero is a blank.
+pub(super) fn narrow_simple(span: &[Cell], out: &mut Vec<u8>) {
+    let at = out.len();
+    out.resize(at.saturating_add(span.len()), b' ');
+    if let Some(dst) = out.get_mut(at..) {
+        for (byte, cell) in dst.iter_mut().zip(span) {
+            let low = u8::try_from(cell.content().bits() & 0xFF).unwrap_or(0);
+            *byte = if low == 0 { b' ' } else { low };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::cell::{CellFlags, Content};
+
+    #[test]
+    fn narrowing_maps_every_simple_cell() {
+        let mut cells = vec![Cell::EMPTY];
+        for b in 0x20_u8..=0x7E {
+            cells.push(Cell::new(
+                Content::scalar(char::from(b)),
+                StyleId::DEFAULT,
+                CellFlags::NONE,
+            ));
+        }
+        let mut out = Vec::new();
+        narrow_simple(&cells, &mut out);
+        assert_eq!(out[0], b' ');
+        assert!(out[1..].iter().copied().eq(0x20_u8..=0x7E));
     }
 }

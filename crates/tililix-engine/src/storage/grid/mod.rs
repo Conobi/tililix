@@ -27,7 +27,7 @@ use crate::storage::tables::{Marks, Tables};
 use order::Order;
 use row::RowMut;
 
-pub(crate) use row::{unwrapped_len, Row};
+pub(crate) use row::{unwrapped_len, Row, RowView};
 pub(crate) use shift::Shift;
 
 const SPARE_EXTRA_MIN: u64 = 2;

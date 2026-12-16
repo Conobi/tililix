@@ -345,6 +345,7 @@ fn the_tail_seals_at_the_line_cap_and_every_id_reads_back() {
 fn blocks_pack_at_seal_when_asked_and_read_back_the_same() {
     let on = FreezeLimits {
         seal_lines: 64,
+        compress_at_seal: true,
         ..FreezeLimits::default()
     };
     let off = FreezeLimits {
@@ -390,6 +391,7 @@ fn a_block_that_fails_to_decode_is_an_error_and_the_tail_still_reads() {
     }
     let limits = FreezeLimits {
         seal_lines: 64,
+        compress_at_seal: true,
         ..FreezeLimits::default()
     };
     let mut s = freeze_n(limits, 70);

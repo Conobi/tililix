@@ -47,6 +47,9 @@ impl Rig {
 
     /// Writes `text` from the cursor row, wrapping at the width, then line-feeds.
     pub fn line(&mut self, text: &str) {
+        if !text.is_ascii() {
+            return self.cluster_line(text);
+        }
         let cols = usize::from(self.s.size().cols);
         let bytes = text.as_bytes();
         let chunks: Vec<&[u8]> = if bytes.is_empty() {
@@ -69,6 +72,46 @@ impl Rig {
                 self.advance();
             }
         }
+        self.advance();
+    }
+
+    /// Prints non-ASCII text cluster by cluster, wrapping when a cluster does not fit; a wide
+    /// cluster that would straddle the edge moves to the next row (the gap stays blank).
+    fn cluster_line(&mut self, text: &str) {
+        use tililix_engine::storage::wrap::CLUSTER_LIMITS;
+        use tililix_engine::unicode::{clusters, WidthMode};
+        let cols = self.s.size().cols;
+        let (mut col, mut first) = (0_u16, true);
+        self.s
+            .grid_mut()
+            .set_row_flags(self.cur, RowFlags::EMPTY.with_wrap_continuation(false));
+        for (c, w) in clusters(text, WidthMode::Grapheme, CLUSTER_LIMITS) {
+            let w = u16::from(w.clamp(1, 2));
+            if col + w > cols {
+                self.s.grid_mut().set_row_flags(
+                    self.cur,
+                    RowFlags::EMPTY
+                        .with_wrap(true)
+                        .with_wrap_continuation(!first),
+                );
+                self.advance();
+                first = false;
+                col = 0;
+            }
+            let _ = self.s.grid_mut().put_cluster(
+                &mut self.t,
+                self.cur,
+                col,
+                c,
+                u8::try_from(w).unwrap_or(1),
+                D,
+                CellAttrs::NONE,
+            );
+            col += w;
+        }
+        self.s
+            .grid_mut()
+            .set_row_flags(self.cur, RowFlags::EMPTY.with_wrap_continuation(!first));
         self.advance();
     }
 

@@ -30,7 +30,10 @@ impl super::Screen {
             let Some(row) = self.pending.pop_oldest() else {
                 break;
             };
+            let at = self.freeze_start(&row);
+            let cuts_before = report.pieces_cut;
             self.frozen.freeze_row(&row, tables, &mut report);
+            self.land_frozen(at, report.pieces_cut.saturating_sub(cuts_before));
             report.rows = report.rows.saturating_add(1);
             self.grid.recycle(row);
         }
@@ -63,6 +66,10 @@ impl super::Screen {
     /// not continue it: afterwards `frozen_end` equals `first_live_line`.
     pub fn settle(&mut self, tables: &Tables) -> FreezeReport {
         let mut report = self.freeze_batch(usize::MAX, tables);
+        let flushed = self.frozen.flush_stage(usize::MAX);
+        self.after_freeze(&flushed);
+        self.frozen.note(&flushed);
+        report.merge(&flushed);
         if self.frozen.has_open_line() && !self.grid.row_flags(0).wrap_continuation() {
             // `freeze_batch` already applied and noted its own report: the closing counts go
             // through their own, so nothing is applied twice.
@@ -154,5 +161,31 @@ mod tests {
             200,
             "nothing vanishes unreported"
         );
+    }
+    /// Catches: the hard cap recycling a pending row while its anchors still point at its uid.
+    #[test]
+    fn a_row_dropped_by_the_hard_cap_drops_its_anchors_as_pruned() {
+        use crate::storage::{AnchorPolicy, AnchorState, DropReason};
+        let mut s = Screen::new(ScreenKey::Primary, Size { rows: 4, cols: 8 }).expect("screen");
+        s.set_max_pending_bytes(4 * 64);
+        let p = s.pos_of_cell(0, 0).expect("a position");
+        let a = s.track(p, AnchorPolicy::DropOnChange).expect("anchor");
+        let mut leaving = Vec::new();
+        for _ in 0..200 {
+            let shift = Shift {
+                top: 0,
+                bottom: 3,
+                n: 1,
+                up: true,
+                fill: Fill::BLANK,
+                reset_chains: false,
+            };
+            s.grid_mut().scroll_rows(shift, &mut leaving);
+            for (_, row) in leaving.drain(..) {
+                s.anchor_row_left(row.uid(), true);
+                s.push_pending(row);
+            }
+        }
+        assert_eq!(s.anchor_pos(a), AnchorState::Dropped(DropReason::Pruned));
     }
 }

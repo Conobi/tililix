@@ -7,6 +7,7 @@ use crate::storage::history::{
 use crate::storage::notice::{EventFlags, Notice, NoticeKind, NoticeRegion};
 use crate::storage::screen::live::LiveLines;
 use crate::storage::screen_key::ScreenKey;
+use crate::storage::DropReason;
 
 impl super::Screen {
     /// The history mode in force.
@@ -37,6 +38,7 @@ impl super::Screen {
                 ..*self.frozen.limits()
             };
             self.frozen.set_limits(limits);
+            self.frozen.set_stored_hint(b.max_stored_bytes());
         }
     }
 
@@ -51,11 +53,16 @@ impl super::Screen {
     /// Replaces the budget and prunes at once; the mode becomes `On`.
     pub fn set_history_budget(&mut self, budget: HistoryBudget) {
         self.set_history_mode(HistoryMode::On(budget));
-        self.prune_history();
+        self.prune_history_for(DropReason::Cleared);
     }
 
     /// Enforces the current budget after a freeze or a budget change. O(1) when under both limits.
     pub(crate) fn prune_history(&mut self) {
+        self.prune_history_for(DropReason::Pruned);
+    }
+
+    /// Prunes to the budget; anchors below the new floor drop with `reason`.
+    fn prune_history_for(&mut self, reason: DropReason) {
         let HistoryMode::On(b) = self.mode else {
             return;
         };
@@ -64,7 +71,7 @@ impl super::Screen {
             max_stored_bytes: b.max_stored_bytes(),
         };
         if let Some(p) = self.frozen.prune(caps) {
-            // anchors: drop everything below `p.new_first` here once anchors exist.
+            self.anchors_prune(crate::storage::freeze::id_of(p.new_first), reason);
             self.post(NoticeKind::Pruned, p.old_first, p.new_first);
         }
     }
@@ -96,6 +103,7 @@ impl super::Screen {
             mode: self.mode,
             first_line: f.first_line(),
             frozen_end: f.frozen_end(),
+            sealed_end: f.sealed_end(),
             lines: f.lines(),
             stored_bytes: f.stored_bytes(),
             clear_epoch: f.clear_epoch(),
@@ -128,6 +136,7 @@ impl super::Screen {
     /// ED3: drops the open prefix, the pending ring (never frozen) and every stored line; ids
     /// keep rising and every snapshot is revoked.
     pub fn erase_scrollback(&mut self) {
+        self.anchors_clear(DropReason::Cleared);
         self.reconcile_lines();
         while let Some(row) = self.pending.pop_oldest() {
             self.grid.recycle(row);
@@ -143,7 +152,6 @@ impl super::Screen {
             prefix_cells: 0,
         };
         self.grid.bump_live_epoch();
-        // anchors: drop everything below `next` here once anchors exist (reason Cleared).
         self.post(NoticeKind::Cleared, old_first, old_end.max(next.get()));
     }
 
@@ -163,6 +171,7 @@ impl super::Screen {
     /// RIS: ED3 plus a blank live grid. The id clock continues.
     pub fn reset(&mut self) {
         self.erase_scrollback();
+        self.anchors_clear_live(DropReason::Cleared);
         self.grid.blank_all();
         self.departed.clear();
         self.layout_gen = self.layout_gen.saturating_add(1);

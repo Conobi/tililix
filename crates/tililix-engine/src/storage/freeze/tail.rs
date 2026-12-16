@@ -1,6 +1,6 @@
 //! The open tail: the open line, the trim and keep rules, pieces, and sealing.
 
-use super::row::{emit_cell, keep_end};
+use super::row::{emit_cell, keep_end, narrow_simple, push_scalar};
 use super::{FreezeLimits, FreezeReport, FrozenLine};
 use crate::storage::block::{
     Block, BlockWriter, LineFlags, LinkOwned, PaletteEntry, WriterLine, PIECE_PAYLOAD_BYTES,
@@ -10,6 +10,9 @@ use crate::storage::cell::{Cell, Semantic, Wide};
 use crate::storage::grid::{Row, RowFlags, RowPrompt};
 use crate::storage::style::StyleId;
 use crate::storage::tables::Tables;
+
+/// Most payload bytes one plain scalar can add: four of text and two five-byte varints of a style run.
+const RUN_CELL_BYTES: usize = 14;
 
 /// Slots of the style cache: enough for the few styles alternating inside a line.
 const STYLE_CACHE_SLOTS: usize = 8;
@@ -95,6 +98,12 @@ pub(crate) struct OpenTail {
     limits: FreezeLimits,
     /// Direct-mapped by style id: `(style, mark, palette index, has link)`.
     style_cache: [Option<(StyleId, Semantic, u32, bool)>; STYLE_CACHE_SLOTS],
+    /// Text of staged plain lines, oldest first (encoded ones stay until compaction).
+    stage_text: Vec<u8>,
+    /// Cumulative end offsets of the staged lines in `stage_text`.
+    stage_ends: Vec<u32>,
+    /// Staged lines already encoded and not yet compacted away.
+    stage_head: usize,
 }
 
 impl OpenTail {
@@ -107,6 +116,9 @@ impl OpenTail {
             piece_base: 0,
             limits: limits.clamped(),
             style_cache: [None; STYLE_CACHE_SLOTS],
+            stage_text: Vec::new(),
+            stage_ends: Vec::new(),
+            stage_head: 0,
         }
     }
 
@@ -153,16 +165,51 @@ impl OpenTail {
         })
     }
 
+    /// Closed line `i` of the tail: writer lines first, then staged lines.
     pub(crate) fn closed_line(&self, i: usize) -> Option<WriterLine<'_>> {
-        self.writer.closed_line(i)
+        let w = self.writer.closed_lines();
+        if i < w {
+            return self.writer.closed_line(i);
+        }
+        let j = self.stage_head.saturating_add(i.saturating_sub(w));
+        let (start, end) = self.stage_bounds(j)?;
+        let (palette, links) = self.writer.tables();
+        Some(WriterLine {
+            text: self.stage_text.get(start..end)?,
+            cells: u32::try_from(end.saturating_sub(start)).unwrap_or(u32::MAX),
+            flags: plain_flags(),
+            run_bytes: &[],
+            run_count: 0,
+            palette,
+            links,
+        })
     }
 
+    /// Text bytes of the closed lines, staged ones included.
     pub(crate) fn closed_text_bytes(&self) -> u64 {
-        self.writer.closed_text_bytes()
+        self.writer
+            .closed_text_bytes()
+            .saturating_add(self.staged_bytes())
     }
 
     pub(crate) fn held_bytes(&self) -> u64 {
-        self.writer.held_bytes()
+        let stage = self
+            .stage_text
+            .capacity()
+            .saturating_add(self.stage_ends.capacity().saturating_mul(4));
+        self.writer
+            .held_bytes()
+            .saturating_add(u64::try_from(stage).unwrap_or(u64::MAX))
+    }
+
+    /// Payload bytes of the closed lines in the writer (the seal trigger).
+    pub(crate) fn closed_payload_len(&self) -> usize {
+        self.writer.closed_payload_len()
+    }
+
+    /// Whether a sealed block waits for the store.
+    pub(crate) fn has_ready(&self) -> bool {
+        !self.ready.is_empty()
     }
 
     pub(crate) fn drain_ready(&mut self) -> std::vec::Drain<'_, Block> {
@@ -187,7 +234,9 @@ impl OpenTail {
                 <= PIECE_PAYLOAD_BYTES
     }
 
-    fn start_line(&mut self, flags: LineFlags) {
+    /// Opens a line; the stage is encoded first so staged lines stay before it.
+    fn start_line(&mut self, flags: LineFlags, report: &mut FreezeReport) {
+        self.flush_stage(usize::MAX, report);
         self.piece_base = self.writer.payload_len();
         self.style_cache = [None; STYLE_CACHE_SLOTS];
         self.line = Some(OpenLine::new(flags));
@@ -216,11 +265,7 @@ impl OpenTail {
         }
         self.writer.close_line(line.cells, flags, line.runs);
         report.lines_closed = report.lines_closed.saturating_add(1);
-        if self.writer.closed_lines() >= self.limits.seal_lines
-            || self.writer.closed_payload_len() >= self.limits.seal_payload
-        {
-            self.seal(report);
-        }
+        self.seal_if_due(report);
     }
 
     /// Seals the closed lines into a block. Refuses (returns false) while a line is open: the
@@ -240,14 +285,14 @@ impl OpenTail {
     /// Starts the open line from a decoded line: text, runs re-interned in this writer's
     /// palette, counts and flags (the ASCII, simple and link bits go back into the open-line
     /// fields `close_open` reads).
-    fn load(&mut self, line: &FrozenLine) {
+    fn load(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
         let has = |f: LineFlags| line.flags.has(f);
         let base = line
             .flags
             .without(LineFlags::ASCII)
             .without(LineFlags::SIMPLE_WIDTH)
             .without(LineFlags::HAS_LINK);
-        self.start_line(base);
+        self.start_line(base, report);
         self.writer
             .text_mut()
             .extend_from_slice(line.text.as_bytes());
@@ -277,7 +322,7 @@ impl OpenTail {
     /// Appends a decoded line as a closed line (sealing when a limit is reached).
     pub(crate) fn push_decoded(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
         self.close_open(false, LineFlags::empty(), report);
-        self.load(line);
+        self.load(line, report);
         self.close_open(false, LineFlags::empty(), report);
     }
 
@@ -285,14 +330,14 @@ impl OpenTail {
     /// keep point is the whole line.
     pub(crate) fn reopen(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
         self.close_open(false, LineFlags::empty(), report);
-        self.load(line);
+        self.load(line, report);
         self.snapshot_keep();
     }
 
     /// Closes one empty hard line.
     pub(crate) fn push_blank_hard(&mut self, report: &mut FreezeReport) {
         self.close_open(false, LineFlags::empty(), report);
-        self.start_line(LineFlags::empty());
+        self.start_line(LineFlags::empty(), report);
         self.close_open(false, LineFlags::empty(), report);
     }
 
@@ -305,7 +350,7 @@ impl OpenTail {
         let carry = LineFlags::from_bits(inherit).unwrap_or_default();
         self.close_open(false, LineFlags::CONTINUES, report);
         report.pieces_cut = report.pieces_cut.saturating_add(1);
-        self.start_line(carry);
+        self.start_line(carry, report);
     }
 
     fn snapshot_keep(&mut self) {
@@ -324,12 +369,18 @@ impl OpenTail {
     /// Appends one pending row to the open line, closing the previous line first when the row
     /// does not continue it, and closing this one when the row does not wrap.
     pub(crate) fn append_row(&mut self, row: &Row, tables: &Tables, report: &mut FreezeReport) {
+        if self.stage_row(row) {
+            report.lines_closed = report.lines_closed.saturating_add(1);
+            report.simple_rows = report.simple_rows.saturating_add(1);
+            self.flush_over_budget(report);
+            return;
+        }
         let flags = row.flags();
         if !(self.line.is_some() && flags.wrap_continuation()) {
             self.close_open(true, LineFlags::empty(), report);
         }
         if self.line.is_none() {
-            self.start_line(first_row_flags(flags));
+            self.start_line(first_row_flags(flags), report);
         }
         let cells = row.cells();
         let keep = keep_end(cells, row.extent());
@@ -361,9 +412,73 @@ impl OpenTail {
             report.simple_rows = report.simple_rows.saturating_add(1);
             return;
         }
-        for cell in span {
+        let mut done = 0;
+        if self.fits_run(span.len()) {
+            done = self.append_run(span, tables);
+            report.run_cells = report
+                .run_cells
+                .saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
+        }
+        for cell in span.get(done..).unwrap_or(&[]) {
             self.append_cell(cell, tables, report);
         }
+    }
+
+    /// Whether `cells` plain scalars cannot reach a limit: each adds at most 4 text bytes and one style run of
+    /// at most `RUN_ENTRY_BYTES` (two varints).
+    fn fits_run(&self, cells: usize) -> bool {
+        self.writer
+            .open_text_len()
+            .saturating_add(cells.saturating_mul(4))
+            <= self.limits.max_line_bytes
+            && self
+                .piece_payload()
+                .saturating_add(cells.saturating_mul(RUN_CELL_BYTES))
+                .saturating_add(PIECE_SLACK_BYTES)
+                <= PIECE_PAYLOAD_BYTES
+    }
+
+    /// Appends the leading plain scalars of a span that `fits_run` cleared, up to the first cluster, and returns
+    /// how many cells it took: scalars go straight to the text and the style is noted only when it changes. A
+    /// cluster can be long and cuts pieces, so the caller finishes the span on the per-cell path.
+    fn append_run(&mut self, span: &[Cell], tables: &Tables) -> usize {
+        let mut last: Option<(StyleId, Semantic)> = None;
+        let mut taken = 0_usize;
+        for cell in span {
+            let wide = cell.wide();
+            if matches!(wide, Wide::SpacerTail | Wide::SpacerHead) {
+                taken = taken.saturating_add(1);
+                continue;
+            }
+            if cell.cluster_index().is_some() {
+                break;
+            }
+            taken = taken.saturating_add(1);
+            let key = (cell.style(), cell.semantic());
+            if last != Some(key) {
+                self.note_style(key.0, key.1, tables);
+                last = Some(key);
+            }
+            let cells = if wide == Wide::Wide { 2 } else { 1 };
+            let (ascii, simple) = match cell.scalar() {
+                Some(c) => (
+                    push_scalar(self.writer.text_mut(), c),
+                    cells == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'),
+                ),
+                None => {
+                    self.writer.text_mut().push(b' ');
+                    (true, cells == 1)
+                }
+            };
+            if let Some(line) = self.line.as_mut() {
+                line.cells = line.cells.saturating_add(cells);
+                line.ascii &= ascii;
+                line.simple &= simple;
+            }
+        }
+        debug_assert!(self.writer.open_text_len() <= self.limits.max_line_bytes);
+        debug_assert!(self.piece_payload() <= PIECE_PAYLOAD_BYTES);
+        taken
     }
 
     /// Appends the cells of a SIMPLE row: ASCII scalars and empty cells, all in the row's one style.
@@ -409,12 +524,18 @@ impl OpenTail {
                 return (idx, linked);
             }
         }
+        let epoch = tables.epoch();
+        if let Some(hit) = self.writer.memo_get(style.get(), semantic, epoch) {
+            return hit;
+        }
         let st = tables.style(style);
         let (link, linked) = match tables.link(st.link) {
             Some(l) => (self.writer.intern_link(l.id, l.uri), true),
             None => (0, false),
         };
         let idx = self.writer.intern_style(st, link, semantic);
+        self.writer
+            .memo_set(style.get(), semantic, epoch, idx, linked);
         if let Some(entry) = self.style_cache.get_mut(slot) {
             *entry = Some((style, semantic, idx, linked));
         }
@@ -475,5 +596,149 @@ impl OpenTail {
         line.cells = line.cells.saturating_add(em.cells);
         line.ascii &= em.ascii;
         line.simple &= em.simple;
+    }
+}
+
+const FLUSH_STEP_LINES: usize = 4_096;
+
+fn plain_flags() -> LineFlags {
+    LineFlags::empty()
+        .with(LineFlags::ASCII)
+        .with(LineFlags::SIMPLE_WIDTH)
+}
+
+impl OpenTail {
+    /// Staged lines not yet encoded.
+    pub(crate) fn staged_lines(&self) -> usize {
+        self.stage_ends.len().saturating_sub(self.stage_head)
+    }
+
+    /// Bytes the staged lines hold: their text plus four per line for the end offset, so a flood of blank
+    /// lines is bounded too.
+    pub(crate) fn staged_bytes(&self) -> u64 {
+        let end = self.stage_ends.last().copied().unwrap_or(0);
+        let head = self
+            .stage_head
+            .checked_sub(1)
+            .and_then(|i| self.stage_ends.get(i))
+            .copied()
+            .unwrap_or(0);
+        let lines = u64::try_from(self.staged_lines()).unwrap_or(u64::MAX);
+        u64::from(end.saturating_sub(head)).saturating_add(lines.saturating_mul(4))
+    }
+
+    /// Bounds of staged line `j` (an absolute index into `stage_ends`).
+    fn stage_bounds(&self, j: usize) -> Option<(usize, usize)> {
+        let end = usize::try_from(*self.stage_ends.get(j)?).ok()?;
+        let start = match j.checked_sub(1) {
+            None => 0,
+            Some(p) => usize::try_from(*self.stage_ends.get(p)?).ok()?,
+        };
+        Some((start, end))
+    }
+
+    /// Whether `keep` text bytes may become a plain line without a piece cut.
+    fn fits_plain(&self, keep: usize) -> bool {
+        keep <= self.limits.max_line_bytes
+            && keep.saturating_add(PIECE_SLACK_BYTES) <= PIECE_PAYLOAD_BYTES
+    }
+
+    /// Narrows a hard, SIMPLE, default-style, unmarked row into the stage. `false` leaves everything unchanged.
+    pub(crate) fn stage_row(&mut self, row: &Row) -> bool {
+        let flags = row.flags();
+        if self.limits.max_staged_bytes == 0
+            || !self.limits.use_simple_flag
+            || self.line.is_some()
+            || !flags.simple()
+            || flags.wrap()
+            || flags.wrap_continuation()
+            || row.text_style() != StyleId::DEFAULT
+            || first_row_flags(flags).bits() != 0
+        {
+            return false;
+        }
+        let keep = keep_end(row.cells(), row.extent());
+        let Some(span) = row.cells().get(..keep) else {
+            return false;
+        };
+        if !self.fits_plain(keep) {
+            return false;
+        }
+        let Some(end) = u32::try_from(self.stage_text.len().saturating_add(keep)).ok() else {
+            return false;
+        };
+        narrow_simple(span, &mut self.stage_text);
+        self.stage_ends.push(end);
+        true
+    }
+
+    /// Encodes up to `max_lines` of the oldest staged lines into the writer, sealing as the limits say.
+    pub(crate) fn flush_stage(&mut self, max_lines: usize, report: &mut FreezeReport) {
+        self.flush_down(max_lines, None, report);
+    }
+
+    /// As `flush_stage`, and stops once the stage holds at most `floor` bytes when one is given.
+    fn flush_down(&mut self, max_lines: usize, floor: Option<u64>, report: &mut FreezeReport) {
+        let mut n = 0_usize;
+        while n < max_lines
+            && self.stage_head < self.stage_ends.len()
+            && floor.is_none_or(|f| self.staged_bytes() > f)
+        {
+            let Some((start, end)) = self.stage_bounds(self.stage_head) else {
+                break;
+            };
+            let Some(text) = self.stage_text.get(start..end) else {
+                break;
+            };
+            self.writer.text_mut().extend_from_slice(text);
+            let cells = u32::try_from(text.len()).unwrap_or(u32::MAX);
+            self.writer.close_line(cells, plain_flags(), 0);
+            self.stage_head = self.stage_head.saturating_add(1);
+            report.lines_encoded = report.lines_encoded.saturating_add(1);
+            n = n.saturating_add(1);
+            self.seal_if_due(report);
+        }
+        self.compact_stage();
+    }
+
+    /// Drops the encoded prefix of the stage once it is all of it, or the larger half of it.
+    fn compact_stage(&mut self) {
+        if self.stage_head >= self.stage_ends.len() {
+            self.stage_text.clear();
+            self.stage_ends.clear();
+            self.stage_head = 0;
+        } else if self.stage_head >= FLUSH_STEP_LINES
+            && self.stage_head.saturating_mul(2) >= self.stage_ends.len()
+        {
+            let cut = self
+                .stage_head
+                .checked_sub(1)
+                .and_then(|i| self.stage_ends.get(i))
+                .copied()
+                .unwrap_or(0);
+            self.stage_text.drain(..usize::try_from(cut).unwrap_or(0));
+            self.stage_ends.drain(..self.stage_head);
+            for e in &mut self.stage_ends {
+                *e = e.saturating_sub(cut);
+            }
+            self.stage_head = 0;
+        }
+    }
+
+    /// Encodes the stage down to 7/8 of its budget when it is over it.
+    fn flush_over_budget(&mut self, report: &mut FreezeReport) {
+        let budget = u64::try_from(self.limits.max_staged_bytes).unwrap_or(u64::MAX);
+        if self.staged_bytes() > budget {
+            let target = budget.saturating_sub(budget / 8);
+            self.flush_down(usize::MAX, Some(target), report);
+        }
+    }
+
+    fn seal_if_due(&mut self, report: &mut FreezeReport) {
+        if self.writer.closed_lines() >= self.limits.seal_lines
+            || self.writer.closed_payload_len() >= self.limits.seal_payload
+        {
+            self.seal(report);
+        }
     }
 }

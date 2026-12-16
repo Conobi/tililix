@@ -298,6 +298,26 @@ impl Colours {
         self.reset_to(self.defaults);
     }
 
+    /// OSC 104 with an index: the entry returns to the theme, and the generation moves only if a program had set it.
+    pub(crate) fn reset_entry(&mut self, index: u8) {
+        let bit = 1u64.wrapping_shl(u32::from(index % 64));
+        let Some(word) = self.palette_set.get_mut(usize::from(index) / 64) else {
+            return;
+        };
+        if *word & bit == 0 {
+            return;
+        }
+        *word &= !bit;
+        let theme = default_palette(&self.defaults.ansi);
+        if let (Some(slot), Some(rgb)) = (
+            self.palette.get_mut(usize::from(index)),
+            theme.get(usize::from(index)),
+        ) {
+            *slot = *rgb;
+        }
+        self.colours_gen = self.colours_gen.saturating_add(1);
+    }
+
     /// DECSTR: only the palette returns to the theme, and only when a program changed an entry;
     /// the dynamic colours stay (xterm's soft reset).
     pub(crate) fn reset_palette(&mut self) {

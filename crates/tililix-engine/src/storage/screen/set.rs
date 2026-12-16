@@ -1,6 +1,7 @@
 //! Both screens and the tables they share, plus the mark-and-sweep driver.
 
 use super::Screen;
+use crate::storage::batch::{MaintainBudget, MaintainReport};
 use crate::storage::budget::TableBudgets;
 use crate::storage::grid::{Size, SizeError, Stats};
 use crate::storage::resize::{CursorTrack, PromptRedraw, ResizeError, ResizeOpts, ResizeReport};
@@ -152,6 +153,17 @@ impl ScreenSet {
         self.alternate.settle(&self.tables);
     }
 
+    /// The host's idle and post-output step: both screens' `maintain`, one rate-limited sweep and the pruning
+    /// of table chunks only dead snapshots pin. Ids a caller holds are valid until this call.
+    pub fn maintain(&mut self, budget: MaintainBudget) -> MaintainReport {
+        let mut report = self.primary.maintain(&self.tables, budget);
+        let alt = self.alternate.maintain(&self.tables, budget);
+        report.merge(&alt);
+        self.sweep();
+        self.tables.prune_pinned();
+        report
+    }
+
     /// Memory and work counters, never a walk of the cells.
     pub fn usage(&self) -> MemoryUsage {
         let mut usage = MemoryUsage::default();
@@ -170,6 +182,10 @@ impl ScreenSet {
             .pending_bytes()
             .saturating_add(self.alternate.pending_bytes());
         for screen in [&self.primary, &self.alternate] {
+            let n = u64::try_from(screen.anchor_count()).unwrap_or(u64::MAX);
+            usage.anchors = usage
+                .anchors
+                .saturating_add(n.saturating_mul(crate::storage::anchor::ANCHOR_BYTES));
             let f = screen.frozen();
             usage.open_tail_bytes = usage.open_tail_bytes.saturating_add(f.open_tail_bytes());
             usage.raw_text_bytes = usage.raw_text_bytes.saturating_add(f.tail_text_bytes());

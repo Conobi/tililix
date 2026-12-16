@@ -182,3 +182,12 @@ fn replacing_a_root_keeps_its_children_linked() {
     assert_eq!(i.roots(), BTreeSet::from([key(1, 1)]));
     assert_eq!(i.children_of(key(1, 1)).count(), 1);
 }
+
+#[test]
+fn the_port_speaks_storages_anchor_types() {
+    let a: tililix_engine::storage::Anchor = Anchor::new(3, 1);
+    let r: tililix_engine::storage::DropReason =
+        tililix_engine::graphics::store::port::DropReason::Pruned;
+    assert_eq!((a.slot(), a.generation()), (3, 1));
+    assert_eq!(r, tililix_engine::storage::DropReason::Pruned);
+}

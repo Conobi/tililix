@@ -64,6 +64,10 @@ name = "engine_print_alloc"
 harness = false
 
 [[test]]
+name = "engine_screens_alloc"
+harness = false
+
+[[test]]
 name = "input_alloc"
 harness = false
 
@@ -125,6 +129,10 @@ harness = false
 
 [[test]]
 name = "storage_history_dhat"
+harness = false
+
+[[test]]
+name = "storage_readers_dhat"
 harness = false
 
 [[test]]

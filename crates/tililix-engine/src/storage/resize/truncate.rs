@@ -72,7 +72,7 @@ impl Screen {
             prefix_cells: self.frozen.open_cells(),
         };
         self.grid.bump_live_epoch();
-        // Anchors, once they exist, move to the cut here.
+        self.anchors_truncate(cut.to);
         self.post(NoticeKind::Thawed, cut.to.get(), end);
         TruncateReport {
             lines_removed: end.saturating_sub(cut.to.get()),

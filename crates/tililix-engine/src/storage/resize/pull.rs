@@ -149,7 +149,6 @@ impl Screen {
     pub(super) fn commit_pull(&mut self, oldest: LineId, prefix: Option<&FrozenLine>) {
         let cut = self.frozen.retreat_to(oldest, prefix);
         let from = cut.to.get();
-        // Anchors, once they exist, are remapped to the thawed lines here.
         self.post(NoticeKind::Thawed, from, from.saturating_add(cut.removed));
     }
 }

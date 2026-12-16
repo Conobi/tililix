@@ -32,6 +32,9 @@ fn semantic_byte(s: Semantic) -> u8 {
     }
 }
 
+/// Style ids below this many memo keys (`id * 4 + mark`) are memoised densely.
+const MEMO_KEYS: usize = 65_536;
+
 /// Accumulates one block: closed lines plus the bytes of at most one open line at the end.
 #[derive(Default, Debug)]
 pub struct BlockWriter {
@@ -54,6 +57,9 @@ pub struct BlockWriter {
     text_ends: Vec<u32>,
     run_ends: Vec<u32>,
     run_counts: Vec<u32>,
+    /// `((palette index << 1) | linked) + 1` by `style id * 4 + mark`; 0 means unknown.
+    memo: Vec<u32>,
+    memo_epoch: u64,
 }
 
 /// One closed line of a writer, borrowed from its buffers.
@@ -79,6 +85,53 @@ impl BlockWriter {
     /// An empty writer.
     pub fn new() -> BlockWriter {
         BlockWriter::default()
+    }
+
+    /// The memoised `(palette index, has link)` of `(style, mark)` under table epoch `epoch`.
+    pub(crate) fn memo_get(&self, style: u16, mark: Semantic, epoch: u64) -> Option<(u32, bool)> {
+        if self.memo_epoch != epoch {
+            return None;
+        }
+        let key = usize::from(style)
+            .wrapping_mul(4)
+            .wrapping_add(usize::from(semantic_byte(mark)));
+        let v = self
+            .memo
+            .get(key)
+            .copied()
+            .filter(|&v| v != 0)?
+            .wrapping_sub(1);
+        Some((v.wrapping_shr(1), v & 1 == 1))
+    }
+
+    /// Remembers it; a new epoch clears the memo, and ids past the cap are not memoised.
+    pub(crate) fn memo_set(
+        &mut self,
+        style: u16,
+        mark: Semantic,
+        epoch: u64,
+        index: u32,
+        linked: bool,
+    ) {
+        if self.memo_epoch != epoch {
+            self.memo.clear();
+            self.memo_epoch = epoch;
+        }
+        let key = usize::from(style)
+            .wrapping_mul(4)
+            .wrapping_add(usize::from(semantic_byte(mark)));
+        if key >= MEMO_KEYS {
+            return;
+        }
+        if self.memo.len() <= key {
+            self.memo.resize(key.saturating_add(1), 0);
+        }
+        if let Some(slot) = self.memo.get_mut(key) {
+            *slot = index
+                .wrapping_shl(1)
+                .wrapping_add(u32::from(linked))
+                .wrapping_add(1);
+        }
     }
 
     /// Block-local link index (1-based) of `(id, uri)`, adding it on first use.

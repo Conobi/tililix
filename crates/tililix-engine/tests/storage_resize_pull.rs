@@ -2,7 +2,7 @@
 
 mod history_support;
 use history_support::Rig;
-use tililix_engine::storage::NoticeKind;
+use tililix_engine::storage::{Fill, NoticeKind};
 
 fn rig() -> Rig {
     let mut r = Rig::new(4, 10).small_blocks(4);
@@ -121,4 +121,16 @@ fn a_width_change_with_pull_re_wraps_the_pulled_lines_at_the_new_width() {
     let all = r.all_lines();
     r.resize(8, 6, true, true);
     assert_eq!(r.all_lines(), all);
+}
+
+/// Catches: a width change on a cleared screen measuring the rows below the cursor after the blank tail was
+/// trimmed, so history slid over the empty screen.
+#[test]
+fn a_cleared_screen_does_not_pull_history_when_the_width_changes() {
+    let mut r = rig();
+    r.s.grid_mut().erase_rows(0..4, Fill::BLANK);
+    r.cur = 0;
+    let rep = r.resize(4, 6, true, true);
+    assert_eq!(rep.lines_thawed, 0);
+    assert_eq!(r.cur, 0, "the cursor stays on the top row");
 }

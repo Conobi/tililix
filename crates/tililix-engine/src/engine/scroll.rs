@@ -52,6 +52,8 @@ pub(crate) trait GraphicsHook {
     fn after_region_scroll(&mut self, _screen: &mut Screen, _report: &ScrollReport) {}
     /// Called after ED 2 or ED 22 erased the display.
     fn display_erased(&mut self, _screen: &mut Screen, _erase: DisplayErase) {}
+    /// The alternate screen was left: its graphics are freed (cells stay). Default: nothing to free.
+    fn alternate_released(&mut self, _screen: &mut Screen) {}
 }
 
 /// No graphics: the default seam.

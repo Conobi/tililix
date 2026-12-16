@@ -1,16 +1,9 @@
 //! The screen-row to slot table: scrolling permutes slot numbers and never moves a row's cells.
 
-/// Rotates screen rows `top..=bottom` of `rows` (screen row to slot) by `n` and re-points `inverse`
-/// (slot to screen row). `up` moves the first `n` entries to the end of the range, otherwise the
-/// last `n` to its start. An invalid range or an `n` above the range length changes nothing.
-pub(crate) fn rotate_region(
-    rows: &mut [u16],
-    inverse: &mut [u16],
-    top: u16,
-    bottom: u16,
-    n: u16,
-    up: bool,
-) {
+/// Rotates screen rows `top..=bottom` of `rows` (screen row to slot) by `n`. `up` moves the first `n` entries to
+/// the end of the range, otherwise the last `n` to its start. An invalid range or an `n` above the range length
+/// changes nothing.
+pub(crate) fn rotate_region(rows: &mut [u16], top: u16, bottom: u16, n: u16, up: bool) {
     let lo = usize::from(top);
     let k = usize::from(n);
     let Some(span) = rows.get_mut(lo..=usize::from(bottom)) else {
@@ -24,29 +17,18 @@ pub(crate) fn rotate_region(
     } else {
         span.rotate_right(k);
     }
-    // `bottom` indexed `rows`, so every row number of the span fits `u16`.
-    let mut row = top;
-    for &slot in span.iter() {
-        if let Some(entry) = inverse.get_mut(usize::from(slot)) {
-            *entry = row;
-        }
-        row = row.wrapping_add(1);
-    }
 }
 
-/// The permutation between screen rows and row slots, with its inverse.
+/// The permutation between screen rows and row slots.
 #[derive(Clone, Debug)]
 pub(crate) struct Order {
     pub(super) rows: Vec<u16>,
-    inverse: Vec<u16>,
 }
 
 impl Order {
     pub(crate) fn identity(n: u16) -> Order {
-        let rows: Vec<u16> = (0..n).collect();
         Order {
-            inverse: rows.clone(),
-            rows,
+            rows: (0..n).collect(),
         }
     }
 
@@ -55,21 +37,32 @@ impl Order {
         self.rows.get(usize::from(row)).copied()
     }
 
-    /// The screen row that slot `slot` is at.
+    /// The screen row that slot `slot` is at: a scan, since only tests and checks ask.
     pub(crate) fn row_of(&self, slot: u16) -> Option<u16> {
-        self.inverse.get(usize::from(slot)).copied()
+        let at = self.rows.iter().position(|&s| s == slot)?;
+        u16::try_from(at).ok()
     }
 
     pub(crate) fn rotate(&mut self, top: u16, bottom: u16, n: u16, up: bool) {
-        rotate_region(&mut self.rows, &mut self.inverse, top, bottom, n, up);
+        rotate_region(&mut self.rows, top, bottom, n, up);
     }
 
-    /// Whether `rows` is a permutation and `inverse` is its inverse.
+    /// Whether `rows` is a permutation of `0..len`.
     pub(crate) fn is_consistent(&self) -> bool {
-        self.rows.len() == self.inverse.len()
-            && self.rows.iter().enumerate().all(|(row, &slot)| {
-                self.inverse.get(usize::from(slot)).copied() == u16::try_from(row).ok()
-            })
+        let mut seen = vec![0_u64; self.rows.len().div_ceil(64)];
+        self.rows.iter().all(|&slot| {
+            let slot = usize::from(slot);
+            let bit = 1_u64
+                .checked_shl(u32::try_from(slot % 64).unwrap_or(0))
+                .unwrap_or(0);
+            match seen.get_mut(slot / 64) {
+                Some(word) if slot < self.rows.len() && *word & bit == 0 => {
+                    *word |= bit;
+                    true
+                }
+                _ => false,
+            }
+        })
     }
 }
 
@@ -77,8 +70,7 @@ impl Order {
 mod tests {
     use super::*;
 
-    /// Every permutation of five rows, every region and every count, both ways: the table stays a permutation
-    /// with its inverse, rows outside the region are untouched, and the region is rotated by exactly `n`.
+    /// Every permutation of five rows, every region and every count, both ways: the table stays a permutation, rows outside the region are untouched, and the region is rotated by exactly `n`.
     #[test]
     fn rotate_region_over_every_permutation_region_and_count() {
         fn permutations(n: u16) -> Vec<Vec<u16>> {
@@ -97,20 +89,16 @@ mod tests {
         }
         const N: u16 = 5;
         for table in permutations(N) {
-            let mut inverse = vec![0_u16; usize::from(N)];
-            for (row, &slot) in table.iter().enumerate() {
-                inverse[usize::from(slot)] = row as u16;
-            }
             // Regions past the screen and counts past the region too: they must change nothing.
             for top in 0..N + 2 {
                 for bottom in 0..N + 2 {
                     for n in 0..N + 3 {
                         for up in [true, false] {
-                            let (mut rows, mut inv) = (table.clone(), inverse.clone());
-                            rotate_region(&mut rows, &mut inv, top, bottom, n, up);
+                            let mut rows = table.clone();
+                            rotate_region(&mut rows, top, bottom, n, up);
                             let valid = top <= bottom && bottom < N && n <= bottom - top + 1;
                             if !valid || n == 0 {
-                                assert_eq!((&rows, &inv), (&table, &inverse));
+                                assert_eq!(rows, table);
                                 continue;
                             }
                             let len = usize::from(bottom - top) + 1;
@@ -130,7 +118,6 @@ mod tests {
                                 if r < usize::from(top) || r > usize::from(bottom) {
                                     assert_eq!(rows[r], table[r]);
                                 }
-                                assert_eq!(usize::from(inv[usize::from(rows[r])]), r);
                             }
                         }
                     }
@@ -140,7 +127,7 @@ mod tests {
     }
 
     /// Every `(top, bottom, n, up)` on five rows: a permutation, nothing outside the range touched,
-    /// the inverse in step, and the rotation is the stated one.
+    /// and the rotation is the stated one.
     #[test]
     fn rotate_region_is_a_permutation_for_every_small_case() {
         const ROWS: u16 = 5;
@@ -172,7 +159,7 @@ mod tests {
                             );
                         }
                         for r in 0..ROWS {
-                            assert_eq!(order.row_of(after[usize::from(r)]), Some(r), "inverse {r}");
+                            assert_eq!(order.row_of(after[usize::from(r)]), Some(r), "row_of {r}");
                         }
                         assert!(order.is_consistent());
 
@@ -217,5 +204,16 @@ mod tests {
         let mut order = Order::identity(3);
         order.rows[0] = 1;
         assert!(!order.is_consistent());
+    }
+
+    #[test]
+    fn row_of_follows_the_rotation_without_an_inverse_table() {
+        let mut order = Order::identity(5);
+        order.rotate(0, 4, 1, true);
+        assert_eq!(order.slot_of(0), Some(1));
+        assert_eq!(order.row_of(1), Some(0));
+        assert_eq!(order.row_of(0), Some(4));
+        assert_eq!(order.row_of(9), None);
+        assert!(order.is_consistent());
     }
 }

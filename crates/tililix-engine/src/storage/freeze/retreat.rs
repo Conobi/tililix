@@ -49,6 +49,8 @@ impl Frozen {
                 self.publisher.held.left(e.born, at, bytes);
             }
         }
+        self.raw
+            .forget_before(self.blocks.first().map_or(self.sealed_end, |e| e.start));
         self.first_line = plan.new_first.max(self.first_line);
         let changed = self.first_line != old_first;
         if changed || plan.blocks_dropped > 0 {
@@ -71,6 +73,7 @@ impl Frozen {
                 .left(e.born, at, e.block.resident_bytes());
         }
         self.stored = 0;
+        self.raw.clear();
         let limits = *self.tail.limits();
         self.tail = OpenTail::new(limits);
         self.first_line = next;
@@ -233,6 +236,7 @@ impl Frozen {
                 self.sealed_end = e.start;
             }
         }
+        self.raw.forget_from(self.sealed_end);
         let limits = *self.tail.limits();
         self.tail = OpenTail::new(limits);
         let mut rep = FreezeReport::default();
@@ -278,7 +282,7 @@ impl Frozen {
         if !(self.first_line <= self.next_line && self.sealed_end <= self.next_line) {
             return Err("line ids out of order");
         }
-        Ok(())
+        self.check_ledger()
     }
 
     /// Test seam: replaces block `i` by one whose payload does not decode.

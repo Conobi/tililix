@@ -1,12 +1,15 @@
 //! The synchronous freeze path: pending rows become stored lines in an open tail, which seals
 //! into immutable blocks.
 
+mod raw;
 mod retreat;
 mod row;
 mod store;
 mod tail;
 
+pub use raw::RawStep;
 pub use retreat::{Pruned, Retreated, RevLines};
+pub(crate) use row::{emit_cell, keep_end};
 pub(crate) use store::id_of;
 pub use store::{Frozen, FrozenLine};
 
@@ -30,7 +33,16 @@ pub struct FreezeLimits {
     pub seal_payload: usize,
     /// Compress sealed blocks up to `INLINE_COMPRESS_BYTES` at seal.
     pub compress_at_seal: bool,
+    /// Raw sealed bytes after which seals compress inline.
+    pub max_raw_sealed_bytes: usize,
+    /// Staged plain-line bytes before the oldest are encoded; 0 turns staging off.
+    pub max_staged_bytes: usize,
+    /// Let the freezer take the SIMPLE fast paths.
+    pub use_simple_flag: bool,
 }
+
+/// Largest staged or raw byte limit `clamped` allows.
+const MAX_BATCH_BYTES: usize = 64 << 20;
 
 impl Default for FreezeLimits {
     fn default() -> FreezeLimits {
@@ -39,7 +51,10 @@ impl Default for FreezeLimits {
             batch_rows: 64,
             seal_lines: MAX_BLOCK_LINES,
             seal_payload: SEAL_PAYLOAD_BYTES,
-            compress_at_seal: true,
+            compress_at_seal: false,
+            max_raw_sealed_bytes: 4 << 20,
+            max_staged_bytes: 8 << 20,
+            use_simple_flag: true,
         }
     }
 }
@@ -64,6 +79,8 @@ impl FreezeLimits {
             seal_lines: self.seal_lines.clamp(1, MAX_BLOCK_LINES),
             seal_payload: self.seal_payload.clamp(1, SEAL_PAYLOAD_BYTES),
             max_line_bytes: self.max_line_bytes.clamp(MIN_LINE_BYTES, MAX_LINE_BYTES),
+            max_staged_bytes: self.max_staged_bytes.min(MAX_BATCH_BYTES),
+            max_raw_sealed_bytes: self.max_raw_sealed_bytes.min(MAX_BATCH_BYTES),
             ..self
         }
     }
@@ -89,6 +106,12 @@ pub struct FreezeReport {
     pub blocks_compressed: u64,
     /// Row spans appended by the SIMPLE fast path.
     pub simple_rows: u64,
+    /// Staged lines encoded into the block writer.
+    pub lines_encoded: usize,
+    /// Cells written by the per-run loop of non-simple rows.
+    pub run_cells: u64,
+    /// Payload bytes of raw blocks tried by compression.
+    pub compressed_bytes: u64,
 }
 
 impl FreezeReport {
@@ -102,5 +125,8 @@ impl FreezeReport {
             .blocks_compressed
             .saturating_add(other.blocks_compressed);
         self.simple_rows = self.simple_rows.saturating_add(other.simple_rows);
+        self.lines_encoded = self.lines_encoded.saturating_add(other.lines_encoded);
+        self.run_cells = self.run_cells.saturating_add(other.run_cells);
+        self.compressed_bytes = self.compressed_bytes.saturating_add(other.compressed_bytes);
     }
 }

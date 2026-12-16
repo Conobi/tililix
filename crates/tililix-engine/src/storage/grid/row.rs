@@ -22,6 +22,15 @@ pub(crate) fn unwrapped_len(cells: &[Cell]) -> u32 {
         .saturating_sub(u32::from(head))
 }
 
+/// A read-only view of one row: its cells, its flags and the `extent` hint (cells from `extent`
+/// on are known blank). Plain borrows, so a row stored any other way can build one.
+#[derive(Clone, Copy)]
+pub(crate) struct RowView<'a> {
+    pub(crate) cells: &'a [Cell],
+    pub(crate) flags: RowFlags,
+    pub(crate) extent: u16,
+}
+
 /// One live row object. Scrolling moves these between screen rows by slot, never cell by cell.
 #[derive(Debug)]
 pub(crate) struct Row {
@@ -43,6 +52,15 @@ impl Row {
             text_style: StyleId::DEFAULT,
             uid,
             changed_at: stamp,
+        }
+    }
+
+    /// The row as a read-only view.
+    pub(crate) fn view(&self) -> RowView<'_> {
+        RowView {
+            cells: &self.cells,
+            flags: self.flags,
+            extent: self.extent,
         }
     }
 

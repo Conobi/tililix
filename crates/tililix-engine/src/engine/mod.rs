@@ -5,20 +5,25 @@
 
 mod charset;
 mod clear;
+mod colours;
 mod coord;
 mod cursor;
 mod edit;
 mod erase;
 mod facade;
 mod feed;
+mod meta;
 mod modes;
 mod pen;
 mod print;
 mod region;
+mod reports;
 mod reset;
+mod resize;
 #[cfg(any(test, feature = "harness"))]
 #[doc(hidden)]
 pub mod rig;
+mod screens;
 mod scroll;
 mod state;
 mod tabs;
