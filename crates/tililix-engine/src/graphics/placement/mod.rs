@@ -104,10 +104,6 @@ pub struct Geometry {
     pub z: i32,
 }
 
-fn saturate(n: u64) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
-
 impl Geometry {
     /// The geometry of `d`; offsets are clamped inside the first cell when the cell size is known.
     pub fn from_display(d: &Display, cell: (u32, u32)) -> Geometry {
@@ -132,43 +128,12 @@ impl Geometry {
     }
 
     /// Cells covered (columns, rows) by an `image_w` x `image_h` image at `cell` pixels per
-    /// cell: the source rectangle cut to the image, scaled by `c`/`r` (one set keeps the aspect
-    /// ratio), plus the offsets, rounded up. `None` while the cell size is unknown or the
-    /// source rectangle is empty. All arithmetic is `u64` with saturating conversion.
+    /// cell, as the fork computes it (see `display::geometry::grid_size`). `None` while the cell
+    /// size is unknown or the source rectangle is empty. Pixel sizes saturate at `u32`.
     pub fn extent(&self, image_w: u32, image_h: u32, cell: (u32, u32)) -> Option<(u32, u32)> {
-        let (cw, ch) = (u64::from(cell.0), u64::from(cell.1));
-        if cw == 0 || ch == 0 {
-            return None;
-        }
-        let cut = |avail: u32, want: u32| {
-            let avail = u64::from(avail);
-            if want == 0 {
-                avail
-            } else {
-                avail.min(u64::from(want))
-            }
-        };
-        let sw = cut(image_w.saturating_sub(self.x), self.width);
-        let sh = cut(image_h.saturating_sub(self.y), self.height);
-        if sw == 0 || sh == 0 {
-            return None;
-        }
-        let (cols, rows) = (u64::from(self.columns), u64::from(self.rows));
-        let (pw, ph) = match (cols, rows) {
-            (0, 0) => (sw, sh),
-            (c, 0) => {
-                let pw = c.saturating_mul(cw);
-                (pw, sh.saturating_mul(pw).checked_div(sw).unwrap_or(0))
-            }
-            (0, r) => {
-                let ph = r.saturating_mul(ch);
-                (sw.saturating_mul(ph).checked_div(sh).unwrap_or(0), ph)
-            }
-            (c, r) => (c.saturating_mul(cw), r.saturating_mul(ch)),
-        };
-        let across = u64::from(self.x_offset).saturating_add(pw).div_ceil(cw);
-        let down = u64::from(self.y_offset).saturating_add(ph).div_ceil(ch);
-        Some((saturate(across.max(1)), saturate(down.max(1))))
+        let (cols, rows) =
+            crate::graphics::display::geometry::grid_size(self, image_w, image_h, cell);
+        (cols > 0 && rows > 0).then_some((cols, rows))
     }
 }
 

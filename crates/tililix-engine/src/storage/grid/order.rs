@@ -24,10 +24,13 @@ pub(crate) fn rotate_region(
     } else {
         span.rotate_right(k);
     }
-    for (offset, &slot) in span.iter().enumerate() {
+    // `bottom` indexed `rows`, so every row number of the span fits `u16`.
+    let mut row = top;
+    for &slot in span.iter() {
         if let Some(entry) = inverse.get_mut(usize::from(slot)) {
-            *entry = u16::try_from(lo.saturating_add(offset)).unwrap_or(u16::MAX);
+            *entry = row;
         }
+        row = row.wrapping_add(1);
     }
 }
 

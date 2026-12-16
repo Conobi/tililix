@@ -7,6 +7,7 @@
 //! catches only when the other engine's clock is behind (it then captures in full).
 
 mod capture;
+mod graphics;
 mod plan;
 mod row;
 mod side;
@@ -17,6 +18,8 @@ pub use plan::RowPlan;
 pub use row::{FrameRow, RowId, RowKind};
 pub use side::{Colours, CursorCell, CursorView, FrameModes, SideState};
 
+use crate::graphics::resolve::{KittyFrame, ViewLocator};
+use crate::graphics::store::GraphicsState;
 use crate::storage::{
     Cell, Gen, RowKey, Screen, ScreenKey, Style, StyleId, TableSnapshot, Tables, UNSEEN,
 };
@@ -64,6 +67,9 @@ pub struct FrameInputs<'a> {
     pub tables: &'a mut Tables,
     /// The state copied with the rows.
     pub side: SideState<'a>,
+    graphics: Option<&'a mut GraphicsState>,
+    now_ms: u64,
+    locator: Option<&'a mut dyn ViewLocator>,
 }
 
 impl<'a> FrameInputs<'a> {
@@ -77,7 +83,29 @@ impl<'a> FrameInputs<'a> {
             screen,
             tables,
             side,
+            graphics: None,
+            now_ms: 0,
+            locator: None,
         }
+    }
+
+    /// Resolves this state's Kitty placements into the frame during `begin`.
+    pub fn with_graphics(mut self, graphics: &'a mut GraphicsState) -> FrameInputs<'a> {
+        self.graphics = Some(graphics);
+        self
+    }
+
+    /// The clock the animation code reads, in milliseconds.
+    pub fn with_now_ms(mut self, now_ms: u64) -> FrameInputs<'a> {
+        self.now_ms = now_ms;
+        self
+    }
+
+    /// Where anchors are and which placeholder cells show; without it the frame's own rows
+    /// give the placeholders and no fixed placement is located.
+    pub fn with_locator(mut self, locator: &'a mut dyn ViewLocator) -> FrameInputs<'a> {
+        self.locator = Some(locator);
+        self
     }
 }
 
@@ -165,6 +193,7 @@ pub struct Frame {
     modes: FrameModes,
     cell_px: (u32, u32),
     report: CaptureReport,
+    kitty: Arc<KittyFrame>,
 }
 
 impl Default for Frame {
@@ -207,7 +236,13 @@ impl Frame {
             modes: FrameModes::default(),
             cell_px: (0, 0),
             report: CaptureReport::default(),
+            kitty: Arc::new(KittyFrame::empty(ScreenKey::Primary)),
         }
+    }
+
+    /// The Kitty draw list of the last capture; the same `Arc` while the list is unchanged.
+    pub fn kitty(&self) -> &Arc<KittyFrame> {
+        &self.kitty
     }
 
     /// Drops the rows, the table snapshot and every scratch buffer (a hidden pane); the next

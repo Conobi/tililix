@@ -54,7 +54,8 @@ pub struct GraphicsState {
     pub(crate) images: ImageStore,
     pub(super) pool: Arc<GraphicsPool>,
     pub(super) pane: Arc<PaneShare>,
-    pub(super) screen: ScreenKey,
+    pub(crate) screen: ScreenKey,
+    pub(crate) view: crate::graphics::resolve::ViewState,
 }
 
 impl GraphicsState {
@@ -66,6 +67,7 @@ impl GraphicsState {
             pool: Arc::clone(&cfg.pool),
             pane: Arc::clone(&cfg.pane),
             screen,
+            view: Default::default(),
         }
     }
 
@@ -87,6 +89,7 @@ impl GraphicsState {
             pool,
             pane,
             screen,
+            ..
         } = self;
         ScreenHost {
             transfers,

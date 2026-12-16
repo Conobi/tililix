@@ -6,6 +6,38 @@ use core::iter::FusedIterator;
 use super::cluster::{ClusterLimits, ScanCore, ScanStep};
 use super::props::{print_width, props, Gb, Props};
 
+/// Length of the leading run of printable ASCII (`0x20..=0x7E`) in `bytes`.
+///
+/// Eight bytes per step in plain `u64` arithmetic, so the hot text paths (parser, printer, grid writer)
+/// share one scan that costs about one instruction per byte.
+#[must_use]
+pub fn printable_ascii_prefix(bytes: &[u8]) -> usize {
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    const LOW: u64 = 0x0101_0101_0101_0101;
+    let mut done = 0usize;
+    let mut words = bytes.chunks_exact(8);
+    for chunk in &mut words {
+        let mut word = [0u8; 8];
+        word.copy_from_slice(chunk);
+        let w = u64::from_le_bytes(word);
+        // With every byte below 0x80 the adds below cannot carry into the next byte: `+ 0x60` sets bit 7
+        // exactly from 0x20 up, `+ 0x01` sets it exactly for 0x7F.
+        let printable = w & HIGH == 0
+            && w.wrapping_add(LOW * 0x60) & HIGH == HIGH
+            && w.wrapping_add(LOW) & HIGH == 0;
+        if !printable {
+            break;
+        }
+        done = done.saturating_add(8);
+    }
+    let tail = bytes.get(done..).unwrap_or_default();
+    done.saturating_add(
+        tail.iter()
+            .take_while(|&&b| (0x20..=0x7E).contains(&b))
+            .count(),
+    )
+}
+
 /// Mode 2027 (grapheme clustering) at the time the text was written.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum WidthMode {

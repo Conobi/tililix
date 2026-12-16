@@ -144,6 +144,21 @@ impl Block {
         }
     }
 
+    /// A copy whose decode always fails; for tests of the corrupt-block policy. The resident
+    /// size is unchanged, so the store's byte total stays right.
+    pub(crate) fn corrupted_copy(&self) -> Block {
+        Block {
+            kind: self.kind,
+            cells: self.cells.clone(),
+            flags: self.flags.clone(),
+            text_bytes: self.text_bytes.saturating_add(1),
+            raw_len: self.raw_len,
+            data: self.data.clone(),
+            packed: self.packed,
+            memo: Arc::clone(&self.memo),
+        }
+    }
+
     /// Stored bytes and cell table, for tests that corrupt them.
     #[doc(hidden)]
     pub fn debug_payload(&self) -> (&[u8], &[u32]) {

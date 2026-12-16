@@ -46,7 +46,6 @@ fn best(
         .unwrap()
 }
 
-#[test]
 fn a_capture_allocates_nothing_in_steady_state() {
     let _profiler = dhat::Profiler::builder().testing().build();
     for (rows, cols) in [(24, 80), (80, 300)] {
@@ -92,4 +91,9 @@ fn a_capture_allocates_nothing_in_steady_state() {
             "{rows}x{cols}: the frame's memory is not flat"
         );
     }
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    a_capture_allocates_nothing_in_steady_state();
 }

@@ -10,7 +10,6 @@ fn blocks() -> u64 {
     dhat::HeapStats::get().total_blocks
 }
 
-#[test]
 fn paste_allocates_once_and_classification_only_when_it_drops_something() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let text = "echo 'wörld' \x1b[201~ \u{9b}31m\n".repeat(1000);
@@ -47,4 +46,9 @@ fn paste_allocates_once_and_classification_only_when_it_drops_something() {
     assert_eq!(bracketed.capacity(), text.len() + 12);
     assert_eq!(plain.capacity(), text.len());
     assert_eq!(empty.capacity(), 0);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    paste_allocates_once_and_classification_only_when_it_drops_something();
 }

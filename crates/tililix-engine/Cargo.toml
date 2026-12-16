@@ -25,8 +25,108 @@ simdutf8 = { workspace = true }
 shuttle = { workspace = true }
 
 [dev-dependencies]
+# The self dependency turns on `harness`, so integration tests can drive the test `Rig`.
+tililix-engine = { path = ".", features = ["harness"] }
 dhat = { workspace = true }
 proptest = { workspace = true }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(shuttle)"] }
+
+# dhat counts every thread of the process, and libtest's main thread allocates (its first channel
+# receive) while the test thread measures. These files run their one test from a plain `main`.
+[[test]]
+name = "clipboard_alloc"
+harness = false
+
+[[test]]
+name = "decode_alloc"
+harness = false
+
+[[test]]
+name = "decode_p4_alloc"
+harness = false
+
+[[test]]
+name = "dhat_counts"
+harness = false
+
+[[test]]
+name = "engine_alloc"
+harness = false
+
+[[test]]
+name = "engine_flood_memory"
+harness = false
+
+[[test]]
+name = "engine_print_alloc"
+harness = false
+
+[[test]]
+name = "input_alloc"
+harness = false
+
+[[test]]
+name = "input_key_alloc"
+harness = false
+
+[[test]]
+name = "input_kitty_alloc"
+harness = false
+
+[[test]]
+name = "input_mouse_alloc"
+harness = false
+
+[[test]]
+name = "input_typed_text_alloc"
+harness = false
+
+[[test]]
+name = "kitty_anim_alloc"
+harness = false
+
+[[test]]
+name = "kitty_budget_alloc"
+harness = false
+
+[[test]]
+name = "kitty_decode_alloc"
+harness = false
+
+[[test]]
+name = "kitty_loader_alloc"
+harness = false
+
+[[test]]
+name = "kitty_resolve_dhat"
+harness = false
+
+[[test]]
+name = "osc_alloc"
+harness = false
+
+[[test]]
+name = "parser_alloc"
+harness = false
+
+[[test]]
+name = "readers_frame_dhat"
+harness = false
+
+[[test]]
+name = "storage_freeze_dhat"
+harness = false
+
+[[test]]
+name = "storage_grid_dhat"
+harness = false
+
+[[test]]
+name = "storage_history_dhat"
+harness = false
+
+[[test]]
+name = "storage_tables_dhat"
+harness = false

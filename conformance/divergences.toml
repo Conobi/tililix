@@ -4,3 +4,80 @@
 # after it fires (`stop` truncates the stream, `mask(f, ...)` also explains those fields) and
 # both values, so a reader sees what each side does. An entry that never fires in a full run
 # is stale and fails the run; `todo` entries explain like the others but fail the gate.
+
+[[divergence]]
+id = "sgr-colon-colour-extra-member"
+class = "intended"
+trigger = { seq = ["CSI 38 5 1 2 m", "CSI 48 5 1 2 m", "CSI 58 5 1 2 m"] }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs"]
+after = "stop"
+theirs = "reads colour index 1, then `2` as faint (the 256-colour arm ignores the colon count)"
+ours = "skips the whole colon group"
+authority = "colon groups are atomic: taken whole or skipped whole"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "sgr-cut-colour-forms"
+class = "intended"
+trigger = { seq = ["CSI 38 5 m", "CSI 38 2 m", "CSI 48 5 m", "CSI 48 2 m", "CSI 58 5 m", "CSI 58 2 m", "CSI 38 7 m", "CSI 48 7 m", "CSI 58 7 m", "CSI 58 4 m"] }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline"]
+after = "stop"
+theirs = "a cut or unknown extended colour is `unknown(38)`, then the rest are read as attributes (`38;5` is blink; `38:5` is blink)"
+ours = "a cut or unknown semicolon colour ends the list; a short colon group is skipped whole"
+authority = "what follows a broken colour was never meant as attributes"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "csi-trailing-empty-param"
+class = "intended"
+trigger = { seq = "CSI Pm m" }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline"]
+after = "stop"
+theirs = "the collector drops a final parameter with no digit (`1;` is `[1]`)"
+ours = "an empty parameter is 0, so `1;` is bold then reset, as xterm reads it"
+authority = "empty and zero parameters are one value; xterm and vte agree"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "osc-title-cut-inside-scalar"
+class = "intended"
+trigger = { seq = ["OSC 0", "OSC 2"] }
+fields = ["title"]
+after = "stop"
+theirs = "cuts a title at 1024 bytes even inside a scalar; the product's lossy conversion ends it in U+FFFD"
+ours = "cuts at the last scalar boundary within 1024 bytes, so the title stays valid UTF-8"
+authority = "a host-facing title is always valid text"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "osc-title-without-separator"
+class = "intended"
+trigger = { seq = ["OSC 0", "OSC 2"] }
+fields = ["title", "events"]
+after = "stop"
+theirs = "`OSC 0 BEL` without a separator changes nothing"
+ours = "`OSC 0 BEL` clears the title, as `OSC 0 ; BEL` does (the event does not record the separator)"
+authority = "owner decision 2026-12-16: accepted divergence"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "osc-notification-and-progress-refusals"
+class = "intended"
+trigger = { seq = ["OSC 9", "OSC 777"] }
+fields = ["events"]
+after = "stop"
+theirs = "shows a notification for `9;12`, for an empty body and for `777;notify;;`; sets progress for `9;4;1;+5`; parses a progress payload over 64 bytes"
+ours = "all of these are malformed and produce nothing"
+authority = "the app's current notification filter (empty title, digits-only body) and the progress payload bound"
+decided = "2026-12-16"
+
+[[divergence]]
+id = "osc-8-parameters-over-512"
+class = "intended"
+trigger = { seq = "OSC 8" }
+fields = ["cells.link"]
+after = "stop"
+theirs = "accepts the parameters and links the cell"
+ours = "refuses parameters over 512 bytes: no link"
+authority = "bounds the id a program can plant in a link"
+decided = "2026-12-16"

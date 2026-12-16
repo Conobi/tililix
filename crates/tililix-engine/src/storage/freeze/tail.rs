@@ -1,9 +1,10 @@
 //! The open tail: the open line, the trim and keep rules, pieces, and sealing.
 
 use super::row::{emit_cell, keep_end};
-use super::{FreezeLimits, FreezeReport};
+use super::{FreezeLimits, FreezeReport, FrozenLine};
 use crate::storage::block::{
-    Block, BlockWriter, LineFlags, WriterLine, PIECE_PAYLOAD_BYTES, PIECE_SLACK_BYTES,
+    Block, BlockWriter, LineFlags, LinkOwned, PaletteEntry, WriterLine, PIECE_PAYLOAD_BYTES,
+    PIECE_SLACK_BYTES,
 };
 use crate::storage::cell::{Cell, Semantic, Wide};
 use crate::storage::grid::{Row, RowFlags, RowPrompt};
@@ -71,6 +72,17 @@ fn first_row_flags(f: RowFlags) -> LineFlags {
     out
 }
 
+/// The unfinished line as stored bytes, borrowed from the writer.
+pub(crate) struct OpenView<'a> {
+    pub text: &'a [u8],
+    pub cells: u32,
+    pub flags: LineFlags,
+    pub run_bytes: &'a [u8],
+    pub run_count: u32,
+    pub palette: &'a [PaletteEntry],
+    pub links: &'a [LinkOwned],
+}
+
 /// The writer of closed lines plus at most one open line, and the sealed blocks not yet
 /// handed to the store.
 #[derive(Debug)]
@@ -106,11 +118,6 @@ impl OpenTail {
         self.limits = limits.clamped();
     }
 
-    /// Lines closed in the current writer (not yet sealed).
-    pub(crate) fn closed_lines(&self) -> usize {
-        self.writer.closed_lines()
-    }
-
     /// Whether an unfinished line is held.
     pub(crate) fn has_open_line(&self) -> bool {
         self.line.is_some()
@@ -119,6 +126,31 @@ impl OpenTail {
     /// Cells of the unfinished line (the live prefix the freezer holds).
     pub(crate) fn open_cells(&self) -> u32 {
         self.line.as_ref().map_or(0, |l| l.cells)
+    }
+
+    /// The unfinished line as stored text, without closing it.
+    pub(crate) fn open_view(&self) -> Option<OpenView<'_>> {
+        let l = self.line.as_ref()?;
+        let mut flags = l.flags;
+        if l.ascii {
+            flags = flags.with(LineFlags::ASCII);
+        }
+        if l.simple {
+            flags = flags.with(LineFlags::SIMPLE_WIDTH);
+        }
+        if l.has_link {
+            flags = flags.with(LineFlags::HAS_LINK);
+        }
+        let (palette, links) = self.writer.tables();
+        Some(OpenView {
+            text: self.writer.open_text_slice(),
+            cells: l.cells,
+            flags,
+            run_bytes: self.writer.open_run_bytes_slice(),
+            run_count: l.runs,
+            palette,
+            links,
+        })
     }
 
     pub(crate) fn closed_line(&self, i: usize) -> Option<WriterLine<'_>> {
@@ -205,6 +237,65 @@ impl OpenTail {
         true
     }
 
+    /// Starts the open line from a decoded line: text, runs re-interned in this writer's
+    /// palette, counts and flags (the ASCII, simple and link bits go back into the open-line
+    /// fields `close_open` reads).
+    fn load(&mut self, line: &FrozenLine) {
+        let has = |f: LineFlags| line.flags.has(f);
+        let base = line
+            .flags
+            .without(LineFlags::ASCII)
+            .without(LineFlags::SIMPLE_WIDTH)
+            .without(LineFlags::HAS_LINK);
+        self.start_line(base);
+        self.writer
+            .text_mut()
+            .extend_from_slice(line.text.as_bytes());
+        let (mut prev, mut last_idx, mut runs) = (0_u32, 0_u32, 0_u32);
+        for r in &line.runs {
+            let link = match &r.link {
+                Some(l) => self.writer.intern_link(l.id.as_deref(), &l.uri),
+                None => 0,
+            };
+            let idx = self.writer.intern_style(r.style, link, r.semantic);
+            self.writer.push_run_raw(r.start.saturating_sub(prev), idx);
+            prev = r.start;
+            last_idx = idx;
+            runs = runs.saturating_add(1);
+        }
+        if let Some(l) = self.line.as_mut() {
+            l.cells = line.cells;
+            l.runs = runs;
+            l.last_start = (runs > 0).then_some(prev);
+            l.last_idx = last_idx;
+            l.ascii = has(LineFlags::ASCII);
+            l.simple = has(LineFlags::SIMPLE_WIDTH);
+            l.has_link = has(LineFlags::HAS_LINK);
+        }
+    }
+
+    /// Appends a decoded line as a closed line (sealing when a limit is reached).
+    pub(crate) fn push_decoded(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
+        self.close_open(false, LineFlags::empty(), report);
+        self.load(line);
+        self.close_open(false, LineFlags::empty(), report);
+    }
+
+    /// Makes `line` the open line; its trailing blanks are kept (reads trim them) because the
+    /// keep point is the whole line.
+    pub(crate) fn reopen(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
+        self.close_open(false, LineFlags::empty(), report);
+        self.load(line);
+        self.snapshot_keep();
+    }
+
+    /// Closes one empty hard line.
+    pub(crate) fn push_blank_hard(&mut self, report: &mut FreezeReport) {
+        self.close_open(false, LineFlags::empty(), report);
+        self.start_line(LineFlags::empty());
+        self.close_open(false, LineFlags::empty(), report);
+    }
+
     fn cut_piece(&mut self, report: &mut FreezeReport) {
         let Some(line) = self.line.as_ref() else {
             return;
@@ -286,12 +377,18 @@ impl OpenTail {
             return;
         };
         let text = self.writer.text_mut();
-        text.reserve(span.len());
-        text.extend(span.iter().map(|cell| {
-            cell.scalar()
-                .and_then(|c| u8::try_from(c).ok())
-                .unwrap_or(b' ')
-        }));
+        // A SIMPLE row holds ASCII scalars and empty cells only, so the scalar's low byte is the character
+        // and zero is a blank.
+        let at = text.len();
+        text.resize(at.saturating_add(span.len()), b' ');
+        if let Some(out) = text.get_mut(at..) {
+            for (byte, cell) in out.iter_mut().zip(span) {
+                let bits = cell.content().bits();
+                if let Some(b) = u8::try_from(bits).ok().filter(|&b| b != 0) {
+                    *byte = b;
+                }
+            }
+        }
         line.cells = line
             .cells
             .saturating_add(u32::try_from(span.len()).unwrap_or(u32::MAX));

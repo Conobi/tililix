@@ -61,6 +61,11 @@ pub trait TransmitStore: Evictor {
     /// Stores (or, for `Purpose::Frame`, applies) a finished transmission and answers for it.
     /// `meter` is the loader's work meter, for the store's own bounded work.
     fn store(&mut self, t: Transmitted, meter: &mut WorkMeter) -> KittyMessage;
+
+    /// The image and frame number the last `a=f` produced, once; `None` for anything else.
+    fn take_frame_reply(&mut self) -> Option<crate::graphics::animation::FrameReply> {
+        None
+    }
 }
 
 /// What a loader call borrows from the screen it runs on.
@@ -288,7 +293,18 @@ impl Transfers {
         message: KittyMessage,
         quiet: Quiet,
     ) -> Option<KittyResponse> {
-        let reply = reply_for(ids, message, quiet);
+        self.reply_frame(ids, 0, message, quiet)
+    }
+
+    /// `reply` naming a frame (`r=`); 0 omits it.
+    pub(crate) fn reply_frame(
+        &mut self,
+        ids: &Identifiers,
+        frame: u32,
+        message: KittyMessage,
+        quiet: Quiet,
+    ) -> Option<KittyResponse> {
+        let reply = plan::reply_for_frame(ids, frame, message, quiet);
         if reply.is_none() {
             bump(&mut self.stats.replies_suppressed);
         }

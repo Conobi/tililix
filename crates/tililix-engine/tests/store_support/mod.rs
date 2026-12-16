@@ -66,6 +66,8 @@ pub struct Env {
     pub streams: KittyStreams,
     pub requests: FakeRequests,
     pub replies: Vec<KittyResponse>,
+    /// Wire text of the first reply the newest `apc` produced ("" when none).
+    pub last: String,
 }
 
 impl Env {
@@ -92,14 +94,16 @@ impl Env {
             streams: KittyStreams::new(&cfg.limits),
             requests: FakeRequests::default(),
             replies: Vec::new(),
+            last: String::new(),
             cfg,
         }
     }
 
     /// One APC `G` (`control` or `control;payload`) as the parser delivers it.
     pub fn apc(&mut self, bytes: &str) -> Flow {
+        let before = self.replies.len();
         let (state, scr, streams) = (&mut self.state, &mut self.scr, &mut self.streams);
-        feed(
+        let flow = feed(
             state,
             scr,
             None,
@@ -107,13 +111,16 @@ impl Env {
             &mut self.requests,
             &mut self.replies,
             bytes,
-        )
+        );
+        self.last = self.replies.get(before).map(text).unwrap_or_default();
+        flow
     }
 
     /// `apc` with the other screen's evictor (a `StateEvictor`, usually) as the first victim.
     pub fn apc_with(&mut self, inactive: &mut dyn Evictor, bytes: &str) -> Flow {
+        let before = self.replies.len();
         let (state, scr, streams) = (&mut self.state, &mut self.scr, &mut self.streams);
-        feed(
+        let flow = feed(
             state,
             scr,
             Some(inactive),
@@ -121,7 +128,9 @@ impl Env {
             &mut self.requests,
             &mut self.replies,
             bytes,
-        )
+        );
+        self.last = self.replies.get(before).map(text).unwrap_or_default();
+        flow
     }
 
     /// `apc`, returning the wire text of the first reply it produced ("" when none).

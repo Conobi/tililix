@@ -168,7 +168,9 @@ impl ImageStore {
                 hits
             }
             DeleteTarget::Frames { .. } => {
-                hooks::delete_frames(self, del);
+                if !hooks::delete_frames(self, del, meter, scr) {
+                    return Err(KittyMessage::Busy);
+                }
                 return Ok(());
             }
         };

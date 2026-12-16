@@ -41,6 +41,10 @@ impl Evictor for StoreView<'_> {
 }
 
 impl TransmitStore for StoreView<'_> {
+    fn take_frame_reply(&mut self) -> Option<crate::graphics::animation::FrameReply> {
+        self.store.anims.frame_reply.take()
+    }
+
     fn id_in_use(&self, id: u32) -> bool {
         ImageId::new(id).is_some_and(|id| self.store.contains(id))
     }
@@ -48,7 +52,7 @@ impl TransmitStore for StoreView<'_> {
     fn store(&mut self, t: Transmitted, meter: &mut WorkMeter) -> KittyMessage {
         match t.purpose {
             Purpose::Query => KittyMessage::Ok,
-            Purpose::Frame(_) => hooks::store_frame(&mut *self.store, &mut *self.scr, t),
+            Purpose::Frame(_) => hooks::store_frame(&mut *self.store, &mut *self.scr, t, meter),
             Purpose::Image => match self.store.add_image(t, sink(&mut *self.scr)) {
                 Ok(_) => KittyMessage::Ok,
                 Err(message) => message,

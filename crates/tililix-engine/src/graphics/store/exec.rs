@@ -1,5 +1,6 @@
 //! The non-transmission commands of an APC `G`: placement and delete.
 
+use crate::graphics::animation;
 use crate::graphics::budget::Evictor;
 use crate::graphics::command::{Command, Control, Display};
 use crate::graphics::placement::ImageId;
@@ -31,6 +32,18 @@ impl ImageStore {
                 Ok(()) => return None,
                 Err(message) => message,
             },
+            Control::Animation(c) => match animation::control::animate(self, &c) {
+                KittyMessage::Ok => return None,
+                message => message,
+            },
+            Control::Compose(c) => {
+                let (message, id) =
+                    animation::control::compose(self, scr, inactive, &c, transfers.meter_mut());
+                if ids.image_number != 0 {
+                    ids.image_id = id;
+                }
+                return transfers.reply_frame(&ids, c.dest_frame, message, quiet);
+            }
             _ => return None,
         };
         transfers.reply_to(&ids, message, quiet)

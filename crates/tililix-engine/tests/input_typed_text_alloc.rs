@@ -20,7 +20,6 @@ fn least(f: impl Fn()) -> (u64, u64) {
     best
 }
 
-#[test]
 fn classify_typed_text_allocation_counts() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let clean = "日本語 commit text ".repeat(50);
@@ -60,4 +59,9 @@ fn classify_typed_text_allocation_counts() {
     });
     assert!(blocks <= 1, "a dirty paste allocated {blocks} blocks");
     assert!(bytes <= paste_dirty.len() as u64);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    classify_typed_text_allocation_counts();
 }

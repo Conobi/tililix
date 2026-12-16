@@ -34,26 +34,25 @@ impl Color {
 // distance is at most 3 * 255 * 255 = 195,075, so nothing overflows `u8` or `u32`.
 pub fn nearest_palette(r: u8, g: u8, b: u8) -> u8 {
     const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
-    let distance = |pr: u8, pg: u8, pb: u8| -> u32 {
-        let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
-        d(r, pr) + d(g, pg) + d(b, pb)
-    };
-    let mut best = (u32::MAX, 16_u8);
-    for (ri, &pr) in LEVELS.iter().enumerate() {
-        for (gi, &pg) in LEVELS.iter().enumerate() {
-            for (bi, &pb) in LEVELS.iter().enumerate() {
-                let score = distance(pr, pg, pb);
-                if score < best.0 {
-                    best = (score, 16 + (ri * 36 + gi * 6 + bi) as u8);
-                }
-            }
-        }
-    }
-    for step in 0..24_u8 {
-        let level = 8 + 10 * step;
-        let score = distance(level, level, level);
+    // Each channel's nearest cube level is independent (the distance is a sum over channels); a tie between
+    // two levels goes to the lower, which is also the first the exhaustive scan in index order would take.
+    // The midpoints of the levels are 47.5, 115, 155, 195 and 235: a value at or above these starts the next.
+    const STARTS: [u8; 5] = [48, 116, 156, 196, 236];
+    let level = |v: u8| STARTS.iter().filter(|&&s| v >= s).count();
+    let (ri, gi, bi) = (level(r), level(g), level(b));
+    let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+    let at = |i: usize| LEVELS.get(i).copied().unwrap_or(255);
+    let cube = d(r, at(ri)) + d(g, at(gi)) + d(b, at(bi));
+    let mut best = (cube, 16 + (ri * 36 + gi * 6 + bi) as u8);
+    // The grey ramp 8, 18, ..., 238: the squared distance to a grey is convex in its level, so the best step
+    // is next to the channels' mean.
+    let sum = i32::from(r) + i32::from(g) + i32::from(b);
+    let low = (sum - 24).div_euclid(30).clamp(0, 23);
+    for step in [low, (low + 1).min(23)] {
+        let level = u8::try_from(8 + 10 * step).unwrap_or(238);
+        let score = d(r, level) + d(g, level) + d(b, level);
         if score < best.0 {
-            best = (score, 232 + step);
+            best = (score, 232 + u8::try_from(step).unwrap_or(0));
         }
     }
     best.1
@@ -176,7 +175,7 @@ impl LinkId {
 }
 
 /// Everything that colours a cell. The link is part of the style so a cell stays 8 bytes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Style {
     /// Foreground colour.
     pub fg: Color,
@@ -188,6 +187,28 @@ pub struct Style {
     pub attrs: Attrs,
     /// The hyperlink the cell belongs to.
     pub link: LinkId,
+}
+
+impl Color {
+    /// The colour in 32 bits, injectively: tag in the top byte, payload below.
+    const fn packed(self) -> u32 {
+        match self {
+            Color::Default => 0,
+            Color::Palette(n) => 0x0100_0000 | n as u32,
+            Color::Rgb(r, g, b) => 0x0200_0000 | (r as u32) << 16 | (g as u32) << 8 | b as u32,
+        }
+    }
+}
+
+/// Hashes three words instead of the derive's field-by-field writes: styles are looked up on every
+/// SGR change, and the derived hash through SipHash made that the dearest step of a colour-heavy stream.
+impl std::hash::Hash for Style {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(u64::from(self.fg.packed()) << 32 | u64::from(self.bg.packed()));
+        state
+            .write_u64(u64::from(self.underline_color.packed()) << 32 | u64::from(self.link.get()));
+        state.write_u16(self.attrs.bits());
+    }
 }
 
 /// A style-table index. 0 is the default style and is always valid; other ids are issued by `Tables`.

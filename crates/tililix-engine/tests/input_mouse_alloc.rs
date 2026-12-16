@@ -13,7 +13,6 @@ fn blocks() -> u64 {
     dhat::HeapStats::get().total_blocks
 }
 
-#[test]
 fn fifty_thousand_encodes_and_scrolls_allocate_nothing() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let geometry = MouseGeometry::new(640, 384, 8, 16).expect("non-zero cells");
@@ -54,4 +53,9 @@ fn fifty_thousand_encodes_and_scrolls_allocate_nothing() {
     }
     assert!(bytes > 0);
     assert_eq!(blocks() - before, 0);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    fifty_thousand_encodes_and_scrolls_allocate_nothing();
 }

@@ -46,7 +46,6 @@ fn blocks(parser: &mut Parser, decoder: &mut Decoder, stream: &[u8]) -> (u64, u6
     (after.total_blocks - before.total_blocks, sink.items)
 }
 
-#[test]
 fn decoding_allocates_nothing_after_warm_up() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let mut parser = Parser::new();
@@ -71,4 +70,9 @@ fn decoding_allocates_nothing_after_warm_up() {
         .map(|_| blocks(&mut parser, &mut decoder, LOSSY).0)
         .sum();
     assert!(lossy >= 200, "the control did not allocate: {lossy}");
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    decoding_allocates_nothing_after_warm_up();
 }

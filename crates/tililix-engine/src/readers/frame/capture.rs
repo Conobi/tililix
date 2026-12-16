@@ -77,9 +77,14 @@ impl Frame {
         inputs: FrameInputs<'_>,
         req: ViewRequest,
     ) -> Result<Pending<'_>, CaptureError> {
-        let screen = &mut *inputs.screen;
-        let tables = &mut *inputs.tables;
-        let side = inputs.side;
+        let FrameInputs {
+            screen,
+            tables,
+            side,
+            graphics,
+            now_ms,
+            locator,
+        } = inputs;
         let size = screen.size();
         let (rows, cols) = (usize::from(size.rows), usize::from(size.cols));
         check_window(rows, cols, req.window_rows, self.cap)?;
@@ -111,13 +116,9 @@ impl Frame {
         self.live_epoch = screen.live_epoch();
         self.cols = cols;
         self.report = report;
-        self.capture_graphics(&inputs);
+        self.capture_graphics(graphics, now_ms, locator);
         Ok(Pending { frame: self })
     }
-
-    /// Seam for the Kitty draw list: a no-op until graphics placements are resolved
-    /// here, under the same lock hold as the rows. `begin` calls it once, last.
-    fn capture_graphics(&mut self, _inputs: &FrameInputs<'_>) {}
 
     /// Whether this capture must rebuild every row: nothing valid is held, the window changed,
     /// the rows come from another screen or layout (both screens count uids from 1), or the clock

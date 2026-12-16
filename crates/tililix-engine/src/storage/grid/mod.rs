@@ -5,6 +5,7 @@ mod erase;
 mod flags;
 mod geometry;
 mod order;
+mod rebuild;
 mod row;
 mod shift;
 mod simple;

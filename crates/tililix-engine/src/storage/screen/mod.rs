@@ -1,7 +1,8 @@
 //! One screen: a grid, the rows that scrolled off it, and the numbering of its live lines.
 
 mod freeze;
-mod live;
+mod history;
+pub(crate) mod live;
 mod pending;
 mod scroll;
 mod set;
@@ -11,7 +12,9 @@ use crate::storage::freeze::{FreezeLimits, Frozen};
 use crate::storage::grid::{
     Grid, LiveRow, Region, Row, Size, SizeError, Stats, DEFAULT_PENDING_BYTES,
 };
+use crate::storage::history::{HistoryBudget, HistoryMode};
 use crate::storage::ids::{Gen, LineId};
+use crate::storage::notice::NoticeQueue;
 use crate::storage::screen_key::ScreenKey;
 use crate::storage::tables::Marks;
 use crate::sync::Arc;
@@ -35,16 +38,18 @@ pub struct ScrollReport {
 /// A grid plus its pending ring and live line accounting. The primary screen keeps history
 /// (when switched on); the alternate never does.
 pub struct Screen {
-    key: ScreenKey,
-    grid: Grid,
-    pending: PendingRing,
-    lines: LiveLines,
-    history: bool,
-    layout_gen: u64,
-    departed: Vec<u16>,
+    pub(crate) key: ScreenKey,
+    pub(crate) grid: Grid,
+    pub(crate) pending: PendingRing,
+    pub(crate) lines: LiveLines,
+    pub(crate) history: bool,
+    pub(crate) layout_gen: u64,
+    pub(crate) departed: Vec<u16>,
     leaving: Vec<(u16, Row)>,
     max_pending_bytes: u64,
-    frozen: Frozen,
+    pub(crate) mode: HistoryMode,
+    pub(crate) notices: NoticeQueue,
+    pub(crate) frozen: Frozen,
 }
 
 impl Screen {
@@ -62,6 +67,12 @@ impl Screen {
             departed: Vec::new(),
             leaving: Vec::new(),
             max_pending_bytes: DEFAULT_PENDING_BYTES,
+            mode: if key == ScreenKey::Primary {
+                HistoryMode::On(HistoryBudget::default())
+            } else {
+                HistoryMode::Off
+            },
+            notices: NoticeQueue::default(),
             frozen: Frozen::new(LineId::ORIGIN, FreezeLimits::default(), Arc::new(Lz4Safe)),
         })
     }
@@ -91,9 +102,17 @@ impl Screen {
         self.history
     }
 
-    /// Switches history on or off; the alternate screen stays off.
+    /// Switches history on or off; the alternate screen stays off. `on` keeps the current budget.
     pub fn set_history(&mut self, on: bool) {
-        self.history = on && self.key == ScreenKey::Primary;
+        let budget = match self.mode {
+            HistoryMode::On(b) => b,
+            HistoryMode::Off => HistoryBudget::default(),
+        };
+        self.set_history_mode(if on {
+            HistoryMode::On(budget)
+        } else {
+            HistoryMode::Off
+        });
     }
 
     /// Caps the pending ring in bytes (at least the newest row is always kept).
@@ -140,7 +159,9 @@ impl Screen {
 
     /// The counters since the last reset.
     pub fn stats(&self) -> Stats {
-        self.grid.stats()
+        let mut s = self.grid.stats();
+        s.chunks_copied = self.frozen.chunks_copied();
+        s
     }
 
     pub(crate) fn bump_layout_gen(&mut self) {

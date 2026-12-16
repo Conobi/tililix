@@ -1,10 +1,13 @@
 //! The synchronous freeze path: pending rows become stored lines in an open tail, which seals
 //! into immutable blocks.
 
+mod retreat;
 mod row;
 mod store;
 mod tail;
 
+pub use retreat::{Pruned, Retreated, RevLines};
+pub(crate) use store::id_of;
 pub use store::{Frozen, FrozenLine};
 
 use crate::storage::block::{

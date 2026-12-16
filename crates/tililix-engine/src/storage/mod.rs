@@ -7,8 +7,11 @@ pub mod codec;
 pub mod freeze;
 pub mod grid;
 mod hash;
+pub mod history;
 pub mod ids;
 pub mod kernels;
+pub mod notice;
+pub mod resize;
 pub mod screen;
 pub mod screen_key;
 pub mod stamp;
@@ -28,7 +31,15 @@ pub use grid::{
     CellAttrs, ExtendResult, Fill, FillKind, Grid, GridFault, LiveRow, NoRoom, PutOutcome, Region,
     RowFlags, RowPrompt, Size, SizeError, Stats, MAX_GRID_CELLS,
 };
+pub use history::{
+    BudgetError, HistoryBudget, HistoryMode, HistorySnapshot, HistoryState, HistoryView, ReadError,
+};
 pub use ids::{Gen, LineId, Pos, RowKey, RowUid};
+pub use notice::{EventFlags, Notice, NoticeKind, NoticeQueue, NoticeRegion, NOTICE_QUEUE_MAX};
+pub use resize::{
+    cells_of_line, choose_window, place_cells, CursorTrack, PlacedRow, PromptRedraw, ResizeError,
+    ResizeOpts, ResizeReport, TruncateReport, Window, TRUNCATE_MAX_BYTES, TRUNCATE_MAX_LINES,
+};
 pub use screen::{Screen, ScreenSet, ScrollReport};
 pub use screen_key::ScreenKey;
 pub use stamp::{changed_since, UNSEEN};

@@ -12,7 +12,6 @@ fn modes(flags: u8) -> KeyModes {
     }
 }
 
-#[test]
 fn kitty_encode_allocates_nothing() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let text = KeyText::new("héllo 日本").expect("no control scalar");
@@ -53,4 +52,9 @@ fn kitty_encode_allocates_nothing() {
         least = least.min(dhat::HeapStats::get().total_blocks - before);
     }
     assert_eq!(least, 0, "the Kitty encoder allocated");
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    kitty_encode_allocates_nothing();
 }

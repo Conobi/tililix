@@ -1,12 +1,13 @@
 //! The frozen store: sealed blocks, the open tail, line ids and the read seam.
 
-use std::collections::VecDeque;
-
 use super::tail::OpenTail;
 use super::{FreezeLimits, FreezeReport};
 use crate::storage::block::{Block, LineFlags, StyledRun};
 use crate::storage::codec::{BlockCodec, CodecError};
 use crate::storage::grid::Row;
+use crate::storage::history::held::Held;
+use crate::storage::history::view::Publisher;
+use crate::storage::history::{BlockList, Entry, HistorySnapshot};
 use crate::storage::ids::LineId;
 use crate::storage::tables::Tables;
 use crate::sync::Arc;
@@ -29,28 +30,39 @@ pub struct FrozenLine {
 /// Sealed blocks and the open tail of one screen. Line ids are dense from `first_line` to
 /// `frozen_end` (exclusive); `frozen_end` is the id the unfinished line has, or will have.
 pub struct Frozen {
-    blocks: VecDeque<Arc<Block>>,
-    starts: VecDeque<u64>,
-    tail: OpenTail,
-    first_line: u64,
-    next_line: u64,
-    codec: Arc<dyn BlockCodec>,
+    pub(super) blocks: BlockList,
+    pub(super) sealed_end: u64,
+    pub(super) stored: u64,
+    pub(super) chunks_copied: u64,
+    pub(super) tail: OpenTail,
+    pub(super) first_line: u64,
+    pub(super) next_line: u64,
+    pub(super) codec: Arc<dyn BlockCodec>,
     /// Everything reported since creation: inline freezes inside `scroll_up` return no report to
     /// the caller, so tests and the freeze tiers read the totals here.
-    totals: FreezeReport,
+    pub(super) totals: FreezeReport,
+    pub(super) tail_epoch: u64,
+    pub(super) corrupt_blocks: u64,
+    pub(super) publisher: Publisher,
 }
 
 impl Frozen {
     /// An empty store whose first line will have id `first`.
     pub fn new(first: LineId, limits: FreezeLimits, codec: Arc<dyn BlockCodec>) -> Frozen {
+        let publisher = Publisher::new(Arc::clone(&codec), first.get());
         Frozen {
-            blocks: VecDeque::new(),
-            starts: VecDeque::new(),
+            blocks: BlockList::default(),
+            sealed_end: first.get(),
+            stored: 0,
+            chunks_copied: 0,
             tail: OpenTail::new(limits),
             first_line: first.get(),
             next_line: first.get(),
             codec,
             totals: FreezeReport::default(),
+            tail_epoch: 0,
+            corrupt_blocks: 0,
+            publisher,
         }
     }
 
@@ -64,14 +76,35 @@ impl Frozen {
         self.totals.merge(report);
     }
 
+    /// Bumps whenever closed lines of the tail retreat (thaw, truncate): readers that cached the
+    /// tail compare it.
+    pub fn tail_epoch(&self) -> u64 {
+        self.tail_epoch
+    }
+
+    /// Bumps on ED3, RIS and history off: every older snapshot is revoked.
+    pub fn clear_epoch(&self) -> u64 {
+        self.publisher.clear_epoch()
+    }
+
+    /// Corrupt blocks met by a retreat or a pull since creation.
+    pub fn corrupt_blocks(&self) -> u64 {
+        self.corrupt_blocks
+    }
+
+    /// Counts a corrupt block that a read (a pull, which holds `&Frozen` while decoding) met.
+    pub(crate) fn note_corrupt(&mut self) {
+        self.corrupt_blocks = self.corrupt_blocks.saturating_add(1);
+    }
+
     /// The oldest stored line.
     pub fn first_line(&self) -> LineId {
-        LineId::ORIGIN.saturating_add(self.first_line.saturating_sub(LineId::ORIGIN.get()))
+        id_of(self.first_line)
     }
 
     /// One past the newest closed line: the id of the unfinished line.
     pub fn frozen_end(&self) -> LineId {
-        LineId::ORIGIN.saturating_add(self.next_line.saturating_sub(LineId::ORIGIN.get()))
+        id_of(self.next_line)
     }
 
     /// The limits in force.
@@ -86,17 +119,28 @@ impl Frozen {
 
     /// Replaces the codec used for blocks sealed from now on and for every decode.
     pub fn set_codec(&mut self, codec: Arc<dyn BlockCodec>) {
+        self.publisher.set_codec(Arc::clone(&codec));
         self.codec = codec;
     }
 
     /// Sealed blocks, oldest first.
     pub fn blocks(&self) -> impl Iterator<Item = &Arc<Block>> {
-        self.blocks.iter()
+        self.blocks.iter().map(|e| &e.block)
     }
 
-    /// Bytes held by sealed blocks (stored form).
+    /// Bytes held by sealed blocks (stored form); a running total.
     pub fn stored_bytes(&self) -> u64 {
-        self.blocks.iter().map(|b| b.resident_bytes()).sum()
+        self.stored
+    }
+
+    /// Raw id one past the last sealed block; the tail's first closed line.
+    pub fn sealed_end(&self) -> LineId {
+        id_of(self.sealed_end)
+    }
+
+    /// Chunks copied because a published view still shared them.
+    pub fn chunks_copied(&self) -> u64 {
+        self.chunks_copied
     }
 
     /// Bytes held by the open tail's buffers.
@@ -119,39 +163,19 @@ impl Frozen {
         self.tail.open_cells()
     }
 
-    fn tail_start(&self) -> u64 {
-        self.next_line
-            .saturating_sub(u64::try_from(self.tail.closed_lines()).unwrap_or(u64::MAX))
-    }
-
     /// Line `id`: `None` outside the stored range, `Some(Err)` when its block no longer decodes.
     pub fn line(&self, id: LineId) -> Option<Result<FrozenLine, CodecError>> {
         let raw = id.get();
         if raw < self.first_line || raw >= self.next_line {
             return None;
         }
-        let tail_start = self.tail_start();
-        if raw >= tail_start {
-            let i = usize::try_from(raw.saturating_sub(tail_start)).ok()?;
-            let w = self.tail.closed_line(i)?;
-            let text = std::str::from_utf8(w.text).ok()?.to_owned();
-            return Some(Ok(FrozenLine {
-                id,
-                text,
-                cells: w.cells,
-                flags: w.flags,
-                runs: crate::storage::block::resolve_run_bytes(
-                    w.run_bytes,
-                    w.run_count,
-                    w.palette,
-                    w.links,
-                ),
-            }));
+        if raw >= self.sealed_end {
+            return self.tail_line(raw).map(Ok);
         }
-        let b = self.starts.partition_point(|&s| s <= raw).checked_sub(1)?;
-        let block = self.blocks.get(b)?;
-        let local = usize::try_from(raw.saturating_sub(*self.starts.get(b)?)).ok()?;
-        Some(block.decode(&*self.codec).and_then(|d| {
+        let i = self.blocks.find(raw)?;
+        let entry = self.blocks.get(i)?;
+        let local = usize::try_from(raw.saturating_sub(entry.start)).ok()?;
+        Some(entry.block.decode(&*self.codec).and_then(|d| {
             let l = d.line(local).ok_or(CodecError::Corrupt)?;
             Ok(FrozenLine {
                 id,
@@ -161,6 +185,64 @@ impl Frozen {
                 runs: l.styled_runs(),
             })
         }))
+    }
+
+    /// The unfinished line (id `frozen_end`), decoded; `None` when no line is open.
+    pub fn open_line(&self) -> Option<FrozenLine> {
+        let v = self.tail.open_view()?;
+        Some(FrozenLine {
+            id: self.frozen_end(),
+            text: std::str::from_utf8(v.text).ok()?.to_owned(),
+            cells: v.cells,
+            flags: v.flags,
+            runs: crate::storage::block::resolve_run_bytes(
+                v.run_bytes,
+                v.run_count,
+                v.palette,
+                v.links,
+            ),
+        })
+    }
+
+    /// The closed line `raw` of the open tail, decoded.
+    pub(crate) fn tail_line(&self, raw: u64) -> Option<FrozenLine> {
+        let i = usize::try_from(raw.checked_sub(self.sealed_end)?).ok()?;
+        let w = self.tail.closed_line(i)?;
+        Some(FrozenLine {
+            id: id_of(raw),
+            text: std::str::from_utf8(w.text).ok()?.to_owned(),
+            cells: w.cells,
+            flags: w.flags,
+            runs: crate::storage::block::resolve_run_bytes(
+                w.run_bytes,
+                w.run_count,
+                w.palette,
+                w.links,
+            ),
+        })
+    }
+
+    /// Publishes the current sealed state; called after any change of blocks, `first_line` or epochs.
+    pub(crate) fn publish(&mut self) {
+        self.publisher.publish(
+            &self.blocks,
+            self.first_line,
+            self.sealed_end,
+            self.tail_epoch,
+        );
+    }
+
+    pub(crate) fn held(&self) -> &Held {
+        &self.publisher.held
+    }
+
+    pub(crate) fn held_mut(&mut self) -> &mut Held {
+        &mut self.publisher.held
+    }
+
+    /// A snapshot of the sealed history; O(1), seals and copies nothing.
+    pub fn history(&mut self) -> HistorySnapshot {
+        self.publisher.snapshot()
     }
 
     /// Freezes one pending row.
@@ -189,20 +271,15 @@ impl Frozen {
         self.tail.begin_batch();
     }
 
-    fn advance(&mut self, report: &mut FreezeReport, lines_before: u64) {
+    pub(super) fn advance(&mut self, report: &mut FreezeReport, lines_before: u64) {
         let closed = report.lines_closed.saturating_sub(lines_before);
         self.next_line = self.next_line.saturating_add(closed);
         let compress = self.tail.limits().compress_at_seal;
         let max = self.tail.limits().inline_compress_bytes();
         let ready: Vec<Block> = self.tail.drain_ready().collect();
+        let sealed_any = !ready.is_empty();
         for block in ready {
-            let start = self
-                .starts
-                .back()
-                .zip(self.blocks.back())
-                .map_or(self.first_line, |(s, b)| {
-                    s.saturating_add(u64::try_from(b.line_count()).unwrap_or(u64::MAX))
-                });
+            let start = self.sealed_end;
             let block = match compress
                 .then(|| (block.raw_len() <= max).then(|| block.compressed(&*self.codec)))
                 .flatten()
@@ -214,8 +291,26 @@ impl Frozen {
                 }
                 None => block,
             };
-            self.starts.push_back(start);
-            self.blocks.push_back(Arc::new(block));
+            self.sealed_end = self
+                .sealed_end
+                .saturating_add(u64::try_from(block.line_count()).unwrap_or(u64::MAX));
+            self.stored = self.stored.saturating_add(block.resident_bytes());
+            let entry = Entry {
+                block: Arc::new(block),
+                start,
+                born: self.publisher.next_id(),
+            };
+            if self.blocks.push_back(entry) {
+                self.chunks_copied = self.chunks_copied.saturating_add(1);
+            }
+        }
+        if sealed_any {
+            self.publish();
         }
     }
+}
+
+/// The `LineId` of a raw id.
+pub(crate) fn id_of(raw: u64) -> LineId {
+    LineId::ORIGIN.saturating_add(raw.saturating_sub(LineId::ORIGIN.get()))
 }

@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::graphics::budget::{cost, ChargeKind, Charger, Evictor, Lease, WorkMeter};
-use crate::graphics::command::Display;
+use crate::graphics::command::{CursorMove, Display};
+use crate::graphics::display::cursor::{cursor_plan, plan_cost, CursorPlan};
 use crate::graphics::kernels::CHARGE_FLOOR;
 use crate::graphics::placement::{
     Anchored, ChainFault, Geometry, ImageId, Placement, PlacementKey, PlacementSlot,
@@ -16,6 +17,7 @@ use crate::graphics::store::port::{
     sink, Anchor, AnchorError, AnchorPolicy, AnchorState, ScreenPort,
 };
 use crate::graphics::store::rules::depth_fits;
+use crate::storage::Region;
 use crate::sync::Arc;
 
 /// What a placement needs besides the store: the screen, the other screen's evictor and the
@@ -251,17 +253,49 @@ impl ImageStore {
         Ok((lease, charger.evictions()))
     }
 
-    /// `place` as a reply: `OK` for a made or pruned placement, the refusal otherwise; the
-    /// cursor rule runs after a made one.
+    /// The cursor plan of placing `image` with `d`, when the placement moves the cursor: not
+    /// with `C=1`, not virtual, not relative, and only when its extent is known.
+    pub(crate) fn cursor_plan_for(
+        &self,
+        image: ImageId,
+        d: &Display,
+        scr: &dyn ScreenPort,
+    ) -> Option<CursorPlan> {
+        if d.cursor_move != CursorMove::After || d.virtual_placement || d.parent_id != 0 {
+            return None;
+        }
+        let data = self.image(image)?.data();
+        let cell = scr.cell_px();
+        let grid = Geometry::from_display(d, cell).extent(data.width, data.height, cell)?;
+        Some(cursor_plan(
+            scr.size(),
+            cell,
+            scr.region(),
+            scr.cursor(),
+            grid,
+        ))
+    }
+
+    /// `place` as a reply: `OK` for a made or pruned placement, the refusal otherwise. The
+    /// cursor loop is paid before anything is placed: a short meter answers `Busy` with the
+    /// store untouched, and credit paid for a refused command is not refunded.
     pub(crate) fn place_message(
         &mut self,
         image: ImageId,
         d: &Display,
         cx: &mut PlaceCx<'_>,
     ) -> KittyMessage {
+        let plan = self.cursor_plan_for(image, d, &*cx.scr);
+        if let Some(p) = &plan {
+            let partial = cx.scr.region() != Region::full(cx.scr.size());
+            let nodes = u64::try_from(self.index.anchors_len()).unwrap_or(u64::MAX);
+            if !cx.meter.spend(plan_cost(p, partial, nodes)) {
+                return KittyMessage::Busy;
+            }
+        }
         match self.place(image, d, cx) {
             Ok(Some(key)) => {
-                hooks::after_place(self, key, d, &mut *cx.scr);
+                hooks::after_place(self, key, d, &mut *cx.scr, cx.meter, plan);
                 KittyMessage::Ok
             }
             Ok(None) => KittyMessage::Ok,

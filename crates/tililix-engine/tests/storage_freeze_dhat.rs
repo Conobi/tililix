@@ -37,7 +37,6 @@ fn flood(s: &mut Screen, t: &Tables, rows: u64, line: &[u8]) {
 /// bounded separately by the largest window, against a constant set from the measured value.
 /// Allocation counts are deterministic; there is no timing in this test.
 /// Catches: a per-row allocation (a `String` or `Vec` built per cell or per row).
-#[test]
 fn freezing_allocates_per_line_and_per_seal_never_per_cell() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let mut s = Screen::new(ScreenKey::Primary, Size { rows: 24, cols: 80 }).unwrap();
@@ -91,4 +90,9 @@ fn freezing_allocates_per_line_and_per_seal_never_per_cell() {
         grown_heap <= grown_store + (1 << 20),
         "heap grew {grown_heap} bytes while the store grew {grown_store}"
     );
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    freezing_allocates_per_line_and_per_seal_never_per_cell();
 }

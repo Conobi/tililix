@@ -81,13 +81,6 @@ pub(crate) const fn cr_col(col: u16, left: u16, origin: bool) -> u16 {
     }
 }
 
-/// Upper bound of any repeat count: a count above the grid's cell count cannot change the result.
-#[must_use]
-pub(crate) fn repeat_cap(count: u16, rows: u16, cols: u16) -> u16 {
-    let cells = u32::from(rows).saturating_mul(u32::from(cols));
-    u16::try_from(cells).map_or(count, |c| count.min(c))
-}
-
 /// The one entry that moves the cursor: clamp into the grid, clear pending wrap.
 pub(crate) fn set(term: &mut Term, row: u16, col: u16) {
     let (row, col) = super::coord::clamp_cursor(row, col, term.size);

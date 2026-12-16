@@ -11,6 +11,7 @@ use crate::parser::{CursorShape, Redraw, Rgb, StatusDisplay};
 #[cfg(any(test, feature = "harness"))]
 use crate::storage::ScreenSet;
 use crate::storage::{GridFault, Region, ScreenKey, Semantic, Size, Style, StylePen};
+use crate::unicode::ClusterScan;
 
 /// Cursor position and the pending-wrap flag; the flag is meaningful only at the right limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub(crate) struct Pen {
     pub(crate) style: StylePen,
     pub(crate) protected: bool,
     pub(crate) semantic: Semantic,
+    /// OSC 133 `cl=`/`k=` asked for the mark to end at the next line feed.
+    pub(crate) semantic_clear_eol: bool,
 }
 
 impl Pen {
@@ -35,6 +38,7 @@ impl Pen {
             style: StylePen::new(Style::default()),
             protected: false,
             semantic: Semantic::Output,
+            semantic_clear_eol: false,
         }
     }
 }
@@ -421,9 +425,20 @@ impl TitleStack {
     }
 }
 
-/// Scratch space the scroll code reuses between calls; empty here.
+/// Scratch the scroll and print code reuse between calls.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ScrollScratch {}
+pub(crate) struct ScrollScratch {
+    /// The scan state of the last cluster a mark joined, so the next mark need not replay it.
+    pub(crate) cluster_scan: Option<ClusterMemo>,
+}
+
+/// A cluster's scan state keyed by the pooled string it was computed from. The held `Arc` keeps that
+/// allocation alive, so pointer equality means the same text: no invalidation is needed.
+#[derive(Clone, Debug)]
+pub(crate) struct ClusterMemo {
+    pub(crate) text: crate::sync::Arc<str>,
+    pub(crate) scan: ClusterScan,
+}
 
 /// What builds a `Term` (the host configuration fills it).
 #[derive(Clone, Copy, Debug)]

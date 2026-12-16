@@ -291,6 +291,8 @@ pub const GHOSTTY_TERMINAL_DATA_CURSOR_Y: i32 = 4;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP: i32 = 5;
 pub const GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN: i32 = 6;
 pub const GHOSTTY_TERMINAL_DATA_CURSOR_VISIBLE: i32 = 7;
+/// The active screen's Kitty keyboard flags (`GhosttyKittyKeyFlags`, a `uint8_t`).
+pub const GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS: i32 = 8;
 pub const GHOSTTY_TERMINAL_DATA_SCROLLBAR: i32 = 9;
 pub const GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING: i32 = 11;
 pub const GHOSTTY_TERMINAL_DATA_TITLE: i32 = 12;
@@ -907,6 +909,18 @@ pub const GHOSTTY_MODE_CURSOR_KEYS: GhosttyMode = ghostty_mode_new(1, false);
 
 /// Alternate scroll (DEC private mode 1007, on by default).
 pub const GHOSTTY_MODE_ALTERNATE_SCROLL: GhosttyMode = ghostty_mode_new(1007, false);
+
+/// Application keypad (DECKPAM, DEC private mode 66).
+pub const GHOSTTY_MODE_KEYPAD_KEYS: GhosttyMode = ghostty_mode_new(66, false);
+
+/// Backarrow key sends BS (DECBKM, DEC private mode 67).
+pub const GHOSTTY_MODE_BACKARROW_KEY_MODE: GhosttyMode = ghostty_mode_new(67, false);
+
+/// Keypad stays numeric whatever DECKPAM says (DEC private mode 1035, on by default).
+pub const GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK: GhosttyMode = ghostty_mode_new(1035, false);
+
+/// Alt sends an ESC prefix (DEC private mode 1036, on by default).
+pub const GHOSTTY_MODE_ALT_ESC_PREFIX: GhosttyMode = ghostty_mode_new(1036, false);
 
 /// A mode and its value, as `GHOSTTY_TERMINAL_DATA_MODE` reads it
 /// (`mode` in, `value` out). Frozen layout upstream.
@@ -2187,6 +2201,7 @@ typed_get!(fn terminal_data_scrollback_rows(GhosttyTerminal) = ghostty_terminal_
 typed_get!(fn terminal_data_total_rows(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_TOTAL_ROWS -> usize);
 typed_get!(fn terminal_data_mouse_tracking(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_MOUSE_TRACKING -> bool);
 typed_get!(fn terminal_data_active_screen(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN -> i32);
+typed_get!(fn terminal_data_kitty_keyboard_flags(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS -> u8);
 typed_get!(fn terminal_data_kitty_graphics(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS -> GhosttyKittyGraphics);
 typed_get!(fn terminal_data_selection(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_SELECTION -> GhosttySelection);
 typed_get!(fn terminal_data_color_foreground(GhosttyTerminal) = ghostty_terminal_get, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND -> GhosttyColorRgb);
@@ -3632,6 +3647,11 @@ pub(crate) fn terminal_mouse_tracking(terminal: GhosttyTerminal) -> bool {
 pub(crate) fn terminal_alternate_screen(terminal: GhosttyTerminal) -> bool {
     terminal_data_active_screen(terminal)
         .is_ok_and(|screen| screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE)
+}
+
+/// The active screen's Kitty keyboard flags of a live `terminal`; zero when the read is refused.
+pub(crate) fn terminal_kitty_keyboard_flags(terminal: GhosttyTerminal) -> u8 {
+    terminal_data_kitty_keyboard_flags(terminal).unwrap_or(0)
 }
 
 /// A live `terminal`'s scrollbar `(total, offset, len)`; zeros when the

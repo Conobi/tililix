@@ -5,7 +5,6 @@ use super::row::{Row, RowMut};
 use super::simple::keeps_simple;
 use super::types::{CellAttrs, ExtendResult, NoRoom, PutOutcome};
 use super::Grid;
-use crate::storage::budget::cluster_fits;
 use crate::storage::cell::{Cell, CellFlags, Content, Wide};
 use crate::storage::style::StyleId;
 use crate::storage::tables::Tables;
@@ -164,14 +163,16 @@ impl RowMut<'_> {
         self.clear_simple();
     }
 
-    /// Marks the last cell a spacer head and sets `wrap`.
-    pub(super) fn spacer_head(&mut self) {
+    /// Marks the last cell a spacer head, carrying the writer's `style` and `attrs` as a printed cell
+    /// would (libghostty writes the head with the pen), and sets `wrap`.
+    pub(super) fn spacer_head(&mut self, style: StyleId, attrs: CellAttrs) {
         let cols = self.cols();
         let last = cols.saturating_sub(1);
         self.break_pair_at(last);
-        let head = CellFlags::NONE.with_wide(Wide::SpacerHead);
-        self.set(last, Cell::new(Content::EMPTY, StyleId::DEFAULT, head));
+        let head = CellFlags::new(Wide::SpacerHead, attrs.semantic, attrs.protected);
+        self.set(last, Cell::new(Content::EMPTY, style, head));
         self.grow_extent(cols);
+        self.note_style(style);
         self.clear_simple();
         self.update_flags(|f| f.with_wrap(true));
     }
@@ -318,9 +319,7 @@ impl Grid {
             return ExtendResult::NoCell;
         }
         self.scratch.push(mark);
-        if !cluster_fits(self.scratch.chars().count(), self.scratch.len()) {
-            return ExtendResult::ClusterFull;
-        }
+        // `intern_cluster` refuses a cluster over the caps, which is `ClusterFull` below.
         let Some(content) = tables
             .intern_cluster(&self.scratch)
             .and_then(Content::cluster)
@@ -367,11 +366,16 @@ impl Grid {
 
     /// Marks the last cell of the row a spacer head and sets `wrap` (a one-column row has none).
     pub fn set_spacer_head(&mut self, row: u16) {
+        self.set_spacer_head_with(row, StyleId::DEFAULT, CellAttrs::default());
+    }
+
+    /// `set_spacer_head` for a head that carries the pen's `style` and `attrs` (protection, semantic).
+    pub fn set_spacer_head_with(&mut self, row: u16, style: StyleId, attrs: CellAttrs) {
         if self.size.cols < 2 {
             return;
         }
         if let Some(mut r) = self.row_mut(row) {
-            r.spacer_head();
+            r.spacer_head(style, attrs);
         }
     }
 

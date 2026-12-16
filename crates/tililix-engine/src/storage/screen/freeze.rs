@@ -78,7 +78,7 @@ impl super::Screen {
         report
     }
 
-    fn after_freeze(&mut self, report: &FreezeReport) {
+    pub(crate) fn after_freeze(&mut self, report: &FreezeReport) {
         if report.pieces_cut > 0 {
             let first = self.lines.first.saturating_add(report.pieces_cut);
             let prefix_cells = self.open_prefix_cells();
@@ -92,6 +92,7 @@ impl super::Screen {
             let s = self.grid.stats_mut();
             s.blocks_compressed = s.blocks_compressed.saturating_add(report.blocks_compressed);
         }
+        self.prune_history();
     }
 
     /// Cells of the line prefix in front of the live top row: the pending rows since the last

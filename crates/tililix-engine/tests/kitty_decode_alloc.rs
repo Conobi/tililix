@@ -44,7 +44,6 @@ fn allocated() -> u64 {
     dhat::HeapStats::get().total_bytes
 }
 
-#[test]
 fn decoder_allocation_is_one_output_buffer_and_nothing_for_refusals() {
     let limits = GraphicsLimits::default();
     let b = Budget {
@@ -116,4 +115,9 @@ fn decoder_allocation_is_one_output_buffer_and_nothing_for_refusals() {
         (4_000_000..4_000_000 + (1 << 18)).contains(&used),
         "widen: {used} bytes"
     );
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    decoder_allocation_is_one_output_buffer_and_nothing_for_refusals();
 }

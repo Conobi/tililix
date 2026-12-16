@@ -32,7 +32,6 @@ impl Sink for Walk<'_> {
     }
 }
 
-#[test]
 fn p4_decoding_allocates_nothing_after_warm_up() {
     let mut stream = Vec::new();
     for _ in 0..100 {
@@ -76,4 +75,9 @@ fn p4_decoding_allocates_nothing_after_warm_up() {
     }
     assert_eq!(least, 0, "the decoders allocated");
     assert!(decoder.stats().malformed > 0 && decoder.stats().parsed_ignored > 0);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    p4_decoding_allocates_nothing_after_warm_up();
 }

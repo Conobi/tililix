@@ -7,7 +7,6 @@ use tililix_engine::storage::{
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn a_scroll_flood_allocates_nothing_in_steady_state_and_holds_memory_flat() {
     // One profiler per process: both phases live in one test.
     let _profiler = dhat::Profiler::builder().testing().build();
@@ -56,4 +55,9 @@ fn a_scroll_flood_allocates_nothing_in_steady_state_and_holds_memory_flat() {
     }
     let last = dhat::HeapStats::get().max_bytes;
     assert!(last <= first + 4096, "peak grew from {first} to {last}");
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    a_scroll_flood_allocates_nothing_in_steady_state_and_holds_memory_flat();
 }

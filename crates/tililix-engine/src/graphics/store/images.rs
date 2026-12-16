@@ -4,9 +4,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::graphics::animation::{AnimIndex, AnimStats, Animation};
 use crate::graphics::budget::{GraphicsPool, PaneShare, PixelBuf};
 use crate::graphics::limits::GraphicsLimits;
-use crate::graphics::placement::{ImageId, Placement, PlacementIndex, PlacementKey};
+use crate::graphics::placement::{Geometry, ImageId, Placement, PlacementIndex, PlacementKey};
 use crate::graphics::response::{KittyMessage, NoSpaceWhat};
 use crate::graphics::store::port::AnchorSink;
 use crate::graphics::store::rules::{rank_of, Rank};
@@ -32,13 +33,14 @@ pub struct ImageData {
 /// One stored image.
 #[derive(Debug)]
 pub struct Image {
-    data: Arc<ImageData>,
+    pub(crate) data: Arc<ImageData>,
     number: u32,
     transient: bool,
     transmission: u64,
     pub(super) placements: u32,
     used: bool,
     pub(super) rank: Rank,
+    pub(crate) anim: Option<Box<Animation>>,
 }
 
 impl Image {
@@ -71,6 +73,39 @@ impl Image {
     pub fn transmission(&self) -> u64 {
         self.transmission
     }
+
+    /// Bytes this image's frames hold (the shown frame counts once).
+    pub(crate) fn held_bytes(&self) -> u64 {
+        match &self.anim {
+            Some(a) => a
+                .frames
+                .iter()
+                .map(|f| f.buf.lease_bytes())
+                .fold(0, u64::saturating_add),
+            None => self.data.rgba.lease_bytes(),
+        }
+    }
+
+    /// Frames, the image's own pixels included.
+    pub fn frame_count(&self) -> usize {
+        self.anim.as_ref().map_or(1, |a| a.len())
+    }
+
+    /// Pixels of frame `i` (0 is frame 1), shown or not.
+    pub fn frame_pixels(&self, i: usize) -> Option<&[u8]> {
+        match &self.anim {
+            Some(a) => a.frames.get(i).map(|f| &*f.buf.bytes),
+            None => (i == 0).then(|| &*self.data.rgba.bytes),
+        }
+    }
+
+    /// Gap of every frame in ms, frame 1 first.
+    pub fn frame_gaps(&self) -> Vec<u32> {
+        match &self.anim {
+            Some(a) => a.frames.iter().map(|f| f.gap_ms).collect(),
+            None => vec![0],
+        }
+    }
 }
 
 /// Counters of the store.
@@ -100,6 +135,7 @@ pub struct ImageStore {
     stats: StoreStats,
     recording: bool,
     lost: BTreeSet<ImageId>,
+    pub(crate) anims: AnimIndex,
 }
 
 impl ImageStore {
@@ -126,6 +162,7 @@ impl ImageStore {
             stats: StoreStats::default(),
             recording: false,
             lost: BTreeSet::new(),
+            anims: AnimIndex::default(),
         }
     }
 
@@ -191,6 +228,11 @@ impl ImageStore {
         self.mutations
     }
 
+    /// Counters of the animation code.
+    pub fn anim_stats(&self) -> AnimStats {
+        self.anims.stats
+    }
+
     /// Eviction counters.
     pub fn stats(&self) -> StoreStats {
         self.stats
@@ -208,6 +250,60 @@ impl ImageStore {
 
     fn bump(&mut self) {
         self.mutations = self.mutations.saturating_add(1);
+    }
+
+    pub(crate) fn image_mut(&mut self, id: ImageId) -> Option<&mut Image> {
+        self.images.get_mut(&id)
+    }
+
+    /// Moves the byte account by an animation edit.
+    pub(crate) fn adjust_bytes(&mut self, add: u64, sub: u64) {
+        self.bytes = self.bytes.saturating_add(add).saturating_sub(sub);
+    }
+
+    /// Points `Image.data` at the shown frame with a fresh generation; edits the
+    /// `ImageData` in place (no allocation) when nobody else holds it.
+    pub(crate) fn refresh_shown(&mut self, id: ImageId) {
+        let generation = self.pool.next_generation();
+        let Some(image) = self.images.get_mut(&id) else {
+            return;
+        };
+        let Some(buf) = image
+            .anim
+            .as_ref()
+            .and_then(|a| a.frames.get(a.current()))
+            .map(|f| Arc::clone(&f.buf))
+        else {
+            return;
+        };
+        if let Some(d) = Arc::get_mut(&mut image.data) {
+            d.generation = generation;
+            d.rgba = buf;
+        } else {
+            let (width, height) = (image.data.width, image.data.height);
+            image.data = Arc::new(ImageData {
+                id,
+                generation,
+                width,
+                height,
+                rgba: buf,
+            });
+        }
+    }
+
+    /// Counts a change that is neither an insertion nor a removal, so views built from the
+    /// store rebuild.
+    pub(crate) fn touch(&mut self) {
+        self.bump();
+    }
+
+    /// Replaces the display keys of `key` (its layer stays); false when nothing changed.
+    pub(crate) fn replace_geometry(&mut self, key: PlacementKey, g: Geometry) -> bool {
+        let changed = self.index.set_geometry(key, g);
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     fn rerank(&mut self, id: ImageId, edit: impl FnOnce(&mut Image)) {
@@ -261,6 +357,7 @@ impl ImageStore {
                 placements: 0,
                 used: false,
                 rank,
+                anim: None,
             },
         );
         self.evict_order.insert((rank, transmission, id));
@@ -333,7 +430,8 @@ impl ImageStore {
         if image.number != 0 {
             self.by_number.remove(&(image.number, image.transmission));
         }
-        self.bytes = self.bytes.saturating_sub(image.data.rgba.lease_bytes());
+        self.bytes = self.bytes.saturating_sub(image.held_bytes());
+        self.anims.visible.remove(&id);
         self.bump();
         true
     }
@@ -372,9 +470,7 @@ impl ImageStore {
             .into_iter()
             .filter_map(|id| self.images.get(id))
             .map(|img| {
-                img.data
-                    .rgba
-                    .lease_bytes()
+                img.held_bytes()
                     .saturating_add(u64::from(img.placements).saturating_mul(256))
             })
             .fold(0_u64, u64::saturating_add);

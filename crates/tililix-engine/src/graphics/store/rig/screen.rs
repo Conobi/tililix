@@ -191,6 +191,10 @@ impl ScreenPort for FakeScreen {
         }
     }
 
+    fn rows_above_live(&mut self, a: Anchor) -> Option<u32> {
+        let entry = self.anchors.get(&a).filter(|e| e.dropped.is_none())?;
+        Some(u32::try_from(self.top.saturating_sub(number(entry.pos.line))).unwrap_or(u32::MAX))
+    }
     fn anchors_in_rows(&mut self, rows: Range<u16>) -> Vec<(Anchor, Pos)> {
         let (lo, hi) = (
             self.top + u64::from(rows.start),

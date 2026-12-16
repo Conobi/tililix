@@ -23,6 +23,8 @@ pub(super) struct Ctx {
     pub reply: Identifiers,
     /// Bytes came from a file medium: every size mismatch is `EBADF`.
     pub file: bool,
+    /// The frame an `a=f` edits (`r=`), 0 for anything else; replies name it.
+    pub frame: u32,
 }
 
 impl Ctx {
@@ -81,7 +83,7 @@ fn widen_rgb_copy(src: &[u8], total: usize) -> Option<Vec<u8>> {
 impl Transfers {
     /// Replies `message` for `ctx` and ends the command.
     pub(super) fn say(&mut self, ctx: &Ctx, message: KittyMessage) -> Step {
-        Step::Resolved(self.reply(&ctx.reply, message, ctx.quiet))
+        Step::Resolved(self.reply_frame(&ctx.reply, ctx.frame, message, ctx.quiet))
     }
 
     fn no_space(&mut self, ctx: &Ctx) -> Step {
@@ -120,6 +122,10 @@ impl Transfers {
             store_id: plan.ids.image_id,
             reply: plan.ids,
             file: plan.t.medium != crate::graphics::command::Medium::Direct,
+            frame: match plan.purpose {
+                Purpose::Frame(load) => load.edit_frame,
+                _ => 0,
+            },
         };
         let stores = matches!(plan.purpose, Purpose::Image | Purpose::ImageAndDisplay(_));
         if stores && plan.ids.image_id == 0 {
@@ -283,6 +289,19 @@ impl Transfers {
             },
             &mut self.meter,
         );
+        if matches!(ctx.plan.purpose, Purpose::Frame(_)) {
+            // The store knows which image and frame number the load ended up on.
+            let (image_id, frame) = match cx.store.take_frame_reply() {
+                Some(r) => (r.image.get(), r.frame),
+                None => (ctx.reply.image_id, ctx.frame),
+            };
+            let reply = Identifiers {
+                image_id,
+                image_number: ctx.reply.image_number,
+                placement_id: ctx.reply.placement_id,
+            };
+            return Step::Resolved(self.reply_frame(&reply, frame, message, ctx.quiet));
+        }
         self.say(ctx, message)
     }
 }

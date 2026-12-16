@@ -15,7 +15,7 @@ name = "conformance"
 path = "src/main.rs"
 
 [dependencies]
-tililix-engine = { path = "../crates/tililix-engine" }
+tililix-engine = { path = "../crates/tililix-engine", features = ["harness"] }
 # `oracle-checksum` is the harness-only DECRQCRA switch; no product crate enables it.
 tililix-vt = { path = "../crates/tililix-vt", features = ["oracle-checksum"] }
 tililix-pty = { path = "../crates/tililix-pty" }

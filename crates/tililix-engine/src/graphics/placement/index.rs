@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{Anchored, ImageId, Placement, PlacementKey, PlacementSlot};
+use super::{Anchored, Geometry, ImageId, Placement, PlacementKey, PlacementSlot};
 use crate::graphics::budget::{cost, WorkMeter};
 use crate::graphics::kernels::{walk_chain, ChainError, MAX_CHAIN};
 use crate::graphics::store::port::Anchor;
@@ -31,6 +31,18 @@ pub struct PlacementIndex {
 }
 
 impl PlacementIndex {
+    /// Replaces the display keys of `key` when `g` keeps its layer (the `by_z` index is keyed
+    /// by it); false when the placement does not exist or `g.z` differs.
+    pub(crate) fn set_geometry(&mut self, key: PlacementKey, g: Geometry) -> bool {
+        match self.placements.get_mut(&key) {
+            Some(p) if p.geometry.z == g.z => {
+                p.geometry = g;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// The placement with this key.
     pub fn get(&self, key: PlacementKey) -> Option<&Placement> {
         self.placements.get(&key)
@@ -62,6 +74,12 @@ impl PlacementIndex {
             .range(PlacementKey::first(image)..=PlacementKey::last(image))
             .map(|(k, _)| *k)
             .collect()
+    }
+
+    /// The placements of one image, in key order, without collecting them.
+    pub fn of_image(&self, image: ImageId) -> impl Iterator<Item = (&PlacementKey, &Placement)> {
+        self.placements
+            .range(PlacementKey::first(image)..=PlacementKey::last(image))
     }
 
     /// The lowest key of an image: the parent a `P` without `Q` names.

@@ -161,14 +161,22 @@ impl super::TerminalWidget {
     }
 
     /// Sends `text` as typed input: snap to the bottom, clear the selection, keep the cursor
-    /// lit, write to the PTY as typed bytes. Not bracketed, no paste dialog.
+    /// lit, then follow the engine's classification: clean text is written as typed bytes (not
+    /// bracketed, no dialog), text holding a newline, carriage return or Tab goes through the
+    /// paste policy, control scalars are dropped.
     pub(crate) fn commit_text(&self, text: &str) {
         if text.is_empty() {
             return;
         }
         self.on_typing();
         self.keep_cursor_visible_while_typing();
-        self.send_typed_bytes(text.as_bytes().to_vec());
+        match crate::input::commit_route(text) {
+            crate::input::CommitRoute::Type(bytes) => self.send_typed_bytes(bytes),
+            crate::input::CommitRoute::Paste => {
+                self.paste_typed_text(text);
+            }
+            crate::input::CommitRoute::Nothing => {}
+        }
     }
 
     /// The cursor cell in widget logical px. While the cursor is outside the

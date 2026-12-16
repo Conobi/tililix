@@ -1,0 +1,6 @@
+# instructions:u per input byte of the release test binary, recorded locally
+ascii_per_byte=62
+sgr_per_byte=173
+wide_per_byte=186
+region_per_byte=289
+huge_per_sequence=161214

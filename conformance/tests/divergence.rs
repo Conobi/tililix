@@ -201,7 +201,9 @@ fn the_committed_file_parses() {
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/divergences.toml")).unwrap();
     let f = DivergenceFile::parse(&text).unwrap();
     assert!(
-        f.entries().is_empty(),
-        "entries arrive with the plans that introduce each difference"
+        f.entries()
+            .iter()
+            .all(|e| !e.authority.is_empty() && !e.decided.is_empty()),
+        "every committed entry names its authority and its decision date"
     );
 }

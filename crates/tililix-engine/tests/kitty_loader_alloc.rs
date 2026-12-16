@@ -11,7 +11,6 @@ use tililix_engine::parser::Flow;
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn the_loader_allocates_only_what_an_upload_needs() {
     let limits = GraphicsLimits::default();
     let mut off = Rig::new(&limits);
@@ -55,4 +54,9 @@ fn the_loader_allocates_only_what_an_upload_needs() {
         &*upload.host.store.images[0].pixels.bytes,
         pixels.as_slice()
     );
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    the_loader_allocates_only_what_an_upload_needs();
 }

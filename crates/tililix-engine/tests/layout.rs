@@ -102,6 +102,10 @@ fn the_engine_alone_gets_overflow_checks_in_release() {
     );
 }
 
+/// The engine's own dev-dependency that turns on `harness` for its integration tests: the one line that
+/// is not inherited from the workspace, since a crate cannot be a workspace dependency of itself.
+const SELF_DEV_DEPENDENCY: &str = "tililix-engine = { path = \".\", features = [\"harness\"] }";
+
 /// Dependency names under `header`, failing on any line that does not inherit from the workspace.
 fn dependency_names(manifest: &str, header: &str) -> Vec<String> {
     let mut names = Vec::new();
@@ -114,7 +118,7 @@ fn dependency_names(manifest: &str, header: &str) -> Vec<String> {
         }
         if inside && !t.is_empty() && !t.starts_with('#') {
             assert!(
-                t.contains("workspace = true"),
+                t.contains("workspace = true") || t == SELF_DEV_DEPENDENCY,
                 "`{t}`: engine dependencies are declared once, in the root [workspace.dependencies]"
             );
             names.push(t.split('=').next().expect("name").trim().to_string());
@@ -133,7 +137,7 @@ fn dependencies_are_the_declared_set_and_come_from_the_workspace() {
     );
     assert_eq!(
         dependency_names(&manifest, "[dev-dependencies]"),
-        ["dhat", "proptest"]
+        ["dhat", "proptest", "tililix-engine"]
     );
     assert_eq!(
         dependency_names(&manifest, "[target.'cfg(shuttle)'.dependencies]"),

@@ -187,6 +187,30 @@ impl Cell {
         }
     }
 
+    /// The right half of a wide cluster: shows nothing, keeps the cluster's style.
+    pub fn spacer_tail(style: StyleId) -> Cell {
+        Cell::new(
+            Content::EMPTY,
+            style,
+            CellFlags::NONE.with_wide(Wide::SpacerTail),
+        )
+    }
+
+    /// The blank last cell of a wrapped row, left because a wide cluster did not fit.
+    pub fn spacer_head(style: StyleId) -> Cell {
+        Cell::new(
+            Content::EMPTY,
+            style,
+            CellFlags::NONE.with_wide(Wide::SpacerHead),
+        )
+    }
+
+    /// The same cell as a narrow one (a wide cell at a width of one column).
+    #[must_use]
+    pub fn narrowed(self) -> Cell {
+        Cell::new(self.content, self.style, self.flags.with_wide(Wide::Narrow))
+    }
+
     /// Replaces only what the cell shows, keeping its style and flags.
     pub(crate) fn set_content(&mut self, content: Content) {
         self.content = content;

@@ -399,6 +399,12 @@ impl Tables {
         self.clusters.get_live(index).map_or("", |text| &**text)
     }
 
+    /// The pooled text of a live cluster index, shared: holding it keeps the allocation (and so the
+    /// pointer) unique to this text.
+    pub fn cluster_arc(&self, index: u32) -> Option<Arc<str>> {
+        self.clusters.get_live(index).map(Arc::clone)
+    }
+
     /// Whether the cell's style is live and its cluster index (if any) is an issued, live one.
     pub fn cell_is_valid(&self, cell: &Cell) -> bool {
         self.styles.is_live(u32::from(cell.style().get()))

@@ -13,7 +13,6 @@ fn total() -> u64 {
     dhat::HeapStats::get().total_bytes
 }
 
-#[test]
 fn a_commit_copies_the_winning_text_at_most_once() {
     let _profiler = dhat::Profiler::builder().testing().build();
     // 1 MiB + 1 bytes: a length that is 1 mod 3 ends its base64 in `==`, so the decoder has
@@ -57,4 +56,9 @@ fn a_commit_copies_the_winning_text_at_most_once() {
         "one copy of the text, no more: {used} for {n}"
     );
     assert_eq!(m.host.writes.len(), 1);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    a_commit_copies_the_winning_text_at_most_once();
 }

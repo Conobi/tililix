@@ -10,7 +10,6 @@ use tililix_engine::storage::ScreenKey;
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn charging_and_dropping_leases_allocates_nothing() {
     let limits = GraphicsLimits::default();
     let pool = GraphicsPool::new(limits.pool_bytes());
@@ -38,4 +37,9 @@ fn charging_and_dropping_leases_allocates_nothing() {
         "the charge path allocated at least {quietest} blocks in every window of 1000"
     );
     assert_eq!(pool.used(), 0);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    charging_and_dropping_leases_allocates_nothing();
 }

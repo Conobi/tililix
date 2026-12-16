@@ -3,7 +3,6 @@
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn dhat_counts_a_kept_allocation() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let before = dhat::HeapStats::get().total_blocks;
@@ -11,4 +10,9 @@ fn dhat_counts_a_kept_allocation() {
     let after = dhat::HeapStats::get().total_blocks;
     assert!(after > before, "{after} blocks after, {before} before");
     drop(kept);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    dhat_counts_a_kept_allocation();
 }

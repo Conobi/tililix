@@ -108,6 +108,8 @@ pub trait ScreenPort: AnchorSink {
     fn retarget(&mut self, a: Anchor, pos: Pos);
     /// Anchors on the live rows, in row order.
     fn anchors_in_rows(&mut self, rows: Range<u16>) -> Vec<(Anchor, Pos)>;
+    /// How many rows above the first live row `a` sits: 0 on a live row, `None` once dropped.
+    fn rows_above_live(&mut self, a: Anchor) -> Option<u32>;
     /// Storage position of a live cell.
     fn pos_of_cell(&mut self, row: u16, col: u16) -> Pos;
 }

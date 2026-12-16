@@ -8,6 +8,7 @@ use tililix_core::bench::LockSite;
 
 mod animation;
 mod compression;
+mod input;
 mod search;
 
 /// A widget running `cat`, which prints nothing that could disturb the
@@ -5514,7 +5515,7 @@ mod selection_tests {
             .expect("the paste confirmation");
         dialog.emit_by_name::<()>("response", &[&"paste"]);
         dialog.force_close();
-        let expected = tililix_vt::paste::encode(text, false);
+        let expected = tililix_engine::input::paste::encode(text, false);
         assert!(
             pump_until(Duration::from_secs(5), || written(&recorder) == expected),
             "{:?}",

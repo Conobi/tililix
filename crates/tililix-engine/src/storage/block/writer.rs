@@ -172,6 +172,11 @@ impl BlockWriter {
         self.runs.get(self.closed_runs..).unwrap_or(&[])
     }
 
+    /// The block-local palette and link tables, for resolving the open line's runs.
+    pub fn tables(&self) -> (&[PaletteEntry], &[LinkOwned]) {
+        (&self.palette_list, &self.link_list)
+    }
+
     /// The open line's text bytes.
     pub fn open_text_slice(&self) -> &[u8] {
         self.text.get(self.closed_text..).unwrap_or(&[])

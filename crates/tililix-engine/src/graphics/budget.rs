@@ -557,8 +557,8 @@ impl<'a> Charger<'a> {
 /// Unit costs of inline work, from the spec's table; the loader plan calibrates them once
 /// from measured instruction counts.
 pub mod cost {
-    /// Alpha-blending one pixel.
-    pub const BLEND_PIXEL: u64 = 3;
+    /// Alpha-blending one pixel (about 118 instructions; the speed gate holds it to 25 per unit).
+    pub const BLEND_PIXEL: u64 = 5;
     /// Copying one pixel (4 bytes).
     pub const COPY_PIXEL: u64 = 1;
     /// Widening one pixel to RGBA.

@@ -91,3 +91,78 @@ fn quantising_never_picks_one_of_the_sixteen_theme_colours() {
         }
     }
 }
+
+/// The definition: the first minimum of the squared distance over the cube in index order, then the greys.
+fn nearest_palette_by_scan(r: u8, g: u8, b: u8) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let distance = |pr: u8, pg: u8, pb: u8| -> u32 {
+        let d = |a: u8, b: u8| u32::from(a.abs_diff(b)).pow(2);
+        d(r, pr) + d(g, pg) + d(b, pb)
+    };
+    let mut best = (u32::MAX, 16_u8);
+    for (ri, &pr) in LEVELS.iter().enumerate() {
+        for (gi, &pg) in LEVELS.iter().enumerate() {
+            for (bi, &pb) in LEVELS.iter().enumerate() {
+                let score = distance(pr, pg, pb);
+                if score < best.0 {
+                    best = (score, 16 + (ri * 36 + gi * 6 + bi) as u8);
+                }
+            }
+        }
+    }
+    for step in 0..24_u8 {
+        let level = 8 + 10 * step;
+        let score = distance(level, level, level);
+        if score < best.0 {
+            best = (score, 232 + step);
+        }
+    }
+    best.1
+}
+
+#[test]
+fn the_direct_nearest_palette_equals_the_scan_on_every_boundary_and_a_random_sample() {
+    // Every level, midpoint and grey step with its neighbours, in all three channels.
+    let mut values: Vec<u8> = Vec::new();
+    for base in [0u8, 47, 95, 115, 135, 155, 175, 195, 215, 235, 255] {
+        for delta in -2i16..=2 {
+            if let Ok(v) = u8::try_from(i16::from(base) + delta) {
+                values.push(v);
+            }
+        }
+    }
+    for step in 0..24u8 {
+        let level = 8 + 10 * step;
+        values.extend([
+            level.saturating_sub(5),
+            level.saturating_sub(4),
+            level,
+            level.saturating_add(5),
+        ]);
+    }
+    values.sort_unstable();
+    values.dedup();
+    for &r in &values {
+        for &g in &values {
+            for &b in &values {
+                assert_eq!(
+                    nearest_palette(r, g, b),
+                    nearest_palette_by_scan(r, g, b),
+                    "{r} {g} {b}"
+                );
+            }
+        }
+    }
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    for _ in 0..100_000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let [r, g, b, ..] = state.to_le_bytes();
+        assert_eq!(
+            nearest_palette(r, g, b),
+            nearest_palette_by_scan(r, g, b),
+            "{r} {g} {b}"
+        );
+    }
+}

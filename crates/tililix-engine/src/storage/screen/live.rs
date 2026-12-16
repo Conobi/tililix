@@ -48,7 +48,7 @@ impl super::Screen {
     /// Writes the orphan correction of [`LiveLines::effective`] back: before rows start leaving
     /// (the top row is then the one that decides, as in `LiveLines::leave`) and when the freezer
     /// closes an orphaned line. Nowhere else, so a later flag on the top row is not lost.
-    pub(super) fn reconcile_lines(&mut self) {
+    pub(crate) fn reconcile_lines(&mut self) {
         let (first, prefix_cells) = self.lines.effective(self.grid.row_flags(0));
         self.lines = LiveLines {
             first,

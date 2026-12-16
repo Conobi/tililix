@@ -136,7 +136,12 @@ impl super::TerminalWidget {
         let geometry = self.hit_geometry();
         let outcome = self.with_terminal(LockSite::Key, |t| {
             let lines = (dy * SCROLL_LINES) as isize;
-            if let Some(keys) = t.alternate_scroll_keys(lines) {
+            let alternate_keys = self
+                .input
+                .borrow_mut()
+                .as_mut()
+                .and_then(|input| input.alternate_scroll_keys(lines, t));
+            if let Some(keys) = alternate_keys {
                 // Ghostty clears only when keys go out, not for a zero-line turn.
                 if !keys.is_empty() {
                     super::selection::clear_in(t);

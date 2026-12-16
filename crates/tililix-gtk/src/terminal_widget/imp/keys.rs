@@ -114,7 +114,7 @@ impl super::TerminalWidget {
                 let input = input_ref.as_mut()?;
                 Some(input.encode_key_press(keyval, keycode, state, &commit, composing, t))
             });
-            let Some(bytes) = encoded.flatten() else {
+            let Some(outcome) = encoded.flatten() else {
                 // No encoder yet: the IM's text is still typed.
                 if commit.is_empty() {
                     return glib::Propagation::Proceed;
@@ -123,20 +123,26 @@ impl super::TerminalWidget {
                 return glib::Propagation::Stop;
             };
 
-            if let Some(bytes) = bytes {
-                #[cfg(feature = "bench")]
-                if let [b'a'..=b'z'] = bytes.as_slice() {
-                    imp.bench.borrow_mut().expect_echo();
+            match outcome {
+                crate::input::KeyOutcome::Bytes(bytes) => {
+                    #[cfg(feature = "bench")]
+                    if let [b'a'..=b'z'] = bytes.as_slice() {
+                        imp.bench.borrow_mut().expect_echo();
+                    }
+                    // A modifier alone (Kitty reports it) changes no cell the user typed.
+                    if is_modifier {
+                        imp.send_pty_bytes(bytes);
+                    } else {
+                        imp.send_typed_bytes(bytes);
+                    }
                 }
-                // A modifier alone (Kitty reports it) changes no cell the user typed.
-                if is_modifier {
-                    imp.send_pty_bytes(bytes);
-                } else {
-                    imp.send_typed_bytes(bytes);
+                // Typed text with a newline or Tab: the paste policy decides, after the lock
+                // is released (it reads the bracketed-paste mode itself).
+                crate::input::KeyOutcome::Paste(text) => {
+                    imp.paste_typed_text(&text);
                 }
-            } else {
                 // The key encodes to nothing; text the IM committed is not.
-                imp.commit_text(&commit);
+                crate::input::KeyOutcome::Nothing => imp.commit_text(&commit),
             }
 
             glib::Propagation::Stop

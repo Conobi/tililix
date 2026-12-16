@@ -13,4 +13,7 @@ mod tables;
 pub use cluster::{cluster_width, ClusterLimits, ClusterScan, ClusterWidth, ScanStep};
 pub use grapheme_break::{grapheme_break, width_effect, BreakState, WidthEffect};
 pub use props::{print_width, props, Gb, Props};
-pub use text::{clusters, is_simple_width, legacy_attaches, str_width, Clusters, WidthMode};
+pub use text::{
+    clusters, is_simple_width, legacy_attaches, printable_ascii_prefix, str_width, Clusters,
+    WidthMode,
+};

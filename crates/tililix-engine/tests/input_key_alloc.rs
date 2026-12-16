@@ -5,7 +5,6 @@ use tililix_engine::input::{encode_key, Key, KeyEvent, KeyModes, KeyText, Mods};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn encode_key_allocates_nothing() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let text = KeyText::new("héllo 日本").expect("no control scalar");
@@ -38,4 +37,9 @@ fn encode_key_allocates_nothing() {
         }
     }
     assert_eq!(dhat::HeapStats::get().total_blocks, before);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    encode_key_allocates_nothing();
 }

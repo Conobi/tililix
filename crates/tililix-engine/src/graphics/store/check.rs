@@ -4,10 +4,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::graphics::budget::WorkMeter;
+use crate::graphics::budget::{PixelBuf, WorkMeter};
 use crate::graphics::placement::{Anchored, ImageId};
 use crate::graphics::store::images::ImageStore;
 use crate::graphics::store::rules::rank_of;
+use crate::sync::Arc;
 
 impl ImageStore {
     /// Every placement has its image, anchor and parent; the child, anchor, creation, layer,
@@ -109,16 +110,76 @@ impl ImageStore {
                     return Err(format!("{id:?}: number index"));
                 }
             }
-            bytes += image.data().rgba.lease_bytes();
+            bytes += image.held_bytes();
         }
         if self.evict_order.len() != self.images.len() || self.by_number.len() != numbered {
             return Err("eviction or number index out of step".into());
         }
+        self.check_animation()?;
         if bytes != self.bytes {
             return Err(format!(
                 "bytes: leases say {bytes}, the account {}",
                 self.bytes
             ));
+        }
+        Ok(())
+    }
+}
+
+impl ImageStore {
+    /// Every animation holds what the image shows, each frame has the image's length and its
+    /// own lease, and the derived sums equal the gaps.
+    fn check_animation(&self) -> Result<(), String> {
+        let cap = usize::try_from(self.limits.frames()).unwrap_or(usize::MAX);
+        let mut seen: BTreeSet<*const PixelBuf> = BTreeSet::new();
+        for (id, image) in &self.images {
+            let d = image.data();
+            let want = u64::from(d.width) * u64::from(d.height) * 4;
+            let Some(a) = image.anim.as_ref() else {
+                if d.rgba.bytes.len() as u64 != want || d.rgba.lease_bytes() < want {
+                    return Err(format!("{id:?}: buffer length"));
+                }
+                if !seen.insert(Arc::as_ptr(&d.rgba)) {
+                    return Err(format!("{id:?}: aliased buffer"));
+                }
+                continue;
+            };
+            if a.is_empty() || a.len() > cap {
+                return Err(format!("{id:?}: {} frames", a.len()));
+            }
+            let Some(shown) = a.frames.get(a.current()) else {
+                return Err(format!("{id:?}: current out of range"));
+            };
+            if !Arc::ptr_eq(&shown.buf, &d.rgba) {
+                return Err(format!("{id:?}: Image.data is not the shown frame"));
+            }
+            let mut total = 0_u64;
+            for (i, f) in a.frames.iter().enumerate() {
+                if f.buf.bytes.len() as u64 != want || f.buf.lease_bytes() < want {
+                    return Err(format!("{id:?}: frame {i} length"));
+                }
+                if !seen.insert(Arc::as_ptr(&f.buf)) {
+                    return Err(format!("{id:?}: frame {i} aliased"));
+                }
+                if (f.gap_ms > 0) != a.is_displayable(i) {
+                    return Err(format!("{id:?}: displayable set out of step at {i}"));
+                }
+                total += u64::from(f.gap_ms);
+            }
+            if total != a.total_ms() {
+                return Err(format!(
+                    "{id:?}: total_ms {} but gaps sum to {total}",
+                    a.total_ms()
+                ));
+            }
+        }
+        if let Some(id) = self
+            .anims
+            .visible
+            .iter()
+            .find(|id| !self.images.contains_key(id))
+        {
+            return Err(format!("{id:?}: visible but gone"));
         }
         Ok(())
     }

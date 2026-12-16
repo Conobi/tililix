@@ -23,7 +23,6 @@ fn flood(tables: &mut Tables, range: Range<u32>) {
     }
 }
 
-#[test]
 fn budgets_hold_under_hostile_input() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let mut t = Tables::new(TableBudgets::default(), 5);
@@ -52,4 +51,9 @@ fn budgets_hold_under_hostile_input() {
             && usage.cluster_degraded > 600_000
             && usage.link_degraded > 600_000
     );
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    budgets_hold_under_hostile_input();
 }

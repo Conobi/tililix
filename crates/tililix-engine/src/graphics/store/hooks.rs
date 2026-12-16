@@ -1,32 +1,49 @@
 //! Seams for display and animation, which are not written yet. Each function is called from
 //! one place; the code that owns it fills the body and keeps the signature.
 
+use crate::graphics::budget::WorkMeter;
 use crate::graphics::command::{Delete, Display};
+use crate::graphics::display::cursor::{run_plan, CursorPlan};
 use crate::graphics::placement::PlacementKey;
-use crate::graphics::response::{InvalWhat, KittyMessage};
+use crate::graphics::response::KittyMessage;
 use crate::graphics::store::images::ImageStore;
 use crate::graphics::store::port::ScreenPort;
 use crate::graphics::transfer::Transmitted;
 
-/// After a placement was made (any kind; the hook decides what is visible): the cursor moves
-/// past it (display code to come: margins, `C=1`; virtual and relative placements move nothing).
+/// After a placement was made (any kind): runs the cursor loop of a visible fixed placement.
+/// The plan was made and paid before the placement; virtual and relative placements and
+/// `C=1` carry none.
 pub(crate) fn after_place(
-    _store: &mut ImageStore,
+    store: &mut ImageStore,
     _key: PlacementKey,
     _display: &Display,
-    _scr: &mut dyn ScreenPort,
+    scr: &mut dyn ScreenPort,
+    meter: &mut WorkMeter,
+    plan: Option<CursorPlan>,
 ) {
+    if let Some(plan) = plan {
+        run_plan(store, scr, meter, plan);
+    }
 }
 
 /// An `a=f` transmission (`t.purpose` is `Purpose::Frame`) reached the store: applies it and
-/// answers. Refused until animation fills it; the finished pixels are dropped here.
+/// answers.
 pub(crate) fn store_frame(
-    _store: &mut ImageStore,
-    _scr: &mut dyn ScreenPort,
-    _t: Transmitted,
+    store: &mut ImageStore,
+    scr: &mut dyn ScreenPort,
+    t: Transmitted,
+    meter: &mut WorkMeter,
 ) -> KittyMessage {
-    KittyMessage::Inval(InvalWhat::InvalidData)
+    crate::graphics::animation::frames::store_frame(store, scr, t, meter)
 }
 
-/// `d=f` / `d=F`: delete animation frames (animation code to come).
-pub(crate) fn delete_frames(_store: &mut ImageStore, _del: &Delete) {}
+/// `d=f` / `d=F`: delete animation frames. False when the work meter refused (the caller
+/// answers `Busy`).
+pub(crate) fn delete_frames(
+    store: &mut ImageStore,
+    del: &Delete,
+    meter: &mut WorkMeter,
+    scr: &mut dyn ScreenPort,
+) -> bool {
+    crate::graphics::animation::control::delete_frames(store, del, meter, scr)
+}

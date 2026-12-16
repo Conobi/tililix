@@ -2570,6 +2570,7 @@ dependencies = [
  "proptest",
  "shuttle",
  "simdutf8",
+ "tililix-engine",
 ]
 
 [[package]]
@@ -2604,6 +2605,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tililix-core",
+ "tililix-engine",
  "tililix-i18n",
  "tililix-pty",
  "tililix-render",

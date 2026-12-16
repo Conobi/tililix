@@ -18,6 +18,20 @@ fn pin_inputs<'a>() {
     let _: fn(&'a mut Screen, &'a mut Tables, SideState<'a>) -> FrameInputs<'a> = FrameInputs::new;
 }
 
+/// The graphics builders keep the inputs' lifetime and borrow what they are given for it.
+#[allow(clippy::extra_unused_lifetimes)] // the lifetime names the early-bound one of the method
+fn pin_graphics_builders<'a>() {
+    let _: fn(
+        FrameInputs<'a>,
+        &'a mut tililix_engine::graphics::store::GraphicsState,
+    ) -> FrameInputs<'a> = FrameInputs::with_graphics;
+    let _: fn(FrameInputs<'a>, u64) -> FrameInputs<'a> = FrameInputs::with_now_ms;
+    let _: fn(
+        FrameInputs<'a>,
+        &'a mut dyn tililix_engine::graphics::resolve::ViewLocator,
+    ) -> FrameInputs<'a> = FrameInputs::with_locator;
+}
+
 #[test]
 fn the_frame_api() {
     let _: fn() -> Frame = Frame::new;
@@ -28,6 +42,8 @@ fn the_frame_api() {
         ViewRequest,
     ) -> Result<Pending<'a>, CaptureError> = Frame::begin;
     let _: fn(&mut Frame) = Frame::release;
+    let _: fn(&Frame) -> &tililix_engine::sync::Arc<tililix_engine::graphics::resolve::KittyFrame> =
+        Frame::kitty;
     let _: fn(&Frame) -> u64 = Frame::generation;
     let _: fn(&Frame) -> usize = Frame::rows;
     let _: fn(&Frame) -> usize = Frame::cols;
@@ -50,6 +66,7 @@ fn the_frame_api() {
     pin_complete();
     let _: fn(u16) -> ViewRequest = ViewRequest::follow;
     pin_inputs();
+    pin_graphics_builders();
     assert_eq!(FRAME_MAX_CELLS, 8 << 20);
 }
 

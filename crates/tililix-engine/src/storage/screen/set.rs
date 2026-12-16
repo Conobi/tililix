@@ -3,6 +3,7 @@
 use super::Screen;
 use crate::storage::budget::TableBudgets;
 use crate::storage::grid::{Size, SizeError, Stats};
+use crate::storage::resize::{CursorTrack, PromptRedraw, ResizeError, ResizeOpts, ResizeReport};
 use crate::storage::screen_key::ScreenKey;
 use crate::storage::tables::{Marks, SweepOutcome, Tables};
 use crate::storage::usage::MemoryUsage;
@@ -46,6 +47,13 @@ impl ScreenSet {
             ScreenKey::Primary => &mut self.primary,
             ScreenKey::Alternate => &mut self.alternate,
         }
+    }
+
+    /// RIS on both screens and the tables (a reset is not a sweep: the rate limit carries on).
+    pub fn reset(&mut self) {
+        self.primary.reset();
+        self.alternate.reset();
+        self.tables.reset();
     }
 
     /// Makes `key` the active screen; entering a different screen bumps its `layout_gen`.
@@ -111,6 +119,27 @@ impl ScreenSet {
         total
     }
 
+    /// Resizes both screens: the primary with `opts`, the alternate cut and padded, never
+    /// reflowed or pulled; then one rate-limited sweep. A refusal changes neither screen.
+    pub fn resize(
+        &mut self,
+        size: Size,
+        opts: ResizeOpts,
+        tracks: &mut [CursorTrack],
+    ) -> Result<ResizeReport, ResizeError> {
+        Size::checked(size.rows, size.cols).map_err(|_| ResizeError::TooLarge)?;
+        let report = self.primary.resize(&mut self.tables, size, opts, tracks)?;
+        let alt = ResizeOpts {
+            reflow: false,
+            pull_history: false,
+            prompt: PromptRedraw::None,
+        };
+        self.alternate
+            .resize(&mut self.tables, size, alt, &mut [])?;
+        self.sweep();
+        Ok(report)
+    }
+
     /// Freezes pending rows of both screens when due.
     pub fn freeze_pending(&mut self) {
         self.primary.freeze_pending(&self.tables);
@@ -160,6 +189,17 @@ impl ScreenSet {
                 .saturating_add(f.frozen_end().get().saturating_sub(f.first_line().get()));
         }
         usage.first_line = self.primary.frozen().first_line().get();
+        for screen in [&self.primary, &self.alternate] {
+            usage.snapshot_held_bytes = usage
+                .snapshot_held_bytes
+                .saturating_add(screen.snapshot_held_bytes());
+            usage.snapshots_revoked = usage
+                .snapshots_revoked
+                .saturating_add(screen.snapshots_revoked());
+            usage.corrupt_blocks = usage
+                .corrupt_blocks
+                .saturating_add(screen.frozen().corrupt_blocks());
+        }
         usage
     }
 }

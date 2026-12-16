@@ -142,7 +142,23 @@ pub fn png_header(bytes: &[u8]) -> Option<(u32, u32)> {
 
 /// The reply for a command, or `None` when `quiet` hides it or there is no id or number to name.
 pub fn reply_for(ids: &Identifiers, message: KittyMessage, quiet: Quiet) -> Option<KittyResponse> {
-    let response = KittyResponse::new(ids.image_id, ids.image_number, ids.placement_id, 0, message);
+    reply_for_frame(ids, 0, message, quiet)
+}
+
+/// `reply_for` naming a frame (`r=`); 0 omits it.
+pub fn reply_for_frame(
+    ids: &Identifiers,
+    frame: u32,
+    message: KittyMessage,
+    quiet: Quiet,
+) -> Option<KittyResponse> {
+    let response = KittyResponse::new(
+        ids.image_id,
+        ids.image_number,
+        ids.placement_id,
+        frame,
+        message,
+    );
     let names_something = response.id.is_some() || response.number.is_some();
     (names_something && response.visible(quiet)).then_some(response)
 }

@@ -9,7 +9,6 @@ use tililix_engine::parser::{Parser, ValidatedLimits};
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
 fn decoding_allocates_nothing_after_warm_up() {
     let mut stream = Vec::new();
     for _ in 0..200 {
@@ -48,4 +47,9 @@ fn decoding_allocates_nothing_after_warm_up() {
         "decoding grew or shrank the live heap"
     );
     assert!(decoder.stats().malformed > 0 || decoder.stats().unknown > 0);
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    decoding_allocates_nothing_after_warm_up();
 }

@@ -158,8 +158,8 @@ fn extent_follows_the_display_rule() {
     );
     assert_eq!(
         e("a=p,i=1,c=1,X=5", 100, 50),
-        Some((2, 1)),
-        "an offset spills into the next cell"
+        Some((1, 1)),
+        "an offset is taken off the requested width"
     );
     assert_eq!(
         e("a=p,i=1,x=200", 100, 50),
@@ -174,7 +174,8 @@ fn extent_follows_the_display_rule() {
 fn extent_saturates_on_untrusted_dimensions() {
     let cell = (10, 10);
     let g = Geometry::from_display(&display("a=p,i=1,c=4294967295"), cell);
-    assert_eq!(g.extent(1, 1, cell), Some((u32::MAX, u32::MAX)));
+    // pixel sizes saturate at u32 as in libghostty
+    assert_eq!(g.extent(1, 1, cell), Some((429_496_730, 429_496_730)));
     let g = Geometry::from_display(&display("a=p,i=1,r=4294967295,c=4294967295"), cell);
     assert_eq!(
         g.extent(u32::MAX, u32::MAX, cell),

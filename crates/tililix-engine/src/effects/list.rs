@@ -272,10 +272,6 @@ impl Effects {
     }
 
     /// Queues the cancellation of request `id`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "first caller is the engine glue")
-    )]
     pub(crate) fn push_cancelled(&mut self, id: RequestId) {
         self.ordered.push(Effect::RequestCancelled(id));
     }

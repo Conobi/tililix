@@ -17,7 +17,6 @@ fn feed_all(parser: &mut Parser, bytes: &[u8], sink: &mut support::Counting) {
     }
 }
 
-#[test]
 fn parsing_allocates_nothing_and_hostile_strings_cannot_grow_the_heap() {
     let corpus = support::mixed_corpus(4 * 1024 * 1024);
     let lines = support::ascii_lines(50_000);
@@ -64,4 +63,9 @@ fn parsing_allocates_nothing_and_hostile_strings_cannot_grow_the_heap() {
         "the heap peak moved while parsing"
     );
     assert!(parser.is_ground());
+}
+
+/// Runs the test on the main thread: nothing else in the process allocates while dhat counts.
+fn main() {
+    parsing_allocates_nothing_and_hostile_strings_cannot_grow_the_heap();
 }

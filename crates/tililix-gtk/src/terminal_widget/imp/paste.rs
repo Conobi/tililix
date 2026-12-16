@@ -8,8 +8,8 @@ use tililix_i18n::{gettext, pgettext};
 impl super::TerminalWidget {
     /// Pastes the text of `clipboard` (the clipboard, or PRIMARY for a middle click) into the PTY.
     ///
-    /// Sanitizes dangerous control bytes via libghostty-vt and respects
-    /// bracketed paste mode (DECSET 2004). A paste that
+    /// Sanitizes dangerous control bytes through the engine's paste encoder and
+    /// respects bracketed paste mode (DECSET 2004). A paste that
     /// [`tililix_core::paste_risk`] finds runs a downloaded script, or sudo
     /// outside bracketed paste, asks first (unless the tab silenced that warning); otherwise one that
     /// is unsafe to send as is gets the generic confirmation. Every write goes through
@@ -39,42 +39,54 @@ impl super::TerminalWidget {
             };
             let imp = widget.imp();
 
-            let bracketed = imp
-                .with_terminal(LockSite::Other, |t| t.is_bracketed_paste())
-                .unwrap_or(false);
-
-            if let Some(warning) =
-                RiskyPaste::for_risk(tililix_core::paste_risk::assess(&text), bracketed)
-            {
-                let silenced = widget
-                    .ancestor(crate::tab::TabWidget::static_type())
-                    .and_downcast_ref::<crate::tab::TabWidget>()
-                    .is_some_and(|tab| warning.silenced(tab));
-                if !silenced {
-                    Self::show_risky_paste_confirmation(
-                        &widget,
-                        text.to_string(),
-                        bracketed,
-                        warning,
-                    );
-                    return;
-                }
-            }
-
-            let is_unsafe = if bracketed {
-                tililix_vt::paste::has_end_marker(&text)
-            } else {
-                !tililix_vt::paste::is_safe(&text)
-            };
-
-            if is_unsafe {
-                Self::show_paste_confirmation(&widget, text.to_string(), bracketed);
-                return;
-            }
-
-            let encoded = tililix_vt::paste::encode(&text, bracketed);
-            imp.send_paste_bytes(encoded);
+            imp.paste_text(&widget, &text);
         });
+    }
+
+    /// Runs `text` through the paste policy and writes it: the sudo and downloaded-script
+    /// warnings, the confirmation for text that is unsafe to send as is, then bracketed or plain
+    /// encoding. Returns whether the bytes were written before returning (`false`: a dialog
+    /// holds the text, and a modal dialog takes later key events, so the order is kept).
+    pub(crate) fn paste_text(
+        &self,
+        widget: &crate::terminal_widget::TerminalWidget,
+        text: &str,
+    ) -> bool {
+        let bracketed = self
+            .with_terminal(LockSite::Other, |t| t.is_bracketed_paste())
+            .unwrap_or(false);
+
+        if let Some(warning) =
+            RiskyPaste::for_risk(tililix_core::paste_risk::assess(text), bracketed)
+        {
+            let silenced = widget
+                .ancestor(crate::tab::TabWidget::static_type())
+                .and_downcast_ref::<crate::tab::TabWidget>()
+                .is_some_and(|tab| warning.silenced(tab));
+            if !silenced {
+                Self::show_risky_paste_confirmation(widget, text.to_string(), bracketed, warning);
+                return false;
+            }
+        }
+
+        let is_unsafe = if bracketed {
+            tililix_engine::input::paste::has_end_marker(text)
+        } else {
+            !tililix_engine::input::paste::is_safe(text)
+        };
+        if is_unsafe {
+            Self::show_paste_confirmation(widget, text.to_string(), bracketed);
+            return false;
+        }
+
+        self.send_paste_bytes(tililix_engine::input::paste::encode(text, bracketed));
+        true
+    }
+
+    /// The paste path for typed text that holds a newline, carriage return or Tab: same policy
+    /// as the clipboard. Call it outside `with_terminal` (the policy reads mode 2004).
+    pub(crate) fn paste_typed_text(&self, text: &str) -> bool {
+        self.paste_text(&self.obj(), text)
     }
 
     /// Show a confirmation dialog for unsafe paste content.
@@ -114,7 +126,7 @@ impl super::TerminalWidget {
                 return;
             };
             let imp = widget.imp();
-            let encoded = tililix_vt::paste::encode(&text, bracketed);
+            let encoded = tililix_engine::input::paste::encode(&text, bracketed);
             imp.send_paste_bytes(encoded);
         });
 
@@ -167,7 +179,7 @@ impl super::TerminalWidget {
             }
 
             let imp = widget.imp();
-            let encoded = tililix_vt::paste::encode(&text, bracketed);
+            let encoded = tililix_engine::input::paste::encode(&text, bracketed);
             imp.send_paste_bytes(encoded);
         });
 
@@ -250,5 +262,83 @@ impl RiskyPaste {
                  Only paste it if you absolutely trust the source.",
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    /// `(file name, source before its test module)` of every file in this directory.
+    fn imp_sources() -> Vec<(String, String)> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/terminal_widget/imp");
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("the imp directory")
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+            .collect();
+        files.sort_by_key(|e| e.file_name());
+        files
+            .into_iter()
+            .map(|e| {
+                let source = std::fs::read_to_string(e.path()).expect("a source file");
+                let production = source.split("#[cfg(test)]").next().unwrap_or_default();
+                (
+                    e.file_name().to_string_lossy().into_owned(),
+                    production.to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The engine's `paste::encode` is called only by the paste policy: once for the direct
+    /// write and once in each of the two confirmation dialogs' responses.
+    /// Catches: a second `paste::encode` call outside the policy.
+    #[test]
+    fn every_paste_route_runs_the_policy() {
+        let mut calls = 0;
+        for (name, source) in imp_sources() {
+            let here = source.matches("paste::encode(").count();
+            assert!(
+                here == 0 || name == "paste.rs",
+                "{name} encodes a paste by itself"
+            );
+            calls += here;
+        }
+        assert_eq!(calls, 3, "the direct write and the two dialog responses");
+        for (name, source) in imp_sources() {
+            if name != "paste.rs" {
+                assert!(!source.contains("paste::is_safe"), "{name}");
+                assert!(!source.contains("paste::has_end_marker"), "{name}");
+            }
+        }
+    }
+
+    /// Every route that sends text from the input method reaches the policy through the
+    /// engine's classification (`commit_route`), never `as_bytes()` of the commit.
+    /// Catches: `commit_text` typing the raw commit again.
+    #[test]
+    fn every_text_route_goes_through_classify_typed_text() {
+        let sources = imp_sources();
+        let source = |name: &str| {
+            sources
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, s)| s.as_str())
+                .expect("a known file")
+        };
+        let ime = source("ime.rs");
+        assert!(
+            ime.contains("commit_route("),
+            "commit_text must route the text"
+        );
+        assert!(
+            !ime.contains("text.as_bytes()"),
+            "commit_text must not type the raw commit"
+        );
+        assert!(
+            source("keys.rs").contains("paste_typed_text("),
+            "a Paste outcome reaches the policy"
+        );
     }
 }

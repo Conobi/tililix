@@ -36,6 +36,7 @@ pub mod clipboard;
 pub mod compression;
 pub mod hold;
 pub mod input;
+pub mod input_modes;
 pub mod kitty_graphics;
 pub mod kitty_list;
 pub mod lines;
@@ -59,6 +60,7 @@ pub use input::{
     encode_focus, Key, KeyAction, KeyEncoder, KeyEvent, Modifiers, MouseAction, MouseButton,
     MouseEncoder,
 };
+pub use input_modes::InputModes;
 pub use kitty_graphics::{enable_kitty_graphics, install_png_decoder, StorageStamp, TickOutcome};
 pub use kitty_list::{
     draw_order, kitty_changed, ImageEntry, KittyKey, PlacementKind, PlacementLayer,

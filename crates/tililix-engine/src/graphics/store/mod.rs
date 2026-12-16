@@ -1,7 +1,7 @@
 //! The image store and placements of one screen, and the host that runs the APC machine over it.
 
 mod check;
-mod evict;
+pub(crate) mod evict;
 mod exec;
 pub(crate) mod hooks;
 mod host;
