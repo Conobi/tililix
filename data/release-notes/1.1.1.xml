@@ -1,0 +1,10 @@
+<description>
+  <p>Tililix now names each window after its selected tab and fixes four interface bugs.</p>
+  <ul>
+    <li>The window title now shows the selected tab's title</li>
+    <li>A middle click on an unfocused pane now pastes the primary selection in the same click</li>
+    <li>An unfocused pane's header no longer reappears on Wayland when the pointer has not moved</li>
+    <li>The Cursor Shape values are now capitalised</li>
+    <li>Shader descriptions in the profile editor are no longer cut mid-sentence</li>
+  </ul>
+</description>
