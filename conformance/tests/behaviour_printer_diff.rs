@@ -249,7 +249,7 @@ fn ed_3_empties_the_history_like_libghostty() {
     rig.feed(START);
     rig.feed(b"a\r\nb\r\nc\r\nd\r\ne\r\nf");
     assert!(!kept.history.is_empty());
-    assert_eq!(rig.history_lines().len() > 0, !kept.history.is_empty());
+    assert_eq!(!rig.history_lines().is_empty(), !kept.history.is_empty());
 }
 
 #[test]

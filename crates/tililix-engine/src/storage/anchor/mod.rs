@@ -10,7 +10,7 @@ mod screen;
 pub(crate) const ANCHOR_BYTES: u64 = 64;
 
 pub(crate) use above::TailRows;
-pub use above::ROWS_ABOVE_CAP;
+pub use above::{AboveScan, ROWS_ABOVE_CAP};
 pub use registry::{AnchorQuota, HOST_ANCHORS, MAX_ANCHORS};
 pub(crate) use registry::{Place, Registry, RowMove};
 pub(crate) use remap::Landing;

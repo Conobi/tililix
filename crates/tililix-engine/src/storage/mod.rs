@@ -25,8 +25,8 @@ pub mod view;
 pub mod wrap;
 
 pub use anchor::{
-    Anchor, AnchorError, AnchorEvent, AnchorPolicy, AnchorQuota, AnchorState, DropReason,
-    HOST_ANCHORS, MAX_ANCHORS, ROWS_ABOVE_CAP,
+    AboveScan, Anchor, AnchorError, AnchorEvent, AnchorPolicy, AnchorQuota, AnchorState,
+    DropReason, HOST_ANCHORS, MAX_ANCHORS, ROWS_ABOVE_CAP,
 };
 pub use budget::{
     cluster_fits, ClusterBudget, LinkBudget, StyleBudget, TableBudgets, MAX_CLUSTER_BYTES,

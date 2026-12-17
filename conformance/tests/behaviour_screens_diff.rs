@@ -79,10 +79,10 @@ fn differences(case: &Case) -> Vec<String> {
     let mut out = Vec::new();
     let rows = rig.size().rows;
     let got = rig.rows_text();
-    for r in 0..usize::from(rows) {
+    for (r, text) in got.iter().enumerate().take(usize::from(rows)) {
         let w = want.screen.get(r).map_or("", |row| row.text.as_str());
-        if got[r].trim_end() != w.trim_end() {
-            out.push(format!("row {r}: engine {:?}, oracle {:?}", got[r], w));
+        if text.trim_end() != w.trim_end() {
+            out.push(format!("row {r}: engine {text:?}, oracle {w:?}"));
         }
     }
     let (cr, cc, cp) = rig.cursor();

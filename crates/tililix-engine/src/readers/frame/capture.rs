@@ -6,7 +6,8 @@ use super::{
     CaptureError, CaptureReport, CursorCell, CursorView, Frame, FrameInputs, FrameRow, Pending,
     RowKind, RowPlan, SideState, State, ViewRequest,
 };
-use crate::storage::{Cell, Gen, LiveRow, RowFlags, RowUid, Screen, Tables};
+use crate::readers::view::Mode;
+use crate::storage::{Cell, Gen, LiveRow, RowFlags, RowUid, Screen, Tables, ViewTop};
 use crate::sync::Arc;
 
 /// Refuses a window before anything is allocated or touched.
@@ -86,12 +87,30 @@ impl Frame {
             locator,
         } = inputs;
         let size = screen.size();
-        let (rows, cols) = (usize::from(size.rows), usize::from(size.cols));
+        let cols = usize::from(size.cols);
+        let (mode, rows) = match req.top {
+            ViewTop::Follow => (Mode::Live, usize::from(size.rows)),
+            ViewTop::At(_) => {
+                // `plan_view` clamps the window to 64 grid heights; the frame has the same rows
+                let window = req.window_rows.min(size.rows.saturating_mul(64));
+                (Mode::At(window), usize::from(window))
+            }
+        };
         check_window(rows, cols, req.window_rows, self.cap)?;
         let new_seen = screen.begin_capture();
-        let full = self.needs_full(screen, rows, cols, new_seen);
-        if full {
-            self.prepare_full(rows, cols)?;
+        let epoch = screen.frozen().clear_epoch();
+        let stale = epoch != self.view.clear_epoch;
+        // a cleared history changes no live row: only a scrolled view must be rebuilt
+        let full = (stale && matches!(mode, Mode::At(_)))
+            || self.view.mode != mode
+            || self.needs_full(screen, rows, cols, new_seen);
+        if stale {
+            self.view.on_clear(epoch);
+        }
+        match mode {
+            Mode::Live if full => self.prepare_full(rows, cols)?,
+            Mode::At(_) if full => self.prepare_view(rows)?,
+            _ => {}
         }
         // Only `complete` clears this, so a dropped, forgotten or unwound `Pending` leaves the
         // frame incomplete and the next capture full.
@@ -100,12 +119,25 @@ impl Frame {
             full,
             ..CaptureReport::default()
         };
-        self.gather(screen, rows);
-        self.permute(screen, full, cols, &mut report);
         let stamp = self.generation.saturating_add(1);
-        let mut changed = self.stamp_rows(stamp, &mut report);
-        changed |= self.take_side(&side, rows, cols);
+        let mut changed = match mode {
+            Mode::Live => {
+                self.view.top_pos = None;
+                self.view.rows_match = true;
+                self.gather(screen, rows);
+                self.permute(screen, full, cols, &mut report);
+                self.stamp_rows(stamp, &mut report)
+            }
+            Mode::At(window) => {
+                self.view.cursor = side.cursor;
+                self.begin_view(screen, req.top, window, full, &mut report);
+                report.full
+            }
+        };
+        changed |= self.take_side(&side, rows, cols, mode == Mode::Live);
         self.take_tables(tables, &mut report);
+        let len = u16::try_from(rows).unwrap_or(u16::MAX);
+        self.numbers_in(screen, len, req.top, self.view.top_pos);
         if changed {
             self.generation = stamp;
         }
@@ -115,8 +147,11 @@ impl Frame {
         self.layout_gen = screen.layout_gen();
         self.live_epoch = screen.live_epoch();
         self.cols = cols;
+        self.view.mode = mode;
         self.report = report;
-        self.capture_graphics(graphics, now_ms, locator);
+        if graphics.is_some() {
+            self.capture_graphics(screen, req.top, graphics, now_ms, locator);
+        }
         Ok(Pending { frame: self })
     }
 
@@ -130,6 +165,13 @@ impl Frame {
             || screen.key() != self.screen_key
             || screen.layout_gen() != self.layout_gen
             || new_seen.0 <= self.seen.0
+    }
+
+    /// Reserves what a viewport capture of `rows` rows needs besides the rows `complete` builds.
+    #[inline(never)]
+    fn prepare_view(&mut self, rows: usize) -> Result<(), CaptureError> {
+        reserve(&mut self.plan, rows)?;
+        reserve(&mut self.ids, rows)
     }
 
     /// Reserves everything a full capture of `rows` x `cols` needs, before any state changes, and
@@ -267,11 +309,20 @@ impl Frame {
 
     /// Copies the side state; returns whether anything a reader draws differs from the last
     /// capture. The colours are copied only when their generation moved.
-    fn take_side(&mut self, side: &SideState<'_>, rows: usize, cols: usize) -> bool {
-        let cursor = cursor_cell(&side.cursor, rows, cols);
-        let mut changed =
-            cursor != self.cursor_cell || side.modes != self.modes || side.cell_px != self.cell_px;
-        self.cursor_cell = cursor;
+    fn take_side(
+        &mut self,
+        side: &SideState<'_>,
+        rows: usize,
+        cols: usize,
+        place_cursor: bool,
+    ) -> bool {
+        let mut changed = side.modes != self.modes || side.cell_px != self.cell_px;
+        if place_cursor {
+            // a viewport frame places the cursor after its rows are filled
+            let cursor = cursor_cell(&side.cursor, rows, cols);
+            changed |= cursor != self.cursor_cell;
+            self.cursor_cell = cursor;
+        }
         self.modes = side.modes;
         self.cell_px = side.cell_px;
         if self.colours_gen != Some(side.colours.colours_gen) {
@@ -297,6 +348,13 @@ impl Pending<'_> {
     /// Ends the capture after the lock is released; the frame is readable and the next `begin`
     /// may be incremental.
     pub fn complete(self) -> CaptureReport {
+        if self.frame.view.plan.is_some() {
+            self.frame.complete_view();
+        }
+        if self.frame.view.numbers.work.is_some() {
+            self.frame.finish_numbers();
+        }
+        self.frame.rebuild_keyed();
         self.frame.state = State::Valid;
         self.frame.report
     }

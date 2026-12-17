@@ -29,12 +29,12 @@ pub enum RowId {
 /// One window row. It moves between indexes, cells and all, when the screen scrolls.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct FrameRow {
-    pub(super) cells: Vec<Cell>,
-    pub(super) key: Option<RowKey>,
-    pub(super) uid: Option<RowUid>,
-    pub(super) flags: RowFlags,
-    pub(super) kind: RowKind,
-    pub(super) stamp: u64,
+    pub(in crate::readers) cells: Vec<Cell>,
+    pub(in crate::readers) key: Option<RowKey>,
+    pub(in crate::readers) uid: Option<RowUid>,
+    pub(in crate::readers) flags: RowFlags,
+    pub(in crate::readers) kind: RowKind,
+    pub(in crate::readers) stamp: u64,
 }
 
 impl FrameRow {
@@ -47,6 +47,19 @@ impl FrameRow {
         kind: RowKind::Blank,
         stamp: 0,
     };
+
+    /// A live row for tests of the code that builds rows.
+    #[doc(hidden)]
+    pub fn live_for_test(uid: RowUid, key: Option<RowKey>, cells: Vec<Cell>) -> FrameRow {
+        FrameRow {
+            cells,
+            key,
+            uid: Some(uid),
+            flags: RowFlags::EMPTY,
+            kind: RowKind::Live,
+            stamp: 0,
+        }
+    }
 
     /// The cells, as many as the frame has columns.
     pub fn cells(&self) -> &[Cell] {

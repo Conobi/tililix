@@ -86,6 +86,7 @@ fn a_notification_is_emitted_with_its_own_copy() {
     assert!(rig.effects().iter().any(|e| matches!(e, Effect::Notify(_))));
 }
 
+#[test]
 fn printed_cells_carry_the_open_link_and_closing_it_stops_that() {
     let mut rig = Rig::new(4, 10);
     rig.feed(b"\x1b]8;id=a;https://x.example/\x1b\\ab\x1b]8;;\x1b\\c");

@@ -1,29 +1,64 @@
 //! The Kitty draw list inside `Frame::begin`: resolves under the same lock hold as the rows.
+//!
+//! The frame is its own [`ViewLocator`]: it places a fixed placement from the anchor's place in
+//! the screen and the frame's own geometry (`origin`, the frame row of live row 0), so no list
+//! of anchor rows crosses the crate boundary, in a live view and in a scrolled one.
 
-use super::{Frame, FrameRow, RowKind};
+use super::{Frame, FrameRow, RowKind, KITTY_LOCATE_MAX};
+use crate::graphics::placement::Anchored;
 use crate::graphics::resolve::ViewLocator;
 use crate::graphics::scanner::{placeholder_cell, PlaceholderCell};
 use crate::graphics::store::port::Anchor;
 use crate::graphics::store::GraphicsState;
-use crate::storage::TableSnapshot;
+use crate::readers::view::FrameLocals;
+use crate::storage::wrap::row_col_of;
+use crate::storage::{
+    AboveScan, AnchorState, RowKey, Screen, TableSnapshot, ViewTop, ROWS_ABOVE_CAP,
+};
 
-/// The frame's own rows as a view: placeholders come from the cells; anchors are not located
-/// (storage's anchors arrive with the readers plan), so only virtual images show.
-struct FrameRows<'a> {
+/// The frame's own rows as a view: placeholders come from the cells, fixed placements are
+/// located from the screen's anchors.
+struct FrameLocator<'a> {
+    screen: &'a Screen,
     rows: &'a [FrameRow],
     snapshot: Option<&'a TableSnapshot>,
+    locals: &'a FrameLocals,
     cell: (u32, u32),
     cols: u16,
+    /// Rows of the window this capture shows (a scrolled frame has not built them yet).
+    window: u16,
     epoch: u64,
+    /// The frame row of live row 0; `None` when it is beyond what the screen can say.
+    origin: Option<i64>,
+    /// One key per live row, top to bottom.
+    live: &'a [RowKey],
+    /// The rows hold the view this capture shows (a viewport frame fills its rows later).
+    rows_current: bool,
+    budget: usize,
+    /// Shared by every lookup of this capture: each wrapped line is walked once.
+    scan: AboveScan,
+    locates: u32,
 }
 
 fn mix(acc: u64, v: u64) -> u64 {
     acc.rotate_left(7).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ v
 }
 
-impl ViewLocator for FrameRows<'_> {
+impl FrameLocator<'_> {
+    /// The live row holding `pos`, with the column in it.
+    fn live_cell(&self, line: u64, off: u32) -> Option<(usize, u32)> {
+        let at = self
+            .live
+            .partition_point(|k| (k.line.get(), k.start) <= (line, off));
+        let row = at.checked_sub(1)?;
+        let key = self.live.get(row)?;
+        (key.line.get() == line).then(|| (row, off.saturating_sub(key.start)))
+    }
+}
+
+impl ViewLocator for FrameLocator<'_> {
     fn rows(&self) -> u16 {
-        u16::try_from(self.rows.len()).unwrap_or(u16::MAX)
+        self.window
     }
     fn cols(&self) -> u16 {
         self.cols
@@ -34,30 +69,68 @@ impl ViewLocator for FrameRows<'_> {
     fn epoch(&mut self) -> u64 {
         self.epoch
     }
-    fn locate(&mut self, _anchor: Anchor) -> Option<(i32, u16)> {
-        None
+    fn locate(&mut self, anchor: Anchor) -> Option<(i32, u16)> {
+        if self.budget == 0 {
+            return None;
+        }
+        self.budget = self.budget.saturating_sub(1);
+        self.locates = self.locates.saturating_add(1);
+        let origin = self.origin?;
+        let pos = match self.screen.anchor_pos(anchor) {
+            AnchorState::At(p) | AnchorState::Clamped(p) => p,
+            AnchorState::Dropped(_) => return None,
+        };
+        let clamp = |v: i64| i32::try_from(v).ok();
+        if let Some((row, col)) = self.live_cell(pos.line.get(), pos.off) {
+            let row = origin.checked_add(i64::try_from(row).ok()?)?;
+            return Some((clamp(row)?, u16::try_from(col).unwrap_or(u16::MAX)));
+        }
+        let up = self.screen.rows_above_live_with(&mut self.scan, anchor)?;
+        if up == 0 || up >= ROWS_ABOVE_CAP {
+            return None;
+        }
+        let row = origin.checked_sub(i64::from(up))?;
+        let col = row_col_of(pos.off, self.cols.max(1)).1;
+        Some((clamp(row)?, col))
     }
     fn placeholders(&self, row: u16, out: &mut Vec<PlaceholderCell>) {
-        let Some(r) = self.rows.get(usize::from(row)) else {
+        if !self.rows_current {
             return;
-        };
-        let (Some(snapshot), true) = (
-            self.snapshot,
-            r.kind() == RowKind::Live && r.flags().kitty_placeholder(),
-        ) else {
+        }
+        let Some(r) = self.rows.get(usize::from(row)) else {
             return;
         };
         let mut buf = [0_u8; 4];
         for (col, cell) in r.cells().iter().enumerate() {
-            let text = match cell.cluster_index() {
-                Some(i) => snapshot.cluster(i),
-                None => match cell.scalar() {
-                    Some(ch) => ch.encode_utf8(&mut buf),
-                    None => continue,
-                },
+            let (text, style) = match r.kind() {
+                RowKind::Live => {
+                    let Some(snapshot) = self.snapshot.filter(|_| r.flags().kitty_placeholder())
+                    else {
+                        return;
+                    };
+                    let text = match cell.cluster_index() {
+                        Some(i) => snapshot.cluster(i),
+                        None => match cell.scalar() {
+                            Some(ch) => ch.encode_utf8(&mut buf),
+                            None => continue,
+                        },
+                    };
+                    (text, snapshot.style(cell.style()))
+                }
+                RowKind::Frozen => {
+                    let text = match cell.cluster_index() {
+                        Some(i) => self.locals.resolve_cluster(i),
+                        None => match cell.scalar() {
+                            Some(ch) => ch.encode_utf8(&mut buf),
+                            None => continue,
+                        },
+                    };
+                    (text, self.locals.resolve_style(cell.style()))
+                }
+                _ => return,
             };
             let Ok(col) = u16::try_from(col) else { break };
-            if let Some(c) = placeholder_cell(col, text, &snapshot.style(cell.style())) {
+            if let Some(c) = placeholder_cell(col, text, &style) {
                 out.push(c);
             }
         }
@@ -65,16 +138,72 @@ impl ViewLocator for FrameRows<'_> {
 }
 
 impl Frame {
+    /// The frame row of live row 0 for the view `top` selects, or `None` when the screen cannot
+    /// say (an anchor `ROWS_ABOVE_CAP` or more rows above the grid).
+    fn view_origin(
+        &self,
+        screen: &Screen,
+        top: ViewTop,
+        window: u16,
+        live: &[RowKey],
+    ) -> Option<i64> {
+        let ViewTop::At(anchor) = top else {
+            return Some(0);
+        };
+        let pos = match screen.anchor_pos(anchor) {
+            AnchorState::At(p) | AnchorState::Clamped(p) => p,
+            // a dropped anchor shows the newest rows: the grid's bottom is the window's bottom
+            AnchorState::Dropped(_) => {
+                return i64::from(window).checked_sub(i64::from(screen.size().rows));
+            }
+        };
+        match screen.rows_above_live(anchor)? {
+            0 => {
+                let at =
+                    live.partition_point(|k| (k.line.get(), k.start) <= (pos.line.get(), pos.off));
+                let row = i64::try_from(at.saturating_sub(1)).ok()?;
+                Some(row.checked_neg()?)
+            }
+            n if n < ROWS_ABOVE_CAP => Some(i64::from(n)),
+            _ => None,
+        }
+    }
+
     /// Resolves the Kitty placements of `graphics` into `self.kitty`, once, last in
     /// `begin`. A changed list bumps the frame generation and marks the report changed.
+    #[cold]
+    #[inline(never)]
     pub(super) fn capture_graphics(
         &mut self,
+        screen: &Screen,
+        top: ViewTop,
         graphics: Option<&mut GraphicsState>,
         now_ms: u64,
         locator: Option<&mut dyn ViewLocator>,
     ) {
         let Some(graphics) = graphics else { return };
         graphics.set_now_ms(now_ms);
+        let scrolled = matches!(top, ViewTop::At(_));
+        if scrolled {
+            let mut live = std::mem::take(&mut self.view.live_keys);
+            screen.live_keys(&mut live);
+            self.view.live_keys = live;
+        }
+        let window = if scrolled {
+            self.view.window
+        } else {
+            u16::try_from(self.rows.len()).unwrap_or(u16::MAX)
+        };
+        let origin = {
+            let live = if scrolled {
+                &self.view.live_keys
+            } else {
+                &self.keys
+            };
+            self.view_origin(screen, top, window, live)
+        };
+        let rows_current = !scrolled || self.view.rows_match;
+        let hs = screen.history_state();
         let Frame {
             rows,
             keys,
@@ -86,36 +215,74 @@ impl Frame {
             cols,
             generation,
             report,
+            view,
             ..
         } = self;
-        let mut own;
-        let view: &mut dyn ViewLocator = match locator {
-            Some(v) => v,
+        let live: &[RowKey] = if scrolled { &view.live_keys } else { keys };
+        // A view that is not ready still changes the pending flag, so a new generation of the
+        // list counts as a change whichever way `resolve` answered.
+        let before = kitty.generation;
+        let (rebuilt, locates) = match locator {
+            Some(host) => (graphics.resolve(host, kitty).unwrap_or(false), 0),
             None => {
                 let mut epoch = mix(*layout_gen, *live_epoch);
-                for k in keys.iter() {
+                for k in live {
                     epoch = mix(epoch, mix(k.line.get(), u64::from(k.start)));
+                }
+                for v in [
+                    u64::try_from(screen.pending_len()).unwrap_or(u64::MAX),
+                    u64::from(screen.frozen().open_cells()),
+                    hs.first_line.get(),
+                    hs.frozen_end.get(),
+                    hs.sealed_end.get(),
+                    hs.tail_epoch,
+                    hs.clear_epoch,
+                    origin.map_or(u64::MAX, |o| u64::from_ne_bytes(o.to_ne_bytes())),
+                    view.top_pos
+                        .map_or(0, |p| mix(p.line.get(), u64::from(p.off))),
+                    u64::from(rows_current),
+                ] {
+                    epoch = mix(epoch, v);
                 }
                 for r in rows.iter().filter(|r| r.flags().kitty_placeholder()) {
                     epoch = mix(epoch, r.stamp);
                 }
-                own = FrameRows {
+                let mut own = FrameLocator {
+                    screen,
                     rows: rows.as_slice(),
                     snapshot: snapshot.as_deref(),
+                    locals: &view.locals,
                     cell: *cell_px,
                     cols: u16::try_from(*cols).unwrap_or(u16::MAX),
+                    window,
                     epoch,
+                    origin,
+                    live,
+                    rows_current,
+                    budget: KITTY_LOCATE_MAX,
+                    scan: AboveScan::default(),
+                    locates: 0,
                 };
-                &mut own
+                let rebuilt = graphics.resolve(&mut own, kitty).unwrap_or(false);
+                report.locate_walks = report.locate_walks.max(own.scan.walks());
+                (rebuilt, own.locates)
             }
         };
-        // A view that is not ready still changes the pending flag, so a new generation of the
-        // list counts as a change whichever way `resolve` answered.
-        let before = kitty.generation;
-        let rebuilt = graphics.resolve(view, kitty).unwrap_or(false);
+        report.locates = report.locates.max(locates);
         if rebuilt || kitty.generation != before {
             *generation = generation.saturating_add(1);
             report.changed = true;
+        }
+        if scrolled && !rows_current {
+            let virtual_images = graphics
+                .images
+                .index
+                .iter()
+                .any(|(_, p)| matches!(p.anchored, Anchored::Virtual));
+            if virtual_images {
+                report.graphics_deferred = true;
+                report.needs_retry = true;
+            }
         }
     }
 }

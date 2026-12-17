@@ -1,8 +1,6 @@
 //! Terminal behaviour: state, modes, cursor, printer, erase, scroll, resize, reports and the `Engine` facade.
-// Every item here is first used by the printer, screen and facade layers; the change that makes the
-// last one used deletes this line.
-#![allow(dead_code)]
 
+mod apply;
 mod charset;
 mod clear;
 mod colours;
@@ -28,9 +26,13 @@ mod scroll;
 mod state;
 mod tabs;
 
-pub use facade::{Engine, EngineConfig, WiringStats};
+pub use facade::{
+    Engine, EngineConfig, HostConfig, HostError, HostInfo, HostLive, ScreenAnchorEvent, ViewScroll,
+    WiringStats,
+};
 pub use feed::Fed;
-pub use state::{Colours, CursorView};
+pub use modes::{Mode, ModeDefaults, ModeError};
+pub use state::{Colours, CursorDefault, CursorView, DefaultColours};
 
 #[cfg(test)]
 mod tests;

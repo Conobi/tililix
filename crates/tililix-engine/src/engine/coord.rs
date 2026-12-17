@@ -31,6 +31,7 @@ pub(crate) const fn clamp(v: u16, lo: u16, hi: u16) -> u16 {
 
 /// Columns between `from` and `limit`, zero when `from` is past it.
 #[must_use]
+#[allow(dead_code)] // read by tests and the harness rig only
 pub(crate) const fn room(from: u16, limit: u16) -> u16 {
     limit.saturating_sub(from)
 }

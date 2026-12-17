@@ -76,16 +76,17 @@ impl super::Screen {
             let Some(live) = self.grid.live_row(row) else {
                 return;
             };
-            if row > 0 && prev_wrap && !live.flags.wrap_continuation() {
+            let wrap = live.flags.wrap();
+            if prev_wrap && !live.flags.wrap_continuation() {
                 // a wrap that its next row does not continue ends the line there
                 line = line.saturating_add(1);
                 start = 0;
             }
-            prev_wrap = live.flags.wrap();
+            prev_wrap = wrap;
             if !visit(row, RowKey { line, start }) {
                 return;
             }
-            if live.flags.wrap() {
+            if wrap {
                 start = start.saturating_add(unwrapped_len(live.cells));
             } else {
                 line = line.saturating_add(1);

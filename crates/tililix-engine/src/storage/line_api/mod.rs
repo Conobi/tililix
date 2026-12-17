@@ -15,12 +15,13 @@ mod types;
 use std::ops::Range;
 
 pub use cache::{BlockCache, DEFAULT_CACHE_BYTES, MIN_CACHE_BYTES};
+pub(crate) use locate::offset_at_row;
 pub(crate) use rows::mode_of;
 pub use rows::RowIndex;
 pub use screen_lines::ScreenLines;
 pub(crate) use source::advance_blocks;
 pub(crate) use space::{
-    cell_place as cell_place_of, line_rows, row_before, Got, LineSpace, LineText,
+    cell_place as cell_place_of, line_rows, row_before, Got, LineMap, LineSpace, LineText,
 };
 pub use types::{
     LineBounds, LineCell, LineRead, LineResume, LineWindow, LocateLimits, LocateResume, Located,

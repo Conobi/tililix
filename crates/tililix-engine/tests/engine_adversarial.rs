@@ -10,6 +10,9 @@ use tililix_engine::engine::{Engine, EngineConfig, Fed};
 use tililix_engine::parser::PARSER_MAX_BYTES;
 use tililix_engine::storage::Size;
 
+/// The product DA1 answer.
+const DA1: &[u8] = b"\x1b[?62;1;6;22;52c";
+
 fn engine() -> Engine {
     let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
     cfg.clipboard = ClipboardPolicy {
@@ -36,7 +39,7 @@ fn a_query_flood_is_capped_and_answers_stay_a_prefix() {
     assert!(e.reply_stats().replies_dropped > 0);
     let got: Vec<u8> = e.replies().flatten().copied().collect();
     assert!(
-        got.chunks(9).all(|c| c == b"\x1b[?62;22c"),
+        got.chunks(DA1.len()).all(|c| c == DA1),
         "no shifted or partial answer"
     );
     e.consume_replies(got.len());
@@ -44,7 +47,7 @@ fn a_query_flood_is_capped_and_answers_stay_a_prefix() {
     e.feed(b"\x1b[c", &mut fx);
     assert_eq!(
         e.replies().flatten().copied().collect::<Vec<u8>>(),
-        b"\x1b[?62;22c"
+        b"\x1b[?62;1;6;22;52c"
     );
 }
 
@@ -64,7 +67,7 @@ fn a_hundred_thousand_clipboard_reads_stay_bounded() {
     let n = readable(&e);
     e.consume_replies(n);
     e.feed(b"\x1b[c", &mut fx);
-    assert_eq!(readable(&e), 9);
+    assert_eq!(readable(&e), DA1.len());
 }
 
 #[test]
@@ -138,7 +141,10 @@ fn max_size_clipboard_answer_reaches_pty_in_order() {
         got.extend_from_slice(&piece);
     }
     assert!(got.starts_with(b"\x1b]52;c;"));
-    assert!(got.ends_with(b"\x07\x1b[?62;22c"), "DA1 follows the body");
+    assert!(
+        got.ends_with([b"\x07".as_slice(), DA1].concat().as_slice()),
+        "DA1 follows the body"
+    );
     assert!(got.len() > READ_MAX_BYTES * 4 / 3);
 }
 

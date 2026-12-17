@@ -14,6 +14,7 @@ pub mod ddmin;
 pub mod diff;
 pub mod divergence;
 pub mod dump;
+pub mod engine;
 pub mod esctest;
 pub mod expected;
 pub mod fetch;

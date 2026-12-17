@@ -1,12 +1,23 @@
-//! The `Engine` skeleton: the parser, the decoder and the apply state behind one owner. The behaviour
-//! layer extends it (host facts, storage, frame capture) without changing the feed loop.
+//! The `Engine`: the parser, the decoder and the machine behind one owner. The feed loop is in `apply`;
+//! the host calls, getters and storage passthrough are in the submodules.
 
+mod calls;
+pub(crate) mod getters;
+pub(crate) mod graphics;
+mod history;
+pub mod host;
 mod machine;
-mod stub;
+pub(crate) mod port;
+pub(crate) mod streams;
+#[cfg(test)]
+pub(crate) mod tests;
+mod view;
 
+pub(crate) use graphics::Graphics;
+pub use history::{ScreenAnchorEvent, ViewScroll};
+pub use host::{HostConfig, HostError, HostInfo, HostLive};
 pub(crate) use machine::Machine;
 pub use machine::WiringStats;
-pub(super) use stub::Stub;
 
 use crate::clipboard::ClipboardPolicy;
 use crate::effects::{
@@ -55,18 +66,35 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// A terminal as after RIS.
+    /// A terminal as after RIS over validated host facts.
+    #[allow(clippy::expect_used)]
+    pub fn new(host: HostInfo, limits: ValidatedLimits) -> Engine {
+        let m = Machine::new(&host, REPLY_QUEUE_CAP, DEFAULT_MAX_READS)
+            .expect("HostInfo validated the grid size");
+        Engine::from_machine(m, limits)
+    }
+
+    fn from_machine(m: Machine, limits: ValidatedLimits) -> Engine {
+        Engine {
+            parser: Parser::new(),
+            decoder: Decoder::new(),
+            limits,
+            m,
+        }
+    }
+
+    /// A terminal as after RIS, from the product defaults and `cfg`.
     ///
     /// # Errors
     ///
     /// [`SizeError::TooLarge`] when the grid exceeds the cell cap; nothing is allocated then.
     pub fn with_config(cfg: EngineConfig) -> Result<Engine, SizeError> {
-        Ok(Engine {
-            parser: Parser::new(),
-            decoder: Decoder::new(),
-            limits: cfg.limits,
-            m: Machine::new(&cfg)?,
-        })
+        Size::checked(cfg.size.rows, cfg.size.cols)?;
+        let mut host = HostConfig::product(cfg.size);
+        host.seed = cfg.seed;
+        host.live.clipboard = cfg.clipboard;
+        let m = Machine::new(&HostInfo(host), cfg.reply_cap, cfg.max_reads)?;
+        Ok(Engine::from_machine(m, cfg.limits))
     }
 
     /// The resolved prefix of the reply queue, as slices to write to the PTY.
@@ -122,33 +150,16 @@ impl Engine {
     /// Resolves request `id`. `false` for an unknown or already resolved id, and for an answer of
     /// the wrong kind (which cancels the request).
     pub fn answer(&mut self, id: RequestId, answer: Answer, fx: &mut Effects) -> bool {
-        self.m.answer(&mut Stub, id, answer, fx)
+        self.m.answer(id, answer, fx)
     }
 
     /// Resolves `id` with the empty answer (or the typed error) and tells the host to close its dialog.
     pub fn cancel(&mut self, id: RequestId, fx: &mut Effects) -> bool {
-        self.m.cancel(&mut Stub, id, fx)
+        self.m.cancel(id, fx)
     }
 
     /// Cancels every outstanding request in id order; call it before dropping the engine.
     pub fn cancel_all(&mut self, fx: &mut Effects) {
-        self.m.cancel_all(&mut Stub, fx);
-    }
-
-    /// The screens, for harness tests that seed or read history; the wiring does not print yet.
-    #[cfg(any(test, feature = "harness"))]
-    #[doc(hidden)]
-    pub fn screens_mut(&mut self) -> &mut crate::storage::ScreenSet {
-        &mut self.m.screens
-    }
-
-    /// RIS from the host.
-    pub fn reset(&mut self, fx: &mut Effects) {
-        self.m.ris(&mut Stub, fx);
-    }
-
-    /// The host's 1 s call after a synchronized-output hold: resets mode 2026.
-    pub fn sync_timeout(&mut self, fx: &mut Effects) {
-        self.m.sync_timeout(fx);
+        self.m.cancel_all(fx);
     }
 }

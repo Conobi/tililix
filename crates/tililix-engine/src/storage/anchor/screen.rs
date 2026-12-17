@@ -69,30 +69,27 @@ impl Screen {
             let Some(live) = self.grid.live_row(r) else {
                 return;
             };
-            if r > 0 && prev_wrap && !live.flags.wrap_continuation() {
+            let wrap = live.flags.wrap();
+            if prev_wrap && !live.flags.wrap_continuation() {
                 // a wrap that its next row does not continue ends the line there
                 line = line.saturating_add(1);
                 start = 0;
             }
-            prev_wrap = live.flags.wrap();
-            let len = if live.flags.wrap() {
-                unwrapped_len(live.cells)
-            } else {
-                0
-            };
+            prev_wrap = wrap;
+            let len = if wrap { unwrapped_len(live.cells) } else { 0 };
             let walked = Walked {
                 uid: live.uid,
                 line,
                 start,
                 len,
-                wrap: live.flags.wrap(),
+                wrap,
                 pending: false,
                 live_row: Some(r),
             };
             if !f(walked) {
                 return;
             }
-            if live.flags.wrap() {
+            if wrap {
                 start = start.saturating_add(len);
             } else {
                 line = line.saturating_add(1);

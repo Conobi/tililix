@@ -3,9 +3,10 @@
 
 use super::Place;
 use crate::storage::freeze::id_of;
-use crate::storage::line_api::{line_rows, row_before, LineText};
+use crate::storage::line_api::{line_rows, row_before, LineMap, LineText};
 use crate::storage::screen::Screen;
 use crate::storage::{Anchor, Pos};
+use std::collections::BTreeMap;
 
 /// Most rows `rows_above_live` counts; a farther anchor reports this.
 pub const ROWS_ABOVE_CAP: u32 = 16_384;
@@ -20,6 +21,23 @@ pub(crate) struct TailRows {
     suffix: Vec<u64>,
 }
 
+/// What many `rows_above_live_with` queries of one capture share: the rows of the open line
+/// and, per long line, one walk that answers every anchor on it. Valid for one screen state:
+/// make a new one per capture.
+#[derive(Default)]
+pub struct AboveScan {
+    open_rows: Option<u64>,
+    maps: BTreeMap<u64, LineMap>,
+    walks: u32,
+}
+
+impl AboveScan {
+    /// Lines walked so far: one per wrapped line asked about, however many anchors it holds.
+    pub fn walks(&self) -> u32 {
+        self.walks
+    }
+}
+
 impl Screen {
     /// Times the newest-lines table was rebuilt; a flood of queries on one key builds once.
     #[doc(hidden)]
@@ -30,6 +48,16 @@ impl Screen {
     /// Rows from `a` down to the first live row, at most [`ROWS_ABOVE_CAP`]; `None` when the
     /// anchor is dropped or stale.
     pub fn rows_above_live(&self, a: Anchor) -> Option<u32> {
+        self.rows_above(a, None)
+    }
+
+    /// [`Screen::rows_above_live`] for many anchors of one capture: the open line's rows are
+    /// computed once and each wrapped line is walked once, whatever number of anchors it holds.
+    pub fn rows_above_live_with(&self, scan: &mut AboveScan, a: Anchor) -> Option<u32> {
+        self.rows_above(a, Some(scan))
+    }
+
+    fn rows_above(&self, a: Anchor, scan: Option<&mut AboveScan>) -> Option<u32> {
         let e = self.anchors.entry(a)?;
         match e.place? {
             Place::Live { .. } => Some(0),
@@ -40,11 +68,11 @@ impl Screen {
                     u64::try_from(n.saturating_sub(i)).unwrap_or(u64::MAX),
                 ))
             }
-            Place::Frozen(pos) => Some(clamp(self.rows_above_frozen(pos)?)),
+            Place::Frozen(pos) => Some(clamp(self.rows_above_frozen(pos, scan)?)),
         }
     }
 
-    fn rows_above_frozen(&self, pos: Pos) -> Option<u64> {
+    fn rows_above_frozen(&self, pos: Pos, scan: Option<&mut AboveScan>) -> Option<u64> {
         let width = self.size().cols.max(1);
         let f = &self.frozen;
         let key = (
@@ -69,10 +97,17 @@ impl Screen {
         }
         let idx = usize::try_from(line.saturating_sub(t.first_id)).ok()?;
         let below = t.suffix.get(idx).copied().unwrap_or(0);
-        let open = f
-            .open_line()
-            .map_or(0, |l| u64::from(line_rows(&LineText::from(&l), width)));
-        let before = self.rows_before_in_line(pos, width)?;
+        let open_rows = || {
+            f.open_line()
+                .map_or(0, |l| u64::from(line_rows(&LineText::from(&l), width)))
+        };
+        let (open, before) = match scan {
+            None => (open_rows(), self.rows_before_in_line(pos, width)?),
+            Some(scan) => {
+                let open = *scan.open_rows.get_or_insert_with(open_rows);
+                (open, self.rows_before_mapped(scan, pos, width)?)
+            }
+        };
         Some(
             below
                 .saturating_add(open)
@@ -94,6 +129,34 @@ impl Screen {
             LineText::from(&f.line(pos.line)?.ok()?)
         };
         Some(u64::from(row_before(&line, width, pos.off)))
+    }
+
+    /// `rows_before_in_line` through the scan's per-line maps.
+    fn rows_before_mapped(&self, scan: &mut AboveScan, pos: Pos, width: u16) -> Option<u64> {
+        let f = &self.frozen;
+        let open = pos.line == f.frozen_end();
+        let cells = if open {
+            f.open_cells()
+        } else {
+            f.line_cells(pos.line)?
+        };
+        if cells <= u32::from(width) {
+            return self.rows_before_in_line(pos, width);
+        }
+        let id = pos.line.get();
+        if !scan.maps.contains_key(&id) {
+            let line = if open {
+                LineText::from(&f.open_line()?)
+            } else {
+                LineText::from(&f.line(pos.line)?.ok()?)
+            };
+            scan.walks = scan.walks.saturating_add(1);
+            scan.maps.insert(id, LineMap::new(line, width));
+        }
+        match scan.maps.get_mut(&id)?.row_before(pos.off) {
+            Some(rows) => Some(u64::from(rows)),
+            None => self.rows_before_in_line(pos, width),
+        }
     }
 
     fn build_tail_rows(&self, key: Key, width: u16) -> Option<TailRows> {

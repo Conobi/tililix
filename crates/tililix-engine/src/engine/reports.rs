@@ -37,6 +37,7 @@ pub(crate) struct TcapTable {
     entries: Vec<(&'static str, TcapValue)>,
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl TcapTable {
     /// A table holding `TN`, the terminfo name.
     pub(crate) fn new(terminfo_name: &HostText) -> Self {

@@ -36,3 +36,26 @@ fn colours_fields_are_public_and_typed_as_the_spec_says() {
     }
     let _ = read;
 }
+
+#[test]
+fn the_facade_types_are_exported_from_the_engine_module() {
+    use std::any::type_name;
+    use tililix_engine::engine as e;
+    let names = [
+        type_name::<e::Engine>(),
+        type_name::<e::EngineConfig>(),
+        type_name::<e::HostConfig>(),
+        type_name::<e::HostError>(),
+        type_name::<e::HostInfo>(),
+        type_name::<e::HostLive>(),
+        type_name::<e::ScreenAnchorEvent>(),
+        type_name::<e::ViewScroll>(),
+        type_name::<e::WiringStats>(),
+        type_name::<e::Mode>(),
+        type_name::<e::ModeDefaults>(),
+        type_name::<e::ModeError>(),
+        type_name::<e::CursorDefault>(),
+        type_name::<e::DefaultColours>(),
+    ];
+    assert!(names.iter().all(|n| n.starts_with("tililix_engine::")));
+}

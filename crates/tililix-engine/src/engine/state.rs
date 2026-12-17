@@ -97,10 +97,11 @@ impl ScreenState {
 
 /// The host's cursor defaults (DECSCUSR 0 returns to them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct CursorDefault {
-    pub(crate) shape: CursorShape,
+pub struct CursorDefault {
+    /// Shape DECSCUSR 0 returns to.
+    pub shape: CursorShape,
     /// `Some`: the host decides blinking, DEC mode 12 from a program is ignored.
-    pub(crate) blink: Option<bool>,
+    pub blink: Option<bool>,
 }
 
 impl Default for CursorDefault {
@@ -123,11 +124,15 @@ pub(crate) struct CursorStyleState {
 
 /// The theme colours the host starts with (the host configuration fills them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct DefaultColours {
-    pub(crate) ansi: [Rgb; 16],
-    pub(crate) foreground: Rgb,
-    pub(crate) background: Rgb,
-    pub(crate) cursor: Option<Rgb>,
+pub struct DefaultColours {
+    /// The 16 theme colours.
+    pub ansi: [Rgb; 16],
+    /// Default foreground.
+    pub foreground: Rgb,
+    /// Default background.
+    pub background: Rgb,
+    /// Default cursor colour; `None` draws it in the text colour.
+    pub cursor: Option<Rgb>,
 }
 
 impl Default for DefaultColours {
@@ -219,6 +224,7 @@ impl Default for Colours {
     }
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl Colours {
     /// Defaults only, generation 0.
     pub(crate) fn new(defaults: DefaultColours) -> Self {
@@ -291,6 +297,43 @@ impl Colours {
         let generation = self.colours_gen.saturating_add(u64::from(changed));
         *self = Colours::new(defaults);
         self.colours_gen = generation;
+    }
+
+    /// New host defaults without touching what a program set: entries and dynamic colours whose
+    /// "set" mark is clear follow `d`, the generation moves only if something visible changed.
+    pub(crate) fn set_defaults(&mut self, d: DefaultColours) {
+        let old = self.defaults;
+        if old == d {
+            return;
+        }
+        let theme = default_palette(&d.ansi);
+        let mut changed = false;
+        for (i, (slot, new)) in self.palette.iter_mut().zip(theme.iter()).enumerate() {
+            let set = self
+                .palette_set
+                .get(i / 64)
+                .is_some_and(|w| w & 1u64.wrapping_shl(u32::try_from(i % 64).unwrap_or(0)) != 0);
+            if !set && *slot != *new {
+                *slot = *new;
+                changed = true;
+            }
+        }
+        if !self.fg_set && self.fg != d.foreground {
+            self.fg = d.foreground;
+            changed = true;
+        }
+        if !self.bg_set && self.bg != d.background {
+            self.bg = d.background;
+            changed = true;
+        }
+        if !self.cursor_set && self.cursor != d.cursor {
+            self.cursor = d.cursor;
+            changed = true;
+        }
+        self.defaults = d;
+        if changed {
+            self.colours_gen = self.colours_gen.saturating_add(1);
+        }
     }
 
     /// Back to the host defaults already held.
@@ -407,6 +450,7 @@ pub(crate) struct TitleStack {
     slots: Vec<Option<String>>,
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl TitleStack {
     /// Empty stack of depth `cap`, limited to `MAX_TITLE_STACK`; the allocation is `cap` slots, at most ten.
     #[must_use]

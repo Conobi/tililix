@@ -21,12 +21,16 @@ pub use side::{Colours, CursorCell, CursorView, FrameModes, SideState};
 use crate::graphics::resolve::{KittyFrame, ViewLocator};
 use crate::graphics::store::GraphicsState;
 use crate::storage::{
-    Cell, Gen, RowKey, Screen, ScreenKey, Style, StyleId, TableSnapshot, Tables, UNSEEN,
+    Anchor, Cell, Gen, RowKey, Screen, ScreenKey, Style, StyleId, TableSnapshot, Tables, ViewTop,
+    UNSEEN,
 };
 use crate::sync::Arc;
 
 /// Most cells (rows times columns) a frame may hold: 64 MiB of cells.
 pub const FRAME_MAX_CELLS: usize = 8 << 20;
+
+/// Most anchor lookups one capture spends placing Kitty images; a placement past it is not drawn.
+pub const KITTY_LOCATE_MAX: usize = 4_096;
 
 /// What `get`s past the end of a frame return.
 static BLANK_ROW: FrameRow = FrameRow::EMPTY;
@@ -38,12 +42,26 @@ pub struct ViewRequest {
     /// The widget's window height in rows. While the frame follows the live grid only "not zero"
     /// matters: the frame has the engine's size, whatever the widget allocated.
     pub window_rows: u16,
+    /// Where the view starts.
+    pub top: ViewTop,
 }
 
 impl ViewRequest {
     /// A request for the live grid; a zero window is refused as [`CaptureError::ZeroWindow`].
     pub const fn follow(window_rows: u16) -> ViewRequest {
-        ViewRequest { window_rows }
+        ViewRequest {
+            window_rows,
+            top: ViewTop::Follow,
+        }
+    }
+
+    /// A view of `window_rows` rows starting at the row of `top`; a dropped anchor shows the
+    /// newest rows.
+    pub const fn at(top: Anchor, window_rows: u16) -> ViewRequest {
+        ViewRequest {
+            window_rows,
+            top: ViewTop::At(top),
+        }
     }
 }
 
@@ -152,11 +170,21 @@ pub struct CaptureReport {
     pub corrupt_rows: u32,
     /// Frozen cells that lost their style to the id cap (viewport reads).
     pub frozen_styles_degraded: u32,
+    /// Reads that failed for a reason a retry would repeat (viewport reads).
+    pub fill_failures: u32,
+    /// The scrollbar numbers differ from the last capture's.
+    pub viewport_changed: bool,
+    /// Anchor lookups spent placing Kitty images.
+    pub locates: u32,
+    /// Wrapped lines walked placing Kitty images: one per line, not per image.
+    pub locate_walks: u32,
+    /// Placeholder images wait for the rows of a scrolled view (retry).
+    pub graphics_deferred: bool,
 }
 
 /// Where a frame is in its capture cycle.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum State {
+pub(in crate::readers) enum State {
     /// Nothing held: new, or released.
     Empty,
     /// A capture started and was not completed; the rows may be a mix.
@@ -168,32 +196,33 @@ enum State {
 /// Reader-owned copy of one drawing. `Send + Sync + 'static`; no borrow of the engine. Any number
 /// of frames can capture the same engine: each keeps its own `seen` clock and none disturbs another.
 pub struct Frame {
-    rows: Vec<FrameRow>,
-    scratch: Vec<FrameRow>,
-    pool: Vec<FrameRow>,
-    plan: Vec<RowPlan>,
-    held: Vec<u64>,
-    live: Vec<(u64, u64)>,
-    used: Vec<bool>,
-    keys: Vec<RowKey>,
-    ids: Vec<RowId>,
-    cols: usize,
-    cap: usize,
-    state: State,
-    seen: Gen,
-    generation: u64,
-    screen_key: ScreenKey,
-    layout_gen: u64,
-    live_epoch: u64,
-    table_epoch: u64,
-    snapshot: Option<Arc<TableSnapshot>>,
-    colours: Arc<Colours>,
-    colours_gen: Option<u64>,
-    cursor_cell: Option<CursorCell>,
-    modes: FrameModes,
-    cell_px: (u32, u32),
-    report: CaptureReport,
-    kitty: Arc<KittyFrame>,
+    pub(in crate::readers) rows: Vec<FrameRow>,
+    pub(in crate::readers) scratch: Vec<FrameRow>,
+    pub(in crate::readers) pool: Vec<FrameRow>,
+    pub(in crate::readers) plan: Vec<RowPlan>,
+    pub(in crate::readers) held: Vec<u64>,
+    pub(in crate::readers) live: Vec<(u64, u64)>,
+    pub(in crate::readers) used: Vec<bool>,
+    pub(in crate::readers) keys: Vec<RowKey>,
+    pub(in crate::readers) ids: Vec<RowId>,
+    pub(in crate::readers) cols: usize,
+    pub(in crate::readers) cap: usize,
+    pub(in crate::readers) state: State,
+    pub(in crate::readers) seen: Gen,
+    pub(in crate::readers) generation: u64,
+    pub(in crate::readers) screen_key: ScreenKey,
+    pub(in crate::readers) layout_gen: u64,
+    pub(in crate::readers) live_epoch: u64,
+    pub(in crate::readers) table_epoch: u64,
+    pub(in crate::readers) snapshot: Option<Arc<TableSnapshot>>,
+    pub(in crate::readers) colours: Arc<Colours>,
+    pub(in crate::readers) colours_gen: Option<u64>,
+    pub(in crate::readers) cursor_cell: Option<CursorCell>,
+    pub(in crate::readers) modes: FrameModes,
+    pub(in crate::readers) cell_px: (u32, u32),
+    pub(in crate::readers) report: CaptureReport,
+    pub(in crate::readers) kitty: Arc<KittyFrame>,
+    pub(in crate::readers) view: crate::readers::view::ViewState,
 }
 
 impl Default for Frame {
@@ -237,6 +266,7 @@ impl Frame {
             cell_px: (0, 0),
             report: CaptureReport::default(),
             kitty: Arc::new(KittyFrame::empty(ScreenKey::Primary)),
+            view: crate::readers::view::ViewState::default(),
         }
     }
 
@@ -261,6 +291,7 @@ impl Frame {
         self.snapshot = None;
         self.cursor_cell = None;
         self.colours_gen = None;
+        self.view.release();
         self.state = State::Empty;
     }
 
@@ -358,6 +389,7 @@ impl Frame {
     pub fn style(&self, row: usize, id: StyleId) -> Style {
         match (self.rows.get(row).map(FrameRow::kind), &self.snapshot) {
             (Some(RowKind::Live), Some(snapshot)) => snapshot.style(id),
+            (Some(RowKind::Frozen), _) => self.view.locals.resolve_style(id),
             _ => Style::default(),
         }
     }
@@ -370,11 +402,31 @@ impl Frame {
             cell.cluster_index(),
         ) {
             (Some(RowKind::Live), Some(snapshot), Some(index)) => snapshot.cluster(index),
+            (Some(RowKind::Frozen), _, Some(index)) => self.view.locals.resolve_cluster(index),
             _ => "",
         }
     }
 
-    /// Bytes the frame holds: row cells and structs, shells, scratch vectors (not the table snapshot).
+    /// Bytes of decoded history blocks the frame's cache holds.
+    #[doc(hidden)]
+    pub fn cache_bytes(&self) -> u64 {
+        self.view.cache.bytes()
+    }
+
+    /// Blocks the frame's cache has decoded so far.
+    #[doc(hidden)]
+    pub fn cache_decodes(&self) -> u64 {
+        self.view.cache.decodes()
+    }
+
+    /// Lowers the number of distinct styles one fill may number, to test the overflow rule.
+    #[doc(hidden)]
+    pub fn debug_local_style_cap(&mut self, cap: usize) {
+        self.view.locals.set_style_cap(cap);
+    }
+
+    /// Bytes the frame holds: row cells and structs, shells, scratch vectors, the viewport ids
+    /// and block cache (not the table snapshot).
     pub fn memory_bytes(&self) -> usize {
         let cell_slots = |rows: &[FrameRow]| {
             rows.iter()
@@ -413,7 +465,10 @@ impl Frame {
         ]
         .into_iter()
         .fold(0_usize, usize::saturating_add);
-        cells.saturating_add(row_structs).saturating_add(small)
+        cells
+            .saturating_add(row_structs)
+            .saturating_add(small)
+            .saturating_add(self.view.bytes())
     }
 }
 

@@ -55,7 +55,7 @@ fn an_empty_feed_is_consumed_whole() {
 fn da1_is_answered_from_the_state_at_the_query() {
     let (mut e, mut fx) = (engine(ReadPolicy::Deny), fx());
     e.feed(b"\x1b[c", &mut fx);
-    assert_eq!(replies(&mut e), b"\x1b[?62;22c");
+    assert_eq!(replies(&mut e), b"\x1b[?62;1;6;22;52c");
 }
 
 #[test]
@@ -155,7 +155,7 @@ fn reply_order_kept_across_pending_read() {
     assert_eq!(e.outstanding().collect::<Vec<_>>(), ids);
     let body = ClipboardContents::new(b"hi".to_vec());
     assert!(e.answer(ids[0], Answer::Clipboard(Some(body)), &mut fx));
-    assert_eq!(replies(&mut e), b"\x1b]52;c;aGk=\x07\x1b[?62;22c");
+    assert_eq!(replies(&mut e), b"\x1b]52;c;aGk=\x07\x1b[?62;1;6;22;52c");
     assert_eq!(e.outstanding().count(), 0);
 }
 
@@ -167,7 +167,7 @@ fn cancel_yields_the_empty_answer_in_the_slot() {
     let id = requests(&mut fx)[0];
     assert!(e.cancel(id, &mut fx));
     assert!(matches!(&drained(&mut fx)[..], [Effect::RequestCancelled(i)] if *i == id));
-    assert_eq!(replies(&mut e), b"\x1b]52;c;\x07\x1b[?62;22c");
+    assert_eq!(replies(&mut e), b"\x1b]52;c;\x07\x1b[?62;1;6;22;52c");
     assert!(!e.cancel(id, &mut fx), "already resolved");
 }
 
@@ -176,7 +176,10 @@ fn a_denied_read_is_answered_empty_in_order_with_no_request() {
     let (mut e, mut fx) = (engine(ReadPolicy::Deny), fx());
     e.feed(b"\x1b[c\x1b]52;c;?\x07\x1b[c", &mut fx);
     assert!(requests(&mut fx).is_empty());
-    assert_eq!(replies(&mut e), b"\x1b[?62;22c\x1b]52;c;\x07\x1b[?62;22c");
+    assert_eq!(
+        replies(&mut e),
+        b"\x1b[?62;1;6;22;52c\x1b]52;c;\x07\x1b[?62;1;6;22;52c"
+    );
 }
 
 #[test]
@@ -248,13 +251,13 @@ fn ris_cancels_pending_reads_keeps_held_replies() {
     assert_eq!(cancelled, ids, "every pending read, oldest first");
     assert_eq!(
         replies(&mut e),
-        b"\x1b]52;c;\x07\x1b[?62;22c\x1b]52;c;\x07",
+        b"\x1b]52;c;\x07\x1b[?62;1;6;22;52c\x1b]52;c;\x07",
         "the held DA1 flushes in its place"
     );
     e.feed(b"\x1b[c", &mut fx);
     assert_eq!(
         replies(&mut e),
-        b"\x1b[?62;22c",
+        b"\x1b[?62;1;6;22;52c",
         "replies after RIS are ordinary"
     );
 }
@@ -317,7 +320,7 @@ fn cancel_all_with_full_queue_keeps_order() {
     e.cancel_all(&mut fx);
     let got = replies(&mut e);
     assert!(
-        got.starts_with(b"\x1b]52;c;\x07\x1b[?62;22c"),
+        got.starts_with(b"\x1b]52;c;\x07\x1b[?62;1;6;22;52c"),
         "the first read keeps its place: {got:?}"
     );
     // The second read met a dropping queue: no reservation, so no request was issued for it.

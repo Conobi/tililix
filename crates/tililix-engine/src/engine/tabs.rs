@@ -55,6 +55,7 @@ pub(crate) fn scan_prev(words: &[u64], cols: u16, from: u16, floor: u16) -> Opti
     None
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl TabStops {
     /// Default stops (every 8 columns) for a terminal `cols` wide.
     #[must_use]

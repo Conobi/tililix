@@ -389,6 +389,96 @@ pub(crate) fn cell_place(g: &Got<'_>, width: u16, off: u32) -> (u32, u16, bool) 
     (row, u16::try_from(col).unwrap_or(0), false)
 }
 
+/// The first cell of every row of one wrapped line, built lazily and only as far as the
+/// farthest cell asked about, so any number of `row_before` lookups on that line cost one walk
+/// to the furthest of them plus a binary search each.
+pub(crate) struct LineMap {
+    line: LineText,
+    /// First cell of each row walked so far.
+    starts: Vec<u32>,
+    /// Cells walked: every cluster that starts before this has been seen.
+    covered: u32,
+    cursor: crate::storage::wrap::WrapCursor,
+    last_row: Option<u32>,
+    /// Row and column after the last cluster; valid once `done`.
+    end: (u32, u32),
+    done: bool,
+    width: u16,
+}
+
+impl LineMap {
+    pub(crate) fn new(line: LineText, width: u16) -> LineMap {
+        LineMap {
+            line,
+            starts: Vec::new(),
+            covered: 0,
+            cursor: crate::storage::wrap::WrapCursor::default(),
+            last_row: None,
+            end: (0, 0),
+            done: false,
+            width: width.max(1),
+        }
+    }
+
+    /// Walks on until the cluster holding `off` is seen (or the line ends); `false` when the
+    /// table cannot grow.
+    fn extend_to(&mut self, off: u32) -> bool {
+        if self.done || self.covered > off {
+            return true;
+        }
+        let mode = mode_of(self.line.flags);
+        let mut walk = Wrapped::resume(&self.line.text, mode, self.width, self.cursor);
+        loop {
+            let Some(seg) = walk.next() else {
+                self.done = true;
+                break;
+            };
+            if self.last_row != Some(seg.at.row) {
+                if self.starts.try_reserve(1).is_err() {
+                    return false;
+                }
+                self.starts.push(seg.cell);
+                self.last_row = Some(seg.at.row);
+            }
+            self.end = (
+                seg.at.row,
+                u32::from(seg.at.col).saturating_add(u32::from(seg.cells)),
+            );
+            self.covered = seg.cell.saturating_add(u32::from(seg.cells));
+            self.cursor = walk.cursor();
+            if self.covered > off {
+                break;
+            }
+        }
+        true
+    }
+
+    /// Same answer as [`row_before`] on this line; `None` when the table cannot grow.
+    pub(crate) fn row_before(&mut self, off: u32) -> Option<u32> {
+        if !self.extend_to(off) {
+            return None;
+        }
+        if off < self.line.cells {
+            let at = self.starts.partition_point(|&c| c <= off);
+            return Some(u32::try_from(at.saturating_sub(1)).unwrap_or(u32::MAX));
+        }
+        if !self.extend_to(u32::MAX) {
+            return None;
+        }
+        let (mut row, mut col) = self.end;
+        let w = u32::from(self.width);
+        let extra = off.saturating_sub(self.line.cells);
+        if extra == 0 {
+            return Some(row);
+        }
+        if col >= w {
+            row = row.saturating_add(1);
+            col = 0;
+        }
+        Some(row.saturating_add(col.saturating_add(extra).checked_div(w).unwrap_or(0)))
+    }
+}
+
 impl From<&crate::storage::freeze::FrozenLine> for LineText {
     fn from(l: &crate::storage::freeze::FrozenLine) -> LineText {
         LineText {

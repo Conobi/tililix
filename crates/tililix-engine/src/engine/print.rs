@@ -846,6 +846,7 @@ pub(crate) struct RepBudget {
     remaining: u64,
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl RepBudget {
     /// A budget of exactly `remaining` cells.
     pub(crate) fn new(remaining: u64) -> RepBudget {

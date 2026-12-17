@@ -56,6 +56,10 @@ name = "engine_alloc"
 harness = false
 
 [[test]]
+name = "engine_apply_alloc"
+harness = false
+
+[[test]]
 name = "engine_flood_memory"
 harness = false
 
@@ -117,6 +121,14 @@ harness = false
 
 [[test]]
 name = "readers_frame_dhat"
+harness = false
+
+[[test]]
+name = "readers_selection_dhat"
+harness = false
+
+[[test]]
+name = "readers_view_dhat"
 harness = false
 
 [[test]]

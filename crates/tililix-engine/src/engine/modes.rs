@@ -9,10 +9,15 @@ use crate::parser::{ModeOp, ModeState, ModeVerb};
 macro_rules! mode_table {
     ($($name:ident = ($ansi:literal, $num:literal, $default:literal, $cfg:literal)),+ $(,)?) => {
         /// A mode with a number the engine knows; unknown numbers never become a `Mode`.
+        ///
+        /// The variants are named after the mode (`Wraparound`, `GraphemeCluster`); the numbers and
+        /// defaults are the table above.
+        #[allow(missing_docs)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         #[repr(u8)]
-        pub(crate) enum Mode { $($name),+ }
+        pub enum Mode { $($name),+ }
 
+        #[allow(dead_code)] // table helpers read by tests only
         impl Mode {
             /// Every mode, in table order.
             pub(crate) const ALL: &'static [Mode] = &[$(Mode::$name),+];
@@ -99,6 +104,7 @@ mode_table! {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ModeSet(u64);
 
+#[allow(dead_code)] // `bits` is read by tests only
 impl ModeSet {
     /// No mode set.
     pub(crate) const EMPTY: ModeSet = ModeSet(0);
@@ -132,24 +138,30 @@ impl ModeSet {
 
 /// Why a default could not be changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ModeError {
+pub enum ModeError {
     /// The mode's default is fixed by the engine.
     NotConfigurable(Mode),
 }
 
 /// The values a reset restores; the table's unless the host changed a configurable one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ModeDefaults(ModeSet);
+pub struct ModeDefaults(ModeSet);
+
+impl Default for ModeDefaults {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl ModeDefaults {
     /// The table defaults.
     #[must_use]
-    pub(crate) const fn new() -> Self {
+    pub const fn new() -> Self {
         ModeDefaults(ModeSet::DEFAULT)
     }
 
     /// The defaults with `mode` changed; refuses modes the engine owns.
-    pub(crate) fn with(self, mode: Mode, on: bool) -> Result<Self, ModeError> {
+    pub fn with(self, mode: Mode, on: bool) -> Result<Self, ModeError> {
         if !mode.configurable() {
             return Err(ModeError::NotConfigurable(mode));
         }
@@ -174,6 +186,7 @@ pub(crate) struct Modes {
     defaults: ModeDefaults,
 }
 
+#[allow(dead_code)] // read by tests only
 impl Modes {
     /// All modes at the defaults, nothing saved.
     #[must_use]
@@ -253,6 +266,7 @@ pub(crate) trait ModeHost {
 }
 
 /// A host that ignores every follow-up (tests, and any caller that handles none).
+#[allow(dead_code)] // the host stand-in of the mode tests
 pub(crate) struct NoHost;
 
 impl ModeHost for NoHost {

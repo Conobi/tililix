@@ -74,6 +74,16 @@ impl ScreenSet {
         (screen, &mut self.tables)
     }
 
+    /// The active screen, the inactive one and the tables, all mutable: a graphics command on the
+    /// active screen may evict from the other.
+    pub fn split_pair(&mut self) -> (&mut Screen, &mut Screen, &mut Tables) {
+        let (screen, inactive) = match self.active {
+            ScreenKey::Primary => (&mut self.primary, &mut self.alternate),
+            ScreenKey::Alternate => (&mut self.alternate, &mut self.primary),
+        };
+        (screen, inactive, &mut self.tables)
+    }
+
     /// The shared tables.
     pub fn tables(&self) -> &Tables {
         &self.tables
@@ -159,7 +169,10 @@ impl ScreenSet {
         let mut report = self.primary.maintain(&self.tables, budget);
         let alt = self.alternate.maintain(&self.tables, budget);
         report.merge(&alt);
-        self.sweep();
+        // `sweep` allocates its (empty) marks even when nothing is due: a keystroke-sized feed must not.
+        if self.tables.sweep_due() {
+            self.sweep();
+        }
         self.tables.prune_pinned();
         report
     }

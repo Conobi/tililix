@@ -297,6 +297,11 @@ fn em_len_of(text: &str, mode: crate::unicode::WidthMode) -> usize {
         .sum::<usize>()
 }
 
+/// The cell offset where row `k` of `line` wrapped at `width` starts.
+pub(crate) fn offset_at_row(line: &super::space::LineText, width: u16, k: u32) -> u32 {
+    cell_at(&Got::Mem(line), width, k, 0)
+}
+
 /// The cell offset at row `k`, column `col` of a line wrapped at `width`.
 fn cell_at(got: &Got<'_>, width: u16, k: u32, col: u16) -> u32 {
     let w = u32::from(width.max(1));

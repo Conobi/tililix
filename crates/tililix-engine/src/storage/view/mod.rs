@@ -8,12 +8,12 @@ use crate::storage::block::LinkOwned;
 use crate::storage::cell::Cell;
 use crate::storage::grid::RowFlags;
 use crate::storage::history::HistorySnapshot;
-use crate::storage::ids::{Gen, LineId, RowUid};
+use crate::storage::ids::{Gen, LineId, RowKey, RowUid};
 use crate::storage::style::{LinkId, Style, StyleId};
 use crate::storage::{Anchor, FrozenLine};
 
 /// Where a view starts.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ViewTop {
     /// The newest rows: the live grid at the bottom, history above it.
     Follow,
@@ -49,6 +49,29 @@ pub trait RowSink {
     fn local_cluster(&mut self, text: &str) -> u32;
     /// Frame-local id for a hyperlink.
     fn local_link(&mut self, link: &LinkOwned) -> LinkId;
+
+    /// A stored row with its place in the line numbering. Defaults to [`RowSink::push_frozen`].
+    fn push_frozen_at(&mut self, key: RowKey, flags: RowFlags, cells: &[Cell]) {
+        let _ = key;
+        self.push_frozen(flags, cells);
+    }
+    /// A live or pending row copied, with its key. Defaults to [`RowSink::push_live_copy`].
+    fn push_live_copy_at(
+        &mut self,
+        key: RowKey,
+        uid: RowUid,
+        changed_at: u64,
+        flags: RowFlags,
+        cells: &[Cell],
+    ) {
+        let _ = key;
+        self.push_live_copy(uid, changed_at, flags, cells);
+    }
+    /// A held live row that did not change, with its key. Defaults to [`RowSink::push_live_keep`].
+    fn push_live_keep_at(&mut self, key: RowKey, uid: RowUid) {
+        let _ = key;
+        self.push_live_keep(uid);
+    }
 }
 
 /// Most bytes of stored text a plan copies; the rest of the window is blank.
@@ -64,9 +87,10 @@ pub(crate) enum SealedStart {
 
 /// A live or pending row in a plan: kept or copied.
 pub(crate) enum LivePlan {
-    Keep(RowUid),
+    Keep(RowUid, RowKey),
     Copy {
         uid: RowUid,
+        key: RowKey,
         changed_at: u64,
         flags: RowFlags,
         cells: Vec<Cell>,

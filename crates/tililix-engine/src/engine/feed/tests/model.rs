@@ -1,5 +1,6 @@
 use crate::clipboard::{ClipboardPolicy, ReadPolicy};
 use crate::effects::{Answer, ClipboardContents, DrainBudget, Effects, RequestId};
+use crate::engine::facade::tests::DA1_52;
 use crate::engine::{Engine, EngineConfig};
 use crate::storage::Size;
 use proptest::prelude::*;
@@ -138,7 +139,7 @@ proptest! {
                 }
                 Op::Da1 => {
                     e.feed(b"\x1b[c", &mut fx);
-                    m.slots.push(Slot::Bytes(b"\x1b[?62;22c".to_vec()));
+                    m.slots.push(Slot::Bytes(DA1_52.to_vec()));
                 }
                 Op::Answer(i, b) => {
                     let ids: Vec<RequestId> = e.outstanding().collect();

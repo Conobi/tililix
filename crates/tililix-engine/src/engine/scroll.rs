@@ -54,6 +54,10 @@ pub(crate) trait GraphicsHook {
     fn display_erased(&mut self, _screen: &mut Screen, _erase: DisplayErase) {}
     /// The alternate screen was left: its graphics are freed (cells stay). Default: nothing to free.
     fn alternate_released(&mut self, _screen: &mut Screen) {}
+    /// The facade's graphics owner, when this hook is one: the APC stream arm reaches it through here.
+    fn graphics(&mut self) -> Option<&mut crate::engine::facade::Graphics> {
+        None
+    }
 }
 
 /// No graphics: the default seam.

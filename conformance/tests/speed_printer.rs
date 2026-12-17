@@ -337,6 +337,16 @@ fn engine_against_libghostty_per_shape() {
             e / o.max(1.0),
             e / LEN as f64
         );
+        // The product facade over the same bytes: the printer row above plus what the apply loop and the
+        // once-per-feed maintenance cost. Printed only; `maintain` runs inside `feed`, so its share is not separable.
+        if let Some(f) = counted_engine("facade", &input) {
+            let f = f.saturating_sub(base_e) as f64;
+            println!(
+                "{shape}-facade (not gated): engine {f:.0} ({:.1}/B), facade share {:.1} instructions per byte",
+                f / LEN as f64,
+                (f - e) / LEN as f64
+            );
+        }
         // Printed only: the degrade path and the idle compression drain are not gated.
         if shape == "sgr-heavy" {
             let Some(bare) = counted_engine("no-maintenance", &input) else {

@@ -3,10 +3,12 @@
 use std::collections::BTreeMap;
 
 use super::{LivePlan, RowSink, SealedStart, Segment, ViewPlan};
-use crate::storage::block::{LineFlags, StyledRun};
+use crate::storage::block::{LineFlags, LinkOwned, StyledRun};
 use crate::storage::cell::{Cell, CellFlags, Content, Semantic, Wide};
+use crate::storage::freeze::id_of;
 use crate::storage::grid::{RowFlags, RowPrompt};
 use crate::storage::history::ReadError;
+use crate::storage::ids::{LineId, RowKey, RowUid};
 use crate::storage::line_api::{cell_place_of, mode_of, BlockCache, Got, LineSpace};
 use crate::storage::style::{LinkId, Style, StyleId};
 use crate::storage::wrap::Wrapped;
@@ -74,6 +76,7 @@ fn row_flags(flags: LineFlags, r: u32, total: u32) -> RowFlags {
 
 /// Emits rows `skip..skip + take` of `line` at `width`; returns how many it emitted.
 fn emit_rows(
+    id: LineId,
     line: &LineData<'_>,
     width: u16,
     skip: u32,
@@ -94,9 +97,11 @@ fn emit_rows(
     row.resize(w, Cell::EMPTY);
     let mut run_ids: Vec<Option<(StyleId, Semantic)>> = vec![None; line.runs.len()];
     let (mut cur, mut run, mut emitted) = (0_u32, 0_usize, 0_u32);
-    let mut flush = |cur: u32, row: &mut Vec<Cell>, sink: &mut dyn RowSink| {
+    let (mut row_start, mut started) = (0_u32, false);
+    let mut flush = |cur: u32, start: u32, row: &mut Vec<Cell>, sink: &mut dyn RowSink| {
         if cur >= skip && cur < end {
-            sink.push_frozen(row_flags(line.flags, cur, total), row);
+            let key = RowKey { line: id, start };
+            sink.push_frozen_at(key, row_flags(line.flags, cur, total), row);
             emitted = emitted.saturating_add(1);
         }
         row.iter_mut().for_each(|c| *c = Cell::EMPTY);
@@ -108,7 +113,8 @@ fn emit_rows(
                     *last = Cell::spacer_head(StyleId::DEFAULT);
                 }
             }
-            flush(cur, &mut row, sink);
+            flush(cur, row_start, &mut row, sink);
+            started = false;
             cur = seg.at.row;
             if cur >= end {
                 return Ok(emitted);
@@ -116,6 +122,10 @@ fn emit_rows(
         }
         if cur < skip {
             continue;
+        }
+        if !started {
+            row_start = seg.cell;
+            started = true;
         }
         while line
             .runs
@@ -172,26 +182,92 @@ fn emit_rows(
             }
         }
     }
-    flush(cur, &mut row, sink);
+    flush(cur, if started { row_start } else { 0 }, &mut row, sink);
     Ok(emitted)
+}
+
+/// A sink that counts the rows pushed through it, so a failed segment can be padded.
+struct Counted<'a> {
+    inner: &'a mut dyn RowSink,
+    rows: u32,
+}
+
+impl RowSink for Counted<'_> {
+    fn push_live_copy(&mut self, uid: RowUid, changed_at: u64, flags: RowFlags, cells: &[Cell]) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_live_copy(uid, changed_at, flags, cells);
+    }
+    fn push_live_keep(&mut self, uid: RowUid) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_live_keep(uid);
+    }
+    fn push_frozen(&mut self, flags: RowFlags, cells: &[Cell]) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_frozen(flags, cells);
+    }
+    fn push_frozen_at(&mut self, key: RowKey, flags: RowFlags, cells: &[Cell]) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_frozen_at(key, flags, cells);
+    }
+    fn push_live_copy_at(
+        &mut self,
+        key: RowKey,
+        uid: RowUid,
+        changed_at: u64,
+        flags: RowFlags,
+        cells: &[Cell],
+    ) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner
+            .push_live_copy_at(key, uid, changed_at, flags, cells);
+    }
+    fn push_live_keep_at(&mut self, key: RowKey, uid: RowUid) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_live_keep_at(key, uid);
+    }
+    fn push_blank(&mut self) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_blank();
+    }
+    fn push_corrupt(&mut self) {
+        self.rows = self.rows.saturating_add(1);
+        self.inner.push_corrupt();
+    }
+    fn local_style(&mut self, style: &Style) -> StyleId {
+        self.inner.local_style(style)
+    }
+    fn local_cluster(&mut self, text: &str) -> u32 {
+        self.inner.local_cluster(text)
+    }
+    fn local_link(&mut self, link: &LinkOwned) -> LinkId {
+        self.inner.local_link(link)
+    }
 }
 
 impl ViewPlan {
     /// Pushes the window's rows top to bottom into `sink`. A block that fails to decode shows
     /// as corrupt rows; at most the blocks the window covers are decoded through `cache`.
+    ///
+    /// The window is always complete: a stored segment that fails is padded with blank rows,
+    /// the live segment is still emitted, and the first error is returned at the end.
     pub fn fill(self, cache: &mut BlockCache, sink: &mut impl RowSink) -> Result<(), ReadError> {
         let sink: &mut dyn RowSink = sink;
         let (width, mut left) = (self.width, u32::from(self.window));
         let mut memo = Memo::default();
+        let mut first_error: Option<ReadError> = None;
         for seg in &self.segments {
             if left == 0 {
                 break;
             }
-            let used = match seg {
+            let mut counted = Counted {
+                inner: &mut *sink,
+                rows: 0,
+            };
+            let (want, done) = match seg {
                 Segment::Blank(n) => {
                     let n = u32::from(*n).min(left);
-                    (0..n).for_each(|_| sink.push_blank());
-                    n
+                    (0..n).for_each(|_| counted.push_blank());
+                    (n, Ok(()))
                 }
                 Segment::Live(rows) => {
                     let mut n = 0_u32;
@@ -200,51 +276,74 @@ impl ViewPlan {
                         .take(usize::try_from(left).unwrap_or(usize::MAX))
                     {
                         match r {
-                            LivePlan::Keep(uid) => sink.push_live_keep(*uid),
+                            LivePlan::Keep(uid, key) => counted.push_live_keep_at(*key, *uid),
                             LivePlan::Copy {
                                 uid,
+                                key,
                                 changed_at,
                                 flags,
                                 cells,
-                            } => sink.push_live_copy(*uid, *changed_at, *flags, cells),
+                            } => counted.push_live_copy_at(*key, *uid, *changed_at, *flags, cells),
                         }
                         n = n.saturating_add(1);
                     }
-                    n
+                    (n, Ok(()))
                 }
                 Segment::Copied { lines, skip, rows } => {
-                    let mut budget = u32::from(*rows).min(left);
-                    let (mut skip, mut n) = (*skip, 0_u32);
-                    for l in lines {
-                        if budget == 0 {
-                            break;
-                        }
-                        let data = LineData::of_frozen(l);
-                        let total = data.rows(width);
-                        let e = emit_rows(&data, width, skip, budget, sink, &mut memo)?;
-                        let _ = total;
-                        budget = budget.saturating_sub(e);
-                        n = n.saturating_add(e);
-                        skip = 0;
-                    }
-                    n
+                    let want = u32::from(*rows).min(left);
+                    let done = fill_copied(lines, *skip, want, width, &mut counted, &mut memo);
+                    (want, done)
                 }
                 Segment::Sealed { snap, start, rows } => {
                     let want = u32::from(*rows).min(left);
-                    snap.run(|space| {
-                        fill_sealed(space, start, want, width, cache, sink, &mut memo)
-                    })?
+                    let done = snap
+                        .run(|space| {
+                            fill_sealed(space, start, want, width, cache, &mut counted, &mut memo)
+                        })
+                        .map(|_| ());
+                    (want, done)
                 }
             };
+            let mut used = counted.rows;
+            if let Err(e) = done {
+                // a failed stored segment still fills its share of the window
+                while used < want {
+                    counted.push_blank();
+                    used = used.saturating_add(1);
+                }
+                first_error = first_error.or(Some(e));
+                used = want;
+            }
             left = left.saturating_sub(used);
         }
-        Ok(())
+        first_error.map_or(Ok(()), Err)
     }
+}
+
+fn fill_copied(
+    lines: &[FrozenLine],
+    skip: u32,
+    want: u32,
+    width: u16,
+    sink: &mut dyn RowSink,
+    memo: &mut Memo,
+) -> Result<(), ReadError> {
+    let (mut budget, mut skip) = (want, skip);
+    for l in lines {
+        if budget == 0 {
+            break;
+        }
+        let data = LineData::of_frozen(l);
+        let e = emit_rows(l.id, &data, width, skip, budget, sink, memo)?;
+        budget = budget.saturating_sub(e);
+        skip = 0;
+    }
+    Ok(())
 }
 
 /// One walked sealed entry: a line, or a run of lines in a corrupt block.
 enum Entry<'a> {
-    Line(Got<'a>, u32),
+    Line(LineId, Got<'a>, u32),
     Bad(u32),
 }
 
@@ -266,7 +365,7 @@ fn fill_sealed(
                     Ok(Some(g)) => {
                         let r = g.rows(width);
                         gathered = gathered.saturating_add(u64::from(r));
-                        ents.push(Entry::Line(g, r));
+                        ents.push(Entry::Line(id_of(id), g, r));
                     }
                     Ok(None) => break,
                     Err(ReadError::Corrupt { first_line, .. }) => {
@@ -290,9 +389,10 @@ fn fill_sealed(
             }
             for e in ents.iter().rev() {
                 match e {
-                    Entry::Line(g, rows) => {
+                    Entry::Line(lid, g, rows) => {
                         let data = LineData::of_got(g);
-                        let e = emit_rows(&data, width, skip.min(*rows), u32::MAX, sink, memo)?;
+                        let e =
+                            emit_rows(*lid, &data, width, skip.min(*rows), u32::MAX, sink, memo)?;
                         n = n.saturating_add(e);
                     }
                     Entry::Bad(c) => {
@@ -319,6 +419,7 @@ fn fill_sealed(
                         };
                         let data = LineData::of_got(&g);
                         n = n.saturating_add(emit_rows(
+                            id_of(id),
                             &data,
                             width,
                             skip,

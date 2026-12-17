@@ -6,7 +6,7 @@ use super::{HeldRow, LivePlan, SealedStart, Segment, ViewPlan, ViewTop, MAX_PLAN
 use crate::storage::anchor::Place;
 use crate::storage::freeze::{id_of, FrozenLine};
 use crate::storage::grid::{Row, RowFlags};
-use crate::storage::ids::{Gen, RowUid};
+use crate::storage::ids::{Gen, RowKey, RowUid};
 use crate::storage::line_api::{line_rows, LineText};
 use crate::storage::screen::Screen;
 use crate::storage::stamp::changed_since;
@@ -57,6 +57,7 @@ impl Screen {
 
     /// Keeps a held row unchanged since its stamp, copies any other.
     fn decide(
+        key: RowKey,
         uid: RowUid,
         changed_at: u64,
         flags: RowFlags,
@@ -68,10 +69,11 @@ impl Screen {
             .get(&uid.get())
             .is_some_and(|stamp| !changed_since(changed_at, Gen(stamp.0.min(seen.0))));
         if keep {
-            LivePlan::Keep(uid)
+            LivePlan::Keep(uid, key)
         } else {
             LivePlan::Copy {
                 uid,
+                key,
                 changed_at,
                 flags,
                 cells: cells.to_vec(),
@@ -79,8 +81,9 @@ impl Screen {
         }
     }
 
-    fn decide_pending(row: &Row, held: &BTreeMap<u64, Gen>, seen: Gen) -> LivePlan {
+    fn decide_pending(key: RowKey, row: &Row, held: &BTreeMap<u64, Gen>, seen: Gen) -> LivePlan {
         Self::decide(
+            key,
             row.uid(),
             row.changed_at(),
             row.flags(),
@@ -90,7 +93,26 @@ impl Screen {
         )
     }
 
+    /// The key of every pending row, then of every live row, in walk order. One pass under the
+    /// lock: O(pending + rows).
+    fn unsealed_keys(&self) -> Vec<RowKey> {
+        let mut keys = Vec::with_capacity(
+            self.pending
+                .len()
+                .saturating_add(usize::from(self.size().rows)),
+        );
+        self.walk_all(|w| {
+            keys.push(RowKey {
+                line: w.line,
+                start: w.start,
+            });
+            true
+        });
+        keys
+    }
+
     /// Pending rows from ring index `from`, then live rows from row `live_from`, at most `max`.
+    /// Each row carries its key, which costs one walk over the unsealed rows.
     fn unsealed_rows(
         &self,
         from: usize,
@@ -99,19 +121,28 @@ impl Screen {
         held: &BTreeMap<u64, Gen>,
         seen: Gen,
     ) -> Vec<LivePlan> {
+        let keys = self.unsealed_keys();
+        let fallback = RowKey {
+            line: self.frozen.frozen_end(),
+            start: 0,
+        };
+        let key_at = |i: usize| keys.get(i).copied().unwrap_or(fallback);
         let mut out: Vec<LivePlan> = self
             .pending
             .iter()
+            .enumerate()
             .skip(from)
             .take(max)
-            .map(|r| Self::decide_pending(r, held, seen))
+            .map(|(i, r)| Self::decide_pending(key_at(i), r, held, seen))
             .collect();
         for row in live_from..self.size().rows {
             if out.len() >= max {
                 break;
             }
             if let Some(r) = self.grid.live_row(row) {
+                let at = self.pending.len().saturating_add(usize::from(row));
                 out.push(Self::decide(
+                    key_at(at),
                     r.uid,
                     r.changed_at,
                     r.flags,

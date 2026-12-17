@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::compare::{compare, render_failure, CompareOpts, Outcome};
 use crate::corpus::streams;
 use crate::divergence::DivergenceFile;
+use crate::engine::EngineSubject;
 use crate::esctest::{check_gate, parse_log, stable, BaselineFile, KnownFile};
 use crate::fetch::{cache_root, ensure, parse_pins, Curl};
 use crate::mutant::{Mutant, MutantSubject};
@@ -20,6 +21,7 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
 const USAGE: &str = "usage: conformance <command>
   run --self [--tier smoke|full] [--corpus GLOB]   compare the oracle with itself over the corpora
+  run --engine [--tier smoke|full] [--corpus GLOB] compare the oracle with the engine over the corpora
   esctest --subject oracle [--runs N] [--write-baseline]
   speed [--switch-gate]                            instruction counts per shape (needs perf counters)
   speed-child --subject S --input FILE [--rows R --cols C]
@@ -45,7 +47,7 @@ const VALUE_FLAGS: [&str; 10] = [
     "--shape-len",
     "--name",
 ];
-const BOOL_FLAGS: [&str; 3] = ["--self", "--write-baseline", "--switch-gate"];
+const BOOL_FLAGS: [&str; 4] = ["--self", "--engine", "--write-baseline", "--switch-gate"];
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let (mut flags, mut words) = (Vec::new(), Vec::new());
@@ -157,8 +159,11 @@ impl From<String> for Fail {
 }
 
 fn cmd_run(a: &Args) -> Result<(), Fail> {
-    if !a.has("--self") {
-        return Err(Fail::Usage("`run` compares the oracle with itself for now: pass --self (the engine comparison arrives with the engine subject)".into()));
+    let engine = a.has("--engine");
+    if engine == a.has("--self") {
+        return Err(Fail::Usage(
+            "`run` needs exactly one of --self (the oracle against itself) or --engine (the oracle against the engine)".into(),
+        ));
     }
     let shape_len = match a.get("--tier").unwrap_or("smoke") {
         "smoke" => 20_000,
@@ -170,6 +175,9 @@ fn cmd_run(a: &Args) -> Result<(), Fail> {
     let chosen: Vec<_> = all.iter().filter(|s| glob(filter, &s.name)).collect();
     if chosen.is_empty() {
         return Err(Fail::Check(format!("no stream matches {filter:?}")));
+    }
+    if engine {
+        return run_engine(&chosen);
     }
     let opts = CompareOpts::default();
     let mut bad = 0;
@@ -199,6 +207,59 @@ fn cmd_run(a: &Args) -> Result<(), Fail> {
     } else {
         Err(Fail::Check(format!("{bad} stream(s) differ")))
     }
+}
+
+/// Compares the oracle with the engine over `chosen`, one line per stream and a tally.
+///
+/// A measurement, not a gate: the exit status is 0 whatever the tally. Nothing is written to disk.
+fn run_engine(chosen: &[&crate::corpus::Stream]) -> Result<(), Fail> {
+    let text = std::fs::read_to_string(Path::new(ROOT).join("divergences.toml"))
+        .map_err(|e| format!("divergences.toml: {e}"))?;
+    let opts = CompareOpts::default();
+    // equal, explained, truncated, unexplained, no checkpoints
+    let mut tally = [0usize; 5];
+    for s in chosen {
+        // `compare` counts the entries that fire, so every stream parses a fresh file.
+        let mut div = DivergenceFile::parse(&text)?;
+        let make = || {
+            (
+                OracleSubject::new(s.size, &SubjectConfig::default()),
+                EngineSubject::new(s.size, &SubjectConfig::default()),
+            )
+        };
+        match compare(&mut { make }, &s.bytes, &mut div, &opts) {
+            Outcome::Equal { .. } => {
+                tally[0] += 1;
+                println!("equal {}", s.name);
+            }
+            Outcome::Explained { ids, .. } => {
+                tally[1] += 1;
+                println!("explained {} {}", s.name, ids.join(","));
+            }
+            Outcome::Truncated { id, at } => {
+                tally[2] += 1;
+                println!("truncated {} {id} at {at}", s.name);
+            }
+            Outcome::Unexplained(f) => {
+                tally[3] += 1;
+                println!("UNEXPLAINED {}", render_failure(&s.name, s.size, &f));
+            }
+            Outcome::NoCheckpoints => {
+                tally[4] += 1;
+                println!("no-checkpoints {}", s.name);
+            }
+        }
+    }
+    println!(
+        "streams {} equal {} explained {} truncated {} unexplained {} no_checkpoints {}",
+        chosen.len(),
+        tally[0],
+        tally[1],
+        tally[2],
+        tally[3],
+        tally[4]
+    );
+    Ok(())
 }
 
 fn pin(name: &str) -> Result<crate::fetch::Pin, String> {

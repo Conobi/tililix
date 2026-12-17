@@ -68,6 +68,7 @@ fn find(
 /// most once (`used` is scratch). Lookup tries the same index, then the index after the previous
 /// match (a scroll moves whole runs), then a search bounded by [`scan_budget`]; a row the budget
 /// cannot find is copied, which is always correct.
+#[inline(never)]
 pub(crate) fn plan_rows(
     held: &[u64],
     live: &[(u64, u64)],

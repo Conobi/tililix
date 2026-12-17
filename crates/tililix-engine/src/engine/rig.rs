@@ -190,6 +190,7 @@ fn apply(cx: &mut Ctx<'_>, budget: &mut RepBudget, action: Action<'_>) {
     }
 }
 
+#[allow(dead_code)] // read by tests and the harness rig only
 impl Rig {
     /// A rig of `rows` x `cols`; a zero dimension is a test bug.
     #[allow(clippy::expect_used)]
