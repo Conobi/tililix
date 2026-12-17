@@ -84,6 +84,15 @@ impl Rig {
             .set_row_flags(row, RowFlags::EMPTY.with_wrap(on));
     }
 
+    /// Wraps `row` into the next one, as the printer does: `wrap` on `row`, `wrap_continuation` below.
+    pub fn set_chain(&mut self, row: u16) {
+        let grid = self.screen().grid_mut();
+        let f = grid.row_flags(row);
+        grid.set_row_flags(row, f.with_wrap(true));
+        let g = grid.row_flags(row + 1);
+        grid.set_row_flags(row + 1, g.with_wrap_continuation(true));
+    }
+
     pub fn scroll_up(&mut self, n: u16) {
         let full = Region::full(self.size);
         self.scroll_up_region(full, n);

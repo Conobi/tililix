@@ -5,10 +5,12 @@ mod csi;
 mod csibuf;
 mod ground;
 mod limits_kinds;
+mod one_pass;
 mod one_step;
 mod reference_self;
 mod strings;
 mod table;
+mod text_prefix;
 
 use super::reference::{normalise, Ev};
 use super::{Event, Flow, ParserN, ParserStats, Sink, StreamEvent, ValidatedLimits};
@@ -16,7 +18,7 @@ use super::{Event, Flow, ParserN, ParserStats, Sink, StreamEvent, ValidatedLimit
 /// Owned copy of one event.
 pub(crate) fn own(event: Event<'_>) -> Ev {
     match event {
-        Event::Text(t) => Ev::Text(t.to_owned()),
+        Event::Text(t) => Ev::Text(t.as_str().to_owned()),
         Event::Control(b) => Ev::Control(b),
         Event::Esc(e) => Ev::Esc(e.intermediates.to_vec(), e.final_byte),
         Event::Csi(c) => Ev::Csi {

@@ -59,6 +59,16 @@ fn build_terminal(size: Size, cfg: &SubjectConfig) -> Terminal {
 }
 
 impl OracleSubject {
+    /// Runs libghostty's idle page compression until it reports no more work, as a host does once output stops.
+    pub fn compress_until_done(&mut self) {
+        // Each step encodes at most one page, so a pass is bounded by the page count.
+        for _ in 0..1_000_000 {
+            if self.term.compress_step() != tililix_vt::compression::CompressionStep::Pending {
+                return;
+            }
+        }
+    }
+
     fn collect(&mut self) {
         self.term.drain_write_pty_into(&mut self.scratch);
         self.replies.extend(self.scratch.iter().map(<[u8]>::to_vec));

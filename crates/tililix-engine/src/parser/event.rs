@@ -1,5 +1,7 @@
 //! Parser output: the events, the sink that receives them and the answer it gives.
 
+use crate::unicode::Text;
+
 /// What the sink asks `feed` to do after an event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
@@ -175,7 +177,7 @@ pub struct Dcs<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event<'a> {
     /// A text run: never empty, no C0, DEL or U+0080-U+009F scalar.
-    Text(&'a str),
+    Text(Text<'a>),
     /// A C0 byte other than ESC, CAN and SUB.
     Control(u8),
     /// An escape sequence.

@@ -100,8 +100,11 @@ pub(crate) struct OpenTail {
     style_cache: [Option<(StyleId, Semantic, u32, bool)>; STYLE_CACHE_SLOTS],
     /// Text of staged plain lines, oldest first (encoded ones stay until compaction).
     stage_text: Vec<u8>,
-    /// Cumulative end offsets of the staged lines in `stage_text`.
+    /// Cumulative end offsets of the staged lines; offset `o` is at `stage_text[o - stage_cut]`.
     stage_ends: Vec<u32>,
+    /// Text bytes dropped from the front of `stage_text`, so compacting moves the line ends but
+    /// never rewrites them.
+    stage_cut: u32,
     /// Staged lines already encoded and not yet compacted away.
     stage_head: usize,
 }
@@ -118,6 +121,7 @@ impl OpenTail {
             style_cache: [None; STYLE_CACHE_SLOTS],
             stage_text: Vec::new(),
             stage_ends: Vec::new(),
+            stage_cut: 0,
             stage_head: 0,
         }
     }
@@ -219,6 +223,16 @@ impl OpenTail {
     /// Forgets the style cache: a sweep between batches may reuse style ids.
     pub(crate) fn begin_batch(&mut self) {
         self.style_cache = [None; STYLE_CACHE_SLOTS];
+    }
+
+    /// Whether plain rows may wait in the stage at all.
+    pub(crate) fn stage_enabled(&self) -> bool {
+        self.limits.max_staged_bytes > 0 && self.limits.use_simple_flag
+    }
+
+    /// Makes room in the stage for `rows` rows of at most `cols` cells, so the rows themselves check no capacity.
+    pub(crate) fn reserve_batch(&mut self, rows: usize, cols: usize) {
+        self.reserve_stage(rows.saturating_mul(cols), rows);
     }
 
     fn piece_payload(&self) -> usize {
@@ -599,7 +613,18 @@ impl OpenTail {
     }
 }
 
-const FLUSH_STEP_LINES: usize = 4_096;
+/// Grows `v` to hold `add` more elements: doubling, but not past `limit` elements unless `add` needs it.
+fn reserve_capped<T>(v: &mut Vec<T>, add: usize, limit: usize) {
+    let need = v.len().saturating_add(add);
+    if need <= v.capacity() {
+        return;
+    }
+    let target = need
+        .max(v.capacity().saturating_mul(2))
+        .min(limit.max(need));
+    // A refused reserve falls through: the push below then grows (or aborts) as it always did.
+    let _ = v.try_reserve_exact(target.saturating_sub(v.len()));
+}
 
 fn plain_flags() -> LineFlags {
     LineFlags::empty()
@@ -616,25 +641,26 @@ impl OpenTail {
     /// Bytes the staged lines hold: their text plus four per line for the end offset, so a flood of blank
     /// lines is bounded too.
     pub(crate) fn staged_bytes(&self) -> u64 {
-        let end = self.stage_ends.last().copied().unwrap_or(0);
+        let end = self.stage_ends.last().copied().unwrap_or(self.stage_cut);
         let head = self
             .stage_head
             .checked_sub(1)
             .and_then(|i| self.stage_ends.get(i))
             .copied()
-            .unwrap_or(0);
+            .unwrap_or(self.stage_cut);
         let lines = u64::try_from(self.staged_lines()).unwrap_or(u64::MAX);
         u64::from(end.saturating_sub(head)).saturating_add(lines.saturating_mul(4))
     }
 
-    /// Bounds of staged line `j` (an absolute index into `stage_ends`).
+    /// Bounds of staged line `j` (an absolute index into `stage_ends`) in `stage_text`.
     fn stage_bounds(&self, j: usize) -> Option<(usize, usize)> {
+        let cut = usize::try_from(self.stage_cut).ok()?;
         let end = usize::try_from(*self.stage_ends.get(j)?).ok()?;
         let start = match j.checked_sub(1) {
-            None => 0,
+            None => cut,
             Some(p) => usize::try_from(*self.stage_ends.get(p)?).ok()?,
         };
-        Some((start, end))
+        Some((start.checked_sub(cut)?, end.checked_sub(cut)?))
     }
 
     /// Whether `keep` text bytes may become a plain line without a piece cut.
@@ -664,7 +690,11 @@ impl OpenTail {
         if !self.fits_plain(keep) {
             return false;
         }
-        let Some(end) = u32::try_from(self.stage_text.len().saturating_add(keep)).ok() else {
+        let abs = usize::try_from(self.stage_cut)
+            .unwrap_or(usize::MAX)
+            .saturating_add(self.stage_text.len())
+            .saturating_add(keep);
+        let Some(end) = u32::try_from(abs).ok() else {
             return false;
         };
         narrow_simple(span, &mut self.stage_text);
@@ -701,28 +731,55 @@ impl OpenTail {
         self.compact_stage();
     }
 
-    /// Drops the encoded prefix of the stage once it is all of it, or the larger half of it.
+    /// Bytes the encoded prefix of the stage still occupies: its text plus four per line.
+    fn stage_dead_bytes(&self) -> u64 {
+        let cut = self
+            .stage_head
+            .checked_sub(1)
+            .and_then(|i| self.stage_ends.get(i))
+            .copied()
+            .unwrap_or(0);
+        u64::from(cut.saturating_sub(self.stage_cut)).saturating_add(
+            u64::try_from(self.stage_head)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(4),
+        )
+    }
+
+    /// Drops the encoded prefix of the stage once it is all of it, or once it passes a quarter of the
+    /// budget: live bytes (at most the budget) plus that prefix then stay within 1.25 times the budget.
     fn compact_stage(&mut self) {
+        let budget = u64::try_from(self.limits.max_staged_bytes).unwrap_or(u64::MAX);
         if self.stage_head >= self.stage_ends.len() {
             self.stage_text.clear();
             self.stage_ends.clear();
+            self.stage_cut = 0;
             self.stage_head = 0;
-        } else if self.stage_head >= FLUSH_STEP_LINES
-            && self.stage_head.saturating_mul(2) >= self.stage_ends.len()
-        {
+        } else if self.stage_dead_bytes() > budget / 4 {
             let cut = self
                 .stage_head
                 .checked_sub(1)
                 .and_then(|i| self.stage_ends.get(i))
                 .copied()
                 .unwrap_or(0);
-            self.stage_text.drain(..usize::try_from(cut).unwrap_or(0));
+            let dropped = usize::try_from(cut.saturating_sub(self.stage_cut)).unwrap_or(0);
+            self.stage_text.drain(..dropped);
             self.stage_ends.drain(..self.stage_head);
-            for e in &mut self.stage_ends {
-                *e = e.saturating_sub(cut);
-            }
+            self.stage_cut = cut;
             self.stage_head = 0;
         }
+    }
+
+    /// Makes room for `text` more text bytes and `ends` more line ends. Growth doubles but never passes 1.25
+    /// times the budget (the live bytes plus the dead prefix `compact_stage` allows), so the real
+    /// capacity stays near the budget instead of the next power of two above it.
+    fn reserve_stage(&mut self, text: usize, ends: usize) {
+        let limit = self
+            .limits
+            .max_staged_bytes
+            .saturating_add(self.limits.max_staged_bytes / 4);
+        reserve_capped(&mut self.stage_text, text, limit);
+        reserve_capped(&mut self.stage_ends, ends, limit / 4);
     }
 
     /// Encodes the stage down to 7/8 of its budget when it is over it.

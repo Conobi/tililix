@@ -452,11 +452,13 @@ pub(crate) struct ScrollScratch {
     pub(crate) cluster_scan: Option<ClusterMemo>,
 }
 
-/// A cluster's scan state keyed by the pooled string it was computed from. The held `Arc` keeps that
-/// allocation alive, so pointer equality means the same text: no invalidation is needed.
-#[derive(Clone, Debug)]
+/// A cluster's scan state keyed by its pool index and the table epoch it was computed in. Cluster ids are freed
+/// only where the epoch moves (a sweep or a reset), so within one epoch an index names one text and the memo needs
+/// no clone of the pooled string.
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct ClusterMemo {
-    pub(crate) text: crate::sync::Arc<str>,
+    pub(crate) index: u32,
+    pub(crate) epoch: u64,
     pub(crate) scan: ClusterScan,
 }
 

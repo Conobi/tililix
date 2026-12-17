@@ -25,21 +25,43 @@ impl super::Screen {
     /// Freezes up to `n` of the oldest pending rows.
     pub fn freeze_batch(&mut self, n: usize, tables: &Tables) -> FreezeReport {
         let mut report = FreezeReport::default();
-        self.frozen.begin_batch();
+        self.frozen
+            .begin_batch(n.min(self.pending.len()), self.grid.size().cols);
+        // Freezing never creates an anchor, so one look picks the loop: rows without anchors skip the hooks.
+        if self.anchors.has_rows() {
+            self.freeze_rows_anchored(n, tables, &mut report);
+        } else {
+            for _ in 0..n {
+                let Some(row) = self.pending.pop_oldest() else {
+                    break;
+                };
+                self.frozen.freeze_row(&row, tables, &mut report);
+                report.rows = report.rows.saturating_add(1);
+                self.grid.recycle(row);
+            }
+        }
+        self.after_freeze(&report);
+        self.frozen.note(&report);
+        report
+    }
+
+    /// The rows loop of `freeze_batch` when anchors exist: reads each row's landing before freezing
+    /// it and moves its anchors into the stored lines after.
+    #[inline(never)]
+    fn freeze_rows_anchored(&mut self, n: usize, tables: &Tables, report: &mut FreezeReport) {
         for _ in 0..n {
             let Some(row) = self.pending.pop_oldest() else {
                 break;
             };
             let at = self.freeze_start(&row);
             let cuts_before = report.pieces_cut;
-            self.frozen.freeze_row(&row, tables, &mut report);
-            self.land_frozen(at, report.pieces_cut.saturating_sub(cuts_before));
+            self.frozen.freeze_row(&row, tables, report);
+            if at.is_some() {
+                self.land_frozen(at, report.pieces_cut.saturating_sub(cuts_before));
+            }
             report.rows = report.rows.saturating_add(1);
             self.grid.recycle(row);
         }
-        self.after_freeze(&report);
-        self.frozen.note(&report);
-        report
     }
 
     /// Freezes batches while a freeze is due. `scroll_up` calls it after pushing rows; it stays

@@ -290,8 +290,32 @@ fn redraw_skips_unmarked_rows_going_up_to_find_the_prompt() {
     assert!(rig.rows_text().iter().all(|r| r.trim().is_empty()));
 }
 
+/// The reference clears the primary screen's prompt from the primary cursor's content class, whichever
+/// screen is showing: the shell redraws it once the full-screen program quits.
 #[test]
-fn the_alternate_screen_never_redraws_a_prompt() {
+fn a_primary_prompt_is_cleared_for_redraw_while_the_alternate_screen_shows() {
+    for (redraw, kept) in [("1", 2), ("last", 3)] {
+        let mut rig = at_prompt(redraw);
+        rig.feed(b"\x1b[?1049h\x1b[H\x1b]133;A;redraw=1\x07x\x1b]133;B\x07");
+        rig.resize(6, 14).unwrap();
+        assert!(
+            rig.rows_text()[0].starts_with('x'),
+            "the alternate rows stay"
+        );
+        let primary = rig.rows_text_on(ScreenKey::Primary);
+        assert!(
+            primary[0].starts_with("out1"),
+            "redraw={redraw}: {primary:?}"
+        );
+        assert!(
+            primary[kept..].iter().all(|r| r.trim().is_empty()),
+            "redraw={redraw}: {primary:?}"
+        );
+    }
+}
+
+#[test]
+fn the_alternate_screen_keeps_its_own_rows_when_it_resizes() {
     let mut rig = at_prompt("1");
     rig.feed(b"\x1b[?1049h\x1b[H\x1b]133;A;redraw=1\x07x\x1b]133;B\x07");
     rig.resize(6, 14).unwrap();

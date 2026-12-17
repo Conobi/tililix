@@ -51,7 +51,7 @@ pub struct MaintainBudget {
     pub fed_bytes: u32,
     /// Bytes of raw blocks to compress (at least one block is always compressed when idle).
     pub compress_bytes: u32,
-    /// Bytes of width scan (consumed by the readers).
+    /// Bytes of width scan; 0 skips the scan, and `WIDTHS` is then never reported.
     pub width_scan_bytes: u32,
 }
 

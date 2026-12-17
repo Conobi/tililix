@@ -8,7 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use tililix_engine::engine::rig::Rig;
-use tililix_engine::storage::batch::MaintainBudget;
+use tililix_engine::storage::batch::{MaintainBudget, WorkRemaining};
 use tililix_engine::storage::{FreezeLimits, ScreenKey};
 
 #[path = "support/cpu_time.rs"]
@@ -228,7 +228,7 @@ fn limits(variant: &str, cur: FreezeLimits) -> FreezeLimits {
 }
 
 /// Feeds `bytes` into a fresh 24x80 rig under `variant`; `full` also runs every deferred step to the end.
-fn run_variant(bytes: &[u8], variant: &str, full: bool) {
+fn run_variant(bytes: &[u8], variant: &str, full: bool, widths: bool) {
     let mut rig = Rig::new(24, 80);
     if variant == "off" {
         rig.set_history(false);
@@ -238,11 +238,17 @@ fn run_variant(bytes: &[u8], variant: &str, full: bool) {
         s.frozen_mut().set_limits(limits(variant, cur));
     }
     let between = matches!(variant, "bi" | "bis");
+    // The freeze rows measure the freeze: the width scan (the readers' work) gets none of the budget here
+    // and is measured on its own by the `widths` pass.
+    let budget = MaintainBudget {
+        width_scan_bytes: 0,
+        ..MaintainBudget::IDLE
+    };
     let mut worst = 0_u64;
     for chunk in bytes.chunks(64 << 10) {
         rig.feed(chunk);
         if between {
-            let r = rig.screens_mut().maintain(MaintainBudget::IDLE);
+            let r = rig.screens_mut().maintain(budget);
             worst = worst.max(r.bytes_compressed);
         }
     }
@@ -252,15 +258,29 @@ fn run_variant(bytes: &[u8], variant: &str, full: bool) {
     );
     if full && variant != "off" {
         rig.screens_mut().settle();
+        // The deferred freeze steps only: the line-width scan is the readers' work and has its own row.
+        let freeze_work = [
+            WorkRemaining::COMPRESS,
+            WorkRemaining::STAGE,
+            WorkRemaining::SEAL,
+        ];
         // A bounded loop: every call makes progress, and 100,000 calls is far above any corpus.
         for _ in 0..100_000 {
-            if rig
-                .screens_mut()
-                .maintain(MaintainBudget::IDLE)
-                .work_remaining
-                .is_empty()
-            {
+            let left = rig.screens_mut().maintain(budget).work_remaining;
+            if !freeze_work.iter().any(|w| left.contains(*w)) {
                 break;
+            }
+        }
+        if widths {
+            for _ in 0..100_000 {
+                if rig
+                    .screens_mut()
+                    .maintain(MaintainBudget::IDLE)
+                    .work_remaining
+                    .is_empty()
+                {
+                    break;
+                }
             }
         }
     }
@@ -280,7 +300,12 @@ fn freeze_child() {
     if name.is_empty() {
         return;
     }
-    run_variant(&gen::generate(name, gate_bytes()), variant, when == "full");
+    run_variant(
+        &gen::generate(name, gate_bytes()),
+        variant,
+        matches!(when, "full" | "widths"),
+        when == "widths",
+    );
 }
 
 fn counted(name: &str, variant: &str, when: &str) -> Option<u64> {
@@ -311,7 +336,7 @@ fn cpu_ns(bytes: &[u8], variant: &str) -> Option<u64> {
     let mut passes = Vec::new();
     for _ in 0..5 {
         let before = cpu_time::thread_cpu_ns()?;
-        run_variant(bytes, variant, true);
+        run_variant(bytes, variant, true, false);
         passes.push(cpu_time::thread_cpu_ns()?.saturating_sub(before));
     }
     passes.sort_unstable();
@@ -393,6 +418,14 @@ fn freeze_strategy_report() {
             return;
         };
         let _ = cell("bis", "window");
+        if let (Some(full), Some(widths)) =
+            (counted(name, "bis", "full"), counted(name, "bis", "widths"))
+        {
+            println!(
+                "{name:6} width scan {:7.0} instructions per row (reported, not gated)",
+                widths.saturating_sub(full) as f64 / rows as f64
+            );
+        }
         corpora.push(Corpus {
             ascii_like: matches!(name, "ascii" | "ls" | "yes"),
             a: a.0,

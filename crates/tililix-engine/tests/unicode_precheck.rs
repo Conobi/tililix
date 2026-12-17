@@ -1,0 +1,82 @@
+//! `breaks_after_scalar` is the start-state table read: it must equal what a scan of one scalar answers.
+#![allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: indices and counts come from the generated input and are bounded by it"
+)]
+
+use tililix_engine::unicode::{
+    breaks_after_scalar, props, ClusterLimits, ClusterScan, Gb, ScanStep,
+};
+
+fn scalars_above_latin_one() -> impl Iterator<Item = u32> {
+    (0x100..=0x10_FFFFu32).filter(|c| !(0xD800..0xE000).contains(c))
+}
+
+/// One scalar per break class (the first above U+00FF), plus ASCII, space, e-acute and the soft hyphen.
+fn representatives() -> Vec<u32> {
+    let mut by_class: Vec<Option<u32>> = vec![None; Gb::COUNT];
+    for cp in scalars_above_latin_one() {
+        let slot = &mut by_class[props(cp).gb() as usize];
+        if slot.is_none() {
+            *slot = Some(cp);
+        }
+    }
+    let mut reps: Vec<u32> = by_class.into_iter().flatten().collect();
+    reps.extend([0x41, 0x20, 0xE9, 0xAD]);
+    reps
+}
+
+fn pushed(prev: u32, next: u32) -> ScanStep {
+    let mut scan = ClusterScan::start(prev, ClusterLimits::UNBOUNDED);
+    scan.push(next)
+}
+
+#[test]
+fn the_pre_check_equals_a_one_scalar_scan_for_every_class_pair() {
+    // Key mutations: the pre-check lets LV through after L; it ignores the previous scalar's class (Prepend).
+    let reps = representatives();
+    assert!(reps.len() >= Gb::COUNT, "every class has a representative");
+    for &prev in &reps {
+        for &next in reps.iter().filter(|&&n| n > 0xFF) {
+            assert_eq!(
+                breaks_after_scalar(props(prev), props(next)),
+                pushed(prev, next) == ScanStep::Break,
+                "{prev:#x} then {next:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_pre_check_equals_a_one_scalar_scan_for_every_scalar_after_every_class() {
+    let reps = representatives();
+    for next in scalars_above_latin_one() {
+        for &prev in &reps {
+            assert_eq!(
+                breaks_after_scalar(props(prev), props(next)),
+                pushed(prev, next) == ScanStep::Break,
+                "{prev:#x} then {next:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_prepend_lets_an_ordinary_scalar_join_and_the_known_joiners_exist() {
+    let other = 0x4E00u32; // CJK: class Other
+    for &prev in &representatives() {
+        let joins = !breaks_after_scalar(props(prev), props(other));
+        assert_eq!(joins, props(prev).gb() == Gb::Prepend, "{prev:#x}");
+    }
+    let (l, lv, lvt, t) = (0x1100, 0xAC00, 0xAC01, 0x11A8);
+    assert!(!breaks_after_scalar(props(l), props(lv)), "L then LV joins");
+    assert!(breaks_after_scalar(props(t), props(lv)), "T then LV breaks");
+    assert!(
+        !breaks_after_scalar(props(lv), props(t)) && !breaks_after_scalar(props(l), props(lvt))
+    );
+    assert!(
+        breaks_after_scalar(props(0x200D), props(0x1F469)),
+        "a lone ZWJ starts no emoji sequence"
+    );
+}

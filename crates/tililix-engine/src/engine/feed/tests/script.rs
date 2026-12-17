@@ -45,7 +45,7 @@ pub(super) struct Scripted {
 impl Applier for Scripted {
     fn apply(&mut self, m: &mut Machine, action: Action<'_>, fx: &mut Effects) -> Flow {
         match action {
-            Action::Print(text) => self.log.push_str(text),
+            Action::Print(text) => self.log.push_str(text.as_str()),
             Action::Enquiry => {
                 self.log.push_str("<ENQ>");
                 m.reply(Reply::OperatingStatusOk);

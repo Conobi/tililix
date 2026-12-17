@@ -60,7 +60,7 @@ pub fn parse_perf_csv(text: &str) -> Result<u64, String> {
 }
 
 /// Judges one shape from per-byte instruction counts (ASCII flood: at most the oracle's; others:
-/// at most 1.25 times).
+/// at most 1.2 times).
 pub fn judge(shape: &str, oracle: f64, engine: f64) -> SpeedResult {
     if oracle <= 0.0 {
         return SpeedResult::NotEvaluated("the oracle count is zero".to_owned());
@@ -68,7 +68,7 @@ pub fn judge(shape: &str, oracle: f64, engine: f64) -> SpeedResult {
     if engine <= 0.0 {
         return SpeedResult::NotEvaluated("the engine count is zero".to_owned());
     }
-    let limit = if shape == "ascii-flood" { 1.0 } else { 1.25 };
+    let limit = if shape == "ascii-flood" { 1.0 } else { 1.2 };
     let ratio = engine / oracle;
     if ratio <= limit + f64::EPSILON {
         SpeedResult::Pass { ratio }

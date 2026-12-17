@@ -1,6 +1,7 @@
 //! The text layer: width and cluster boundaries of whole strings, by the printer's rules.
 //! Storage calls it to segment frozen text exactly as the printer segmented it.
 
+use core::fmt;
 use core::iter::FusedIterator;
 
 use super::cluster::{ClusterLimits, ScanCore, ScanStep};
@@ -316,3 +317,388 @@ impl<'a> Iterator for Clusters<'a> {
 }
 
 impl FusedIterator for Clusters<'_> {}
+
+/// A run of bytes known to be printable ASCII (`0x20..=0x7E`): the scanner and [`Printable::prefix_of`]
+/// are the only ways to make one, so a writer that takes it never rescans.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Printable<'a>(&'a [u8]);
+
+impl fmt::Debug for Printable<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Printable({:?})", String::from_utf8_lossy(self.0))
+    }
+}
+
+impl<'a> Printable<'a> {
+    /// No bytes.
+    pub const EMPTY: Printable<'static> = Printable(&[]);
+
+    /// The leading printable-ASCII run of `bytes` (possibly empty); never refuses.
+    #[must_use]
+    #[inline]
+    pub fn prefix_of(bytes: &'a [u8]) -> Printable<'a> {
+        // Long runs by 16-lane blocks, short ones by the word loop (measured cheaper below 16 bytes).
+        let len = if bytes.len() >= 16 {
+            printable_len_blocks(bytes)
+        } else {
+            printable_ascii_prefix(bytes)
+        };
+        Printable(bytes.get(..len).unwrap_or_default())
+    }
+
+    /// The bytes, all in `0x20..=0x7E`.
+    #[must_use]
+    pub const fn as_bytes(self) -> &'a [u8] {
+        self.0
+    }
+
+    /// Number of bytes.
+    #[must_use]
+    pub const fn len(self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there are no bytes.
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The first `n` bytes and the rest; `n` past the end gives everything and an empty rest.
+    #[must_use]
+    pub fn split_at(self, n: usize) -> (Printable<'a>, Printable<'a>) {
+        let (head, tail) = self.0.split_at_checked(n).unwrap_or((self.0, &[]));
+        (Printable(head), Printable(tail))
+    }
+}
+
+/// Lane masks over eight bytes, little-endian. No lane of `m` exceeds 0x7F, so neither add below carries.
+const HIGH: u64 = 0x8080_8080_8080_8080;
+const LOW7: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+const ONES: u64 = 0x0101_0101_0101_0101;
+const FROM_20: u64 = 0x6060_6060_6060_6060;
+
+/// The first eight bytes of `bytes` as a word; zero when there are fewer.
+// Inlined: a single unaligned load that folds into the scanning loop of every caller.
+#[inline(always)]
+fn word(bytes: &[u8]) -> u64 {
+    bytes
+        .first_chunk::<8>()
+        .map_or(0, |b| u64::from_le_bytes(*b))
+}
+
+/// Bit 7 of each lane that is not printable ASCII: below 0x20, DEL, or at least 0x80.
+// Inlined: four word-wide ALU ops; a call would cost more than its body.
+#[inline(always)]
+fn not_printable(w: u64) -> u64 {
+    let m = w & LOW7;
+    (!m.wrapping_add(FROM_20) | m.wrapping_add(ONES) | w) & HIGH
+}
+
+/// Index of the lowest flagged lane of a nonzero mask.
+// Inlined: one trailing-zeros and a shift on the scan's hot exit.
+#[inline(always)]
+fn lane(mask: u64) -> usize {
+    mask.trailing_zeros().wrapping_shr(3) as usize
+}
+
+/// Index of the first non-printable byte of a 16-byte block, `None` when all are printable.
+// Inlined: its all-printable fold must vectorise inside the block loop of its callers.
+#[inline(always)]
+fn first_unprintable16(block: &[u8]) -> Option<usize> {
+    // The vectorised all-printable test first; exact positions only on a failure.
+    if block
+        .iter()
+        .fold(true, |ok, &b| ok & (b.wrapping_sub(0x20) < 0x5F))
+    {
+        return None;
+    }
+    let lo = not_printable(word(block));
+    if lo != 0 {
+        return Some(lane(lo));
+    }
+    let hi = not_printable(word(block.get(8..).unwrap_or_default()));
+    (hi != 0).then(|| 8usize.saturating_add(lane(hi)))
+}
+
+/// Length of the leading run of bytes in `0x20..=0x7E`: a scalar loop up to 7 bytes, two overlapping words up
+/// to 15, then 16-lane blocks and one overlapping tail block.
+fn printable_len(run: &[u8]) -> usize {
+    let n = run.len();
+    if n < 8 {
+        return run
+            .iter()
+            .take_while(|&&b| b.wrapping_sub(0x20) < 0x5F)
+            .count();
+    }
+    if n < 16 {
+        let first = not_printable(word(run));
+        if first != 0 {
+            return lane(first);
+        }
+        let start = n.saturating_sub(8);
+        let second = not_printable(word(run.get(start..).unwrap_or_default()));
+        return if second == 0 {
+            n
+        } else {
+            start.saturating_add(lane(second))
+        };
+    }
+    printable_len_blocks(run)
+}
+
+/// [`printable_len`] for a run of 16 bytes or more: 16-lane blocks and one overlapping tail block.
+// Inlined: the one long-run path of `printable_len`, so its block loop shares the caller's registers.
+#[inline(always)]
+fn printable_len_blocks(run: &[u8]) -> usize {
+    let n = run.len();
+    let mut done = 0usize;
+    for block in run.chunks_exact(16) {
+        if let Some(at) = first_unprintable16(block) {
+            return done.saturating_add(at);
+        }
+        done = done.saturating_add(16);
+    }
+    if done < n {
+        // The tail block overlaps bytes already known printable, so its first failure is the run's.
+        let start = n.saturating_sub(16);
+        if let Some(at) = first_unprintable16(run.get(start..).unwrap_or_default()) {
+            return start.saturating_add(at);
+        }
+    }
+    n
+}
+
+const C2S: u64 = 0xC2C2_C2C2_C2C2_C2C2;
+
+/// One word of a run known to hold a byte `>= 0x80` somewhere before it or in it: the lane of its first
+/// control or DEL, and whether a `0xC2` lies before that lane (anywhere in the word without a control).
+// Inlined: runs once per word of a non-ASCII-bearing run, and a call would cost more than its body.
+#[inline(always)]
+fn word_scan(w: u64) -> (Option<usize>, bool) {
+    let m = w & LOW7;
+    // Controls only: below 0x20 or DEL, in lanes whose own bit 7 is clear.
+    let ctl = (!m.wrapping_add(FROM_20) | m.wrapping_add(ONES)) & !w & HIGH;
+    let x = w ^ C2S;
+    // Exact for the lowest zero lane: any borrow only reaches lanes above it.
+    let c2 = x.wrapping_sub(ONES) & !x & HIGH;
+    if ctl == 0 {
+        return (None, c2 != 0);
+    }
+    let at = lane(ctl);
+    (Some(at), c2 != 0 && lane(c2) < at)
+}
+
+/// With a byte `>= 0x80` at `from`: the first control or DEL after it (or the run end), and whether a
+/// `0xC2` (the lead of every C1 scalar) comes before that control.
+fn rest_end(run: &[u8], from: usize) -> (usize, bool) {
+    let rest = run.get(from..).unwrap_or_default();
+    let mut c2 = false;
+    let mut done = 0usize;
+    if rest.len() >= 32 {
+        let mut blocks = rest.chunks_exact(16);
+        for block in &mut blocks {
+            let (ctl, has) = block.iter().fold((false, false), |(c, x), &b| {
+                (c | (b < 0x20) | (b == 0x7F), x | (b == 0xC2))
+            });
+            if ctl {
+                break;
+            }
+            c2 |= has;
+            done = done.saturating_add(16);
+        }
+    }
+    // Words from `done`; a final word overlaps bytes already known free of controls, whose C2 bytes are
+    // already in `c2`.
+    while done < rest.len() {
+        let left = rest.len().saturating_sub(done);
+        if left < 8 && rest.len() < 8 {
+            for (i, &b) in rest.iter().enumerate().skip(done) {
+                if b < 0x20 || b == 0x7F {
+                    return (from.saturating_add(i), c2);
+                }
+                c2 |= b == 0xC2;
+            }
+            break;
+        }
+        let start = if left < 8 {
+            rest.len().saturating_sub(8)
+        } else {
+            done
+        };
+        let (ctl, has) = word_scan(word(rest.get(start..).unwrap_or_default()));
+        if let Some(at) = ctl {
+            return (from.saturating_add(start).saturating_add(at), c2 | has);
+        }
+        c2 |= has;
+        done = start.saturating_add(8);
+    }
+    (run.len(), c2)
+}
+
+/// What one pass over a text run found: where it ends, how much of it is printable ASCII, and whether a
+/// C1 scalar can hide in the rest.
+#[derive(Clone, Copy, Debug)]
+pub struct Scanned<'a> {
+    run: &'a [u8],
+    ctl: usize,
+    ascii: usize,
+    maybe_c1: bool,
+}
+
+impl<'a> Scanned<'a> {
+    /// Index of the first byte below 0x20 or equal to 0x7F, or the run length: where the text ends.
+    #[must_use]
+    pub fn ctl(&self) -> usize {
+        self.ctl
+    }
+
+    /// Length of the printable-ASCII prefix: the first byte `>= 0x80`, at most [`Scanned::ctl`].
+    #[must_use]
+    pub fn ascii_len(&self) -> usize {
+        self.ascii
+    }
+
+    /// Whether a `0xC2` byte occurs in `[ascii_len, ctl)`: only then can the text hold a C1 scalar.
+    #[must_use]
+    pub fn maybe_c1(&self) -> bool {
+        self.maybe_c1
+    }
+
+    /// The printable-ASCII prefix as a [`Printable`].
+    #[must_use]
+    pub fn printable(&self) -> Printable<'a> {
+        Printable(self.run.get(..self.ascii).unwrap_or_default())
+    }
+}
+
+/// Scans `run` once: the end of the text (first control or DEL), the printable-ASCII prefix and the C1 flag.
+/// O(`run`), no allocation.
+#[must_use]
+pub fn scan(run: &[u8]) -> Scanned<'_> {
+    let ascii = printable_len(run);
+    let (ctl, maybe_c1) = match run.get(ascii) {
+        Some(&b) if b >= 0x80 => rest_end(run, ascii),
+        _ => (ascii, false),
+    };
+    Scanned {
+        run,
+        ctl,
+        ascii,
+        maybe_c1,
+    }
+}
+
+/// A text piece for the printer: valid UTF-8 whose first bytes are known printable ASCII.
+///
+/// Holds the whole piece, the length of that prefix, and the validated rest, so a piece that is pure ASCII
+/// was never validated as UTF-8 and the printer never rescans the prefix. The prefix is a lower bound on the
+/// piece's printable-ASCII run, not necessarily all of it.
+#[derive(Clone, Copy)]
+pub struct Text<'a> {
+    whole: &'a [u8],
+    ascii: usize,
+    rest: &'a str,
+}
+
+impl<'a> Text<'a> {
+    /// A piece from a `&str`, scanning its printable-ASCII prefix.
+    #[must_use]
+    pub fn new(text: &'a str) -> Text<'a> {
+        let ascii = printable_ascii_prefix(text.as_bytes());
+        Text {
+            whole: text.as_bytes(),
+            ascii,
+            rest: text.get(ascii..).unwrap_or_default(),
+        }
+    }
+
+    /// A piece with no trusted prefix: the printer scans it as it goes.
+    #[must_use]
+    pub fn untrusted(text: &'a str) -> Text<'a> {
+        Text {
+            whole: text.as_bytes(),
+            ascii: 0,
+            rest: text,
+        }
+    }
+
+    /// The parser's constructor: `whole` is valid UTF-8, starts with `prefix` and ends with `rest`.
+    pub(crate) fn from_parts(whole: &'a [u8], prefix: Printable<'a>, rest: &'a str) -> Text<'a> {
+        debug_assert!(whole.len() == prefix.len().saturating_add(rest.len()));
+        debug_assert!(whole.starts_with(prefix.as_bytes()) && whole.ends_with(rest.as_bytes()));
+        Text {
+            whole,
+            ascii: prefix.len(),
+            rest,
+        }
+    }
+
+    /// The trusted printable-ASCII prefix.
+    #[must_use]
+    pub fn printable(&self) -> Printable<'a> {
+        Printable(self.whole.get(..self.ascii).unwrap_or_default())
+    }
+
+    /// Everything after the prefix, validated.
+    #[must_use]
+    pub fn tail(&self) -> &'a str {
+        self.rest
+    }
+
+    /// The whole piece as bytes (a slice of the parser's input).
+    #[must_use]
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.whole
+    }
+
+    /// The whole piece as text. Validates again: for tests and slow paths, never for the hot printer.
+    #[must_use]
+    pub fn as_str(&self) -> &'a str {
+        core::str::from_utf8(self.whole).unwrap_or_default()
+    }
+
+    /// Bytes in the piece.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.whole.len()
+    }
+
+    /// Whether the piece is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.whole.is_empty()
+    }
+}
+
+impl PartialEq for Text<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.whole == other.whole
+    }
+}
+
+impl Eq for Text<'_> {}
+
+impl PartialEq<str> for Text<'_> {
+    fn eq(&self, other: &str) -> bool {
+        self.whole == other.as_bytes()
+    }
+}
+
+impl PartialEq<&str> for Text<'_> {
+    fn eq(&self, other: &&str) -> bool {
+        self.whole == other.as_bytes()
+    }
+}
+
+impl fmt::Debug for Text<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl fmt::Display for Text<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

@@ -621,3 +621,22 @@ fn a_memo_for_another_cell_is_not_used() {
     assert_eq!(fx.text(0), "e\u{301}");
     fx.ok();
 }
+
+#[test]
+fn the_text_event_prefix_is_printed_then_the_remainder_in_order() {
+    use crate::unicode::Text;
+    let mut fx = Fx::new(3, 12);
+    fx.run(|cx| crate::engine::print::print_event(cx, Text::new("ab\u{e9}cd")));
+    assert_eq!(fx.text(0), "ab\u{e9}cd");
+    assert_eq!(fx.cursor(), (0, 5, false));
+    fx.ok();
+}
+
+#[test]
+fn an_untrusted_piece_prints_like_a_scanned_one() {
+    use crate::unicode::Text;
+    let (mut a, mut b) = (Fx::new(3, 6), Fx::new(3, 6));
+    a.run(|cx| crate::engine::print::print_event(cx, Text::new("abcdefgh")));
+    b.run(|cx| crate::engine::print::print_event(cx, Text::untrusted("abcdefgh")));
+    assert_eq!((a.rows(), a.cursor()), (b.rows(), b.cursor()));
+}

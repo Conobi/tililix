@@ -385,8 +385,12 @@ impl Frozen {
         sealed
     }
 
-    pub(crate) fn begin_batch(&mut self) {
+    /// Starts a batch of at most `rows` rows `cols` cells wide; the stage gets its room up front.
+    pub(crate) fn begin_batch(&mut self, rows: usize, cols: u16) {
         self.tail.begin_batch();
+        if self.tail.stage_enabled() {
+            self.tail.reserve_batch(rows, usize::from(cols));
+        }
     }
 
     pub(super) fn advance(&mut self, report: &mut FreezeReport, lines_before: u64) {

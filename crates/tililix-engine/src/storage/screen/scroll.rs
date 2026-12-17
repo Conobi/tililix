@@ -95,9 +95,11 @@ impl Screen {
                 reset_chains,
             };
             self.grid.scroll_rows(shift, &mut leaving);
+            // Anchors are rare: one look per scroll decides whether any row needs its hooks.
+            let anchored = self.anchors.has_rows();
             for (slot, row) in leaving.drain(..) {
                 self.departed.push(slot);
-                if self.anchors.has_rows() {
+                if anchored && self.anchors.row_may_have_anchor(row.uid()) {
                     self.anchor_row_left(row.uid(), into_history);
                 }
                 if into_history {
@@ -108,7 +110,7 @@ impl Screen {
                 }
             }
             self.leaving = leaving;
-            if !self.anchor_leaving.is_empty() {
+            if anchored && !self.anchor_leaving.is_empty() {
                 let pruned = up && history_ok && r.top == 0;
                 let reason = if pruned {
                     DropReason::Pruned

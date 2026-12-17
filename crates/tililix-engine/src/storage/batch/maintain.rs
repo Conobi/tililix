@@ -8,7 +8,7 @@ use crate::storage::tables::Tables;
 impl Screen {
     /// Freezes the pending rows, then (idle only) encodes staged lines and compresses raw blocks under the
     /// budget, seals a tail of at least 32 KiB, and recounts snapshot memory. A busy call (`fed_bytes > 0`) only
-    /// enforces the raw cap and the stage budget. Both advance the line-width scan within the budget, at the
+    /// enforces the raw cap and the stage budget. Both advance the line-width scan within the budget (none when it is 0), at the
     /// screen's column count, and report `WIDTHS` while blocks remain. Never closes an open line.
     pub fn maintain(&mut self, tables: &Tables, budget: MaintainBudget) -> MaintainReport {
         let mut report = MaintainReport::default();
@@ -41,15 +41,17 @@ impl Screen {
                 .saturating_add(step.blocks);
         }
         self.trim_snapshots();
-        let cols = self.grid.size().cols;
-        let widths = self.advance_widths(
-            cols,
-            WidthStep {
-                max_scan_bytes: budget.effective_width_scan(),
-            },
-        );
-        if widths.blocks_done < widths.blocks_total {
-            report.work_remaining = report.work_remaining.with(WorkRemaining::WIDTHS);
+        if budget.width_scan_bytes > 0 {
+            let cols = self.grid.size().cols;
+            let widths = self.advance_widths(
+                cols,
+                WidthStep {
+                    max_scan_bytes: budget.effective_width_scan(),
+                },
+            );
+            if widths.blocks_done < widths.blocks_total {
+                report.work_remaining = report.work_remaining.with(WorkRemaining::WIDTHS);
+            }
         }
         if self.frozen.raw_pending_bytes() > 0 {
             report.work_remaining = report.work_remaining.with(WorkRemaining::COMPRESS);

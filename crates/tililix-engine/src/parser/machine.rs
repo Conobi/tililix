@@ -1,7 +1,7 @@
 //! The parser: one small struct, `feed`, the consistency invariant and the escape, CSI and DCS-header steps.
 
-use super::csi::{fast_len, CsiBuf, Phase, Refusal};
-use super::event::{Esc, Event, Flow, Sink};
+use super::csi::{CsiBuf, Phase, Refusal};
+use super::event::{Csi, Esc, Event, Flow, Leader, SepSet, Sink};
 use super::kinds::{dcs_kind, Handling, StrKind};
 use super::limits::{ValidatedLimits, MAX_INTERMEDIATES, MAX_PARAMS, STRING_BUFFER_MAX};
 use super::stats::{bump, ParserStats};
@@ -54,6 +54,9 @@ pub(super) fn go(flow: Flow, next: usize) -> Go {
 ///
 /// Memory is fixed at construction: the string buffer is allocated once at `STRING_BUFFER_MAX` and never
 /// grows, because validated budgets keep every buffered string within it.
+///
+/// Invariant, ground-collector-clean: in `Ground` and `Escape` the collector, the string cursor and the buffer
+/// are idle. Every path into `Ground` leaves them so; only an ESC from a non-ground state resets.
 #[derive(Debug)]
 pub struct ParserN<const P: usize> {
     pub(super) state: State,
@@ -116,6 +119,17 @@ impl<const P: usize> PartialEq for ParserN<P> {
 }
 
 impl<const P: usize> Eq for ParserN<P> {}
+
+/// What one pass over a plain CSI body found; the parameter values are already in the collector's slots.
+struct OnePass {
+    leader: Option<Leader>,
+    count: usize,
+    inter: [u8; MAX_INTERMEDIATES],
+    inter_len: usize,
+    fin: u8,
+    /// Bytes consumed after `ESC [`, the final byte included.
+    len: usize,
+}
 
 impl<const P: usize> ParserN<P> {
     /// A parser in ground state; allocates the one string buffer.
@@ -187,7 +201,13 @@ impl<const P: usize> ParserN<P> {
             }
             Some(Role::Skip) => cur == &StringCur::IDLE && self.buf.is_empty(),
         };
-        held_ok && csi_ok && resume_ok && shape_ok && self.buf.capacity() >= STRING_BUFFER_MAX
+        let clean_ok = !matches!(self.state, State::Ground | State::Escape) || self.csi.is_idle();
+        held_ok
+            && csi_ok
+            && clean_ok
+            && resume_ok
+            && shape_ok
+            && self.buf.capacity() >= STRING_BUFFER_MAX
     }
 
     /// Feeds `input`, sending events to `sink`; returns the number of bytes consumed.
@@ -231,9 +251,14 @@ impl<const P: usize> ParserN<P> {
         self.buf.clear();
     }
 
-    /// An ESC byte outside a string.
+    /// An ESC byte inside a sequence or string: resets the collector, the string cursor and the buffer.
     pub(super) fn begin_escape(&mut self) {
         self.start(State::Escape);
+    }
+
+    /// An ESC byte in ground state: the collector is idle already, so only the state changes.
+    pub(super) fn begin_escape_from_ground(&mut self) {
+        self.state = State::Escape;
     }
 
     /// One byte in an escape, CSI or DCS-header state (and `StringEsc`).
@@ -347,30 +372,78 @@ impl<const P: usize> ParserN<P> {
     }
 
     /// Handles a whole plain CSI sequence in the current input in one pass; `None` when it is not entirely here
-    /// or holds a byte that needs the byte-at-a-time path (C0, DEL, ESC, high bytes).
+    /// or holds anything the byte-wise machine must judge (a colon, a refusal, a byte outside the CSI classes).
     ///
-    /// It uses the same collector as the slow path, so the two cannot disagree.
+    /// A `None` leaves the machine untouched, so it restarts the sequence byte by byte and the result is the
+    /// same as never trying. The pass touches no collector field but parameter slots, so it needs no reset.
     fn try_fast_csi<S: Sink + ?Sized>(
         &mut self,
         input: &[u8],
         next: usize,
         sink: &mut S,
     ) -> Option<Go> {
-        let rest = input.get(next..)?;
-        let len = fast_len(rest)?;
-        let body = rest.get(..len)?;
-        let final_byte = *rest.get(len)?;
-        let end = next.saturating_add(len).saturating_add(1);
-        self.csi.reset();
+        let one = self.csi_one_pass(input.get(next..)?)?;
         bump(&mut self.stats.fast_csi);
-        match self.csi.collect_fast(body) {
-            Err(refusal) => {
-                self.count_refusal(refusal);
-                self.return_to_ground();
-                Some(Go::On(end))
+        let flow = sink.event(Event::Csi(Csi {
+            leader: one.leader,
+            params: self.csi.params.get(..one.count).unwrap_or(&[]),
+            colons: SepSet(0),
+            intermediates: one.inter.get(..one.inter_len).unwrap_or(&[]),
+            final_byte: one.fin,
+        }));
+        self.state = State::Ground;
+        Some(go(flow, next.saturating_add(one.len)))
+    }
+
+    /// One loop over the body: a value (saturated at `u16::MAX`), a count, the leader and the intermediates in
+    /// locals; each parameter slot is written once, when its `;` or the final byte ends it.
+    // Inlined so the engine gate's wiring ratio sees the same code as the decode-only subject.
+    #[inline(always)]
+    fn csi_one_pass(&mut self, rest: &[u8]) -> Option<OnePass> {
+        let mut value = 0u32;
+        let mut count = 0usize;
+        let mut started = false;
+        let mut leader = None;
+        let mut inter = [0u8; MAX_INTERMEDIATES];
+        let mut inter_len = 0usize;
+        for (i, &b) in rest.iter().enumerate() {
+            match b {
+                b'0'..=b'9' if inter_len == 0 => {
+                    started = true;
+                    value = value
+                        .saturating_mul(10)
+                        .saturating_add(u32::from(b.wrapping_sub(b'0')))
+                        .min(u32::from(u16::MAX));
+                }
+                b';' if inter_len == 0 => {
+                    started = true;
+                    *self.csi.params.get_mut(count)? = u16::try_from(value).unwrap_or(u16::MAX);
+                    count = count.saturating_add(1);
+                    value = 0;
+                }
+                0x20..=0x2F => {
+                    *inter.get_mut(inter_len)? = b;
+                    inter_len = inter_len.saturating_add(1);
+                }
+                0x3C..=0x3F if i == 0 => leader = Leader::from_byte(b),
+                0x40..=0x7E => {
+                    if started {
+                        *self.csi.params.get_mut(count)? = u16::try_from(value).unwrap_or(u16::MAX);
+                        count = count.saturating_add(1);
+                    }
+                    return Some(OnePass {
+                        leader,
+                        count,
+                        inter,
+                        inter_len,
+                        fin: b,
+                        len: i.saturating_add(1),
+                    });
+                }
+                _ => return None,
             }
-            Ok(()) => Some(self.dispatch_csi(final_byte, end, sink)),
         }
+        None
     }
 
     fn count_refusal(&mut self, refusal: Refusal) {

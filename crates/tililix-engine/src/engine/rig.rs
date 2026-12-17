@@ -2,7 +2,7 @@
 
 use crate::effects::{DrainBudget, Effect, Effects, ReplyQueue, Scheme, REPLY_QUEUE_CAP};
 use crate::engine::modes::{apply_op, Mode};
-use crate::engine::print::{print_text, repeat, RepBudget};
+use crate::engine::print::{print_event, repeat, RepBudget};
 use crate::engine::reports::{self, HostFacts};
 use crate::engine::resize::{self, ResizePolicy};
 use crate::engine::screens::ModeFollower;
@@ -150,7 +150,7 @@ impl Pump<'_> {
 
 fn apply(cx: &mut Ctx<'_>, budget: &mut RepBudget, action: Action<'_>) {
     match action {
-        Action::Print(text) => print_text(cx, text),
+        Action::Print(text) => print_event(cx, text),
         Action::Backspace => cursor::apply_move(cx.term, &*cx.screen, CursorOp::Back(1)),
         Action::CarriageReturn => cursor::carriage_return(cx.term),
         Action::LineFeed => scroll::linefeed(cx),

@@ -18,7 +18,7 @@ pub(crate) struct Walked {
     pub(crate) line: LineId,
     /// Offset of the row's first cell in that line.
     pub(crate) start: u32,
-    /// Cells the row adds to its line (a spacer head not counted).
+    /// Cells the row adds to its line (a spacer head not counted); counted only for a wrapping row, 0 otherwise.
     pub(crate) len: u32,
     /// The line goes on in the next row.
     pub(crate) wrap: bool,
@@ -40,7 +40,11 @@ impl Screen {
                 (true, false) => (line.saturating_add(1), 0),
                 (false, _) => (line, 0),
             };
-            let len = row.unwrapped_cells();
+            let len = if flags.wrap() {
+                row.unwrapped_cells()
+            } else {
+                0
+            };
             let walked = Walked {
                 uid: row.uid(),
                 line: l,
@@ -60,11 +64,22 @@ impl Screen {
             }
         }
         let (mut line, mut start) = self.lines.effective(self.grid.row_flags(0));
+        let mut prev_wrap = false;
         for r in 0..self.grid.rows() {
             let Some(live) = self.grid.live_row(r) else {
                 return;
             };
-            let len = unwrapped_len(live.cells);
+            if r > 0 && prev_wrap && !live.flags.wrap_continuation() {
+                // a wrap that its next row does not continue ends the line there
+                line = line.saturating_add(1);
+                start = 0;
+            }
+            prev_wrap = live.flags.wrap();
+            let len = if live.flags.wrap() {
+                unwrapped_len(live.cells)
+            } else {
+                0
+            };
             let walked = Walked {
                 uid: live.uid,
                 line,
@@ -293,6 +308,8 @@ pub(crate) struct FreezeAt {
 
 impl Screen {
     /// Drops or clamps the anchors on a row that leaves the grid without reaching history.
+    #[cold]
+    #[inline(never)]
     pub(crate) fn anchor_row_left(&mut self, uid: RowUid, into_history: bool) {
         if into_history {
             let n = self.anchors.move_row(uid, RowMove::ToPending);
@@ -304,6 +321,8 @@ impl Screen {
 
     /// Resolves the rows collected by `anchor_row_left` once the grid has rotated: the clamp row
     /// is the region's top (scroll up) or bottom (scroll down).
+    #[cold]
+    #[inline(never)]
     pub(crate) fn anchors_leave(&mut self, up: bool, r: Region, reason: DropReason) {
         let mut uids = std::mem::take(&mut self.anchor_leaving);
         let clamp = self
@@ -343,7 +362,7 @@ impl Screen {
     /// Reads the landing line and start offset of `row`, the oldest pending row, before freezing.
     #[inline]
     pub(crate) fn freeze_start(&self, row: &Row) -> Option<FreezeAt> {
-        if !self.anchors.has_rows() {
+        if !self.anchors.has_rows() || !self.anchors.row_may_have_anchor(row.uid()) {
             return None;
         }
         let end = self.frozen.frozen_end();

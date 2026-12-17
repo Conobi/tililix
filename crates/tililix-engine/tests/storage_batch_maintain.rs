@@ -160,3 +160,32 @@ fn maintain_freezes_pending_rows_without_closing_a_wrapped_line() {
         "the wrapped line stays open"
     );
 }
+
+/// Catches: a zero width budget that still scans (or reports `WIDTHS`), and a real budget that never
+/// advances the scan to the end.
+#[test]
+fn the_width_scan_runs_on_its_budget_and_a_zero_budget_skips_it() {
+    let mut set = flooded(3_000);
+    let none = MaintainBudget {
+        width_scan_bytes: 0,
+        ..MaintainBudget::IDLE
+    };
+    for _ in 0..50 {
+        let r = set.maintain(none);
+        assert!(!r.work_remaining.contains(WorkRemaining::WIDTHS));
+    }
+    let tiny = MaintainBudget {
+        width_scan_bytes: 1,
+        ..MaintainBudget::IDLE
+    };
+    let mut calls = 0;
+    while set
+        .maintain(tiny)
+        .work_remaining
+        .contains(WorkRemaining::WIDTHS)
+    {
+        calls += 1;
+        assert!(calls < 10_000, "the scan never finishes");
+    }
+    assert!(calls > 0, "a one-byte step takes several calls");
+}

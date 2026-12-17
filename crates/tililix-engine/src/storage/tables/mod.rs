@@ -9,6 +9,7 @@ mod chunk;
 mod degrade;
 mod snapshot;
 
+use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use super::budget::{
@@ -23,6 +24,24 @@ use chunk::{Payload, Pins, Slab};
 pub use snapshot::TableSnapshot;
 
 type Index<K, V> = HashMap<K, V, SeededSip13Build>;
+
+/// Takes a style id from the slab within the budgets; the caller records it in the index.
+fn alloc_style(
+    styles: &mut Slab<Style>,
+    pins: &mut Pins,
+    budgets: &TableBudgets,
+    style: Style,
+) -> Result<StyleId, Denied> {
+    if styles.live_count() >= budgets.styles.max_ids {
+        return Err(Denied::Full);
+    }
+    let raw = styles
+        .alloc(style, pins, budgets.max_pinned_bytes)
+        .map_err(|_| Denied::Pinned)?;
+    Ok(StyleId::from_raw(
+        u16::try_from(raw).map_err(|_| Denied::Full)?,
+    ))
+}
 
 fn bytes(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
@@ -125,6 +144,8 @@ pub struct TableUsage {
     pub link_entries: u32,
     /// Bytes of live link ids and URIs.
     pub link_bytes: u64,
+    /// Heap bytes of the extension index, from its capacity (it keeps its capacity when cleared).
+    pub extension_bytes: u64,
     /// Styles that degraded because the table was full or pinned.
     pub style_degraded: u64,
     /// Clusters refused for budget (the cell keeps its first scalar).
@@ -225,6 +246,45 @@ fn count(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// The cell content an extension grows from: the lone scalar of a cell, or an issued cluster.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ParentKey {
+    /// A cell holding one scalar.
+    Scalar(char),
+    /// A cell holding a cluster of the pool.
+    Cluster(u32),
+}
+
+/// A parent and a mark packed injectively into eight bytes: the parent id, then the mark shifted up one bit
+/// over a tag bit (1 for a cluster parent).
+///
+/// Two `u32`s, not a `u64`, so an index entry with its `u32` child is 12 bytes, not 16: that is what keeps a
+/// full index under 8 MiB. It hashes as the one word a `u64` would.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExtKey {
+    parent: u32,
+    mark_and_tag: u32,
+}
+
+impl ExtKey {
+    fn new(parent: ParentKey, mark: char) -> ExtKey {
+        let (tag, parent) = match parent {
+            ParentKey::Scalar(c) => (0u32, u32::from(c)),
+            ParentKey::Cluster(i) => (1u32, i),
+        };
+        ExtKey {
+            parent,
+            mark_and_tag: u32::from(mark).wrapping_shl(1) | tag,
+        }
+    }
+}
+
+impl std::hash::Hash for ExtKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        state.write_u64(u64::from(self.mark_and_tag).wrapping_shl(32) | u64::from(self.parent));
+    }
+}
+
 /// The shared style, cluster and link tables of one screen set, keyed with a seeded SipHash-1-3.
 pub struct Tables {
     budgets: TableBudgets,
@@ -238,6 +298,8 @@ pub struct Tables {
     counters: Counters,
     epoch: u64,
     version: u64,
+    /// `(parent, mark) -> child`: a cache of content interning, holding at most `clusters.max_entries` edges.
+    extensions: Index<ExtKey, u32>,
     requested: bool,
 }
 
@@ -252,6 +314,7 @@ impl Tables {
             style_index: HashMap::with_hasher(build),
             clusters: Slab::with_reserved(Arc::from("")),
             cluster_index: HashMap::with_hasher(build),
+            extensions: HashMap::with_hasher(build),
             links: Slab::with_reserved(LinkEntry::none()),
             link_index: HashMap::with_hasher(build),
             pins: Pins::new(),
@@ -300,35 +363,28 @@ impl Tables {
         if style == Style::default() {
             return StyleId::DEFAULT;
         }
-        if let Some(&id) = self.style_index.get(&style) {
-            return id;
-        }
-        self.note_miss();
-        match self.alloc_style(style) {
-            Ok(id) => id,
-            Err(denied) => {
-                self.counters.style_degraded = self.counters.style_degraded.saturating_add(1);
-                if matches!(denied, Denied::Full) {
-                    self.requested = true;
+        // One hash per call: `entry` serves the hit and, in its vacant arm, the insert of a new id.
+        let denied = match self.style_index.entry(style) {
+            Entry::Occupied(found) => return *found.get(),
+            Entry::Vacant(slot) => {
+                self.counters.misses_since_sweep =
+                    self.counters.misses_since_sweep.saturating_add(1);
+                match alloc_style(&mut self.styles, &mut self.pins, &self.budgets, style) {
+                    Ok(id) => {
+                        slot.insert(id);
+                        self.version = self.version.saturating_add(1);
+                        return id;
+                    }
+                    Err(denied) => denied,
                 }
-                let index = &self.style_index;
-                degrade::degraded(style, |candidate| index.get(candidate).copied())
             }
+        };
+        self.counters.style_degraded = self.counters.style_degraded.saturating_add(1);
+        if matches!(denied, Denied::Full) {
+            self.requested = true;
         }
-    }
-
-    fn alloc_style(&mut self, style: Style) -> Result<StyleId, Denied> {
-        if self.styles.live_count() >= self.budgets.styles.max_ids {
-            return Err(Denied::Full);
-        }
-        let raw = self
-            .styles
-            .alloc(style, &mut self.pins, self.budgets.max_pinned_bytes)
-            .map_err(|_| Denied::Pinned)?;
-        let id = StyleId::from_raw(u16::try_from(raw).map_err(|_| Denied::Full)?);
-        self.style_index.insert(style, id);
-        self.bump();
-        Ok(id)
+        let index = &self.style_index;
+        degrade::degraded(style, |candidate| index.get(candidate).copied())
     }
 
     fn without_dead_link(&self, mut style: Style) -> Style {
@@ -392,6 +448,69 @@ impl Tables {
         self.counters.cluster_bytes = next_bytes;
         self.bump();
         Some(index)
+    }
+
+    /// The pool index of `parent`'s text plus `mark`, interning it if it is new.
+    ///
+    /// A hit hashes eight bytes and reads no text. A miss builds the text (at most 260 bytes), interns it with
+    /// the usual caps, budgets and counters, and records the edge only when the intern succeeded. `None` for a
+    /// parent with no live text, and wherever `intern_cluster` refuses. The index is a cache of content
+    /// interning, cleared wherever cluster ids are freed (`sweep_now`, `reset`) and never bumps the version.
+    pub fn extend_cluster(&mut self, parent: ParentKey, mark: char) -> Option<u32> {
+        self.extend_cluster_with(parent, mark, &mut String::new())
+    }
+
+    /// [`Tables::extend_cluster`] building a miss's text in the caller's buffer, so a caller that keeps one
+    /// allocates nothing per mark.
+    pub fn extend_cluster_with(
+        &mut self,
+        parent: ParentKey,
+        mark: char,
+        text: &mut String,
+    ) -> Option<u32> {
+        if let Some(child) = self.known_extension(parent, mark) {
+            return Some(child);
+        }
+        text.clear();
+        match parent {
+            ParentKey::Scalar(c) => text.push(c),
+            ParentKey::Cluster(i) => text.push_str(self.cluster(i)),
+        }
+        if text.is_empty() {
+            return None;
+        }
+        text.push(mark);
+        self.intern_extension(parent, mark, text)
+    }
+
+    /// The child recorded for `parent` plus `mark`, if any.
+    pub(crate) fn known_extension(&self, parent: ParentKey, mark: char) -> Option<u32> {
+        self.extensions.get(&ExtKey::new(parent, mark)).copied()
+    }
+
+    /// Interns `text` and records the edge when that succeeded and the index holds fewer than
+    /// `clusters.max_entries` edges (a refused edge only costs a later miss).
+    ///
+    /// `text` must be the text of `parent` plus `mark`: the edge is trusted, so only `extend_cluster_with`
+    /// calls this.
+    pub(crate) fn intern_extension(
+        &mut self,
+        parent: ParentKey,
+        mark: char,
+        text: &str,
+    ) -> Option<u32> {
+        let child = self.intern_cluster(text)?;
+        let room = usize::try_from(self.budgets.clusters.max_entries)
+            .map_or(true, |cap| self.extensions.len() < cap);
+        if room {
+            self.extensions.insert(ExtKey::new(parent, mark), child);
+        }
+        Some(child)
+    }
+
+    /// Edges in the extension index: at most `clusters.max_entries`.
+    pub fn cluster_extensions(&self) -> usize {
+        self.extensions.len()
     }
 
     /// The text of a live cluster index; empty for anything else, index 0 included.
@@ -551,6 +670,8 @@ impl Tables {
         }
         let clusters_freed = count(plan.freed_ids.len());
         self.clusters.apply_sweep(plan);
+        // Ids may be reused from here on: no edge may name a freed one.
+        self.extensions.clear();
 
         self.epoch = self.epoch.saturating_add(1);
         self.bump();
@@ -572,6 +693,7 @@ impl Tables {
         self.links = Slab::with_reserved(LinkEntry::none());
         self.style_index.clear();
         self.cluster_index.clear();
+        self.extensions.clear();
         self.link_index.clear();
         self.counters.cluster_bytes = 0;
         self.counters.link_bytes = 0;
@@ -600,6 +722,23 @@ impl Tables {
         })
     }
 
+    /// Heap bytes the index holds: its buckets (as hashbrown sizes them from the capacity) at one entry and
+    /// one control byte each, plus the trailing control group.
+    fn extension_bytes(&self) -> u64 {
+        const GROUP: usize = 16;
+        let capacity = self.extensions.capacity();
+        if capacity == 0 {
+            return 0;
+        }
+        let buckets = if capacity < 8 {
+            capacity.saturating_add(1)
+        } else {
+            (capacity / 7).saturating_mul(8)
+        };
+        let per_bucket = std::mem::size_of::<(ExtKey, u32)>().saturating_add(1);
+        bytes(buckets.saturating_mul(per_bucket).saturating_add(GROUP))
+    }
+
     /// Cumulative figures; the pinned total is exact.
     pub fn usage(&self) -> TableUsage {
         TableUsage {
@@ -608,6 +747,7 @@ impl Tables {
             cluster_bytes: self.counters.cluster_bytes,
             link_entries: self.links.live_count().saturating_sub(1),
             link_bytes: self.counters.link_bytes,
+            extension_bytes: self.extension_bytes(),
             style_degraded: self.counters.style_degraded,
             cluster_degraded: self.counters.cluster_degraded,
             link_degraded: self.counters.link_degraded,
@@ -618,5 +758,82 @@ impl Tables {
             stale_marks: self.counters.stale_marks,
             table_pinned_bytes: self.pins.live_bytes(),
         }
+    }
+}
+
+#[cfg(test)]
+mod extension_tests;
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_path_that_frees_cluster_ids_clears_the_extension_index() {
+        let body = include_str!("mod.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .expect("source");
+        let frees = body.matches("self.clusters.apply_sweep(").count()
+            + body.matches("self.clusters = Slab::").count();
+        let clears = body.matches("self.extensions.clear()").count();
+        assert_eq!(
+            frees, 2,
+            "a new path frees cluster ids: clear the extension index there too"
+        );
+        assert_eq!(clears, frees);
+    }
+
+    use super::*;
+    use crate::storage::hash::BUILT;
+    use crate::storage::style::Color;
+
+    fn built() -> u64 {
+        BUILT.with(std::cell::Cell::get)
+    }
+
+    fn rgb(n: u8) -> Style {
+        Style {
+            fg: Color::Rgb(n, 1, 2),
+            ..Style::default()
+        }
+    }
+
+    #[test]
+    fn a_new_style_and_a_known_style_are_each_hashed_once() {
+        // Key mutation: the miss path looks the key up with `get` and then inserts it (two hashes).
+        let mut t = Tables::new(TableBudgets::default(), 5);
+        // An empty map skips the lookup hash, so the miss under test needs a first entry.
+        t.intern_style(rgb(9));
+        let before = built();
+        let id = t.intern_style(rgb(1));
+        assert_eq!(built() - before, 1, "a miss hashes the key once");
+        let before = built();
+        assert_eq!(t.intern_style(rgb(1)), id);
+        assert_eq!(built() - before, 1, "a hit hashes the key once");
+        let before = built();
+        assert_eq!(t.intern_style(Style::default()), StyleId::DEFAULT);
+        assert_eq!(built() - before, 0, "the default style is never hashed");
+    }
+
+    #[test]
+    fn a_refused_style_degrades_exactly_as_before() {
+        let mut t = Tables::new(
+            TableBudgets {
+                styles: crate::storage::budget::StyleBudget { max_ids: 3 },
+                ..TableBudgets::default()
+            },
+            5,
+        );
+        let a = t.intern_style(rgb(1));
+        let b = t.intern_style(rgb(2));
+        assert_ne!(a, b);
+        let before = t.usage();
+        let version = t.version();
+        let degraded = t.intern_style(rgb(3));
+        assert!(t.is_style_live(degraded));
+        let after = t.usage();
+        assert_eq!(after.style_degraded, before.style_degraded + 1);
+        assert_eq!(after.misses_since_sweep, before.misses_since_sweep + 1);
+        assert!(t.sweep_due());
+        assert_eq!(t.version(), version, "a refused intern changes nothing");
     }
 }

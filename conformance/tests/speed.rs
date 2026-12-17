@@ -13,7 +13,7 @@ fn perf_csv_lines_are_parsed_and_unsupported_counters_are_errors() {
 }
 
 #[test]
-fn the_ascii_flood_must_not_be_slower_and_the_rest_may_cost_a_quarter_more() {
+fn the_ascii_flood_must_not_be_slower_and_the_rest_may_cost_a_fifth_more() {
     assert!(matches!(
         judge("ascii-flood", 100.0, 100.0),
         SpeedResult::Pass { .. }
@@ -23,11 +23,11 @@ fn the_ascii_flood_must_not_be_slower_and_the_rest_may_cost_a_quarter_more() {
         SpeedResult::Fail { .. }
     ));
     assert!(matches!(
-        judge("sgr-heavy", 100.0, 125.0),
+        judge("sgr-heavy", 100.0, 120.0),
         SpeedResult::Pass { .. }
     ));
     assert!(matches!(
-        judge("sgr-heavy", 100.0, 125.1),
+        judge("sgr-heavy", 100.0, 120.1),
         SpeedResult::Fail { .. }
     ));
     assert!(
@@ -68,7 +68,7 @@ fn every_shape_must_pass_for_the_gate_to_pass() {
         .collect();
     checks[3].1 = SpeedResult::Fail {
         ratio: 1.4,
-        limit: 1.25,
+        limit: 1.2,
     };
     assert!(matches!(
         GateReport::new(checks).verdict(false),

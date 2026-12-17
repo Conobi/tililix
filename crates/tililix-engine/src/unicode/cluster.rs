@@ -177,7 +177,17 @@ impl ClusterScan {
         if cp <= 0xFF || cp > MAX_SCALAR {
             return ScanStep::Break;
         }
-        self.core.push_with(cp, props(cp), self.limits)
+        self.push_props(cp, props(cp))
+    }
+
+    /// [`ClusterScan::push`] for a `cp` in `U+0100..=U+10FFFF` whose properties (`props(cp)`) the
+    /// caller already read, so the printer reads them once for the width, the break class and the scan.
+    #[inline]
+    pub fn push_props(&mut self, cp: u32, next: Props) -> ScanStep {
+        if cp <= 0xFF || cp > MAX_SCALAR {
+            return ScanStep::Break;
+        }
+        self.core.push_with(cp, next, self.limits)
     }
 
     /// Replays a scalar already stored in the cell (mode 2027 was off while its marks
@@ -188,6 +198,15 @@ impl ClusterScan {
     pub fn absorb(&mut self, cp: u32) {
         self.core.absorb(cp);
     }
+}
+
+/// Whether a scalar above U+00FF with properties `next` starts a new cluster right after a cluster holding the
+/// single scalar with properties `prev`: the start-state entry of the break table, exactly what a scan of one
+/// scalar answers. The printer uses it when it has just stored `prev` alone in its cell.
+#[inline]
+#[must_use]
+pub fn breaks_after_scalar(prev: Props, next: Props) -> bool {
+    entry(0, prev.gb_bits(), next.gb_bits()) & 1 == 1
 }
 
 /// How much of a slice of scalars forms its first cluster.

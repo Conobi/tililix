@@ -71,10 +71,17 @@ impl super::Screen {
     fn walk_keys(&self, mut visit: impl FnMut(u16, RowKey) -> bool) {
         let top_flags = self.grid.row_flags(0);
         let (mut line, mut start) = self.lines.effective(top_flags);
+        let mut prev_wrap = false;
         for row in 0..self.grid.rows() {
             let Some(live) = self.grid.live_row(row) else {
                 return;
             };
+            if row > 0 && prev_wrap && !live.flags.wrap_continuation() {
+                // a wrap that its next row does not continue ends the line there
+                line = line.saturating_add(1);
+                start = 0;
+            }
+            prev_wrap = live.flags.wrap();
             if !visit(row, RowKey { line, start }) {
                 return;
             }

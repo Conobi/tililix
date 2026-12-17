@@ -57,7 +57,6 @@ pub struct Grid {
     live_epoch: u64,
     next_uid: u64,
     stats: Stats,
-    scratch: String,
 }
 
 impl Grid {
@@ -74,7 +73,6 @@ impl Grid {
             live_epoch: 0,
             next_uid: 1,
             stats: Stats::default(),
-            scratch: String::new(),
         };
         for _ in 0..size.rows {
             let uid = grid.fresh_uid();

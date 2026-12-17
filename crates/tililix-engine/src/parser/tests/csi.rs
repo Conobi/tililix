@@ -335,9 +335,9 @@ fn the_fast_path_is_taken_for_plain_sequences_and_equals_the_slow_path() {
         assert!(s.slow_csi >= 1, "{fallback:?}");
     }
     let s = stats32(b"\x1b[1:2H");
-    assert_eq!((s.fast_csi, s.csi_colon_dropped), (1, 1));
+    assert_eq!((s.slow_csi, s.csi_colon_dropped), (1, 1));
     let s = stats32(&many_params(33, b'H'));
-    assert_eq!((s.fast_csi, s.csi_params_dropped), (1, 1));
+    assert_eq!((s.slow_csi, s.csi_params_dropped), (1, 1));
 }
 
 #[test]

@@ -48,8 +48,8 @@ fn a_follow_frame_has_the_engines_size_whatever_the_window_says() {
 #[test]
 fn keyed_rows_are_in_reading_order() {
     let mut rig = Rig::new(6, 8);
-    rig.set_wrap(1, true);
-    rig.set_wrap(2, true);
+    rig.set_chain(1);
+    rig.set_chain(2);
     rig.scroll_up(1);
     let mut frame = Frame::new();
     rig.capture(&mut frame);
@@ -268,18 +268,18 @@ fn insert_and_delete_lines_move_the_rows_below_and_copy_the_blank_ones() {
 
 #[test]
 fn a_row_whose_key_moved_is_stamped_without_being_copied() {
-    // Wrapping row 3 joins row 4 to its line. Row 4's text is unchanged but its key (line, offset)
-    // is not, and line ids count hard rows, so every row below row 4 renumbers too: rows 4..=7 are
-    // kept, uncopied and stamped; only row 3 (its flag changed, so the grid stamped it) is copied.
+    // Chaining row 3 to row 4 joins row 4 to its line. Row 4's text is unchanged but its key (line,
+    // offset) is not, and line ids count hard rows, so every row below row 4 renumbers too: rows
+    // 5..=7 are kept, uncopied and stamped; rows 3 and 4 (their flags changed) are copied.
     let (mut rig, mut frame) = warmed(8, 16);
     let before = frame.generation();
     let old_key = frame.row(4).key();
-    rig.set_wrap(3, true);
+    rig.set_chain(3);
     let report = rig.capture(&mut frame);
-    assert_eq!(report.rows_copied, 1, "only row 3 is copied");
-    assert_eq!(report.rows_kept, 7);
+    assert_eq!(report.rows_copied, 2, "only rows 3 and 4 are copied");
+    assert_eq!(report.rows_kept, 6);
     assert_ne!(frame.row(4).key(), old_key);
-    for r in 4..8 {
+    for r in 5..8 {
         assert_eq!(frame.row_plan()[r], RowPlan::Keep, "row {r}");
         assert_eq!(
             frame.row_generation(r),

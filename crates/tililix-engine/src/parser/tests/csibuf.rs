@@ -1,6 +1,6 @@
 //! The collector alone: parameters, intermediates, leader, colons and the fast-path scan.
 
-use crate::parser::csi::{fast_len, CsiBuf, Phase, Refusal};
+use crate::parser::csi::{CsiBuf, Phase, Refusal};
 use crate::parser::{Leader, SepSet};
 
 fn collect<const P: usize>(bytes: &[u8], dcs: bool) -> (CsiBuf<P>, Result<Phase, Refusal>) {
@@ -125,23 +125,4 @@ fn a_dcs_header_refuses_colons_and_leaders() {
     );
     assert_eq!(collect::<32>(b"?", true).1.err(), Some(Refusal::Malformed));
     assert!(collect::<32>(b"1;2 ", true).1.is_ok());
-}
-
-#[test]
-fn fast_len_accepts_only_plain_complete_sequences() {
-    assert_eq!(fast_len(b"1;2m"), Some(3));
-    assert_eq!(fast_len(b"m"), Some(0));
-    assert_eq!(fast_len(b" q"), Some(1));
-    assert_eq!(fast_len(b"?25h tail"), Some(3));
-    for not_plain in [
-        &b"1;2"[..],
-        b"",
-        b"1\n2m",
-        b"1\x1b[m",
-        b"\xC3m",
-        b"1\x7fm",
-        b"1\x18m",
-    ] {
-        assert_eq!(fast_len(not_plain), None, "{not_plain:?}");
-    }
 }

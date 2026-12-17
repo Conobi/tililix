@@ -231,3 +231,29 @@ fn a_row_wider_than_the_line_cap_is_not_staged() {
         StyleId::DEFAULT,
     );
 }
+
+/// Catches: compacting the encoded prefix of the stage shifting a line end, so a staged line reads
+/// back with another line's text. A 400-byte budget compacts every few rows.
+#[test]
+fn lines_read_back_whole_across_many_compactions() {
+    let (mut s, t) = world(4, 16);
+    s.frozen_mut().set_limits(limits(400, 1, 1 << 20));
+    let want: Vec<String> = (0..600).map(|i| format!("line {i}")).collect();
+    for w in &want {
+        put(&mut s, 0, w);
+        scroll(&mut s, &t, 1);
+    }
+    let staged = s.frozen().staged_lines();
+    assert!(staged > 0 && staged < 100, "{staged} lines staged");
+    let read = |s: &tililix_engine::storage::Screen| -> Vec<String> {
+        lines(s).into_iter().map(|l| l.text).collect()
+    };
+    let before = read(&s);
+    assert_eq!(
+        before,
+        want[..before.len()],
+        "staged and encoded lines alike"
+    );
+    s.settle(&t);
+    assert_eq!(read(&s), want);
+}

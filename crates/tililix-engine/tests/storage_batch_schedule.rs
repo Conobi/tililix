@@ -205,10 +205,13 @@ fn schedule(ops: &[Op]) -> Result<(), String> {
             .map_err(|e| format!("subject after {o:?}: {e}"))?;
         refr.healthy()
             .map_err(|e| format!("reference after {o:?}: {e}"))?;
-        // The history invariants may fail after a resize of a wrapped row on the reference too: the subject must
-        // only fail where the reference fails, with the same message.
-        if settled && sub.s.check_history() != refr.s.check_history() {
-            return Err(format!("history checks differ after {o:?}"));
+        if settled {
+            sub.s
+                .check_history()
+                .map_err(|e| format!("subject history after {o:?}: {e}"))?;
+            refr.s
+                .check_history()
+                .map_err(|e| format!("reference history after {o:?}: {e}"))?;
         }
         if settled && sub.stored() != refr.stored() {
             return Err(format!("stored lines differ after {o:?}"));

@@ -1,2 +1,2 @@
 # instructions:u of the release test binary, recorded locally
-engine_feed_24_mib=1455962063
+engine_feed_24_mib=1220049953

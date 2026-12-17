@@ -5,6 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::{Anchor, AnchorError, AnchorPolicy, DropReason};
 use crate::storage::ids::{Pos, RowUid};
 
+/// Buckets of the by-row filter: a power of two, so the bucket is the low bits of the (sequential) row uid.
+const ROW_BUCKETS: usize = 4096;
+
+fn bucket(uid: u64) -> usize {
+    usize::try_from(uid & 4095).unwrap_or(0)
+}
+
 /// Anchors one screen tracks at most, placements and host ones together.
 pub const MAX_ANCHORS: usize = 65_536;
 /// The part of [`MAX_ANCHORS`] only the host (selection ends, the view) may use.
@@ -77,6 +84,9 @@ pub(crate) struct Registry {
     host: usize,
     retired: usize,
     rows: BTreeMap<u64, Vec<u32>>,
+    /// Keys of `rows` per bucket of the low bits of the row uid (empty until the first anchor on a row):
+    /// a zero bucket proves a row has no anchor without walking the map.
+    row_buckets: Vec<u32>,
     frozen: BTreeSet<(Pos, u32)>,
     events: BTreeSet<u32>,
 }
@@ -97,6 +107,37 @@ impl Registry {
     #[inline]
     pub(crate) fn has_rows(&self) -> bool {
         !self.rows.is_empty()
+    }
+
+    /// Whether a row may carry an anchor: `false` is exact, `true` may be a bucket collision. One load.
+    #[inline]
+    pub(crate) fn row_may_have_anchor(&self, uid: RowUid) -> bool {
+        self.row_buckets
+            .get(bucket(uid.get()))
+            .is_some_and(|&n| n != 0)
+    }
+
+    /// Adds `slot` to the row key `key`, counting the key when it is new.
+    fn push_row(&mut self, key: u64, slot: u32) {
+        let entry = self.rows.entry(key);
+        if matches!(entry, std::collections::btree_map::Entry::Vacant(_)) {
+            if self.row_buckets.is_empty() {
+                self.row_buckets = vec![0; ROW_BUCKETS];
+            }
+            if let Some(n) = self.row_buckets.get_mut(bucket(key)) {
+                *n = n.saturating_add(1);
+            }
+        }
+        entry.or_default().push(slot);
+    }
+
+    /// Removes the row key `key`, uncounting it.
+    fn take_row(&mut self, key: u64) -> Option<Vec<u32>> {
+        let slots = self.rows.remove(&key)?;
+        if let Some(n) = self.row_buckets.get_mut(bucket(key)) {
+            *n = n.saturating_sub(1);
+        }
+        Some(slots)
     }
 
     /// The entry a handle names, if the handle is current.
@@ -208,7 +249,7 @@ impl Registry {
                 self.frozen.insert((p, slot));
             }
             Place::Live { uid, .. } | Place::Pending { uid, .. } => {
-                self.rows.entry(uid.get()).or_default().push(slot);
+                self.push_row(uid.get(), slot);
             }
         }
     }
@@ -222,7 +263,7 @@ impl Registry {
                 if let Some(v) = self.rows.get_mut(&uid.get()) {
                     v.retain(|s| *s != slot);
                     if v.is_empty() {
-                        self.rows.remove(&uid.get());
+                        self.take_row(uid.get());
                     }
                 }
             }
@@ -285,7 +326,10 @@ impl Registry {
 
     /// Applies `mv` to every anchor on the row `uid`; returns how many were touched.
     pub(crate) fn move_row(&mut self, uid: RowUid, mv: RowMove) -> usize {
-        let Some(slots) = self.rows.remove(&uid.get()) else {
+        if !self.row_may_have_anchor(uid) {
+            return 0;
+        }
+        let Some(slots) = self.take_row(uid.get()) else {
             return 0;
         };
         let touched = slots.len();
@@ -297,7 +341,9 @@ impl Registry {
                         e.place = Some(Place::Pending { uid, col });
                     }
                 }
-                self.rows.insert(uid.get(), slots);
+                for s in slots {
+                    self.push_row(uid.get(), s);
+                }
             }
             RowMove::Leave { reason, clamp } => {
                 for s in slots {
@@ -307,7 +353,7 @@ impl Registry {
                         (AnchorPolicy::ClampOnChange, Some(to)) => {
                             e.place = Some(Place::Live { uid: to, col });
                             e.clamped = true;
-                            self.rows.entry(to.get()).or_default().push(s);
+                            self.push_row(to.get(), s);
                             self.events.insert(s);
                         }
                         _ => {
@@ -326,6 +372,9 @@ impl Registry {
 
     /// The slots on the row `uid`.
     pub(crate) fn on_row(&self, uid: RowUid) -> &[u32] {
+        if !self.row_may_have_anchor(uid) {
+            return &[];
+        }
         self.rows.get(&uid.get()).map_or(&[], Vec::as_slice)
     }
 

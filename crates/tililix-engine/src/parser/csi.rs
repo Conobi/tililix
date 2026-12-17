@@ -188,13 +188,15 @@ impl<const P: usize> CsiBuf<P> {
         }
     }
 
-    /// Runs a whole plain body (`fast_len` approved it) through the same rules as the byte-wise machine.
-    pub(super) fn collect_fast(&mut self, body: &[u8]) -> Result<(), Refusal> {
-        let mut phase = Phase::Entry;
-        for &b in body {
-            phase = self.push(b, phase, false)?;
-        }
-        Ok(())
+    /// Whether the collector is in its freshly reset state.
+    pub(super) fn is_idle(&self) -> bool {
+        self.params_len == 0
+            && self.inter_len == 0
+            && self.leader.is_none()
+            && self.colons == 0
+            && !self.saw_colon
+            && self.final_byte == 0
+            && !self.refused
     }
 
     /// Whether two collectors describe the same sequence in progress (stale slots ignored).
@@ -213,15 +215,5 @@ impl<const P: usize> CsiBuf<P> {
     pub(super) fn set_first_param(&mut self, value: u16) {
         self.params[0] = value;
         self.params_len = 1;
-    }
-}
-
-/// Length of the CSI body in `bytes` (the bytes after `ESC [`) when the slice holds a complete sequence whose
-/// every byte before the final is in `0x20..=0x3F`; `None` means "use the byte-wise machine".
-pub(super) fn fast_len(bytes: &[u8]) -> Option<usize> {
-    let end = bytes.iter().position(|b| !(0x20..=0x3F).contains(b))?;
-    match bytes.get(end) {
-        Some(0x40..=0x7E) => Some(end),
-        _ => None,
     }
 }

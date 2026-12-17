@@ -62,12 +62,12 @@ fn prompt_start(screens: &ScreenSet, from: u16) -> Option<u16> {
     }
 }
 
-/// Decides, before the grid changes, what the shell will redraw: primary screen only, and only while the
-/// pen is in prompt or input content.
+/// Decides, before the grid changes, what the shell will redraw: the primary screen's prompt, whichever screen
+/// is showing, and only while the primary pen is in prompt or input content.
 fn plan_redraw(term: &Term, screens: &ScreenSet) -> (Wipe, PromptRedraw) {
     let st = &term.primary;
     let in_prompt = matches!(st.pen.semantic, Semantic::Prompt | Semantic::Input);
-    if term.active != ScreenKey::Primary || !in_prompt {
+    if !in_prompt {
         return (Wipe::Nothing, PromptRedraw::None);
     }
     match term.shell_redraws_prompt {

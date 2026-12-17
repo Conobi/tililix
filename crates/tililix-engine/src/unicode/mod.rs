@@ -10,10 +10,12 @@ mod text;
 #[rustfmt::skip]
 mod tables;
 
-pub use cluster::{cluster_width, ClusterLimits, ClusterScan, ClusterWidth, ScanStep};
+pub use cluster::{
+    breaks_after_scalar, cluster_width, ClusterLimits, ClusterScan, ClusterWidth, ScanStep,
+};
 pub use grapheme_break::{grapheme_break, width_effect, BreakState, WidthEffect};
 pub use props::{print_width, props, Gb, Props};
 pub use text::{
-    clusters, is_simple_width, legacy_attaches, printable_ascii_prefix, str_width, Clusters,
-    WidthMode,
+    clusters, is_simple_width, legacy_attaches, printable_ascii_prefix, scan, str_width, Clusters,
+    Printable, Scanned, Text, WidthMode,
 };

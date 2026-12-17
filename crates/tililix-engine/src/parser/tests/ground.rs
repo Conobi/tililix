@@ -162,7 +162,7 @@ impl Sink for Pointers<'_> {
     fn event(&mut self, event: Event<'_>) -> Flow {
         if let Event::Text(t) = event {
             self.runs += 1;
-            let start = t.as_ptr() as usize;
+            let start = t.as_bytes().as_ptr() as usize;
             let base = self.input.as_ptr() as usize;
             if start >= base && start + t.len() <= base + self.input.len() {
                 self.borrowed += 1;

@@ -136,5 +136,9 @@ name = "storage_readers_dhat"
 harness = false
 
 [[test]]
+name = "storage_stage_dhat"
+harness = false
+
+[[test]]
 name = "storage_tables_dhat"
 harness = false

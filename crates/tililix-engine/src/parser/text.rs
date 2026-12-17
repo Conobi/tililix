@@ -4,6 +4,7 @@ use super::event::{Event, Flow, Sink};
 use super::machine::{go, Go, ParserN};
 use super::stats::bump;
 use super::table::{classify, Class};
+use crate::unicode::{scan, Printable, Scanned, Text};
 
 const REPLACEMENT: &str = "\u{FFFD}";
 
@@ -52,24 +53,62 @@ fn next_c1(bytes: &[u8]) -> Option<usize> {
     }
 }
 
-/// Emits `text` as one event per stretch between C1 scalars, which are dropped.
+/// Below this many bytes the non-ASCII remainder of a piece is validated by `std`, above it by `simdutf8`
+/// (whose dispatch costs more than it saves on a short slice). Set by measurement.
+const STD_UTF8_BELOW: usize = 16;
+
+/// Validates the bytes after a text piece's ASCII prefix.
+#[inline]
+fn validate(tail: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    if tail.is_empty() {
+        return Ok("");
+    }
+    if tail.len() < STD_UTF8_BELOW {
+        return std::str::from_utf8(tail);
+    }
+    simdutf8::basic::from_utf8(tail).or_else(|_| std::str::from_utf8(tail))
+}
+
+/// Emits one event per stretch of `whole` (valid UTF-8: `prefix` then `rest`) between C1 scalars, which are
+/// dropped. The first stretch carries `prefix`; later ones carry none. `check_c1` is false when the scan proved
+/// no C1 scalar can occur.
 ///
-/// Returns `Some(offset)` when the sink stopped: the offset just after the stretch that was emitted.
-fn emit_text<S: Sink + ?Sized>(text: &str, sink: &mut S) -> Option<usize> {
-    let bytes = text.as_bytes();
+/// Returns `Some(offset)` when the sink stopped: the offset in `whole` just after the stretch emitted.
+// Inlined so the engine gate's wiring ratio sees the same code as the decode-only subject.
+#[inline(always)]
+fn emit_text<S: Sink + ?Sized>(
+    whole: &[u8],
+    prefix: Printable<'_>,
+    rest: &str,
+    check_c1: bool,
+    sink: &mut S,
+) -> Option<usize> {
+    let rest_bytes = rest.as_bytes();
+    let lead = prefix.len();
     let mut start = 0usize;
+    let mut first = true;
     loop {
-        let rest = bytes.get(start..).unwrap_or(&[]);
-        let cut = next_c1(rest);
-        let len = cut.unwrap_or(rest.len());
-        if len > 0 {
-            // Cuts fall on scalar starts of valid UTF-8, so slicing the `str` checks boundaries without revalidating.
-            let piece = text.get(start..start.saturating_add(len)).unwrap_or("");
-            if sink.event(Event::Text(piece)) == Flow::Stop {
-                return Some(start.saturating_add(len));
+        let tail = rest_bytes.get(start..).unwrap_or(&[]);
+        let cut = if check_c1 { next_c1(tail) } else { None };
+        let len = cut.unwrap_or(tail.len());
+        let carried = if first { lead } else { 0 };
+        let from = if first { 0 } else { lead.saturating_add(start) };
+        let to = lead.saturating_add(start).saturating_add(len);
+        if carried.saturating_add(len) > 0 {
+            let piece_prefix = if first { prefix } else { Printable::EMPTY };
+            let piece_rest = rest.get(start..start.saturating_add(len)).unwrap_or("");
+            let bytes = whole.get(from..to).unwrap_or(&[]);
+            if sink.event(Event::Text(Text::from_parts(
+                bytes,
+                piece_prefix,
+                piece_rest,
+            ))) == Flow::Stop
+            {
+                return Some(to);
             }
         }
         cut?;
+        first = false;
         start = start.saturating_add(len).saturating_add(2);
     }
 }
@@ -91,21 +130,19 @@ impl<const P: usize> ParserN<P> {
         let Some(&first) = rest.first() else {
             return Go::On(at);
         };
-        let end = rest
-            .iter()
-            .position(|&b| b < 0x20 || b == 0x7F)
-            .unwrap_or(rest.len());
-        if end == 0 {
+        // A control first (every sequence start) needs no scan.
+        if first < 0x20 || first == 0x7F {
             return self.ground_control(first, at, sink);
         }
-        self.text_run(rest, end, at, sink)
+        let scanned = scan(rest);
+        self.text_run(rest, scanned, at, sink)
     }
 
     fn ground_control<S: Sink + ?Sized>(&mut self, b: u8, at: usize, sink: &mut S) -> Go {
         let next = at.saturating_add(1);
         match classify(b) {
             Class::Esc => {
-                self.begin_escape();
+                self.begin_escape_from_ground();
                 Go::On(next)
             }
             Class::Can | Class::Sub | Class::Del => Go::On(next),
@@ -113,39 +150,47 @@ impl<const P: usize> ParserN<P> {
         }
     }
 
-    /// Validates `rest[..end]` as UTF-8, emitting text, U+FFFD for each invalid subpart (Unicode maximal
-    /// subparts, as `std` reports them) and holding a scalar cut by the end of the input.
+    /// Validates the text of `rest` (up to the scan's end) as UTF-8, emitting text, U+FFFD for each invalid
+    /// subpart (Unicode maximal subparts, as `std` reports them) and holding a scalar cut by the end of the input.
     fn text_run<S: Sink + ?Sized>(
         &mut self,
         rest: &[u8],
-        end: usize,
+        scanned: Scanned<'_>,
         at: usize,
         sink: &mut S,
     ) -> Go {
+        let end = scanned.ctl();
         let run = rest.get(..end).unwrap_or(&[]);
         let interrupted = end < rest.len();
+        let mut known = Some(scanned);
         let mut off = 0usize;
         while off < run.len() {
             let chunk = run.get(off..).unwrap_or(&[]);
             let base = at.saturating_add(off);
-            // `basic` is the fast accept path; only a failure pays for `std`, whose error carries the position.
-            let checked = simdutf8::basic::from_utf8(chunk).or_else(|_| std::str::from_utf8(chunk));
-            match checked {
+            // The scan describes the first chunk only; after a C1 cut or an invalid subpart nothing is trusted.
+            let (prefix, check_c1) = match known.take() {
+                Some(s) => (s.printable(), s.maybe_c1()),
+                None => (Printable::EMPTY, true),
+            };
+            let lead = prefix.len();
+            let tail = chunk.get(lead..).unwrap_or(&[]);
+            match validate(tail) {
                 Ok(text) => {
-                    if let Some(n) = emit_text(text, sink) {
+                    if let Some(n) = emit_text(chunk, prefix, text, check_c1, sink) {
                         return Go::Stop(base.saturating_add(n));
                     }
                     break;
                 }
                 Err(e) => {
                     let good = e.valid_up_to();
-                    let head = chunk
+                    let head = tail
                         .get(..good)
                         .and_then(|h| simdutf8::basic::from_utf8(h).ok())
                         .unwrap_or("");
-                    if let Some(n) = emit_text(head, sink) {
+                    if let Some(n) = emit_text(chunk, prefix, head, check_c1, sink) {
                         return Go::Stop(base.saturating_add(n));
                     }
+                    let good = lead.saturating_add(good);
                     let Some(bad_len) = e.error_len() else {
                         if !interrupted {
                             self.hold(chunk.get(good..).unwrap_or(&[]));
@@ -170,7 +215,7 @@ impl<const P: usize> ParserN<P> {
     /// Emits one U+FFFD and counts it; true when the sink stopped.
     fn replacement<S: Sink + ?Sized>(&mut self, sink: &mut S) -> bool {
         bump(&mut self.stats.replacement_chars);
-        sink.event(Event::Text(REPLACEMENT)) == Flow::Stop
+        sink.event(Event::Text(Text::new(REPLACEMENT))) == Flow::Stop
     }
 
     /// Keeps the cut scalar `bytes` (at most three) for the next feed.
@@ -209,11 +254,9 @@ impl<const P: usize> ParserN<P> {
             let lead = scalar.first().copied().unwrap_or(0);
             if len == scalar_len(lead) {
                 self.tail_len = 0;
-                let text = scalar
-                    .get(..len)
-                    .and_then(|h| std::str::from_utf8(h).ok())
-                    .unwrap_or("");
-                if emit_text(text, sink).is_some() {
+                let scalar_bytes = scalar.get(..len).unwrap_or(&[]);
+                let text = std::str::from_utf8(scalar_bytes).unwrap_or("");
+                if emit_text(scalar_bytes, Printable::EMPTY, text, true, sink).is_some() {
                     return Tail::Stop(idx);
                 }
                 return Tail::Done(idx);

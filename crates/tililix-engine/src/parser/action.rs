@@ -9,12 +9,13 @@ use super::protocol::{
     CharsetId, CursorShape, EraseDisplay, EraseLine, GSlot, Notification, ProgressState,
     StatusDisplay,
 };
+use crate::unicode::Text;
 
 /// One decoded event. At most one per event; a list (modes, SGR, colour items) is one action holding it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action<'a> {
-    /// A text run for the printer.
-    Print(&'a str),
+    /// A text run for the printer, with its scanned ASCII prefix.
+    Print(Text<'a>),
     /// BEL.
     Bell,
     /// BS.

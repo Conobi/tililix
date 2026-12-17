@@ -434,7 +434,7 @@ impl Screen {
         }
         self.land_anchors(&landings, &head_uids, lo, keep_history);
         let mut freeze = FreezeReport::default();
-        self.frozen.begin_batch();
+        self.frozen.begin_batch(head.len(), size.cols);
         for row in head {
             if keep_history {
                 let at = self.freeze_start(&row);
@@ -451,6 +451,15 @@ impl Screen {
             first: self.frozen.frozen_end(),
             prefix_cells: self.frozen.open_cells(),
         };
+        if self.frozen.has_open_line() && !self.grid.row_flags(0).wrap_continuation() {
+            // Freezing the head rows left a line open that the new top row does not continue:
+            // close it for good, as `settle` does, so the numbering matches the stored lines.
+            let mut tail = FreezeReport::default();
+            self.frozen.close_orphan(&mut tail);
+            self.after_freeze(&tail);
+            self.reconcile_lines();
+            self.frozen.note(&tail);
+        }
         self.bump_layout_gen();
         let bottom = usize::from(size.rows.saturating_sub(1));
         for (t, m) in tracks.iter_mut().zip(mapped) {

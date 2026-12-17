@@ -6,7 +6,7 @@ use crate::engine::pen;
 use crate::engine::scroll::{Ctx, DisplayErase};
 use crate::engine::state::ProtectedMode;
 use crate::parser::{EraseDisplay, EraseLine, EraseOp};
-use crate::storage::{Content, Fill, RowPrompt, ScreenKey};
+use crate::storage::{Content, Fill, RowPrompt, ScreenKey, Wide};
 use core::ops::Range;
 
 /// The blank fill, unprotected-only when protection applies: ISO mode always, DEC mode when `selective`.
@@ -37,10 +37,33 @@ fn erase_whole_rows(cx: &mut Ctx<'_>, rows: Range<u16>, selective: bool) {
 }
 
 /// Erases `cols` of `row`; the wrap flags end as libghostty leaves them (see `keep_flags`).
+///
+/// Ending a soft wrap also blanks the spacer head at the row's last column, protected or not, because
+/// nothing is left to stand in for. A selective erase would otherwise leave it behind.
 fn erase_span(cx: &mut Ctx<'_>, row: u16, cols: Range<u16>, fill: Fill, reset_wrap: bool) {
+    if reset_wrap {
+        blank_spacer_head(cx, row, fill);
+    }
     keep_flags(cx.screen.grid_mut(), row, reset_wrap, |g| {
         g.erase_cells(row, cols, fill);
     });
+}
+
+/// Blanks the spacer head ending a soft-wrapped `row`, whatever its protection.
+fn blank_spacer_head(cx: &mut Ctx<'_>, row: u16, fill: Fill) {
+    let grid = cx.screen.grid_mut();
+    let last = grid.cols().saturating_sub(1);
+    let head = grid.row_flags(row).wrap()
+        && grid
+            .row_cells(row)
+            .get(usize::from(last))
+            .is_some_and(|c| c.wide() == Wide::SpacerHead);
+    if head {
+        let blank = Fill::background(fill.style);
+        keep_flags(grid, row, false, |g| {
+            g.erase_cells(row, last..last.saturating_add(1), blank)
+        });
+    }
 }
 
 fn erase_line(cx: &mut Ctx<'_>, mode: EraseLine, selective: bool) {

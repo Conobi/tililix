@@ -134,3 +134,35 @@ fn a_cleared_screen_does_not_pull_history_when_the_width_changes() {
     assert_eq!(rep.lines_thawed, 0);
     assert_eq!(r.cur, 0, "the cursor stays on the top row");
 }
+
+/// Catches: a resize that freezes a soft-wrapped head row and leaves its line open while the new top
+/// row does not continue it, so the stored lines end before the first live line.
+#[test]
+fn a_resize_never_leaves_an_open_line_the_top_row_does_not_continue() {
+    use tililix_engine::storage::{
+        CursorTrack, PromptRedraw, ResizeOpts, RowFlags, Screen, ScreenKey, Size, TableBudgets,
+        Tables,
+    };
+    let mut t = Tables::new(TableBudgets::default(), 5);
+    let mut s = Screen::new(ScreenKey::Primary, Size { rows: 4, cols: 8 }).expect("screen");
+    s.grid_mut()
+        .set_row_flags(3, RowFlags::EMPTY.with_wrap(true));
+    let full = tililix_engine::storage::Region::full(s.size());
+    s.scroll_up(&t, full, 3, Fill::BLANK);
+    s.grid_mut()
+        .set_row_flags(3, RowFlags::EMPTY.with_wrap_continuation(true));
+    let mut tracks = [CursorTrack {
+        row: 3,
+        col: 0,
+        pending_wrap: false,
+    }];
+    let opts = ResizeOpts {
+        reflow: true,
+        pull_history: true,
+        prompt: PromptRedraw::None,
+    };
+    s.resize(&mut t, Size { rows: 3, cols: 8 }, opts, &mut tracks)
+        .expect("resize");
+    s.check_history()
+        .expect("frozen_end is the first live line");
+}

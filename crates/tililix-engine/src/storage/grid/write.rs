@@ -7,7 +7,8 @@ use super::types::{CellAttrs, ExtendResult, NoRoom, PutOutcome};
 use super::Grid;
 use crate::storage::cell::{Cell, CellFlags, Content, Wide};
 use crate::storage::style::StyleId;
-use crate::storage::tables::Tables;
+use crate::storage::tables::{ParentKey, Tables};
+use crate::unicode::Printable;
 
 impl RowMut<'_> {
     /// Blanks the other half of a wide pair that overwriting `col` would leave behind.
@@ -30,17 +31,20 @@ impl RowMut<'_> {
         }
     }
 
-    /// Writes the leading printable-ASCII bytes of `bytes` from `col`; returns how many fit.
-    pub(super) fn put_ascii(
+    /// Writes the printable-ASCII run from `col`, clipped to the row end; returns how many cells it wrote.
+    /// A vector fill, then the scalars; pair checks, the `SIMPLE` decision, the extent and the style hint run once.
+    pub(super) fn put_printable(
         &mut self,
         col: u16,
-        bytes: &[u8],
+        run: Printable<'_>,
         style: StyleId,
         attrs: CellAttrs,
     ) -> u16 {
         let room = usize::from(self.cols().saturating_sub(col));
-        let run = printable_prefix(bytes.get(..room).unwrap_or(bytes));
-        let Ok(n) = u16::try_from(run) else { return 0 };
+        let bytes = run.as_bytes();
+        let Ok(n) = u16::try_from(bytes.len().min(room)) else {
+            return 0;
+        };
         if n == 0 {
             return 0;
         }
@@ -57,7 +61,6 @@ impl RowMut<'_> {
         );
         let flags = CellFlags::new(Wide::Narrow, attrs.semantic, attrs.protected);
         if let Some(span) = self.cells.get_mut(usize::from(col)..usize::from(end)) {
-            // One style-and-flags store per cell, then only the content word.
             span.fill(Cell::new(Content::EMPTY, style, flags));
             for (cell, &byte) in span.iter_mut().zip(bytes) {
                 cell.set_content(Content::scalar(char::from(byte)));
@@ -70,6 +73,63 @@ impl RowMut<'_> {
         self.grow_extent(end);
         self.note_style(style);
         n
+    }
+
+    /// Writes `text` from `col` as one segment: each scalar takes `widths[i]` cells (1: one store; 2: head and
+    /// spacer tail), clipped to the row end; returns the scalars written, which stop before the first scalar that
+    /// does not fit. A width other than 1 or 2 in the part that would be written refuses the run: nothing is
+    /// written and 0 is returned. Pair checks run at the two ends only (the cells between are all overwritten);
+    /// the row loses `SIMPLE` as a per-scalar write does; the extent and the style hint are updated once.
+    pub(super) fn put_mixed_run(
+        &mut self,
+        col: u16,
+        text: &str,
+        widths: &[u8],
+        style: StyleId,
+        attrs: CellAttrs,
+    ) -> u16 {
+        let room = self.cols().saturating_sub(col);
+        let (mut used, mut count) = (0u16, 0u16);
+        for (&w, _) in widths.iter().zip(text.chars()) {
+            if !matches!(w, 1 | 2) {
+                return 0;
+            }
+            let next = used.saturating_add(u16::from(w));
+            if next > room {
+                break;
+            }
+            used = next;
+            count = count.saturating_add(1);
+        }
+        if count == 0 {
+            return 0;
+        }
+        let end = col.saturating_add(used);
+        self.break_pair_at(col);
+        self.break_pair_at(end.saturating_sub(1));
+        let narrow = CellFlags::new(Wide::Narrow, attrs.semantic, attrs.protected);
+        let head = CellFlags::new(Wide::Wide, attrs.semantic, attrs.protected);
+        let tail = CellFlags::new(Wide::SpacerTail, attrs.semantic, attrs.protected);
+        let mut at = usize::from(col);
+        for (ch, &w) in text.chars().zip(widths).take(usize::from(count)) {
+            let content = Content::scalar(ch);
+            if w == 2 {
+                if let Some([first, second]) = self.cells.get_mut(at..at.saturating_add(2)) {
+                    *first = Cell::new(content, style, head);
+                    *second = Cell::new(Content::EMPTY, style, tail);
+                }
+                at = at.saturating_add(2);
+            } else {
+                if let Some(cell) = self.cells.get_mut(at) {
+                    *cell = Cell::new(content, style, narrow);
+                }
+                at = at.saturating_add(1);
+            }
+        }
+        self.clear_simple();
+        self.grow_extent(end);
+        self.note_style(style);
+        count
     }
 
     /// Writes `content` as a narrow or wide cell at `col`, breaking any pair it overlaps.
@@ -179,8 +239,50 @@ impl RowMut<'_> {
 }
 
 impl Grid {
-    /// Writes narrow printable ASCII (`0x20..=0x7E`) from `col` until the first other byte, the row
-    /// end or the end of `bytes`; returns the cells written. The only writer that keeps `SIMPLE`.
+    /// Writes narrow printable ASCII (`0x20..=0x7E`) from `col` until the row end; returns the cells written.
+    /// The caller has already scanned `run`, so nothing is rescanned. The only writer that keeps `SIMPLE`.
+    pub fn put_printable(
+        &mut self,
+        row: u16,
+        col: u16,
+        run: Printable<'_>,
+        style: StyleId,
+        attrs: CellAttrs,
+    ) -> u16 {
+        // An empty run must not stamp the row (`row_mut` does).
+        if col >= self.size.cols || run.is_empty() {
+            return 0;
+        }
+        match self.row_mut(row) {
+            Some(mut r) => r.put_printable(col, run, style, attrs),
+            None => 0,
+        }
+    }
+
+    /// [`RowMut::put_mixed_run`] on `row`: the scalars of `text` with their measured widths (1 or 2), from
+    /// `col`; returns the scalars written. Clears `SIMPLE`.
+    pub fn put_mixed_run(
+        &mut self,
+        row: u16,
+        col: u16,
+        text: &str,
+        widths: &[u8],
+        style: StyleId,
+        attrs: CellAttrs,
+    ) -> u16 {
+        // An empty run must not stamp the row (`row_mut` does).
+        if col >= self.size.cols || text.is_empty() || widths.is_empty() {
+            return 0;
+        }
+        match self.row_mut(row) {
+            Some(mut r) => r.put_mixed_run(col, text, widths, style, attrs),
+            None => 0,
+        }
+    }
+
+    /// [`Grid::put_printable`] for arbitrary bytes: writes the leading printable-ASCII run, stopping at the
+    /// first other byte, the row end or the end of `bytes`.
+    #[inline]
     pub fn put_ascii(
         &mut self,
         row: u16,
@@ -189,36 +291,10 @@ impl Grid {
         style: StyleId,
         attrs: CellAttrs,
     ) -> u16 {
-        if col >= self.size.cols || !bytes.first().is_some_and(|b| (0x20..=0x7E).contains(b)) {
-            return 0;
-        }
-        match self.row_mut(row) {
-            Some(mut r) => r.put_ascii(col, bytes, style, attrs),
-            None => 0,
-        }
+        let room = usize::from(self.size.cols.saturating_sub(col));
+        let clipped = bytes.get(..room.min(bytes.len())).unwrap_or_default();
+        self.put_printable(row, col, Printable::prefix_of(clipped), style, attrs)
     }
-}
-
-/// Length of the leading run of printable ASCII (`0x20..=0x7E`) in `bytes`.
-fn printable_prefix(bytes: &[u8]) -> usize {
-    const LANE: usize = 16;
-    let mut done = 0usize;
-    for chunk in bytes.chunks_exact(LANE) {
-        // Branch-free per lane so the compiler vectorizes the check.
-        if !chunk
-            .iter()
-            .fold(true, |ok, &b| ok & (b.wrapping_sub(0x20) < 0x5F))
-        {
-            break;
-        }
-        done = done.saturating_add(LANE);
-    }
-    let tail = bytes.get(done..).unwrap_or_default();
-    done.saturating_add(
-        tail.iter()
-            .take_while(|&&b| (0x20..=0x7E).contains(&b))
-            .count(),
-    )
 }
 
 /// Whether `width` columns starting at `col` lie inside a row of `cols`.
@@ -309,21 +385,17 @@ impl Grid {
         if matches!(cell.wide(), Wide::SpacerTail | Wide::SpacerHead) {
             return ExtendResult::NoCell;
         }
-        self.scratch.clear();
-        if let Some(ch) = cell.scalar() {
-            self.scratch.push(ch);
-        } else if let Some(index) = cell.cluster_index() {
-            self.scratch.push_str(tables.cluster(index));
-        }
-        if self.scratch.is_empty() {
+        let parent = match (cell.scalar(), cell.cluster_index()) {
+            (Some(ch), _) => ParentKey::Scalar(ch),
+            (None, Some(index)) => ParentKey::Cluster(index),
+            (None, None) => return ExtendResult::NoCell,
+        };
+        // A dead cluster has no text to extend: `NoCell`, not a refusal.
+        if matches!(parent, ParentKey::Cluster(index) if tables.cluster(index).is_empty()) {
             return ExtendResult::NoCell;
         }
-        self.scratch.push(mark);
-        // `intern_cluster` refuses a cluster over the caps, which is `ClusterFull` below.
-        let Some(content) = tables
-            .intern_cluster(&self.scratch)
-            .and_then(Content::cluster)
-        else {
+        let child = tables.extend_cluster(parent, mark);
+        let Some(content) = child.and_then(Content::cluster) else {
             return ExtendResult::ClusterFull;
         };
         match self.row_mut(row) {

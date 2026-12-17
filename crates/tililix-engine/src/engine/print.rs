@@ -14,8 +14,8 @@ use crate::storage::{
     MAX_CLUSTER_SCALARS,
 };
 use crate::unicode::{
-    legacy_attaches, print_width, printable_ascii_prefix, ClusterLimits, ClusterScan, ScanStep,
-    WidthEffect,
+    breaks_after_scalar, legacy_attaches, props, ClusterLimits, ClusterScan, Printable, Props,
+    ScanStep, Text, WidthEffect,
 };
 
 const LIMITS: ClusterLimits = ClusterLimits {
@@ -57,37 +57,281 @@ fn fast_eligible(cx: &Ctx<'_>) -> bool {
         && !cx.term.modes.get(Mode::Insert)
 }
 
-/// Length of the leading run of printable ASCII.
-#[inline]
-fn ascii_run(text: &str) -> usize {
-    printable_ascii_prefix(text.as_bytes())
+/// What the printer knows about the cell before the cursor when it prints a scalar.
+#[derive(Clone, Copy)]
+enum Pred {
+    /// Nothing: a join attempt reads the cell.
+    Unknown,
+    /// A scalar up to U+00FF (ASCII or Latin-1) that was just stored alone in its cell.
+    Low(u8),
+    /// A scalar above U+00FF that was just stored alone in its cell, with its properties.
+    Lone(Props),
 }
 
-/// Prints decoded text: printable ASCII in runs, everything else one scalar at a time.
-pub(crate) fn print_text(cx: &mut Ctx<'_>, text: &str) {
+impl Pred {
+    /// The properties of the lone scalar, when one is known.
+    fn props(self) -> Option<Props> {
+        match self {
+            Pred::Unknown => None,
+            Pred::Low(b) => Some(props(u32::from(b))),
+            Pred::Lone(p) => Some(p),
+        }
+    }
+}
+
+/// Prints a parser text piece: the scanned ASCII prefix as one run, then the rest.
+pub(crate) fn print_event(cx: &mut Ctx<'_>, text: Text<'_>) {
     debug_assert!(cx.screen.key() == cx.term.active);
     if discarded(cx) {
         return;
     }
-    let fast = fast_eligible(cx);
-    let mut rest = text;
-    while !rest.is_empty() {
-        let run = if fast { ascii_run(rest) } else { 0 };
-        if run > 0 {
-            let (Some(head), Some(tail)) = (rest.get(..run), rest.get(run..)) else {
-                break;
-            };
-            run_ascii(cx, head.as_bytes());
-            rest = tail;
-        } else {
-            let mut chars = rest.chars();
-            let Some(c) = chars.next() else {
-                break;
-            };
+    if !fast_eligible(cx) {
+        for c in text.as_str().chars() {
             print_one(cx, c);
-            rest = chars.as_str();
         }
+        return;
     }
+    let pred = if text.printable().is_empty() {
+        Pred::Unknown
+    } else {
+        run_ascii(cx, text.printable())
+    };
+    if cx.term.modes.get(Mode::GraphemeCluster) {
+        print_rest::<true>(cx, text.tail(), pred);
+    } else {
+        print_rest::<false>(cx, text.tail(), pred);
+    }
+}
+
+/// Prints decoded text given as a string: scans its prefix, then as [`print_event`].
+pub(crate) fn print_text(cx: &mut Ctx<'_>, text: &str) {
+    print_event(cx, Text::new(text));
+}
+
+/// The part of a piece after its trusted prefix: ASCII runs found as they come, other scalars one at a time.
+fn print_rest<const CLUSTERS: bool>(cx: &mut Ctx<'_>, mut rest: &str, mut pred: Pred) {
+    let wrap_on = cx.term.modes.get(Mode::Wraparound);
+    while !rest.is_empty() {
+        let run = Printable::prefix_of(rest.as_bytes());
+        if !run.is_empty() {
+            pred = run_ascii(cx, run);
+            rest = rest.get(run.len()..).unwrap_or_default();
+            continue;
+        }
+        let mut chars = rest.chars();
+        let Some(c) = chars.next() else {
+            break;
+        };
+        let cp = u32::from(c);
+        let p = (cp > 0xFF).then(|| props(cp));
+        if wrap_on {
+            if let Some(first) = member::<CLUSTERS>(p, pred.props()) {
+                let used = mixed_run::<CLUSTERS>(cx, rest, first, &mut pred);
+                if used > 0 {
+                    rest = rest.get(used..).unwrap_or_default();
+                    continue;
+                }
+            }
+        }
+        pred = print_scalar::<CLUSTERS>(cx, c, p, pred);
+        rest = chars.as_str();
+    }
+}
+
+/// A printable-ASCII span this long inside a mixed run is left to the ASCII writer.
+const ASCII_SPAN_STOP: usize = 8;
+/// Fewest scalars a mixed run takes: below it the scalar path is cheaper than the run's setup.
+const MIN_RUN: usize = 2;
+/// Scalars measured per `put_mixed_run` call; a longer run is two calls (the split is invisible).
+const RUN_MAX: usize = 64;
+
+/// What a mixed run knows about one scalar: its width (1 or 2) and its properties above U+00FF.
+struct Member {
+    width: u8,
+    props: Option<Props>,
+}
+
+/// Whether a scalar with properties `p` (`None` up to U+00FF) can join a mixed run after a scalar with
+/// properties `prev`: width 1 or 2 from the same properties read the scalar path uses, and with clusters on a
+/// scalar above U+00FF that starts a cluster of its own (the pre-check against a known predecessor); with
+/// clusters off a non-zero width is all `legacy_attach` would need. The Kitty placeholder is checked by the
+/// caller (it marks its row).
+// Inlined: it runs once per scalar of every run, and a call would cost more than its body.
+#[inline(always)]
+fn member<const CLUSTERS: bool>(p: Option<Props>, prev: Option<Props>) -> Option<Member> {
+    let Some(p) = p else {
+        return Some(Member {
+            width: 1,
+            props: None,
+        });
+    };
+    let width = p.cell_width();
+    if !(1..=2).contains(&width) || (CLUSTERS && !prev.is_some_and(|q| breaks_after_scalar(q, p))) {
+        return None;
+    }
+    Some(Member {
+        width,
+        props: Some(p),
+    })
+}
+
+/// [`member`] for a scalar read from the text: the placeholder never joins a run.
+// Inlined: the per-scalar path of `mixed_run`; the placeholder test and the props read fold into the caller's loop.
+#[inline(always)]
+fn member_of<const CLUSTERS: bool>(c: char, prev: Option<Props>) -> Option<Member> {
+    let cp = u32::from(c);
+    if c == '\u{10EEEE}' {
+        return None;
+    }
+    member::<CLUSTERS>((cp > 0xFF).then(|| props(cp)), prev)
+}
+
+/// Writes the leading scalars of `rest` that qualify as one row segment of the cursor's row; returns the bytes
+/// consumed (0: the first scalar is not for a run and [`print_scalar`] takes it, which includes a wide scalar at
+/// the last column). Equal to the scalar loop for every state it accepts: ASCII charset with no shift and no IRM
+/// (the caller's `fast_eligible`), autowrap on, a band of two columns or more, and with clusters on a known
+/// predecessor for every scalar above U+00FF. When 0 is returned nothing has changed: a run too short to pay
+/// is declined before any state moves, and once two scalars are measured the writer always writes them.
+// Out of line: inlined, its frame (the width buffer) weighs on every scalar that declines it.
+#[inline(never)]
+fn mixed_run<const CLUSTERS: bool>(
+    cx: &mut Ctx<'_>,
+    rest: &str,
+    first: Member,
+    pred: &mut Pred,
+) -> usize {
+    if rest.starts_with('\u{10EEEE}') {
+        return 0;
+    }
+    let prev = pred.props();
+    // Where the run starts once a pending wrap is settled (a wrap lands on the left margin), so that a run
+    // too short to pay is declined before anything changes.
+    let region = cx.term.region;
+    let here = place(cx);
+    let (start, limit) = if cx.term.screen_state().cursor.pending_wrap {
+        (
+            region.left,
+            limit_of(region.left, region.right, cx.term.size.cols),
+        )
+    } else {
+        (here.col, here.limit)
+    };
+    if limit <= region.left || start > limit {
+        return 0;
+    }
+    let room = usize::from(sat_sub(limit, start)).saturating_add(1);
+    let mut widths = [0u8; RUN_MAX];
+    let (mut used, mut count, mut cells) = (0usize, 0usize, 0usize);
+    let (mut last, mut first_high) = (None::<Member>, None::<char>);
+    let mut prev = prev;
+    let mut tail = rest;
+    let mut next = Some(first);
+    while count < RUN_MAX {
+        let Some(c) = tail.chars().next() else { break };
+        if c.is_ascii() {
+            let span = Printable::prefix_of(tail.as_bytes()).len();
+            if span >= ASCII_SPAN_STOP {
+                break;
+            }
+            // A short printable-ASCII span: one cell each, and a scalar up to U+00FF never joins.
+            let take = span
+                .min(RUN_MAX.saturating_sub(count))
+                .min(room.saturating_sub(cells));
+            if take == 0 {
+                break;
+            }
+            let bytes = tail.as_bytes();
+            for (slot, _) in widths.iter_mut().skip(count).zip(0..take) {
+                *slot = 1;
+            }
+            let Some(&b) = bytes.get(take.saturating_sub(1)) else {
+                break;
+            };
+            prev = Some(props(u32::from(b)));
+            last = Some(Member {
+                width: 1,
+                props: None,
+            });
+            count = count.saturating_add(take);
+            cells = cells.saturating_add(take);
+            used = used.saturating_add(take);
+            tail = tail.get(take..).unwrap_or_default();
+            next = None;
+            continue;
+        }
+        let Some(m) = next.take().or_else(|| member_of::<CLUSTERS>(c, prev)) else {
+            break;
+        };
+        let after = cells.saturating_add(usize::from(m.width));
+        if after > room {
+            break;
+        }
+        if let Some(slot) = widths.get_mut(count) {
+            *slot = m.width;
+        }
+        if m.props.is_some() && first_high.is_none() {
+            first_high = Some(c);
+        }
+        prev = m
+            .props
+            .or_else(|| u8::try_from(u32::from(c)).ok().map(|b| props(u32::from(b))));
+        cells = after;
+        count = count.saturating_add(1);
+        used = used.saturating_add(c.len_utf8());
+        last = Some(m);
+        tail = tail.get(c.len_utf8()..).unwrap_or_default();
+    }
+    let (Some(last), Some(head)) = (last, rest.get(..used)) else {
+        return 0;
+    };
+    // One scalar costs less through the scalar path than through the run's setup.
+    if count < MIN_RUN {
+        return 0;
+    }
+    settle_pending(cx, true);
+    let at = place(cx);
+    debug_assert!(at.col == start && at.limit == limit);
+    let widths = widths.get(..count).unwrap_or_default();
+    let kind = |i: usize| match (widths.first(), widths.get(i)) {
+        (Some(2), _) if i == 1 => Wide::SpacerTail,
+        (_, Some(2)) => Wide::Wide,
+        _ => Wide::Narrow,
+    };
+    release_stale_head(cx, at.row, at.col, kind(0));
+    if cells > 1 {
+        release_stale_head(cx, at.row, sat_add(at.col, 1), kind(1));
+    }
+    let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
+    let attrs = cell_attrs(&cx.term.screen_state().pen);
+    let wrote = cx
+        .screen
+        .grid_mut()
+        .put_mixed_run(at.row, at.col, head, widths, style, attrs);
+    debug_assert_eq!(usize::from(wrote), count);
+    if wrote == 0 {
+        return 0;
+    }
+    if let (false, Some(c)) = (CLUSTERS, first_high) {
+        // Mode 2027 off: the legacy-width mark `flag_row` sets per scalar above U+00FF, once per segment.
+        flag_row(cx, at.row, c);
+    }
+    let (col, pending) = advance(at.col, u16::try_from(cells).unwrap_or(u16::MAX), at.limit);
+    let cursor = &mut cx.term.screen_state_mut().cursor;
+    cursor.col = col;
+    cursor.pending_wrap = pending;
+    let final_char = head.chars().next_back();
+    cx.term.previous_char = final_char;
+    *pred = match (
+        CLUSTERS,
+        last.props,
+        final_char.and_then(|c| u8::try_from(u32::from(c)).ok()),
+    ) {
+        (false, _, _) => Pred::Unknown,
+        (true, Some(p), _) => Pred::Lone(p),
+        (true, None, Some(b)) => Pred::Low(b),
+        (true, None, None) => Pred::Unknown,
+    };
+    used
 }
 
 /// Resolves a pending wrap before the next cell: wraps, or just forgets it when autowrap is off.
@@ -103,10 +347,21 @@ fn settle_pending(cx: &mut Ctx<'_>, wrap_on: bool) {
     }
 }
 
-/// Before a write over the left-edge cells of `row`: when it breaks a wide pair there, a spacer head ending
+/// Before a write over the left-edge cells of `row`: only columns 0 and 1 of a row below the first can hold a
+/// stale spacer head's pair, so the call costs two compares everywhere else.
+#[inline]
+fn release_stale_head(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
+    if row != 0 && col <= 1 {
+        release_stale_head_at_edge(cx, row, col, new);
+    }
+}
+
+/// The body of [`release_stale_head`]: when the write breaks a wide pair at the left edge, a spacer head ending
 /// the row above is stale, so it becomes a narrow blank (the row above keeps its `wrap`), as in libghostty.
 /// `new` is the kind of the cell being written: writing the same kind over a cell leaves its pair alone.
-fn release_stale_head(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
+// Out of line: the edge case is rare, so keeping its body out of the caller keeps the per-cell path small.
+#[inline(never)]
+fn release_stale_head_at_edge(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
     let cols = cx.term.size.cols;
     if row == 0 || col > 1 || cols < 2 {
         return;
@@ -125,19 +380,18 @@ fn release_stale_head(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
     }
 }
 
-/// Writes printable ASCII from the cursor, wrapping as needed. One `put_ascii` per row segment.
-fn run_ascii(cx: &mut Ctx<'_>, bytes: &[u8]) {
+/// Writes a printable-ASCII run from the cursor, wrapping as needed. One `put_printable` per row segment.
+/// Returns the run's last scalar as the cell before the cursor when the whole run was stored.
+fn run_ascii(cx: &mut Ctx<'_>, run: Printable<'_>) -> Pred {
     let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
     let attrs = cell_attrs(&cx.term.screen_state().pen);
     let wrap_on = cx.term.modes.get(Mode::Wraparound);
-    let mut rest = bytes;
+    let mut rest = run;
     while !rest.is_empty() {
         settle_pending(cx, wrap_on);
         let at = place(cx);
         let room = usize::from(sat_add(sat_sub(at.limit, at.col), 1));
-        let Some(chunk) = rest.get(..room.min(rest.len())) else {
-            break;
-        };
+        let (chunk, _) = rest.split_at(room);
         release_stale_head(cx, at.row, at.col, Wide::Narrow);
         if chunk.len() > 1 {
             release_stale_head(cx, at.row, sat_add(at.col, 1), Wide::Narrow);
@@ -145,7 +399,7 @@ fn run_ascii(cx: &mut Ctx<'_>, bytes: &[u8]) {
         let wrote = cx
             .screen
             .grid_mut()
-            .put_ascii(at.row, at.col, chunk, style, attrs);
+            .put_printable(at.row, at.col, chunk, style, attrs);
         if wrote == 0 {
             break;
         }
@@ -153,9 +407,14 @@ fn run_ascii(cx: &mut Ctx<'_>, bytes: &[u8]) {
         let c = &mut cx.term.screen_state_mut().cursor;
         c.col = col;
         c.pending_wrap = pending;
-        rest = rest.get(usize::from(wrote)..).unwrap_or_default();
+        rest = rest.split_at(usize::from(wrote)).1;
     }
-    cx.term.previous_char = bytes.last().map(|&b| char::from(b));
+    let last = run.as_bytes().last().copied();
+    cx.term.previous_char = last.map(char::from);
+    match last {
+        Some(b) if rest.is_empty() => Pred::Low(b),
+        _ => Pred::Unknown,
+    }
 }
 
 /// The wrap: mark the row at the screen edge, index with the prompt bookkeeping suspended, mark the new row,
@@ -286,16 +545,16 @@ fn first_and_marks<'t>(cell: &Cell, tables: &'t Tables) -> (Option<char>, &'t st
     }
 }
 
-/// A scan positioned after everything the cell already holds: the memo of the last join when it is for this
-/// very pooled string, else a replay of the cell's scalars.
+/// A scan positioned after everything the cell already holds: the memo of the last join when it is for this very
+/// cluster in this epoch, else a replay of the cell's scalars.
 fn replay(cx: &Ctx<'_>, cell: &Cell) -> Option<ClusterScan> {
-    if let Some(index) = cell.cluster_index() {
-        if let (Some(memo), Some(text)) =
-            (&cx.term.scratch.cluster_scan, cx.tables.cluster_arc(index))
+    if let (Some(index), Some(memo)) = (cell.cluster_index(), &cx.term.scratch.cluster_scan) {
+        // Same index and epoch name one text; the length check guards a text that was replaced without a sweep.
+        if memo.index == index
+            && memo.epoch == cx.tables.epoch()
+            && cx.tables.cluster(index).len() == memo.scan.bytes()
         {
-            if crate::sync::Arc::ptr_eq(&memo.text, &text) {
-                return Some(memo.scan);
-            }
+            return Some(memo.scan);
         }
     }
     replay_cells(cell, cx.tables)
@@ -323,14 +582,21 @@ fn extend(cx: &mut Ctx<'_>, row: u16, col: u16, c: char) {
 }
 
 /// Tries to make `c` part of the previous cell's cluster; true when `c` was consumed (joined or dropped).
-fn join_cluster(cx: &mut Ctx<'_>, c: char) -> bool {
+fn join_cluster(cx: &mut Ctx<'_>, c: char, p: Props, pred: Pred) -> bool {
+    // After a scalar stored alone, one table read settles "starts a new cluster" with no cell read or replay.
+    if pred
+        .props()
+        .is_some_and(|prev| breaks_after_scalar(prev, p))
+    {
+        return false;
+    }
     let Some((row, col, cell)) = previous_cell(cx) else {
         return false;
     };
     let Some(mut scan) = replay(cx, &cell) else {
         return false;
     };
-    match scan.push(u32::from(c)) {
+    match scan.push_props(u32::from(c), p) {
         ScanStep::Break => false,
         ScanStep::Ignore | ScanStep::Full => true,
         ScanStep::Join(effect) => {
@@ -343,15 +609,15 @@ fn join_cluster(cx: &mut Ctx<'_>, c: char) -> bool {
 
 /// Keeps `scan` for the cluster now at `(row, col)`, when the join left one there.
 fn remember(cx: &mut Ctx<'_>, row: u16, col: u16, scan: ClusterScan) {
-    let text = cx
-        .screen
-        .grid()
-        .cell(row, col)
-        .cluster_index()
-        .and_then(|index| cx.tables.cluster_arc(index))
-        // A refused extension leaves the old text, which the advanced scan no longer describes.
-        .filter(|text| text.len() == scan.bytes());
-    cx.term.scratch.cluster_scan = text.map(|text| ClusterMemo { text, scan });
+    let index = cx.screen.grid().cell(row, col).cluster_index();
+    // A refused extension leaves the old text, which the advanced scan no longer describes.
+    cx.term.scratch.cluster_scan = index
+        .filter(|&i| cx.tables.cluster(i).len() == scan.bytes())
+        .map(|index| ClusterMemo {
+            index,
+            epoch: cx.tables.epoch(),
+            scan,
+        });
 }
 
 fn apply_join(cx: &mut Ctx<'_>, row: u16, col: u16, c: char, effect: WidthEffect) {
@@ -463,27 +729,56 @@ pub(crate) fn print_one(cx: &mut Ctx<'_>, c: char) {
     if discarded(cx) {
         return;
     }
+    let cp = u32::from(c);
+    let p = (cp > 0xFF).then(|| props(cp));
+    if cx.term.modes.get(Mode::GraphemeCluster) {
+        print_scalar::<true>(cx, c, p, Pred::Unknown);
+    } else {
+        print_scalar::<false>(cx, c, p, Pred::Unknown);
+    }
+}
+
+/// [`print_one`] with the scalar's properties (`None` up to U+00FF) and what the cell before the cursor holds.
+/// `CLUSTERS` is mode 2027, read once per piece. Returns what the cell before the cursor holds now (always
+/// `Unknown` with clusters off, where nothing reads it).
+fn print_scalar<const CLUSTERS: bool>(
+    cx: &mut Ctx<'_>,
+    c: char,
+    p: Option<Props>,
+    pred: Pred,
+) -> Pred {
     let set = cx.term.screen_state_mut().charsets.resolve_for_print();
-    let width = print_width(u32::from(c));
-    if u32::from(c) > 0xFF {
-        if cx.term.modes.get(Mode::GraphemeCluster) {
-            if join_cluster(cx, c) {
-                return;
+    let width = p.map_or(1, Props::cell_width);
+    if let Some(p) = p {
+        if CLUSTERS {
+            if join_cluster(cx, c, p, pred) {
+                return Pred::Unknown;
             }
         } else if width == 0 {
             legacy_attach(cx, c);
-            return;
+            return Pred::Unknown;
         }
     }
     if width == 0 {
-        return;
+        return Pred::Unknown;
     }
     cx.term.previous_char = Some(c);
-    write_cell(cx, c, map_scalar(set, c), width);
+    let glyph = map_scalar(set, c);
+    if !write_cell(cx, c, glyph, width) || glyph != c {
+        return Pred::Unknown;
+    }
+    match (p, u8::try_from(u32::from(c))) {
+        _ if !CLUSTERS => Pred::Unknown,
+        (Some(p), _) => Pred::Lone(p),
+        (None, Ok(b)) => Pred::Low(b),
+        (None, Err(_)) => Pred::Unknown,
+    }
 }
 
-/// Writes a measured scalar at the cursor.
-fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) {
+/// Writes a measured scalar at the cursor. Returns whether the scalar now stands alone in a cell.
+// Inlined into `print_scalar`, as the scalar path always had it: out of line it costs the CJK rows about 3%.
+#[inline(always)]
+fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) -> bool {
     let wrap_on = cx.term.modes.get(Mode::Wraparound);
     settle_pending(cx, wrap_on);
     // Like libghostty, no insert when the cell would end past the last screen column (it would also
@@ -506,17 +801,17 @@ fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) {
         let c = &mut cx.term.screen_state_mut().cursor;
         c.col = col;
         c.pending_wrap = pending;
-        return;
+        return false;
     }
     if width > 1 && at.col >= at.limit {
         if !wrap_on {
-            return;
+            return false;
         }
         blank_for_wide(cx, at);
         wrap_line(cx);
         at = place(cx);
         if at.col >= at.limit {
-            return;
+            return false;
         }
     }
     width = width.min(2);
@@ -533,13 +828,14 @@ fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) {
         .put(at.row, at.col, glyph, width, style, attrs)
         == PutOutcome::NoRoom
     {
-        return;
+        return false;
     }
     flag_row(cx, at.row, scalar);
     let (col, pending) = advance(at.col, u16::from(width), at.limit);
     let c = &mut cx.term.screen_state_mut().cursor;
     c.col = col;
     c.pending_wrap = pending;
+    true
 }
 
 /// Most repeats the sequences of one feed may cost per input byte.

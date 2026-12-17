@@ -518,6 +518,8 @@ fn a_wrapped_line_keeps_counting_across_a_history_scroll() {
 fn a_spacer_head_does_not_count_as_a_cell_of_the_line() {
     let mut s = screen(3, 4);
     s.grid_mut().set_spacer_head(0);
+    s.grid_mut()
+        .set_row_flags(1, RowFlags::EMPTY.with_wrap_continuation(true));
     assert_eq!(keys(&s), vec![(0, 0), (0, 3), (1, 0)]);
     let _ = s.scroll_up(&tables(), full(&s), 1, Fill::BLANK);
     s.grid_mut()

@@ -247,7 +247,8 @@ pub struct StylePen {
     style: Style,
     link: Option<LinkPayload>,
     link_epoch: u64,
-    cache: Option<(StyleId, u64)>,
+    /// The interned id, its epoch, and whether it names exactly `style` (not a degrade).
+    cache: Option<(StyleId, u64, bool)>,
 }
 
 impl StylePen {
@@ -267,17 +268,26 @@ impl StylePen {
         self.style
     }
 
-    /// Edits the held style and forgets the cached id. Edits to `link` are discarded: the pen's
-    /// link only changes through [`StylePen::set_link`] and [`StylePen::clear_link`].
+    /// Edits the held style; an exact cached id survives an edit that changes nothing. Edits to `link`
+    /// are discarded: the pen's link only changes through [`StylePen::set_link`] and
+    /// [`StylePen::clear_link`].
+    // Inlined into every SGR arm: left out of line it costs the SGR rows about 3%.
+    #[inline(always)]
     pub fn set(&mut self, edit: impl FnOnce(&mut Style)) {
         let link = self.style.link;
+        let before = self.style;
         edit(&mut self.style);
         self.style.link = link;
-        self.cache = None;
+        // A repeated SGR keeps an exact id. A degraded one is forgotten: pins free without moving the
+        // epoch, so the next `id` must try the exact style again.
+        if self.style != before || matches!(self.cache, Some((_, _, false))) {
+            self.cache = None;
+        }
     }
 
     /// Opens a hyperlink: interns it now and keeps its text. If the table refuses, the pen has no link.
     pub fn set_link(&mut self, tables: &mut Tables, id: Option<&str>, uri: &str) {
+        let before = self.style.link;
         match tables.intern_link(id, uri) {
             Some(link) => {
                 self.style.link = link;
@@ -289,7 +299,9 @@ impl StylePen {
             }
             None => self.clear_link(),
         }
-        self.cache = None;
+        if self.style.link != before || matches!(self.cache, Some((_, _, false))) {
+            self.cache = None;
+        }
     }
 
     /// Closes the hyperlink.
@@ -301,11 +313,11 @@ impl StylePen {
 
     /// The id of the held style in `tables`, interned again if the epoch moved since the last call.
     ///
-    /// A degrade (full table, or a write the pin cap refused) is cached like any other id until the
-    /// epoch moves, so the style stays degraded until the next sweep or reset.
+    /// A degrade (full table, or a write the pin cap refused) is cached until the next edit or the
+    /// epoch move, whichever comes first; an edit, even a redundant one, interns the style again.
     pub fn id(&mut self, tables: &mut Tables) -> StyleId {
         let epoch = tables.epoch();
-        if let Some((id, cached)) = self.cache {
+        if let Some((id, cached, _)) = self.cache {
             if cached == epoch {
                 return id;
             }
@@ -322,7 +334,93 @@ impl StylePen {
             }
         }
         let id = tables.intern_style(self.style);
-        self.cache = Some((id, tables.epoch()));
+        self.cache = Some((id, tables.epoch(), tables.style(id) == self.style));
         id
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::hash::BUILT;
+    use crate::storage::tables::Tables;
+    use crate::storage::TableBudgets;
+
+    fn built() -> u64 {
+        BUILT.with(std::cell::Cell::get)
+    }
+
+    fn pen_with_bold(tables: &mut Tables) -> (StylePen, StyleId) {
+        let mut pen = StylePen::new(Style::default());
+        pen.set(|s| s.attrs = s.attrs.with_bold(true));
+        let id = pen.id(tables);
+        (pen, id)
+    }
+
+    #[test]
+    fn a_redundant_edit_keeps_the_cached_id_without_hashing() {
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let (mut pen, id) = pen_with_bold(&mut tables);
+        let before = built();
+        pen.set(|s| s.attrs = s.attrs.with_bold(true));
+        assert_eq!(pen.id(&mut tables), id);
+        assert_eq!(
+            built() - before,
+            0,
+            "no re-intern for an SGR that changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_real_edit_forgets_the_cached_id() {
+        // Key mutation: `set` keeps the cache when the style changed.
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let (mut pen, id) = pen_with_bold(&mut tables);
+        pen.set(|s| s.attrs = s.attrs.with_italic(true));
+        let next = pen.id(&mut tables);
+        assert_ne!(next, id);
+        assert_eq!(
+            tables.style(next).attrs,
+            Attrs::default().with_bold(true).with_italic(true)
+        );
+    }
+
+    #[test]
+    fn reopening_the_same_link_keeps_the_cache_and_a_new_link_drops_it() {
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let mut pen = StylePen::new(Style::default());
+        pen.set_link(&mut tables, Some("a"), "https://a.example/");
+        let id = pen.id(&mut tables);
+        pen.set_link(&mut tables, Some("a"), "https://a.example/");
+        let before = built();
+        assert_eq!(pen.id(&mut tables), id);
+        assert_eq!(built() - before, 0);
+        pen.set_link(&mut tables, Some("b"), "https://b.example/");
+        assert_ne!(pen.id(&mut tables), id);
+        pen.clear_link();
+        assert_eq!(pen.id(&mut tables), StyleId::DEFAULT);
+    }
+
+    #[test]
+    fn a_degraded_id_is_not_kept_across_a_redundant_edit_once_the_pins_are_gone() {
+        // Key mutation: the cache keeps a degraded id through a redundant edit.
+        let budgets = TableBudgets {
+            max_pinned_bytes: 0,
+            ..TableBudgets::default()
+        };
+        let mut tables = Tables::new(budgets, 3);
+        let mut pen = StylePen::new(Style::default());
+        pen.set(|s| s.attrs = s.attrs.with_bold(true));
+        let _ = pen.id(&mut tables);
+        let snapshot = tables.snapshot();
+        pen.set(|s| s.attrs = s.attrs.with_italic(true));
+        let wanted = pen.style();
+        let degraded = pen.id(&mut tables);
+        assert_ne!(tables.style(degraded), wanted, "the pin cap refused it");
+        drop(snapshot);
+        tables.prune_pinned();
+        pen.set(|s| s.attrs = s.attrs.with_italic(true));
+        let exact = pen.id(&mut tables);
+        assert_eq!(tables.style(exact), wanted);
     }
 }
