@@ -1,5 +1,8 @@
 //! Colours, attributes and the interned `Style`, plus the pen that holds one across sweeps.
 
+use std::num::NonZeroU64;
+
+use super::hash::{fold, splitmix, K1, K2, K3, STEP};
 use super::tables::Tables;
 
 /// A foreground, background or underline colour.
@@ -200,15 +203,42 @@ impl Color {
     }
 }
 
-/// Hashes three words instead of the derive's field-by-field writes: styles are looked up on every
-/// SGR change, and the derived hash through SipHash made that the dearest step of a colour-heavy stream.
+impl Style {
+    /// The style as three words, injectively: colours, underline colour and attributes, then the link.
+    pub(crate) fn words(&self) -> [u64; 3] {
+        [
+            u64::from(self.fg.packed()) << 32 | u64::from(self.bg.packed()),
+            u64::from(self.underline_color.packed()) << 32 | u64::from(self.attrs.bits()),
+            u64::from(self.link.get()),
+        ]
+    }
+}
+
+/// Hashes the three words instead of the derive's field-by-field writes.
 impl std::hash::Hash for Style {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        state.write_u64(u64::from(self.fg.packed()) << 32 | u64::from(self.bg.packed()));
-        state
-            .write_u64(u64::from(self.underline_color.packed()) << 32 | u64::from(self.link.get()));
-        state.write_u16(self.attrs.bits());
+        for word in self.words() {
+            state.write_u64(word);
+        }
     }
+}
+
+/// The secret that keys [`style_core`]; derived from the host seed, never zero.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct CoreKey(NonZeroU64);
+
+impl CoreKey {
+    /// The key of `seed`; every seed gives a usable key.
+    pub(crate) fn from_seed(seed: u64) -> CoreKey {
+        CoreKey(NonZeroU64::new(splitmix(seed ^ K3) | 1).unwrap_or(NonZeroU64::MIN))
+    }
+}
+
+/// The seeded hash of everything in `style` but its link: shared by the live style index and the freeze
+/// palette, so one style is hashed once per interning.
+pub(crate) fn style_core(style: &Style, key: CoreKey) -> u64 {
+    let [w0, w1, _link] = style.words();
+    fold(fold(key.0.get() ^ w0, K1).wrapping_add(STEP) ^ w1, K2)
 }
 
 /// A style-table index. 0 is the default style and is always valid; other ids are issued by `Tables`.
@@ -342,12 +372,12 @@ impl StylePen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::hash::BUILT;
     use crate::storage::tables::Tables;
     use crate::storage::TableBudgets;
 
+    /// Folds this thread has run: a style is hashed once per interning, so this counts hashes.
     fn built() -> u64 {
-        BUILT.with(std::cell::Cell::get)
+        crate::storage::work::take().fold_calls
     }
 
     fn pen_with_bold(tables: &mut Tables) -> (StylePen, StyleId) {

@@ -11,11 +11,14 @@ use tililix_engine::effects::{
 use tililix_engine::engine::{Engine, EngineConfig, Fed};
 use tililix_engine::storage::Size;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 /// One token: a kind byte and a payload that shapes it.
 type Token = (u8, Vec<u8>);
 
 fn engine() -> Engine {
-    let mut cfg = EngineConfig::new(Size { rows: 8, cols: 20 });
+    let mut cfg = EngineConfig::new(Size { rows: 8, cols: 20 }, SEED);
     cfg.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,

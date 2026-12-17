@@ -129,6 +129,8 @@ pub struct StateDump {
     /// Scrollback as logical lines: soft wraps joined, trailing blanks trimmed, trailing blank
     /// lines dropped.
     pub history: Vec<String>,
+    /// The scrollback the subject was configured with; 0 when unbounded or unknown.
+    pub history_cap: usize,
     pub cursor: CursorDump,
     /// `Primary` or `Alternate`.
     pub screen_key: String,
@@ -142,4 +144,6 @@ pub struct StateDump {
     pub replies: Vec<Vec<u8>>,
     /// Normalised effects since the previous dump.
     pub events: Vec<NormEvent>,
+    /// The Kitty placements and images, when the subject runs with graphics.
+    pub graphics: Option<crate::dump_graphics::GraphicsDump>,
 }

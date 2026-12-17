@@ -6,11 +6,14 @@ use tililix_engine::effects::{DrainBudget, Effects, REPLY_QUEUE_CAP};
 use tililix_engine::engine::{Engine, EngineConfig};
 use tililix_engine::storage::Size;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn effects_memory_constant_under_flood() {
-    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
+    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 }, SEED);
     cfg.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,
@@ -43,7 +46,7 @@ fn effects_memory_constant_under_flood() {
 /// A read request and a RIS that cancels it free the request slot over and over, so the table does not bound the
 /// effects of an undrained feed; the reply queue does, because every cycle reserves a `Pending` entry in it.
 fn read_then_reset_cycles_are_bounded_by_the_reply_queue() {
-    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
+    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 }, SEED);
     cfg.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,

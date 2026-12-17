@@ -186,9 +186,17 @@ fn every_divergence_entry_fires_and_none_is_open() {
 
 #[test]
 fn title_entries_fit_only_their_own_input_shape() {
-    let long: Vec<u8> = [b"\x1b]2;".as_slice(), &"é".repeat(600).into_bytes(), b"\x07"].concat();
+    let long: Vec<u8> = [
+        b"\x1b]2;".as_slice(),
+        &"é".repeat(600).into_bytes(),
+        b"\x07",
+    ]
+    .concat();
     assert!(plausible("osc-title-cut-inside-scalar", &long));
-    assert!(!plausible("osc-title-cut-inside-scalar", b"\x1b]2;short\x07"));
+    assert!(!plausible(
+        "osc-title-cut-inside-scalar",
+        b"\x1b]2;short\x07"
+    ));
     assert!(plausible("osc-title-without-separator", b"\x1b]0\x07"));
     assert!(!plausible("osc-title-without-separator", b"\x1b]0;t\x07"));
 }

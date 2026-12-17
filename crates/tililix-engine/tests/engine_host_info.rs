@@ -4,8 +4,11 @@ use tililix_engine::clipboard::ClipboardPolicy;
 use tililix_engine::engine::{HostConfig, HostError, HostInfo, HostLive, Mode, ModeDefaults};
 use tililix_engine::storage::Size;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 fn cfg() -> HostConfig {
-    HostConfig::product(Size { rows: 24, cols: 80 })
+    HostConfig::product_seeded(Size { rows: 24, cols: 80 }, SEED)
 }
 
 #[test]

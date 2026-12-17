@@ -10,11 +10,14 @@ use tililix_engine::engine::{Engine, EngineConfig, Fed};
 use tililix_engine::parser::PARSER_MAX_BYTES;
 use tililix_engine::storage::Size;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 /// The product DA1 answer.
 const DA1: &[u8] = b"\x1b[?62;1;6;22;52c";
 
 fn engine() -> Engine {
-    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
+    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 }, SEED);
     cfg.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,

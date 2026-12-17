@@ -10,6 +10,7 @@ use crate::storage::history::held::Held;
 use crate::storage::history::view::Publisher;
 use crate::storage::history::{BlockList, Entry, HistorySnapshot};
 use crate::storage::ids::LineId;
+use crate::storage::style::CoreKey;
 use crate::storage::tables::Tables;
 use crate::sync::Arc;
 
@@ -60,7 +61,7 @@ impl Frozen {
             sealed_end: first.get(),
             stored: 0,
             chunks_copied: 0,
-            tail: OpenTail::new(limits),
+            tail: OpenTail::new(limits, CoreKey::from_seed(0)),
             first_line: first.get(),
             next_line: first.get(),
             codec,
@@ -74,6 +75,11 @@ impl Frozen {
             raw: RawLedger::default(),
             stored_hint: u64::MAX,
         }
+    }
+
+    /// Rekeys the palette hash of a store that holds nothing yet; the screen set hands it the live tables' key.
+    pub(crate) fn set_core_key(&mut self, key: CoreKey) {
+        self.tail.set_core_key(key);
     }
 
     /// Cumulative counts of every freeze since creation (inline ones included).

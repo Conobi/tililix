@@ -91,10 +91,18 @@ fn differences(case: &Case) -> Vec<String> {
         out.push(format!("cursor: engine {:?}, oracle {oc:?}", (cr, cc, cp)));
     }
     if format!("{:?}", rig.screen_key()) != want.screen_key {
-        out.push(format!("screen: engine {:?}, oracle {}", rig.screen_key(), want.screen_key));
+        out.push(format!(
+            "screen: engine {:?}, oracle {}",
+            rig.screen_key(),
+            want.screen_key
+        ));
     }
     if rig.title() != want.title {
-        out.push(format!("title: engine {:?}, oracle {:?}", rig.title(), want.title));
+        out.push(format!(
+            "title: engine {:?}, oracle {:?}",
+            rig.title(),
+            want.title
+        ));
     }
     let engine_replies = rig.reply_bytes();
     let oracle_replies: Vec<u8> = want_replies.concat();
@@ -114,7 +122,11 @@ fn the_corpus_matches_the_oracle_except_the_listed_differences() {
     for case in CASES {
         let unlisted: Vec<String> = differences(case)
             .into_iter()
-            .filter(|line| !ALLOWED.iter().any(|(name, want, _)| *name == case.name && want == line))
+            .filter(|line| {
+                !ALLOWED
+                    .iter()
+                    .any(|(name, want, _)| *name == case.name && want == line)
+            })
             .collect();
         if !unlisted.is_empty() {
             failures.push(format!("{}: {}", case.name, unlisted.join("; ")));
@@ -126,7 +138,13 @@ fn the_corpus_matches_the_oracle_except_the_listed_differences() {
 #[test]
 fn every_allowed_difference_still_differs() {
     for (name, line, why) in ALLOWED {
-        let case = CASES.iter().find(|c| c.name == *name).expect("allowed case exists");
-        assert!(differences(case).iter().any(|l| l == line), "`{name}` no longer differs as `{line}`; drop it from ALLOWED: {why}");
+        let case = CASES
+            .iter()
+            .find(|c| c.name == *name)
+            .expect("allowed case exists");
+        assert!(
+            differences(case).iter().any(|l| l == line),
+            "`{name}` no longer differs as `{line}`; drop it from ALLOWED: {why}"
+        );
     }
 }

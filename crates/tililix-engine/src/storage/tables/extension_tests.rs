@@ -34,9 +34,9 @@ fn tiny(max_entries: u32) -> Tables {
 
 /// Every edge as `(parent, mark, child)`, decoded from the index's packed keys.
 fn edges(t: &Tables) -> Vec<(ParentKey, char, u32)> {
-    t.extensions
+    t.ext_edges
         .iter()
-        .map(|(key, &child)| {
+        .map(|&(key, child)| {
             let parent = if key.mark_and_tag & 1 == 1 {
                 ParentKey::Cluster(key.parent)
             } else {
@@ -86,34 +86,17 @@ fn live(t: &Tables, limit: u32) -> Vec<u32> {
 }
 
 #[test]
-fn tables_with_different_seeds_order_their_index_differently() {
-    let order = |seed: u64| {
-        let mut t = Tables::new(TableBudgets::default(), seed);
-        for m in 0..64u32 {
-            let _ = t.extend_cluster(
-                ParentKey::Scalar('a'),
-                char::from_u32(0x300 + m).expect("scalar"),
-            );
-        }
-        t.extensions.values().copied().collect::<Vec<_>>()
+fn tables_with_different_seeds_hash_an_edge_differently() {
+    let key = ExtKey::new(ParentKey::Scalar('a'), '\u{301}');
+    let hash = |seed: u64| {
+        Tables::new(TableBudgets::default(), seed)
+            .ext_build
+            .hash_words(&[key.word()])
     };
-    assert_eq!(order(1), order(1), "the seed alone fixes the layout");
-    assert_eq!(
-        {
-            let mut a = order(1);
-            a.sort_unstable();
-            a
-        },
-        {
-            let mut b = order(2);
-            b.sort_unstable();
-            b
-        },
-        "same content under another seed"
-    );
+    assert_eq!(hash(1), hash(1), "the seed alone fixes the layout");
     assert_ne!(
-        order(1),
-        order(2),
+        hash(1),
+        hash(2),
         "another seed lays the index out differently"
     );
 }

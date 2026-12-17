@@ -5,7 +5,12 @@ use tililix_engine::effects::{
     Answer, ClipboardContents, DrainBudget, Effect, Effects, HostText, Request,
 };
 use tililix_engine::engine::{Engine, HostConfig, HostInfo, Mode};
+use tililix_engine::graphics::budget::GraphicsPool;
+use tililix_engine::graphics::limits::GraphicsLimits;
+use tililix_engine::graphics::request::{FileAnswer, FileMedium, FileMediums, MediumRead};
+use tililix_engine::graphics::store::GraphicsConfig;
 use tililix_engine::parser::ValidatedLimits;
+use tililix_engine::readers::frame::Frame;
 use tililix_engine::storage::batch::MaintainBudget;
 use tililix_engine::storage::{
     Attrs, Cell, Color, HistoryBudget, HistoryMode, Size as EngineSize, Underline, Wide,
@@ -14,8 +19,12 @@ use tililix_engine::storage::{
 use crate::dump::{
     attr, CellDump, Colour, ColourDump, CursorDump, ModesDump, RowDump, StateDump, Width,
 };
+use crate::dump_graphics::{engine_dump, CELL};
 use crate::subject::{Journal, Op, Subject, SubjectNew};
 use crate::types::{AnswerPolicy, Level, NormEvent, Size, SubjectConfig};
+
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
 
 /// `tililix-engine` behind the harness's [`Subject`] trait.
 ///
@@ -33,6 +42,8 @@ pub struct EngineSubject {
     replies: Vec<Vec<u8>>,
     events: Vec<NormEvent>,
     pwd: Option<Vec<u8>>,
+    resize_request: Option<Size>,
+    frame: Frame,
 }
 
 fn engine_size(size: Size) -> EngineSize {
@@ -77,8 +88,9 @@ const LIBGHOSTTY_ANSI: [(u8, u8, u8); 16] = [
 ];
 
 fn build_engine(size: Size, cfg: &SubjectConfig) -> Engine {
-    let mut host = HostConfig::product(engine_size(size));
+    let mut host = HostConfig::product_seeded(engine_size(size), SEED);
     host.history = history_of(cfg.scrollback);
+    host.resize_pull_history = cfg.resize_pull_history;
     host.terminfo_name = host_text(&cfg.terminfo);
     host.mode_defaults = host
         .mode_defaults
@@ -94,6 +106,15 @@ fn build_engine(size: Size, cfg: &SubjectConfig) -> Engine {
         g: k.1,
         b: k.2,
     };
+    if cfg.graphics {
+        let limits = GraphicsLimits::default();
+        host.graphics = Some(
+            GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+                .expect("the default graphics limits are valid"),
+        );
+        host.live.cell_px = CELL;
+        host.live.file_mediums = FileMediums::On;
+    }
     host.live.colours.foreground = rgb(&c.foreground);
     host.live.colours.background = rgb(&c.background);
     host.live.colours.cursor = c.cursor.as_ref().map(rgb);
@@ -109,6 +130,11 @@ fn build_engine(size: Size, cfg: &SubjectConfig) -> Engine {
 }
 
 impl EngineSubject {
+    /// The engine under test, read-only: for observers that call its public getters.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
     fn clipboard_answer(&self) -> Option<Option<ClipboardContents>> {
         match &self.policy {
             AnswerPolicy::Deny | AnswerPolicy::CancelAll => Some(None),
@@ -142,21 +168,39 @@ impl EngineSubject {
                         text: w.text,
                     }),
                     Effect::Request(id, Request::ClipboardRead { .. }) => {
-                        answers.push(id);
+                        answers.push((id, None));
                     }
-                    Effect::Request(..)
-                    | Effect::RequestCancelled(_)
-                    | Effect::Resize { .. }
-                    | Effect::SyncModeChanged => {}
+                    Effect::Request(id, Request::ReadFile(read)) => {
+                        answers.push((id, Some(Answer::File(read_medium(read)))));
+                    }
+                    Effect::Request(id, Request::Decode(job)) => {
+                        // Off the feed's thread, as a host runs it, and joined before the answer.
+                        let answer =
+                            std::thread::spawn(move || tililix_engine::graphics::decode::run(job))
+                                .join()
+                                .expect("the decode worker does not panic");
+                        answers.push((id, Some(Answer::Decode(answer))));
+                    }
+                    Effect::Resize { rows, cols } => {
+                        self.resize_request = Some(Size::new(rows, cols));
+                    }
+                    Effect::RequestCancelled(_) | Effect::SyncModeChanged => {}
                 }
             }
             if answers.is_empty() {
                 break;
             }
-            for id in answers {
-                if let Some(body) = self.clipboard_answer() {
-                    self.engine
-                        .answer(id, Answer::Clipboard(body), &mut self.fx);
+            for (id, answer) in answers {
+                match answer {
+                    Some(answer) => {
+                        self.engine.answer(id, answer, &mut self.fx);
+                    }
+                    None => {
+                        if let Some(body) = self.clipboard_answer() {
+                            self.engine
+                                .answer(id, Answer::Clipboard(body), &mut self.fx);
+                        }
+                    }
                 }
             }
         }
@@ -203,22 +247,51 @@ impl EngineSubject {
             .link(style.link)
             .map(|l| l.uri.as_bytes().to_vec())
             .filter(|_| style.link.get() != 0);
-        // libghostty resolves the default foreground of a cell that holds text and leaves a blank
-        // cell's `Default`; the dump is the oracle's, so the engine's side resolves the same way.
+        // The oracle's reader resolves a cell as the app draws it today: a cell that holds text gets the
+        // default foreground, inverse swaps the two colours and is not reported as an attribute, and bold
+        // ANSI 0-7 text uses the bright entry. A cell without text keeps only its background (the
+        // foreground when inverse). The engine hands the style over unresolved, so the dump resolves it
+        // the same way.
         let has_text = !matches!(wide, Wide::SpacerTail | Wide::SpacerHead)
             && !cell_string(&self.engine, cell).is_empty();
-        let fg = match self.colour(style.fg) {
-            Colour::Default if has_text => {
-                let p = self.engine.colours().fg;
-                Colour::Rgb(p.r, p.g, p.b)
-            }
+        let inverse = a.inverse();
+        let palette = self.engine.colours();
+        let solid = |c: Colour, default: tililix_engine::parser::Rgb| match c {
+            Colour::Default => Colour::Rgb(default.r, default.g, default.b),
             other => other,
+        };
+        if !has_text {
+            let bg = if inverse {
+                solid(self.colour(style.fg), palette.fg)
+            } else {
+                self.colour(style.bg)
+            };
+            return CellDump {
+                text,
+                width,
+                fg: Colour::Default,
+                bg,
+                underline_colour: Colour::Default,
+                underline: 0,
+                attrs: 0,
+                link,
+            };
+        }
+        let bold_fg = match style.fg {
+            Color::Palette(i) if a.bold() && i < 8 => Color::Palette(i + 8),
+            other => other,
+        };
+        let fg = solid(self.colour(bold_fg), palette.fg);
+        let (fg, bg) = if inverse {
+            (solid(self.colour(style.bg), palette.bg), fg)
+        } else {
+            (fg, self.colour(style.bg))
         };
         CellDump {
             text,
             width,
             fg,
-            bg: self.colour(style.bg),
+            bg,
             underline_colour: self.colour(style.underline_color),
             underline: match a.underline() {
                 Underline::None => 0,
@@ -228,7 +301,7 @@ impl EngineSubject {
                 Underline::Dotted => 4,
                 Underline::Dashed => 5,
             },
-            attrs,
+            attrs: attrs & !attr::INVERSE,
             link,
         }
     }
@@ -269,6 +342,12 @@ impl EngineSubject {
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
         }
+        // Compared by the last `scrollback` lines on both sides: libghostty prunes by page, and the line
+        // continuing on the screen is one more than the stored ones.
+        if let Some(keep) = self.cfg.scrollback.filter(|n| *n > 0) {
+            let keep = usize::try_from(keep).unwrap_or(usize::MAX);
+            lines.drain(..lines.len().saturating_sub(keep));
+        }
         lines
     }
 }
@@ -290,10 +369,11 @@ impl Subject for EngineSubject {
             rest = &rest[fed.consumed..];
             self.collect();
             match fed.suspended {
-                Some(id) => {
-                    debug_assert!(false, "graphics are off: nothing suspends a feed");
+                // `collect` answers every request it saw; one still outstanding is cancelled.
+                Some(id) if self.engine.outstanding().any(|o| o == id) => {
                     self.engine.cancel(id, &mut self.fx);
                 }
+                Some(_) => {}
                 None if rest.is_empty() || fed.consumed == 0 => break,
                 None => {}
             }
@@ -331,8 +411,16 @@ impl Subject for EngineSubject {
         self.size
     }
 
+    fn take_resize_request(&mut self) -> Option<Size> {
+        self.resize_request.take()
+    }
+
     fn read_state(&mut self, level: Level) -> StateDump {
         let history = self.history();
+        let graphics = self
+            .cfg
+            .graphics
+            .then(|| engine_dump(&mut self.engine, &mut self.frame, self.size.rows));
         let key = self.engine.active_screen();
         let screen = self.engine.screens().get(key);
         let tables = self.engine.screens().tables();
@@ -366,6 +454,10 @@ impl Subject for EngineSubject {
             size: self.size,
             screen: rows,
             history,
+            history_cap: self
+                .cfg
+                .scrollback
+                .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
             cursor: CursorDump {
                 row: Some(c.row),
                 col: Some(c.col),
@@ -391,6 +483,7 @@ impl Subject for EngineSubject {
             probes: None,
             replies: Vec::new(),
             events: Vec::new(),
+            graphics,
         }
     }
 
@@ -416,6 +509,49 @@ impl SubjectNew for EngineSubject {
             replies: Vec::new(),
             events: Vec::new(),
             pwd: None,
+            resize_request: None,
+            frame: Frame::new(),
         }
+    }
+}
+
+/// What the harness's host does for a file medium: `t=f` reads a regular file, `t=t` one named like
+/// a Kitty temporary file under the temporary directory and then deletes it. Anything else, a read
+/// past `max_bytes` included, is the one failure the program sees.
+fn read_medium(read: MediumRead) -> FileAnswer {
+    use std::io::{Read, Seek, SeekFrom};
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::path::Path::new(std::ffi::OsStr::from_bytes(&read.path));
+    let temp = read.medium == FileMedium::TempFile;
+    if temp
+        && !(path.starts_with(std::env::temp_dir())
+            && path.to_string_lossy().contains("tty-graphics-protocol"))
+    {
+        return FileAnswer::Failed;
+    }
+    let result = (|| -> std::io::Result<Vec<u8>> {
+        let mut file = std::fs::File::open(path)?;
+        if !file.metadata()?.is_file() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        file.seek(SeekFrom::Start(u64::from(read.offset)))?;
+        let want = match read.size {
+            0 => u64::from(read.max_bytes),
+            n => u64::from(n),
+        }
+        .min(u64::from(read.max_bytes));
+        let mut buf = Vec::new();
+        file.take(want).read_to_end(&mut buf)?;
+        Ok(buf)
+    })();
+    if temp {
+        let _ = std::fs::remove_file(path);
+    }
+    match result {
+        Ok(buf) => FileAnswer::Bytes {
+            buf,
+            lease: read.lease,
+        },
+        Err(_) => FileAnswer::Failed,
     }
 }

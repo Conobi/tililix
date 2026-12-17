@@ -33,6 +33,7 @@ fn dirty(t: &mut Term) {
     t.status_display = StatusDisplay::StatusLine;
     t.modify_other_keys_2 = true;
     t.previous_char = Some('x');
+    t.progress_shown = true;
     t.colours.set_palette(1, Rgb { r: 9, g: 9, b: 9 });
     t.cursor_style.shape = CursorShape::Bar;
     t.cursor_style.is_default = false;
@@ -46,6 +47,7 @@ fn ris_equals_a_fresh_engine_except_the_budgeted_fields() {
     dirty(&mut t);
     let report = ris(&mut t, &cfg);
     assert!(report.title_cleared);
+    assert!(report.progress_removed);
     let fresh = Term::new(&cfg);
     let mut a = format!("{t:?}");
     let mut b = format!("{fresh:?}");

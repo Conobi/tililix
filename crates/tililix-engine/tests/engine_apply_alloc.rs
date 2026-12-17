@@ -8,6 +8,9 @@ use tililix_engine::parser::ValidatedLimits;
 use tililix_engine::storage::batch::MaintainBudget;
 use tililix_engine::storage::{HistoryMode, Size};
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
@@ -26,7 +29,7 @@ fn classes_allocate_nothing_after_warm_up() {
     // History off: with it on a scroll freezes rows and allocates, which the storage gates measure.
     let host = HostConfig {
         history: HistoryMode::Off,
-        ..HostConfig::product(Size { rows: 24, cols: 80 })
+        ..HostConfig::product_seeded(Size { rows: 24, cols: 80 }, SEED)
     };
     let mut e = Engine::new(HostInfo::new(host).expect("host"), ValidatedLimits::DEFAULT);
     let mut fx = Effects::new(DrainBudget::DEFAULT);
@@ -65,7 +68,11 @@ fn classes_allocate_nothing_after_warm_up() {
 fn the_wheel_allocates_its_cache_once() {
     for sealed in [false, true] {
         let mut e = Engine::new(
-            HostInfo::new(HostConfig::product(Size { rows: 24, cols: 80 })).expect("host"),
+            HostInfo::new(HostConfig::product_seeded(
+                Size { rows: 24, cols: 80 },
+                SEED,
+            ))
+            .expect("host"),
             ValidatedLimits::DEFAULT,
         );
         let mut fx = Effects::new(DrainBudget::DEFAULT);

@@ -104,6 +104,9 @@ pub(crate) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emit
         }
     } else {
         out.push(b' ');
+        if width == 2 && tables.clusters_refused() {
+            out.push(b' ');
+        }
         (true, width == 1)
     };
     Emitted {

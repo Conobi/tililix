@@ -1,0 +1,64 @@
+speed: task-clock, N=10 interleaved runs per side, minimum; idle = minimum of 10 empty-input runs per side, subtracted
+ascii-flood: oracle 37164814, engine 34456535, ratio 0.93, engine 8.2/B -> PASS
+ascii-flood-spread (not gated): oracle min/median/max 37164814/40739497/47104295 ns, engine min/median/max 34456535/37016142/47270437 ns
+ascii-flood-instructions (not gated): oracle 59088295, engine 222763224, ratio 3.77
+ascii-flood-rig (not gated): engine 230282505 (54.9/B), facade share -1.8 instructions per byte
+ascii-flood-oracle-1000 (not gated): oracle 59408571 (14.2/B)
+ascii-flood-idle-compression (not gated): oracle 647130963 (154.3/B), engine 5169027 (1.2/B)
+sgr-heavy: oracle 74779757, engine 193256791, ratio 2.58, engine 46.1/B -> FAIL
+sgr-heavy-spread (not gated): oracle min/median/max 74779757/78190278/84412569 ns, engine min/median/max 193256791/200848707/216379819 ns
+sgr-heavy-instructions (not gated): oracle 381204423, engine 1066218151, ratio 2.80
+sgr-heavy-rig (not gated): engine 1101383219 (262.6/B), facade share -8.4 instructions per byte
+sgr-heavy-oracle-1000 (not gated): oracle 381265014 (90.9/B)
+sgr-heavy-no-maintenance (not gated): oracle 381204423, engine 1024553469, ratio 2.69, engine 244.3/B
+sgr-heavy-idle-compression (not gated): oracle 533516585 (127.2/B), engine 29674572 (7.1/B)
+cup-heavy: oracle 40047784, engine 47564806, ratio 1.19, engine 11.3/B -> PASS
+cup-heavy-spread (not gated): oracle min/median/max 40047784/42582549/47548297 ns, engine min/median/max 47564806/56549656/58026562 ns
+cup-heavy-instructions (not gated): oracle 311183722, engine 451303049, ratio 1.45
+cup-heavy-rig (not gated): engine 495686023 (118.2/B), facade share -10.6 instructions per byte
+cup-heavy-oracle-1000 (not gated): oracle 311183320 (74.2/B)
+cup-heavy-idle-compression (not gated): oracle -321 (-0.0/B), engine 1170 (0.0/B)
+wide-heavy: oracle 56422191, engine 127477788, ratio 2.26, engine 30.4/B -> FAIL
+wide-heavy-spread (not gated): oracle min/median/max 56422191/61397305/76763167 ns, engine min/median/max 127477788/143667108/162021967 ns
+wide-heavy-instructions (not gated): oracle 204612208, engine 708463941, ratio 3.46
+wide-heavy-rig (not gated): engine 688780547 (164.2/B), facade share 4.7 instructions per byte
+wide-heavy-oracle-1000 (not gated): oracle 204857283 (48.8/B)
+wide-heavy-idle-compression (not gated): oracle 332334700 (79.2/B), engine 119524045 (28.5/B)
+scroll-region-heavy: oracle 44790506, engine 43271160, ratio 0.97, engine 10.3/B -> PASS
+scroll-region-heavy-spread (not gated): oracle min/median/max 44790506/47420030/66159663 ns, engine min/median/max 43271160/45328631/48379493 ns
+scroll-region-heavy-instructions (not gated): oracle 284499576, engine 307926357, ratio 1.08
+scroll-region-heavy-rig (not gated): engine 333215756 (79.4/B), facade share -6.0 instructions per byte
+scroll-region-heavy-oracle-1000 (not gated): oracle 284512805 (67.8/B)
+scroll-region-heavy-idle-compression (not gated): oracle 14978864 (3.6/B), engine 1334861 (0.3/B)
+combining-flood: oracle 670176653, engine 91720060, ratio 0.14, engine 21.9/B -> PASS
+combining-flood-spread (not gated): oracle min/median/max 670176653/696084995/760215148 ns, engine min/median/max 91720060/96815476/118245787 ns
+combining-flood-instructions (not gated): oracle 5645565375, engine 975511936, ratio 0.17
+combining-flood-rig (not gated): engine 975505673 (232.6/B), facade share 0.0 instructions per byte
+combining-flood-oracle-1000 (not gated): oracle 5645565620 (1346.0/B)
+combining-flood-idle-compression (not gated): oracle 227 (0.0/B), engine 925503 (0.2/B)
+zwj-flood: oracle 226499542, engine 87673017, ratio 0.39, engine 20.9/B -> PASS
+zwj-flood-spread (not gated): oracle min/median/max 226499542/254030970/303344562 ns, engine min/median/max 87673017/98640448/124895713 ns
+zwj-flood-instructions (not gated): oracle 2045810926, engine 988624737, ratio 0.48
+zwj-flood-rig (not gated): engine 988618874 (235.7/B), facade share 0.0 instructions per byte
+zwj-flood-oracle-1000 (not gated): oracle 2045810735 (487.8/B)
+zwj-flood-idle-compression (not gated): oracle 53 (0.0/B), engine 2776507 (0.7/B)
+short-runs: oracle 67089072, engine 109692829, ratio 1.64, engine 26.2/B -> FAIL
+short-runs-spread (not gated): oracle min/median/max 67089072/69964755/80684478 ns, engine min/median/max 109692829/118623110/131432591 ns
+short-runs-instructions (not gated): oracle 397553618, engine 955211246, ratio 2.40
+short-runs-rig (not gated): engine 1006214750 (239.9/B), facade share -12.2 instructions per byte
+short-runs-oracle-1000 (not gated): oracle 397734968 (94.8/B)
+short-runs-idle-compression (not gated): oracle 339183637 (80.9/B), engine 9871579 (2.4/B)
+ascii-flood-long: oracle 340848204, engine 125380879, ratio 0.37, engine 7.5/B -> PASS
+ascii-flood-long-spread (not gated): oracle min/median/max 340848204/369611577/420491429 ns, engine min/median/max 125380879/142681227/165724181 ns
+ascii-flood-long-instructions (not gated): oracle 2071347337, engine 906690645, ratio 0.44
+test engine_against_libghostty_per_shape has been running for over 60 seconds
+sgr-heavy-long: oracle 1196311514, engine 1570926900, ratio 1.31, engine 41.6/B -> FAIL
+sgr-heavy-long-spread (not gated): oracle min/median/max 1196311514/1264649348/1306821396 ns, engine min/median/max 1570926900/1814445960/2024427871 ns
+sgr-heavy-long-instructions (not gated): oracle 6790379329, engine 9827843509, ratio 1.45
+wide-heavy-long: oracle 326952511, engine 529573242, ratio 1.62, engine 31.6/B -> FAIL
+wide-heavy-long-spread (not gated): oracle min/median/max 326952511/368703753/410289725 ns, engine min/median/max 529573242/581732603/604015025 ns
+wide-heavy-long-instructions (not gated): oracle 1650642494, engine 3193316503, ratio 1.93
+short-runs-long: oracle 356457372, engine 461665877, ratio 1.30, engine 27.5/B -> FAIL
+short-runs-long-spread (not gated): oracle min/median/max 356457372/418305896/467004387 ns, engine min/median/max 461665877/522213273/549235056 ns
+short-runs-long-instructions (not gated): oracle 2268313766, engine 3847462745, ratio 1.70
+skipped (OSC or alternate screen, not run by the test dispatcher): alt-screen-app, prompt-redraw, status-line

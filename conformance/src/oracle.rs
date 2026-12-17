@@ -5,11 +5,12 @@ use std::sync::Arc;
 use tililix_vt::callbacks::Replies;
 use tililix_vt::clipboard::ClipboardShared;
 use tililix_vt::reader::RowText;
-use tililix_vt::{Cell, CellFlags, Color, Terminal, TerminalEvent};
+use tililix_vt::{enable_kitty_graphics, Cell, CellFlags, Color, Terminal, TerminalEvent};
 
 use crate::dump::{
     attr, CellDump, Colour, ColourDump, CursorDump, ModesDump, RowDump, StateDump, Width,
 };
+use crate::dump_graphics::CELL;
 use crate::subject::{Journal, Op, Subject, SubjectNew};
 use crate::types::{AnswerPolicy, Level, NormEvent, Size, SubjectConfig};
 
@@ -55,8 +56,17 @@ fn build_terminal(size: Size, cfg: &SubjectConfig) -> Terminal {
     if !cfg.modes_2027 {
         term.feed(b"\x1b[?2027l");
     }
+    if cfg.graphics {
+        tililix_vt::install_png_decoder();
+        enable_kitty_graphics(&mut term, GRAPHICS_STORAGE_BYTES)
+            .expect("Kitty graphics are enabled");
+        term.set_cell_size(CELL.0, CELL.1);
+    }
     term
 }
+
+/// The image storage the oracle gets: the engine's default pool is of the same order.
+const GRAPHICS_STORAGE_BYTES: u64 = 1 << 24;
 
 impl OracleSubject {
     /// Runs libghostty's idle page compression until it reports no more work, as a host does once output stops.
@@ -67,6 +77,14 @@ impl OracleSubject {
                 return;
             }
         }
+    }
+
+    /// Rows kept, scrollback plus screen: lets a speed comparison assert that nothing was pruned.
+    #[must_use]
+    pub fn retained_rows(&self) -> u64 {
+        self.term
+            .scrollback_rows()
+            .saturating_add(u64::from(self.size.rows))
     }
 
     fn collect(&mut self) {
@@ -110,9 +128,15 @@ impl OracleSubject {
 
     /// Scrollback as logical lines: soft wraps joined, trailing blanks trimmed, trailing blank
     /// lines dropped. A line that continues on the screen ends at the top of it.
-    fn history(&self) -> Vec<String> {
+    ///
+    /// The reader reports a blank row as not wrapped, though an erase or a wide scalar that wrapped
+    /// from an empty row can leave one that is; the raw wrap flag of each blank row is read here by
+    /// scrolling the viewport to it, and the cells the reader leaves out of a wrapped row before a
+    /// wide scalar are counted as the blanks the engine keeps.
+    fn history(&mut self) -> Vec<String> {
         let total = self.term.scrollback_rows();
-        let (mut lines, mut cur, mut buf) = (Vec::new(), String::new(), RowText::new());
+        let cols = usize::from(self.size.cols);
+        let (mut rows, mut buf) = (Vec::<(String, bool)>::new(), RowText::new());
         let mut at = 0u64;
         while at < total {
             let end = (at + 4096).min(total);
@@ -120,19 +144,54 @@ impl OracleSubject {
                 .read_rows(at..end, &mut buf)
                 .expect("history rows are inside the screen");
             for i in 0..buf.rows() {
-                cur.push_str(&String::from_utf8_lossy(buf.row(i)));
-                if !buf.wrapped[i] {
-                    lines.push(cur.trim_end_matches(' ').to_owned());
-                    cur.clear();
-                }
+                rows.push((
+                    String::from_utf8_lossy(buf.row(i)).into_owned(),
+                    buf.wrapped[i],
+                ));
             }
             at = end;
+        }
+        let starts_wide =
+            |r: Option<&(String, bool)>| r.and_then(|(t, _)| t.chars().next()).is_some_and(is_wide);
+        let mut scrolled = false;
+        for i in 0..rows.len() {
+            if rows[i].0.is_empty() && !rows[i].1 && i + 1 < rows.len() {
+                self.term.scroll_viewport_to_row(i as u64);
+                scrolled = true;
+                rows[i].1 = self.term.snapshot().screen().is_row_wrapped(0);
+            }
+        }
+        if scrolled {
+            self.term.scroll_viewport_bottom();
+        }
+        let (mut lines, mut cur) = (Vec::new(), String::new());
+        for i in 0..rows.len() {
+            cur.push_str(&rows[i].0);
+            if rows[i].1 {
+                if starts_wide(rows.get(i + 1)) {
+                    // The spacer head takes the last column; the cells before it that were never written stay blank.
+                    let width: usize = rows[i]
+                        .0
+                        .chars()
+                        .map(|c| if is_wide(c) { 2 } else { 1 })
+                        .sum();
+                    cur.push_str(&" ".repeat(cols.saturating_sub(1).saturating_sub(width)));
+                }
+            } else {
+                lines.push(cur.trim_end_matches(' ').to_owned());
+                cur.clear();
+            }
         }
         if !cur.is_empty() {
             lines.push(cur.trim_end_matches(' ').to_owned());
         }
         while lines.last().is_some_and(String::is_empty) {
             lines.pop();
+        }
+        // libghostty prunes by page, so it keeps the configured lines and up to a page more.
+        if let Some(keep) = self.cfg.scrollback.filter(|n| *n > 0) {
+            let keep = usize::try_from(keep).unwrap_or(usize::MAX);
+            lines.drain(..lines.len().saturating_sub(keep));
         }
         lines
     }
@@ -198,41 +257,13 @@ fn cell_dump(term: &Terminal, row: usize, col: usize, cell: &Cell) -> CellDump {
     }
 }
 
-impl Subject for OracleSubject {
-    fn feed(&mut self, bytes: &[u8]) {
-        self.journal.record(Op::Feed(bytes.to_vec()));
-        self.term.feed(bytes);
-        self.collect();
-    }
-
-    fn resize(&mut self, size: Size) -> Result<(), ()> {
-        self.journal.record(Op::Resize(size));
-        self.term
-            .resize(usize::from(size.rows), usize::from(size.cols))
-            .map_err(|_| ())?;
-        self.size = size;
-        self.collect();
-        Ok(())
-    }
-
-    fn answer_reads(&mut self, policy: AnswerPolicy) {
-        self.journal.record(Op::Answer(policy.clone()));
-        self.policy = policy;
-    }
-
-    fn replies(&mut self) -> Vec<Vec<u8>> {
-        std::mem::take(&mut self.replies)
-    }
-
-    fn events(&mut self) -> Vec<NormEvent> {
-        std::mem::take(&mut self.events)
-    }
-
-    fn size(&self) -> Size {
-        self.size
-    }
-
-    fn read_state(&mut self, level: Level) -> StateDump {
+impl OracleSubject {
+    /// The state as the incremental snapshot shows it.
+    fn state(&mut self, level: Level) -> StateDump {
+        // The viewport already sits at the bottom, so this only forces the snapshot to copy every row: an
+        // incremental one shows a stale spacer head where libghostty cleared it without marking the row dirty.
+        let history = self.history();
+        self.term.scroll_viewport_bottom();
         let snap = self.term.snapshot();
         let screen = snap.screen();
         let rows = (0..screen.rows())
@@ -273,7 +304,11 @@ impl Subject for OracleSubject {
         StateDump {
             size: self.size,
             screen: rows,
-            history: self.history(),
+            history,
+            history_cap: self
+                .cfg
+                .scrollback
+                .map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)),
             cursor,
             screen_key: format!("{:?}", snap.screen_key()),
             title: self.term.title(),
@@ -292,7 +327,62 @@ impl Subject for OracleSubject {
             probes: None,
             replies: Vec::new(),
             events: Vec::new(),
+            graphics: self
+                .cfg
+                .graphics
+                .then(|| crate::dump_graphics::oracle_dump(snap.kitty())),
         }
+    }
+}
+
+impl Subject for OracleSubject {
+    fn feed(&mut self, bytes: &[u8]) {
+        self.journal.record(Op::Feed(bytes.to_vec()));
+        self.term.feed(bytes);
+        self.collect();
+    }
+
+    fn resize(&mut self, size: Size) -> Result<(), ()> {
+        self.journal.record(Op::Resize(size));
+        self.term
+            .resize(usize::from(size.rows), usize::from(size.cols))
+            .map_err(|_| ())?;
+        self.size = size;
+        self.collect();
+        Ok(())
+    }
+
+    fn answer_reads(&mut self, policy: AnswerPolicy) {
+        self.journal.record(Op::Answer(policy.clone()));
+        self.policy = policy;
+    }
+
+    fn replies(&mut self) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.replies)
+    }
+
+    fn events(&mut self) -> Vec<NormEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn size(&self) -> Size {
+        self.size
+    }
+
+    fn read_state(&mut self, level: Level) -> StateDump {
+        let mut dump = self.state(level);
+        // libghostty's renderer state keeps a spacer head it cleared without marking its row dirty, even
+        // on a full copy. A head in the dump is read again from a terminal fed the same input in one go.
+        let head = dump
+            .screen
+            .iter()
+            .any(|r| r.cells.iter().any(|c| c.width == Width::SpacerHead));
+        if head {
+            let mut fresh = self.fresh();
+            self.journal.replay(&mut fresh);
+            dump.screen = fresh.state(level).screen;
+        }
+        dump
     }
 
     fn fresh(&self) -> Self {
@@ -324,4 +414,13 @@ impl SubjectNew for OracleSubject {
             pwd: None,
         }
     }
+}
+
+/// Whether `c` takes two columns: the CJK, fullwidth and emoji blocks, enough to tell which row a
+/// wide scalar starts when the reader's text is all there is.
+fn is_wide(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x115F | 0x2E80..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE6F
+        | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F1E6..=0x1F1FF | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
 }

@@ -59,6 +59,8 @@ pub(super) struct CsiBuf<const P: usize> {
     pub(super) leader: Option<Leader>,
     pub(super) colons: u32,
     pub(super) saw_colon: bool,
+    /// The last parameter has no digit yet (it follows a `;` or `:`).
+    pub(super) tail_empty: bool,
     pub(super) final_byte: u8,
     /// An ESC sequence passed its intermediate limit; its final byte dispatches nothing.
     pub(super) refused: bool,
@@ -74,6 +76,7 @@ impl<const P: usize> CsiBuf<P> {
             leader: None,
             colons: 0,
             saw_colon: false,
+            tail_empty: false,
             final_byte: 0,
             refused: false,
         }
@@ -86,6 +89,7 @@ impl<const P: usize> CsiBuf<P> {
         self.leader = None;
         self.colons = 0;
         self.saw_colon = false;
+        self.tail_empty = false;
         self.final_byte = 0;
         self.refused = false;
     }
@@ -143,6 +147,7 @@ impl<const P: usize> CsiBuf<P> {
         }
         let last = self.params_len.saturating_sub(1);
         if b.is_ascii_digit() {
+            self.tail_empty = false;
             if let Some(slot) = self.params.get_mut(last) {
                 let value = u32::from(*slot)
                     .saturating_mul(10)
@@ -168,6 +173,7 @@ impl<const P: usize> CsiBuf<P> {
         };
         *slot = 0;
         self.params_len = self.params_len.saturating_add(1);
+        self.tail_empty = true;
         Ok(())
     }
 
@@ -178,10 +184,17 @@ impl<const P: usize> CsiBuf<P> {
     }
 
     /// The finished sequence as an event payload.
+    ///
+    /// A trailing empty parameter of the Kitty keyboard forms of `u` is dropped, as libghostty does: `=5;u` reads like `=5u`.
     pub(super) fn csi(&self, final_byte: u8) -> Csi<'_> {
+        let params = self.params_slice();
+        let params = match params.split_last() {
+            Some((_, rest)) if drops_empty_tail(self.leader, final_byte) && self.tail_empty => rest,
+            _ => params,
+        };
         Csi {
             leader: self.leader,
-            params: self.params_slice(),
+            params,
             colons: SepSet(self.colons),
             intermediates: self.inter_slice(),
             final_byte,
@@ -189,12 +202,14 @@ impl<const P: usize> CsiBuf<P> {
     }
 
     /// Whether the collector is in its freshly reset state.
+    #[cfg(any(test, feature = "harness"))]
     pub(super) fn is_idle(&self) -> bool {
         self.params_len == 0
             && self.inter_len == 0
             && self.leader.is_none()
             && self.colons == 0
             && !self.saw_colon
+            && !self.tail_empty
             && self.final_byte == 0
             && !self.refused
     }
@@ -216,4 +231,10 @@ impl<const P: usize> CsiBuf<P> {
         self.params[0] = value;
         self.params_len = 1;
     }
+}
+
+/// Whether a trailing empty parameter is dropped: only the Kitty keyboard set, push and pop forms
+/// `CSI = … u`, `CSI > … u` and `CSI < … u`.
+pub(super) fn drops_empty_tail(leader: Option<Leader>, final_byte: u8) -> bool {
+    matches!(leader, Some(Leader::Eq | Leader::Gt | Leader::Lt)) && final_byte == b'u'
 }

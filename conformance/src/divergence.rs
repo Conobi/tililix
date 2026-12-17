@@ -23,6 +23,9 @@ struct RawTrigger {
     when: Option<String>,
     #[serde(default)]
     after_seq: Vec<String>,
+    /// The entry explains only the resize matrix: a stream that never resized has no such cause.
+    #[serde(default)]
+    resize: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -43,6 +46,12 @@ struct RawEntry {
     theirs: Option<String>,
     #[serde(default)]
     ours: Option<String>,
+    /// Field path to the exact text the oracle shows there; a difference elsewhere is not explained.
+    #[serde(default)]
+    theirs_is: std::collections::BTreeMap<String, String>,
+    /// Field path to the exact text the engine shows there.
+    #[serde(default)]
+    ours_is: std::collections::BTreeMap<String, String>,
     authority: String,
     decided: String,
 }
@@ -62,6 +71,12 @@ struct Pattern {
     params: Vec<Option<u32>>,
     inter: Vec<u8>,
     final_byte: u8,
+    /// The pattern ends in `;` before its final: only a sequence whose last parameter is empty.
+    trailing_empty: bool,
+    /// The pattern has an `empty` token: only a sequence with an empty parameter at any position.
+    empty: bool,
+    /// The pattern has a `:` token: only a sequence with a colon sub-parameter group.
+    colon: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -104,11 +119,14 @@ pub struct Entry {
     pub fields: Vec<String>,
     pub theirs: Option<String>,
     pub ours: Option<String>,
+    theirs_is: std::collections::BTreeMap<String, String>,
+    ours_is: std::collections::BTreeMap<String, String>,
     pub authority: String,
     pub decided: String,
     patterns: Vec<Pattern>,
     when: Option<When>,
     after_seq: Vec<Pattern>,
+    resize_only: bool,
     after: After,
     fired: bool,
 }
@@ -117,6 +135,7 @@ pub struct Entry {
 pub struct Context {
     seqs: Vec<Seq>,
     size: Size,
+    resized: bool,
 }
 
 impl Context {
@@ -125,6 +144,16 @@ impl Context {
         Self {
             seqs: scan(prefix).seqs,
             size,
+            resized: false,
+        }
+    }
+
+    /// As [`Context::new`], for a grid that was resized to `size` after `prefix`: the only context
+    /// in which an entry marked `resize = true` applies.
+    pub fn after_resize(prefix: &[u8], size: Size) -> Self {
+        Self {
+            resized: true,
+            ..Self::new(prefix, size)
         }
     }
 }
@@ -167,6 +196,9 @@ fn parse_pattern(text: &str) -> Result<Pattern, String> {
         params: Vec::new(),
         inter: Vec::new(),
         final_byte: 0,
+        trailing_empty: false,
+        empty: false,
+        colon: false,
     };
     match kind {
         Kind::Osc | Kind::Dcs | Kind::Apc => {
@@ -196,10 +228,13 @@ fn parse_pattern(text: &str) -> Result<Pattern, String> {
         return Err(format!("trigger {text:?}: the final byte is one character"));
     }
     p.final_byte = last.as_bytes()[0];
+    p.trailing_empty = middle.last() == Some(&";");
+    p.colon = middle.contains(&":");
+    p.empty = middle.contains(&"empty");
     for t in middle {
         match *t {
             "?" | ">" | "=" | "<" if p.params.is_empty() => p.intro = t.as_bytes()[0],
-            ";" => {}
+            ";" | ":" | "empty" => {}
             t if t.chars().all(|c| c.is_ascii_digit()) => p.params.push(Some(
                 t.parse().map_err(|_| format!("bad number in {text:?}"))?,
             )),
@@ -324,11 +359,14 @@ impl DivergenceFile {
                 fields: e.fields.clone(),
                 theirs: e.theirs.clone(),
                 ours: e.ours.clone(),
+                theirs_is: e.theirs_is.clone(),
+                ours_is: e.ours_is.clone(),
                 authority: e.authority.clone(),
                 decided: e.decided.clone(),
                 patterns,
                 when,
                 after_seq,
+                resize_only: e.trigger.resize,
                 after,
                 fired: false,
             });
@@ -381,7 +419,7 @@ impl DivergenceFile {
                 .entries
                 .iter()
                 .enumerate()
-                .find(|(i, e)| triggered[*i] && e.explains(&d.path));
+                .find(|(i, e)| triggered[*i] && e.explains(d));
             match found {
                 Some((i, _)) => {
                     if !used.contains(&i) {
@@ -410,6 +448,9 @@ fn matches(p: &Pattern, s: &Seq) -> bool {
     match p.kind {
         Kind::Csi => {
             p.intro == s.intro
+                && (!p.trailing_empty || s.trailing_empty)
+                && (!p.colon || s.colon)
+                && (!p.empty || s.empty_param)
                 && p.final_byte == s.final_byte
                 && p.inter == s.inter
                 && p.params
@@ -444,6 +485,9 @@ fn eval(operands: &[Operand], pn: u64, size: Size) -> u64 {
 
 impl Entry {
     fn triggered(&self, ctx: &Context) -> bool {
+        if self.resize_only && !ctx.resized {
+            return false;
+        }
         let mut hit = false;
         for (index, seq) in ctx.seqs.iter().enumerate() {
             if !self.patterns.iter().any(|p| matches(p, seq)) {
@@ -477,11 +521,25 @@ impl Entry {
         hit
     }
 
-    fn explains(&self, path: &str) -> bool {
+    /// Whether the entry is a `todo`, which fails the switch gate whether or not it fires.
+    pub fn is_todo(&self) -> bool {
+        self.class == Class::Todo
+    }
+
+    /// Whether the entry covers this difference: the field is listed, and where the entry states
+    /// the oracle's or the engine's text for that field, the difference shows exactly that text.
+    fn explains(&self, d: &FieldDiff) -> bool {
         let list = match &self.after {
             After::Stop => &self.fields,
             After::Mask(masked) => masked,
         };
-        list.iter().any(|f| covers(f, path))
+        let states = |is: &std::collections::BTreeMap<String, String>, text: &str| {
+            is.iter()
+                .filter(|(field, _)| covers(field, &d.path))
+                .all(|(_, want)| want == text)
+        };
+        list.iter().any(|f| covers(f, &d.path))
+            && states(&self.theirs_is, &d.theirs)
+            && states(&self.ours_is, &d.ours)
     }
 }

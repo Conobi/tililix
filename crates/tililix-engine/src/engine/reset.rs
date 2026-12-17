@@ -16,6 +16,8 @@ pub(crate) struct RisReport {
     pub(crate) title_cleared: bool,
     /// A working directory was set: the host must be told it is empty.
     pub(crate) pwd_cleared: bool,
+    /// A progress bar was shown: the host must be told to remove it.
+    pub(crate) progress_removed: bool,
 }
 
 /// RIS, state half: the primary screen, every mode at its default, default margins and tab stops,
@@ -27,6 +29,7 @@ pub(crate) fn ris(term: &mut Term, cfg: &TermConfig) -> RisReport {
         sync_changed: term.modes.get(Mode::SyncOutput),
         title_cleared: !term.title.is_empty(),
         pwd_cleared: !term.pwd.is_empty(),
+        progress_removed: term.progress_shown,
     };
     let mut colours = core::mem::replace(&mut term.colours, Colours::new(cfg.colours));
     colours.reset_to(cfg.colours);
@@ -57,6 +60,7 @@ pub(crate) fn decstr(term: &mut Term) {
         shell_redraws_prompt: _, // DECSTR keeps the OSC 133 redraw option.
         modify_other_keys_2,
         previous_char: _,
+        progress_shown: _, // DECSTR leaves a progress bar shown.
         scratch: _,
     } = term;
     let defaults = modes.defaults().set();

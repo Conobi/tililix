@@ -42,12 +42,15 @@ pub(crate) struct Row {
     pub(super) changed_at: u64,
 }
 
+/// A blank row is `SIMPLE` and `PLAIN_TEXT` and holds no wide cell or spacer head.
+const BLANK_FLAGS: RowFlags = RowFlags::EMPTY.with_simple(true).with_plain_text(true);
+
 impl Row {
     /// A blank `SIMPLE` row of `cols` cells.
     pub(super) fn blank(cols: u16, uid: RowUid, stamp: u64) -> Row {
         Row {
             cells: vec![Cell::EMPTY; usize::from(cols)].into_boxed_slice(),
-            flags: RowFlags::EMPTY.with_simple(true),
+            flags: BLANK_FLAGS,
             extent: 0,
             text_style: StyleId::DEFAULT,
             uid,
@@ -79,7 +82,7 @@ impl Row {
         self.extent
     }
 
-    /// The one style of a `SIMPLE` row.
+    /// The one style of a `SIMPLE` or `PLAIN_TEXT` row.
     pub(crate) fn text_style(&self) -> StyleId {
         self.text_style
     }
@@ -115,7 +118,7 @@ impl Row {
     /// Back to a blank `SIMPLE` row, identity untouched (the pool clears rows this way).
     pub(super) fn clear(&mut self) {
         self.cells.fill(Cell::EMPTY);
-        self.flags = RowFlags::EMPTY.with_simple(true);
+        self.flags = BLANK_FLAGS;
         self.extent = 0;
         self.text_style = StyleId::DEFAULT;
     }
@@ -185,12 +188,36 @@ impl<'a> RowMut<'a> {
         }
     }
 
+    /// The row is no longer `SIMPLE` nor `PLAIN_TEXT`: a writer that cannot vouch for plain text calls this.
+    /// Neither bit is a chain flag, so the flags are stored directly (no `live_epoch` check).
+    // Two flag stores called from every writer's tail: inlined so the hot print loops pay no call.
+    #[inline]
+    pub(super) fn demote(&mut self) {
+        self.row.flags = self.row.flags.with_simple(false).with_plain_text(false);
+    }
+
+    /// A blank cell was written inside the extent: a row whose text has a style cannot call it plain.
+    // One compare and a flag store on the per-cell blank path: inlined for the same reason as `demote`.
+    #[inline]
+    pub(super) fn note_blank(&mut self) {
+        if self.row.text_style != StyleId::DEFAULT {
+            self.demote();
+        }
+    }
+
+    /// Records that a wide or tail cell now sits on the row (the `HAS_WIDE` hint).
+    pub(super) fn note_wide(&mut self) {
+        if !self.row.flags.has_wide() {
+            self.update_flags(|f| f.with_has_wide(true));
+        }
+    }
+
     /// The whole row blank in the default style: a blank `SIMPLE` row, flags reset.
     pub(super) fn reset_blank(&mut self) {
         self.row.cells.fill(Cell::EMPTY);
         self.row.extent = 0;
         self.row.text_style = StyleId::DEFAULT;
-        self.set_flags(RowFlags::EMPTY.with_simple(true));
+        self.set_flags(BLANK_FLAGS);
     }
 
     /// The whole row blank in `style`: background-filled, `extent = cols`, flags reset.

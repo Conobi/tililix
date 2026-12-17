@@ -74,7 +74,12 @@ fn run(steps: &[(Op, bool)]) -> Result<(), String> {
     let mut v = VRig::new(5, 12);
     let (mut a, mut b) = (Frame::new(), Frame::new());
     let mut n = 0_u32;
+    // The host anchor of the last `At` request: freed before the next step, because a screen holds only a few.
+    let mut held = None;
     for (i, (op, every)) in steps.iter().enumerate() {
+        if let Some(anchor) = held.take() {
+            v.h.s.untrack(anchor);
+        }
         let request = match op {
             Op::Line(len) => {
                 n += 1;
@@ -102,6 +107,7 @@ fn run(steps: &[(Op, bool)]) -> Result<(), String> {
             Op::CaptureAt { line, window } | Op::DropAt { line, window } => {
                 let lines = v.h.s.history_state().lines.max(1);
                 let anchor = v.anchor_on_line(u64::from(*line) % lines);
+                held = Some(anchor);
                 ViewRequest::at(anchor, *window)
             }
         };
@@ -129,6 +135,26 @@ fn run(steps: &[(Op, bool)]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Seventeen steps that each take a host anchor once ran the screen out of them: the seed of a failure the
+/// property found at a high case count.
+#[test]
+fn many_anchor_taking_steps_do_not_run_the_screen_out_of_anchors() {
+    let at = |drop: bool| {
+        let (line, window) = (0, 1);
+        if drop {
+            Op::DropAt { line, window }
+        } else {
+            Op::CaptureAt { line, window }
+        }
+    };
+    let drops = [
+        true, true, false, false, true, true, false, false, true, false, false, false, true, false,
+        false, false, false,
+    ];
+    let steps: Vec<(Op, bool)> = drops.iter().map(|d| (at(*d), false)).collect();
+    assert_eq!(run(&steps), Ok(()));
 }
 
 proptest! {

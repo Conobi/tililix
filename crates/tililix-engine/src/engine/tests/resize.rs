@@ -385,3 +385,32 @@ fn a_fixed_resize_sequence_across_both_screens_keeps_the_invariants() {
         assert_eq!(rig.invariants(), Ok(()), "{rows}x{cols}");
     }
 }
+
+#[test]
+fn growing_the_alternate_screen_leaves_its_text_and_ends_its_soft_wraps() {
+    let mut rig = Rig::new(4, 6);
+    let wrapped = |rig: &Rig| {
+        rig.screens()
+            .get(ScreenKey::Alternate)
+            .grid()
+            .row_flags(0)
+            .wrap()
+    };
+    rig.feed(b"\x1b[?1049habcdefghij\x1b[1;1H");
+    assert!(wrapped(&rig));
+    assert!(rig.resize(4, 10).is_ok());
+    assert_eq!(rig.rows_text(), ["abcdef", "ghij", "", ""]);
+    assert!(!wrapped(&rig), "the row no longer ends where it wrapped");
+    assert!(rig.resize(4, 3).is_ok());
+    assert_eq!(rig.rows_text(), ["abc", "ghi", "", ""]);
+}
+
+#[test]
+fn growing_a_screen_without_reflow_ends_its_soft_wraps() {
+    let mut rig = Rig::new(4, 6);
+    rig.feed(b"abcdefghij\x1b[?7l");
+    assert!(rig.row_wrapped(0));
+    assert!(rig.resize(4, 10).is_ok());
+    assert_eq!(rig.rows_text(), ["abcdef", "ghij", "", ""]);
+    assert!(!rig.row_wrapped(0));
+}

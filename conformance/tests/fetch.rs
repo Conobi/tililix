@@ -183,3 +183,50 @@ fn a_tampered_cached_archive_is_not_trusted() {
     ensure(&pin(&archive), &cache, &dl).unwrap();
     assert_eq!(dl.1.get(), 2);
 }
+
+fn refused(archive: Vec<u8>, tag: &str) -> String {
+    ensure(&pin(&archive), &scratch(tag), &Fixed(archive, Cell::new(0))).unwrap_err()
+}
+
+#[test]
+fn archive_with_dotdot_entry_is_refused() {
+    let err = refused(tar_gz(&[("pkg/../../x", b"boom")]), "dotdot");
+    assert!(err.contains("escape") || err.contains("unsafe"), "{err}");
+}
+
+#[test]
+fn archive_with_absolute_entry_is_refused() {
+    let err = refused(tar_gz(&[("/tmp/tililix-abs-entry", b"boom")]), "absolute");
+    assert!(err.contains("escape") || err.contains("unsafe"), "{err}");
+    assert!(!Path::new("/tmp/tililix-abs-entry").exists());
+}
+
+#[test]
+fn archive_with_symlink_entry_is_refused() {
+    let enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    let mut b = tar::Builder::new(enc);
+    let mut h = tar::Header::new_gnu();
+    h.as_old_mut().name[..4].copy_from_slice(b"link");
+    h.set_entry_type(tar::EntryType::Symlink);
+    h.set_link_name("/etc/passwd").unwrap();
+    h.set_size(0);
+    h.set_cksum();
+    b.append(&h, &b""[..]).unwrap();
+    let archive = b.into_inner().unwrap().finish().unwrap();
+    assert!(refused(archive, "symlink").contains("links"));
+}
+
+#[test]
+fn archive_over_the_size_cap_is_refused() {
+    let big = vec![0u8; 65 * 1024 * 1024];
+    let err = refused(tar_gz(&[("big", &big)]), "bigsize");
+    assert!(err.contains("cap"), "{err}");
+}
+
+#[test]
+fn archive_over_the_entry_cap_is_refused() {
+    let names: Vec<String> = (0..5001).map(|i| format!("f{i}")).collect();
+    let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b""[..])).collect();
+    let err = refused(tar_gz(&entries), "manyentries");
+    assert!(err.contains("cap"), "{err}");
+}

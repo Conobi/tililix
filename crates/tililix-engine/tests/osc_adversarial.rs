@@ -305,7 +305,7 @@ proptest! {
         parts in proptest::collection::vec(
             prop_oneof![
                 proptest::sample::select(SEQS.to_vec()).prop_map(<[u8]>::to_vec),
-                proptest::collection::vec(any::<u8>().prop_filter("C0 controls but ESC", |b| *b < 0x20 && *b != 0x1b), 0..30),
+                proptest::collection::vec((0u8..0x1f).prop_map(|b| if b >= 0x1b { b + 1 } else { b }), 0..30),
             ],
             1..8,
         ),

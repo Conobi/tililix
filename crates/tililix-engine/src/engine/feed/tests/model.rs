@@ -5,6 +5,9 @@ use crate::engine::{Engine, EngineConfig};
 use crate::storage::Size;
 use proptest::prelude::*;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 #[derive(Clone, Debug)]
 enum Op {
     Read(u8),
@@ -125,7 +128,7 @@ proptest! {
     #[test]
     fn replies_follow_the_model(ops in prop::collection::vec(op(), 1..60)) {
         // Catches: any reorder, loss or double resolution of a reply slot (RIS, cancel, answer, consume).
-        let mut cfg = EngineConfig::new(Size { rows: 4, cols: 10 });
+        let mut cfg = EngineConfig::new(Size { rows: 4, cols: 10 }, SEED);
         cfg.clipboard = ClipboardPolicy { write: true, read: ReadPolicy::Ask };
         let mut e = Engine::with_config(cfg).expect("engine");
         let mut fx = Effects::new(DrainBudget::DEFAULT);

@@ -1,17 +1,17 @@
 //! The `conformance` commands. Hand-parsed on purpose: five commands do not justify a parser crate.
 
 use std::path::Path;
-use std::time::Duration;
 
 use crate::compare::{compare, render_failure, CompareOpts, Outcome};
 use crate::corpus::streams;
+use crate::differential::Tier;
 use crate::divergence::DivergenceFile;
 use crate::engine::EngineSubject;
-use crate::esctest::{check_gate, parse_log, stable, BaselineFile, KnownFile};
+use crate::esctest_runs::{self, judge, run_many, Which};
 use crate::fetch::{cache_root, ensure, parse_pins, Curl};
+use crate::gate::{run_gate, Check, Verdict};
 use crate::mutant::{Mutant, MutantSubject};
 use crate::oracle::OracleSubject;
-use crate::runner::{esctest_dir, find_python, run_esctest, EsctestConfig};
 use crate::scratch::Scratch;
 use crate::speed::{run_speed, speed_child, GateVerdict};
 use crate::subject::SubjectNew;
@@ -22,11 +22,13 @@ const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const USAGE: &str = "usage: conformance <command>
   run --self [--tier smoke|full] [--corpus GLOB]   compare the oracle with itself over the corpora
   run --engine [--tier smoke|full] [--corpus GLOB] compare the oracle with the engine over the corpora
-  esctest --subject oracle [--runs N] [--write-baseline]
+  esctest --subject oracle|engine [--runs N] [--write-baseline]
   speed [--switch-gate]                            instruction counts per shape (needs perf counters)
   speed-child --subject S --input FILE [--rows R --cols C]
   fetch [NAME]                                     download and verify the pinned archives
   minimise --mutant NAME FILE [--rows R --cols C]  shrink a mismatch to a pasteable case
+  gate [--smoke|--full|--nightly] [--first-run] [--only a,b,..] [--grammar-streams N]
+                                                   the switch gate: five checks, PASS only when all hold
 exit status: 0 ok, 1 a check failed, 2 usage";
 
 /// Parsed `--flag value` pairs and bare words.
@@ -35,7 +37,9 @@ struct Args {
     words: Vec<String>,
 }
 
-const VALUE_FLAGS: [&str; 10] = [
+const VALUE_FLAGS: [&str; 12] = [
+    "--only",
+    "--grammar-streams",
     "--tier",
     "--corpus",
     "--subject",
@@ -47,7 +51,16 @@ const VALUE_FLAGS: [&str; 10] = [
     "--shape-len",
     "--name",
 ];
-const BOOL_FLAGS: [&str; 4] = ["--self", "--engine", "--write-baseline", "--switch-gate"];
+const BOOL_FLAGS: [&str; 8] = [
+    "--self",
+    "--engine",
+    "--write-baseline",
+    "--switch-gate",
+    "--smoke",
+    "--full",
+    "--nightly",
+    "--first-run",
+];
 
 fn parse(args: &[String]) -> Result<Args, String> {
     let (mut flags, mut words) = (Vec::new(), Vec::new());
@@ -116,6 +129,10 @@ pub fn run(args: &[String]) -> u8 {
         println!("{USAGE}");
         return 0;
     }
+    if args.get(1).is_some_and(|a| a == "--help" || a == "-h") {
+        println!("{USAGE}");
+        return 0;
+    }
     let parsed = match parse(&args[1..]) {
         Ok(p) => p,
         Err(e) => {
@@ -130,6 +147,7 @@ pub fn run(args: &[String]) -> u8 {
         "speed-child" => cmd_speed_child(&parsed),
         "fetch" => cmd_fetch(&parsed),
         "minimise" => cmd_minimise(&parsed),
+        "gate" => cmd_gate(&parsed),
         other => Err(Fail::Usage(format!(
             "unknown or not yet available command {other}"
         ))),
@@ -185,8 +203,8 @@ fn cmd_run(a: &Args) -> Result<(), Fail> {
         let mut div = DivergenceFile::default();
         let make = || {
             (
-                OracleSubject::new(s.size, &SubjectConfig::default()),
-                OracleSubject::new(s.size, &SubjectConfig::default()),
+                OracleSubject::new(s.size, &s.config()),
+                OracleSubject::new(s.size, &s.config()),
             )
         };
         match compare(&mut { make }, &s.bytes, &mut div, &opts) {
@@ -223,8 +241,8 @@ fn run_engine(chosen: &[&crate::corpus::Stream]) -> Result<(), Fail> {
         let mut div = DivergenceFile::parse(&text)?;
         let make = || {
             (
-                OracleSubject::new(s.size, &SubjectConfig::default()),
-                EngineSubject::new(s.size, &SubjectConfig::default()),
+                OracleSubject::new(s.size, &s.config()),
+                EngineSubject::new(s.size, &s.config()),
             )
         };
         match compare(&mut { make }, &s.bytes, &mut div, &opts) {
@@ -262,65 +280,33 @@ fn run_engine(chosen: &[&crate::corpus::Stream]) -> Result<(), Fail> {
     Ok(())
 }
 
-fn pin(name: &str) -> Result<crate::fetch::Pin, String> {
-    let text =
-        std::fs::read_to_string(Path::new(ROOT).join("pins.toml")).map_err(|e| e.to_string())?;
-    parse_pins(&text)?
-        .into_iter()
-        .find(|p| p.name == name)
-        .ok_or_else(|| format!("no pin named {name}"))
-}
-
 fn scratch(tag: &str) -> Result<Scratch, String> {
     Scratch::create(&std::env::temp_dir(), tag)
 }
 
 fn cmd_esctest(a: &Args) -> Result<(), Fail> {
-    if a.get("--subject").unwrap_or("oracle") != "oracle" {
+    let which = match a.get("--subject").unwrap_or("oracle") {
+        "oracle" => Which::Oracle,
+        "engine" => Which::Engine,
+        other => return Err(Fail::Usage(format!("--subject {other}: oracle or engine"))),
+    };
+    let write = a.has("--write-baseline");
+    if write && which == Which::Engine {
         return Err(Fail::Usage(
-            "only --subject oracle exists until the engine subject lands".into(),
+            "--write-baseline records the oracle's passing set: use --subject oracle".into(),
         ));
     }
-    let write = a.has("--write-baseline");
     let runs: usize = a.num("--runs", if write { 3 } else { 1 })?;
     if write && runs < 3 {
         return Err(Fail::Usage(
             "--write-baseline needs --runs 3 or more: a baseline must be stable".into(),
         ));
     }
-    let pin = pin("esctest2")?;
-    let tree = ensure(&pin, &cache_root()?, &Curl)?;
-    let python = find_python().ok_or_else(|| "python3 is not on PATH".to_owned())?;
-    let mut results = Vec::new();
-    for i in 0..runs {
-        let dir = scratch(&format!("esctest{i}"))?;
-        let cfg = EsctestConfig {
-            python: python.clone(),
-            dir: esctest_dir(&tree, &pin.commit),
-            scratch: dir.path().to_owned(),
-            deadline: Duration::from_secs(900),
-        };
-        let mut subject = OracleSubject::new(
-            Size::new(25, 80),
-            &SubjectConfig {
-                xt_checksum_extension: Some(23),
-                ..SubjectConfig::default()
-            },
-        );
-        let log = run_esctest::<_, NoSource>(&mut subject, None, &cfg)?;
-        let r = parse_log(&log)?;
-        println!(
-            "run {}: {} passed, {} known or skipped, {} failed",
-            i + 1,
-            r.passed.len(),
-            r.other,
-            r.failed.len()
-        );
-        results.push(r);
-    }
-    stable(&results)?;
+    let root = Path::new(ROOT);
+    let results = run_many(root, which, runs)?;
     let passed = &results[0].passed;
     if write {
+        let pin = esctest_runs::pin(root, "esctest2")?;
         let mut text = format!(
             "# The libghostty oracle's passing esctest2 tests at the pinned commit, from {runs} identical runs\n# (`conformance esctest --subject oracle --runs 3 --write-baseline`). Generated: do not edit.\ncommit = \"{}\"\npassed = [\n",
             pin.commit
@@ -329,39 +315,13 @@ fn cmd_esctest(a: &Args) -> Result<(), Fail> {
             text.push_str(&format!("  \"{name}\",\n"));
         }
         text.push_str("]\n");
-        std::fs::write(Path::new(ROOT).join("esctest-baseline.toml"), text)
-            .map_err(|e| e.to_string())?;
+        std::fs::write(root.join("esctest-baseline.toml"), text).map_err(|e| e.to_string())?;
         println!("wrote esctest-baseline.toml ({} tests)", passed.len());
         return Ok(());
     }
-    let baseline = BaselineFile::parse(
-        &std::fs::read_to_string(Path::new(ROOT).join("esctest-baseline.toml"))
-            .map_err(|e| e.to_string())?,
-    )?;
-    let known = KnownFile::parse(
-        &std::fs::read_to_string(Path::new(ROOT).join("esctest-known.toml"))
-            .map_err(|e| e.to_string())?,
-    )?;
-    let errors = check_gate(&baseline, &pin.commit, &results[0], &known);
-    if errors.is_empty() {
-        println!(
-            "esctest: holds ({} passed, baseline {})",
-            passed.len(),
-            baseline.passed.len()
-        );
-        Ok(())
-    } else {
-        Err(Fail::Check(errors.join("\n")))
-    }
-}
-
-/// Placeholder source type for runs that need no interceptor.
-struct NoSource;
-
-impl<S: crate::subject::Subject> crate::intercept::ChecksumSource<S> for NoSource {
-    fn checksum(&mut self, _: &mut S, _: crate::intercept::RawRect, _: u8) -> u16 {
-        0
-    }
+    let verdict = judge(root, &results[0])?;
+    println!("esctest: holds ({verdict})");
+    Ok(())
 }
 
 fn cmd_speed(a: &Args) -> Result<(), Fail> {
@@ -442,5 +402,70 @@ fn cmd_minimise(a: &Args) -> Result<(), Fail> {
             println!("no unexplained difference: {other:?}");
             Ok(())
         }
+    }
+}
+
+fn cmd_gate(a: &Args) -> Result<(), Fail> {
+    let tier = match (a.has("--smoke"), a.has("--full"), a.has("--nightly")) {
+        (false, false, false) | (false, true, false) => Tier::Full,
+        (true, false, false) => Tier::Smoke,
+        (false, false, true) => Tier::Nightly,
+        _ => {
+            return Err(Fail::Usage(
+                "--smoke, --full and --nightly are exclusive".into(),
+            ))
+        }
+    };
+    let only = match a.get("--only") {
+        None => None,
+        Some(list) => {
+            let mut checks = Vec::new();
+            for l in list.split(',') {
+                let mut chars = l.chars();
+                match (chars.next().and_then(Check::from_letter), chars.next()) {
+                    (Some(c), None) => checks.push(c),
+                    _ => {
+                        return Err(Fail::Usage(format!(
+                            "--only {list}: letters a to e, comma separated"
+                        )))
+                    }
+                }
+            }
+            Some(checks)
+        }
+    };
+    let grammar: Option<usize> = match a.get("--grammar-streams") {
+        None => None,
+        Some(v) => Some(
+            v.parse()
+                .map_err(|_| Fail::Usage(format!("--grammar-streams {v:?} is not a number")))?,
+        ),
+    };
+    let first_run = a.has("--first-run");
+    let root = Path::new(ROOT);
+    let repo = root.parent().unwrap_or(root);
+    let mut eval = |c: Check| match c {
+        Check::A => gate_a(root),
+        Check::B => crate::differential::gate_b(root, tier, grammar, first_run),
+        Check::C => crate::gate::run_suites(repo, &crate::gate::shuttle_target(repo)),
+        Check::D => crate::differential::gate_d(root, tier, grammar),
+        Check::E => crate::gate::run_speed(repo),
+    };
+    let report = run_gate(&mut eval, only.as_deref());
+    print!("{}", report.render());
+    if report.pass() {
+        Ok(())
+    } else {
+        Err(Fail::Check("the gate does not hold".into()))
+    }
+}
+
+fn gate_a(root: &Path) -> Verdict {
+    match run_many(root, Which::Engine, 1) {
+        Ok(runs) => match judge(root, &runs[0]) {
+            Ok(detail) => Verdict::Pass(detail),
+            Err(why) => Verdict::Fail(why.replace('\n', "; ")),
+        },
+        Err(why) => Verdict::Fail(why),
     }
 }

@@ -1,0 +1,8 @@
+# instructions:u per input byte of hostile parser input, recorded locally
+cr=58.001
+crlf_cr=58.001
+cr_edge=12.897
+csi_open=81.500
+csi_alt=56.625
+csi_33=48.669
+csi_semis=40.548

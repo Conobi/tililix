@@ -1,0 +1,121 @@
+# Kitty graphics and clipboard cases, compared between libghostty-vt and the engine.
+
+[[case]]
+name = "kitty-frame-added"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,q=2;CQkJ/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-frame-sized-and-gapped"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,z=40,q=2;AP8A/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-frame-with-an-offset"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=2,v=1,q=2;AP8A/wD/AP8=\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,x=1,y=0,q=2;AQID/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-animate-start-loop"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,q=2;CQkJ/w==\u001b\\\u001b_Ga=a,i=1,s=3,v=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-animate-stop"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=a,i=1,s=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-animate-unknown-image"
+rows = 10
+cols = 30
+input = "\u001b_Ga=a,i=77,s=3\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-compose-copy"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,q=2;CQkJ/w==\u001b\\\u001b_Ga=c,i=1,r=1,c=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-compose-reply-names-the-frame"
+note = ""
+
+[[case]]
+name = "kitty-compose-unknown-frame"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=c,i=1,r=5,c=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-compose-error-names-the-frame"
+note = ""
+
+[[case]]
+name = "kitty-frame-of-an-unknown-image"
+rows = 10
+cols = 30
+input = "\u001b_Ga=f,i=88,f=32,s=1,v=1;AP8A/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-chunked-frame"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,m=1,q=2;AP8A\u001b\\\u001b_Gm=0,q=2;/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-png-frame"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=100,q=2;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgZWP/DwABOAESgJLS1QAAAABJRU5ErkJggg==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-frames"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=f,i=1,f=32,s=1,v=1,q=2;AP8A/w==\u001b\\\u001b_Ga=d,d=f,i=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""

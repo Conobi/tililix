@@ -108,7 +108,7 @@ fn run(steps: &[(u8, u8, u8, u8, u8)]) -> AnimStats {
         .validated()
         .expect("valid limits");
     let pool = GraphicsPool::new(limits.pool_bytes());
-    let cfg = GraphicsConfig::new(pool.clone(), limits);
+    let cfg = GraphicsConfig::try_new(pool.clone(), limits).expect("valid limits");
     let mut state = GraphicsState::new(&cfg, ScreenKey::Primary);
     let mut scr = FakeScreen::new(24, 80, (10, 20));
     let mut streams = KittyStreams::new(&cfg.limits);

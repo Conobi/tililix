@@ -110,6 +110,11 @@ pub trait Subject {
     fn events(&mut self) -> Vec<NormEvent>;
     /// The current grid size.
     fn size(&self) -> Size;
+    /// The size a program asked the host for (`CSI 8 t`) since the last call, if the subject reports
+    /// one. Only a pty-driven run acts on it; the stream comparisons never do.
+    fn take_resize_request(&mut self) -> Option<Size> {
+        None
+    }
     /// L0 and L1 state; the replies, events and probes are filled by [`Subject::dump`].
     fn read_state(&mut self, level: Level) -> StateDump;
     /// A new instance with the same configuration and mutation, the initial size and nothing fed.

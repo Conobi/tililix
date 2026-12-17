@@ -4,6 +4,11 @@ use std::collections::BTreeSet;
 
 use serde::Deserialize;
 
+/// The most log text one esctest2 run may produce.
+pub const MAX_LOG_BYTES: usize = 8 * 1024 * 1024;
+/// The most tests one esctest2 log may start.
+pub const MAX_RESULT_LINES: usize = 20_000;
+
 /// What one esctest2 run reported.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LogResult {
@@ -26,6 +31,15 @@ fn number(token: &str) -> Option<usize> {
 /// When the run did not finish (no summary line), a test ran twice, or the summary counts
 /// disagree with the per-test lines.
 pub fn parse_log(text: &str) -> Result<LogResult, String> {
+    if text.len() > MAX_LOG_BYTES {
+        return Err(format!(
+            "the log is {} bytes, over the {MAX_LOG_BYTES}-byte cap",
+            text.len()
+        ));
+    }
+    if text.lines().filter(|l| l.starts_with("Run test: ")).count() > MAX_RESULT_LINES {
+        return Err(format!("the log starts more than {MAX_RESULT_LINES} tests"));
+    }
     let mut r = LogResult::default();
     let (mut seen, mut current) = (BTreeSet::new(), None::<String>);
     let mut summary = None;
@@ -160,6 +174,8 @@ pub fn check_gate(
 pub struct KnownEntry {
     pub test: String,
     pub reason: String,
+    /// The id of the `divergences.toml` entry that explains the failure.
+    pub divergence: String,
     pub authority: String,
     pub decided: String,
 }

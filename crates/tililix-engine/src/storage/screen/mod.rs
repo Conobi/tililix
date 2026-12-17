@@ -61,6 +61,9 @@ pub struct Screen {
 
 impl Screen {
     /// A blank screen; history starts on for the primary and is never available on the alternate.
+    ///
+    /// Its freeze palette hashes with a fixed key until a [`ScreenSet`] keys it from its tables' secret
+    /// seed, so a standalone screen is for trusted data (tests, tools).
     pub fn new(key: ScreenKey, size: Size) -> Result<Screen, SizeError> {
         let mut grid = Grid::new(size)?;
         grid.tune_spare(DEFAULT_PENDING_BYTES);
@@ -86,6 +89,11 @@ impl Screen {
             above: std::cell::RefCell::new(None),
             above_builds: std::cell::Cell::new(0),
         })
+    }
+
+    /// Hands the screen the live tables' palette key; called once, before the first write.
+    pub(crate) fn set_core_key(&mut self, key: crate::storage::style::CoreKey) {
+        self.frozen.set_core_key(key);
     }
 
     /// Which screen this is.

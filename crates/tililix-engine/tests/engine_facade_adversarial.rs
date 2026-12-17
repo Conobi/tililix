@@ -16,20 +16,23 @@ use tililix_engine::parser::ValidatedLimits;
 use tililix_engine::storage::batch::MaintainBudget;
 use tililix_engine::storage::{BlockCache, Size, MIN_CACHE_BYTES};
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 const READ: &[u8] = b"\x1b_Ga=t,t=f,f=32,s=1,v=1,i=1;L3RtcC94\x1b\\";
 const PNG_READ: &[u8] = b"\x1b_Ga=t,t=f,f=100,i=1;L3RtcC94\x1b\\";
 
 fn engine(rows: u16, cols: u16) -> Engine {
-    Engine::with_config(EngineConfig::new(Size { rows, cols })).expect("engine")
+    Engine::with_config(EngineConfig::new(Size { rows, cols }, SEED)).expect("engine")
 }
 
 fn graphics_engine(rows: u16, cols: u16) -> Engine {
     let limits = GraphicsLimits::default().validated().expect("limits");
-    let mut cfg = HostConfig::product(Size { rows, cols });
-    cfg.graphics = Some(GraphicsConfig::new(
-        GraphicsPool::new(limits.pool_bytes()),
-        limits,
-    ));
+    let mut cfg = HostConfig::product_seeded(Size { rows, cols }, SEED);
+    cfg.graphics = Some(
+        GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+            .expect("valid limits"),
+    );
     cfg.live.file_mediums = FileMediums::On;
     Engine::new(HostInfo::new(cfg).expect("host"), ValidatedLimits::DEFAULT)
 }
@@ -149,7 +152,7 @@ fn update_host_absurd_values_change_nothing() {
     let mut e = engine(4, 10);
     let live = HostLive {
         cell_px: (u32::MAX, 0),
-        ..HostConfig::product(Size { rows: 4, cols: 10 }).live
+        ..HostConfig::product_seeded(Size { rows: 4, cols: 10 }, SEED).live
     };
     for _ in 0..1000 {
         assert!(e.update_host(live).is_err());
@@ -204,12 +207,12 @@ fn stream_interleavings_never_cross_machines() {
             .flat_map(|&i| pieces[i].iter().copied())
             .collect();
         for cut in 0..=joined.len() {
-            let mut cfg = HostConfig::product(Size { rows: 4, cols: 10 });
+            let mut cfg = HostConfig::product_seeded(Size { rows: 4, cols: 10 }, SEED);
             let limits = GraphicsLimits::default().validated().expect("limits");
-            cfg.graphics = Some(GraphicsConfig::new(
-                GraphicsPool::new(limits.pool_bytes()),
-                limits,
-            ));
+            cfg.graphics = Some(
+                GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+                    .expect("valid limits"),
+            );
             cfg.live.clipboard = ClipboardPolicy {
                 write: true,
                 read: ReadPolicy::Deny,
@@ -287,7 +290,7 @@ fn resize_while_suspended_cancels_then_resizes() {
 
 #[test]
 fn cancel_all_with_a_full_queue_keeps_order_through_the_real_apply() {
-    let mut cfg = HostConfig::product(Size { rows: 4, cols: 10 });
+    let mut cfg = HostConfig::product_seeded(Size { rows: 4, cols: 10 }, SEED);
     cfg.live.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,

@@ -18,7 +18,10 @@ use tililix_engine::engine::rig::Rig;
 use tililix_engine::storage::{MAX_CLUSTER_BYTES, MAX_CLUSTER_SCALARS};
 use tililix_engine::unicode::{ClusterLimits, WidthMode};
 
-const LIMITS: ClusterLimits = ClusterLimits { max_scalars: MAX_CLUSTER_SCALARS, max_bytes: MAX_CLUSTER_BYTES };
+const LIMITS: ClusterLimits = ClusterLimits {
+    max_scalars: MAX_CLUSTER_SCALARS,
+    max_bytes: MAX_CLUSTER_BYTES,
+};
 
 fn cols_for(text: &str) -> u16 {
     u16::try_from(text.chars().count() * 2 + 2).unwrap_or(u16::MAX)
@@ -39,12 +42,29 @@ fn oracle_cells(text: &str, mode: WidthMode) -> Vec<(String, u8)> {
     let cells = &d.screen[0].cells;
     // libghostty leaves the wide flag on a cell a VS15 narrowed in place, with no tail after it: a wide
     // head counts as wide only when a spacer tail follows.
-    let wide_with_tail = |i: usize| cells.get(i + 1).is_some_and(|n| n.width == Width::SpacerTail);
+    let wide_with_tail = |i: usize| {
+        cells
+            .get(i + 1)
+            .is_some_and(|n| n.width == Width::SpacerTail)
+    };
     cells
         .iter()
         .enumerate()
-        .filter(|(_, c)| !matches!(c.width, Width::SpacerTail | Width::SpacerHead) && !c.text.is_empty() && c.text != " ")
-        .map(|(i, c)| (c.text.clone(), if c.width == Width::Wide && wide_with_tail(i) { 2 } else { 1 }))
+        .filter(|(_, c)| {
+            !matches!(c.width, Width::SpacerTail | Width::SpacerHead)
+                && !c.text.is_empty()
+                && c.text != " "
+        })
+        .map(|(i, c)| {
+            (
+                c.text.clone(),
+                if c.width == Width::Wide && wide_with_tail(i) {
+                    2
+                } else {
+                    1
+                },
+            )
+        })
         .collect()
 }
 
@@ -63,17 +83,31 @@ fn engine_cells(text: &str, mode: WidthMode) -> Vec<(String, u8)> {
 fn reference_cells(text: &str, mode: WidthMode) -> Vec<(String, u8)> {
     mini_printer::print(text, mode, LIMITS)
         .into_iter()
-        .map(|s| (s.scalars.iter().filter_map(|&c| char::from_u32(c)).collect::<String>(), s.width))
+        .map(|s| {
+            (
+                s.scalars
+                    .iter()
+                    .filter_map(|&c| char::from_u32(c))
+                    .collect::<String>(),
+                s.width,
+            )
+        })
         .filter(|(t, _)| t != " ")
         .collect()
 }
 
 fn check(text: &str, mode: WidthMode) -> Result<(), String> {
-    let (o, e, r) = (oracle_cells(text, mode), engine_cells(text, mode), reference_cells(text, mode));
+    let (o, e, r) = (
+        oracle_cells(text, mode),
+        engine_cells(text, mode),
+        reference_cells(text, mode),
+    );
     if o == e && e == r {
         return Ok(());
     }
-    Err(format!("{mode:?} {text:?}\n  oracle    {o:?}\n  engine    {e:?}\n  reference {r:?}"))
+    Err(format!(
+        "{mode:?} {text:?}\n  oracle    {o:?}\n  engine    {e:?}\n  reference {r:?}"
+    ))
 }
 
 fn random_texts() -> Vec<String> {
@@ -82,7 +116,11 @@ fn random_texts() -> Vec<String> {
         .map(|_| {
             let len = 1 + rng.below(8);
             (0..len)
-                .filter_map(|_| char::from_u32(ALPHABET[usize::try_from(rng.below(ALPHABET.len() as u64)).unwrap_or(0)]))
+                .filter_map(|_| {
+                    char::from_u32(
+                        ALPHABET[usize::try_from(rng.below(ALPHABET.len() as u64)).unwrap_or(0)],
+                    )
+                })
                 .collect()
         })
         .collect()
@@ -109,7 +147,17 @@ fn random_texts_store_the_same_cells_as_libghostty() {
         .flat_map(|t| [WidthMode::Grapheme, WidthMode::Legacy].map(|m| check(t, m)))
         .filter_map(Result::err)
         .collect();
-    assert!(failures.is_empty(), "{} differences (first 5):\n{}", failures.len(), failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} differences (first 5):\n{}",
+        failures.len(),
+        failures
+            .iter()
+            .take(5)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
 
 #[test]
@@ -119,7 +167,12 @@ fn the_adversarial_texts_store_the_same_cells_as_libghostty() {
         .flat_map(|t| [WidthMode::Grapheme, WidthMode::Legacy].map(|m| check(t, m)))
         .filter_map(Result::err)
         .collect();
-    assert!(failures.is_empty(), "{} differences:\n{}", failures.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} differences:\n{}",
+        failures.len(),
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -127,7 +180,10 @@ fn a_full_cluster_receiving_fe0f_matches_the_reference_printer() {
     // The one place the cluster model may differ from libghostty: libghostty widens before its cap refuses the
     // 65th scalar. The engine follows the reference printer; the oracle's answer is printed for the record.
     let text = format!("\u{2764}{}\u{FE0F}", "\u{301}".repeat(70));
-    let (e, r) = (engine_cells(&text, WidthMode::Grapheme), reference_cells(&text, WidthMode::Grapheme));
+    let (e, r) = (
+        engine_cells(&text, WidthMode::Grapheme),
+        reference_cells(&text, WidthMode::Grapheme),
+    );
     assert_eq!(e, r);
     println!("oracle: {:?}", oracle_cells(&text, WidthMode::Grapheme));
 }

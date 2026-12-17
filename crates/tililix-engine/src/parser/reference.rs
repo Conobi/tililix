@@ -96,6 +96,7 @@ pub(crate) struct Reference<const P: usize> {
     pub(crate) leader: Option<Leader>,
     pub(crate) colons: u32,
     pub(crate) saw_colon: bool,
+    pub(crate) tail_empty: bool,
     pub(crate) seen: bool,
     pub(crate) esc_refused: bool,
     pub(crate) fin: u8,
@@ -149,6 +150,7 @@ impl<const P: usize> Reference<P> {
             leader: None,
             colons: 0,
             saw_colon: false,
+            tail_empty: false,
             seen: false,
             esc_refused: false,
             fin: 0,
@@ -338,6 +340,7 @@ impl<const P: usize> Reference<P> {
             false
         } else {
             self.params.push(0);
+            self.tail_empty = true;
             true
         }
     }
@@ -349,6 +352,7 @@ impl<const P: usize> Reference<P> {
         }
         let last = self.params.len() - 1;
         if b.is_ascii_digit() {
+            self.tail_empty = false;
             let wide = u32::from(self.params[last]) * 10 + u32::from(b - b'0');
             self.params[last] = wide.min(65535) as u16;
             return true;
@@ -398,9 +402,16 @@ impl<const P: usize> Reference<P> {
                 if self.saw_colon && b != b'm' {
                     self.stats.csi_colon_dropped += 1;
                 } else {
+                    let mut params = self.params.clone();
+                    if self.tail_empty
+                        && matches!(self.leader, Some(Leader::Eq | Leader::Gt | Leader::Lt))
+                        && b == b'u'
+                    {
+                        params.pop();
+                    }
                     out.push(Ev::Csi {
                         leader: self.leader,
-                        params: self.params.clone(),
+                        params,
                         colons: self.colons,
                         inter: self.inter.clone(),
                         fin: b,
@@ -637,6 +648,7 @@ impl<const P: usize> Reference<P> {
         r.leader = p.csi.leader;
         r.colons = p.csi.colons;
         r.saw_colon = p.csi.saw_colon;
+        r.tail_empty = p.csi.tail_empty;
         r.seen = p.state == State::CsiParam || p.csi.leader.is_some();
         r.esc_refused = p.csi.refused;
         r.fin = p.csi.final_byte;

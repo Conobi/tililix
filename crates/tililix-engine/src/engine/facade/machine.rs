@@ -8,8 +8,8 @@ use super::host::{HostInfo, HostLive};
 use super::streams::{with_host, QueueSink};
 use crate::clipboard::{ClipboardPolicy, ClipboardStreams};
 use crate::effects::{
-    Answer, Da1, Effects, Reply, ReplyQueue, RequestId, RequestKind, RequestTable, Resolution,
-    Taken,
+    Answer, Da1, Effects, ProgressState, Reply, ReplyQueue, RequestId, RequestKind, RequestTable,
+    Resolution, Taken,
 };
 use crate::engine::feed::Answered;
 use crate::engine::modes::Mode;
@@ -58,6 +58,8 @@ fn bump(counter: &mut u64) {
 
 /// Everything an apply reads and writes besides the parser and the decoder.
 pub(crate) struct Machine {
+    /// The table hash seed this machine was built with.
+    pub(crate) seed: std::num::NonZeroU64,
     pub(crate) term: Term,
     pub(crate) screens: ScreenSet,
     pub(crate) cfg: TermConfig,
@@ -104,7 +106,7 @@ impl Machine {
             cursor: c.default_cursor,
             colours: c.live.colours,
         };
-        let mut screens = ScreenSet::new(c.size, c.tables, c.seed)?;
+        let mut screens = ScreenSet::new(c.size, c.tables, c.seed.get())?;
         screens
             .get_mut(ScreenKey::Primary)
             .set_history_mode(c.history);
@@ -123,6 +125,7 @@ impl Machine {
         graphics.cell_px = c.live.cell_px;
         graphics.mediums = c.live.file_mediums;
         Ok(Machine {
+            seed: c.seed,
             term: Term::new(&term_cfg),
             screens,
             cfg: term_cfg,
@@ -299,6 +302,9 @@ impl Machine {
         }
         if report.pwd_cleared {
             fx.set_pwd(Vec::new());
+        }
+        if report.progress_removed {
+            fx.set_progress(ProgressState::Remove);
         }
     }
 

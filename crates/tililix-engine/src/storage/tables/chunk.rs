@@ -160,6 +160,16 @@ impl<T: Clone + Send + Sync + Payload + 'static> Slab<T> {
             .filter_map(|(i, _)| u32::try_from(i).ok().and_then(|id| self.get(id)))
     }
 
+    /// Ids of every live entry but the reserved one.
+    pub(crate) fn live_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.live
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|(_, live)| **live)
+            .filter_map(|(i, _)| u32::try_from(i).ok())
+    }
+
     pub(crate) fn live_flags(&self) -> &[bool] {
         &self.live
     }

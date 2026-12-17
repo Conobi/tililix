@@ -3,6 +3,9 @@ use crate::clipboard::{ClipboardPolicy, ReadPolicy};
 use crate::effects::{Answer, FileAnswer};
 use crate::graphics::response::KittyMessage;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 const PNG_READ: &[u8] = b"\x1b_Ga=t,t=f,f=100,i=1;L3RtcC94\x1b\\";
 
 #[test]
@@ -148,11 +151,11 @@ fn the_inactive_screens_images_are_evicted_when_the_pane_limit_needs_room() {
 #[test]
 fn a_kitty_apc_between_two_allowed_clipboard_writes_leaves_both_intact() {
     let limits = GraphicsLimits::default().validated().expect("limits");
-    let mut cfg = HostConfig::product(Size { rows: 4, cols: 10 });
-    cfg.graphics = Some(GraphicsConfig::new(
-        GraphicsPool::new(limits.pool_bytes()),
-        limits,
-    ));
+    let mut cfg = HostConfig::product_seeded(Size { rows: 4, cols: 10 }, SEED);
+    cfg.graphics = Some(
+        GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+            .expect("valid limits"),
+    );
     cfg.live.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Deny,

@@ -1,9 +1,12 @@
 //! The synchronous freeze path: pending rows become stored lines in an open tail, which seals
 //! into immutable blocks.
 
+#[cfg(test)]
+mod palette_tests;
 mod raw;
 mod retreat;
 mod row;
+mod runs;
 mod store;
 mod tail;
 
@@ -39,6 +42,8 @@ pub struct FreezeLimits {
     pub max_staged_bytes: usize,
     /// Let the freezer take the SIMPLE fast paths.
     pub use_simple_flag: bool,
+    /// Encode rows run by run; off, every row takes the per-cell reference path (the oracle of the encoder tests).
+    pub use_row_encoder: bool,
 }
 
 /// Largest staged or raw byte limit `clamped` allows.
@@ -55,6 +60,7 @@ impl Default for FreezeLimits {
             max_raw_sealed_bytes: 4 << 20,
             max_staged_bytes: 8 << 20,
             use_simple_flag: true,
+            use_row_encoder: true,
         }
     }
 }

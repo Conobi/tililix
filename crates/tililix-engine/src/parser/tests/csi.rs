@@ -46,6 +46,57 @@ fn csi_parameter_shapes() {
 }
 
 #[test]
+fn a_trailing_empty_parameter_is_dropped_only_for_the_kitty_keyboard_forms() {
+    let eq = |params: &[u16], fin: u8| Ev::Csi {
+        leader: Some(Leader::Eq),
+        params: params.to_vec(),
+        colons: 0,
+        inter: vec![],
+        fin,
+    };
+    let cases: [(&[u8], &[u16]); 5] = [
+        (b"\x1b[=5;u", &[5]),
+        (b"\x1b[=;u", &[0]),
+        (b"\x1b[=5;0u", &[5, 0]),
+        (b"\x1b[=5;;u", &[5, 0]),
+        (b"\x1b[=u", &[]),
+    ];
+    for (bytes, params) in cases {
+        let whole = events32(bytes);
+        assert_eq!(whole, [eq(params, b'u')], "{bytes:?}");
+        let chunks: Vec<&[u8]> = bytes.chunks(1).collect();
+        let (events, _) = run_chunks::<32>(&chunks, &ValidatedLimits::DEFAULT);
+        assert_eq!(crate::parser::reference::normalise(events), whole);
+    }
+    for (bytes, leader, params) in [
+        (&b"\x1b[>8;u"[..], Leader::Gt, &[8u16][..]),
+        (b"\x1b[<2;u", Leader::Lt, &[2]),
+        (b"\x1b[>8;1u", Leader::Gt, &[8, 1]),
+    ] {
+        let want = Ev::Csi {
+            leader: Some(leader),
+            params: params.to_vec(),
+            colons: 0,
+            inter: vec![],
+            fin: b'u',
+        };
+        assert_eq!(events32(bytes), [want], "{bytes:?}");
+    }
+    assert_eq!(
+        events32(b"\x1b[>8;m"),
+        [Ev::Csi {
+            leader: Some(Leader::Gt),
+            params: vec![8, 0],
+            colons: 0,
+            inter: vec![],
+            fin: b'm'
+        }]
+    );
+    assert_eq!(events32(b"\x1b[5;u"), [csi_ev(&[5, 0], b'u')]);
+    assert_eq!(events32(b"\x1b[=5;c"), [eq(&[5, 0], b'c')]);
+}
+
+#[test]
 fn thirty_one_and_thirty_two_parameters_dispatch() {
     for n in [31, 32] {
         let events = events32(&many_params(n, b'H'));

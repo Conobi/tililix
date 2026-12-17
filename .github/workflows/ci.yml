@@ -179,6 +179,16 @@ jobs:
           job: conformance
       - name: Harness self-tests and smoke tier
         run: nix develop --command cargo test --release --manifest-path conformance/Cargo.toml --locked --no-fail-fast
+      - name: Engine against libghostty, smoke tier
+        run: nix develop --command cargo run --release --manifest-path conformance/Cargo.toml --locked --bin conformance -- run --engine --tier smoke
+      - name: esctest2 on the engine
+        run: nix develop --command cargo run --release --manifest-path conformance/Cargo.toml --locked --bin conformance -- esctest --subject engine
+      # The model-checked suites need the shuttle cfg; their own target dir keeps the cfg's rebuild
+      # from invalidating the others.
+      - name: Shuttle suites
+        run: nix develop --command env RUSTFLAGS='--cfg shuttle' CARGO_TARGET_DIR=target/shuttle cargo test -p tililix-engine --test storage_history_shuttle --test sync_shuttle --test kitty_pool_shuttle
+      - name: Switch gate script
+        run: bash scripts/tests/switch-gate.sh
       - uses: ./.github/actions/save-caches
         with:
           vt-key: ${{ steps.caches.outputs.vt-key }}

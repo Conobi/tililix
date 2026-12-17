@@ -2,22 +2,27 @@
 //! the host calls, getters and storage passthrough are in the submodules.
 
 mod calls;
+mod checksum;
 pub(crate) mod getters;
 pub(crate) mod graphics;
 mod history;
 pub mod host;
 mod machine;
 pub(crate) mod port;
+mod seed;
 pub(crate) mod streams;
 #[cfg(test)]
 pub(crate) mod tests;
 mod view;
 
+pub use checksum::{ChecksumFlags, Rect};
 pub(crate) use graphics::Graphics;
 pub use history::{ScreenAnchorEvent, ViewScroll};
 pub use host::{HostConfig, HostError, HostInfo, HostLive};
 pub(crate) use machine::Machine;
 pub use machine::WiringStats;
+
+use std::num::NonZeroU64;
 
 use crate::clipboard::ClipboardPolicy;
 use crate::effects::{
@@ -39,22 +44,22 @@ pub struct EngineConfig {
     pub max_reads: u8,
     /// Accounted bytes the reply queue holds before it starts dropping.
     pub reply_cap: usize,
-    /// Seed of the storage tables' hashing.
-    pub seed: u64,
+    /// Seed of the storage tables' hashing; never zero.
+    pub seed: NonZeroU64,
 }
 
 impl EngineConfig {
     /// Defaults for `size`: default parser limits, clipboard denied, 8 reads, 256 KiB of replies.
     ///
-    /// The hash seed is a fixed 0, for tests and the harness; a host must set `seed` from OS entropy.
-    pub fn new(size: Size) -> EngineConfig {
+    /// A host passes `HostConfig::product(..).seed`; tests pass a fixed one.
+    pub fn new(size: Size, seed: NonZeroU64) -> EngineConfig {
         EngineConfig {
             size,
             limits: ValidatedLimits::DEFAULT,
             clipboard: ClipboardPolicy::DENY_ALL,
             max_reads: DEFAULT_MAX_READS,
             reply_cap: REPLY_QUEUE_CAP,
-            seed: 0,
+            seed,
         }
     }
 }
@@ -92,11 +97,20 @@ impl Engine {
     /// [`SizeError::TooLarge`] when the grid exceeds the cell cap; nothing is allocated then.
     pub fn with_config(cfg: EngineConfig) -> Result<Engine, SizeError> {
         let size = Size::checked(cfg.size.rows, cfg.size.cols)?;
-        let mut host = HostConfig::product(size);
-        host.seed = cfg.seed;
+        let mut host = HostConfig::product_seeded(size, cfg.seed);
         host.live.clipboard = cfg.clipboard;
         let m = Machine::new(&HostInfo(host), cfg.reply_cap, cfg.max_reads)?;
         Ok(Engine::from_machine(m, cfg.limits))
+    }
+
+    /// The seed the tables were built with; for tests and diagnostics, never derivable from output.
+    pub fn hash_seed(&self) -> NonZeroU64 {
+        self.m.seed
+    }
+
+    /// Figures of the style, cluster and link tables.
+    pub fn table_usage(&self) -> crate::storage::TableUsage {
+        self.m.screens.tables().usage()
     }
 
     /// The resolved prefix of the reply queue, as slices to write to the PTY.

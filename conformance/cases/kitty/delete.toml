@@ -1,0 +1,161 @@
+# Kitty graphics and clipboard cases, compared between libghostty-vt and the engine.
+
+[[case]]
+name = "kitty-delete-all"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=a\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-all-and-data"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=A\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-id"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=i,i=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-id-and-data"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=I,i=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-by-number"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,I=5,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=n,I=5\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-auto-id-from-the-top"
+note = ""
+
+[[case]]
+name = "kitty-delete-one-placement"
+rows = 10
+cols = 30
+input = "\u001b_Ga=t,i=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=p,i=1,p=1,q=2\u001b\\\u001b_Ga=p,i=1,p=2,c=2,q=2\u001b\\\u001b_Ga=d,d=i,i=1,p=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-at-the-cursor"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=c\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-at-the-cursor-and-data"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=C\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-at-a-cell"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u000a\u000d\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=p,x=1,y=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-in-a-column"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u000a\u000d\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=x,x=1\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-in-a-row"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u000a\u000d\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=y,y=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-by-z"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,z=3,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,z=4,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=z,z=3\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-by-id-range"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=3,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=r,x=2,y=3\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-at-cell-and-z"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,q=2,C=1,z=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=2,q=2,C=1,z=5,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=d,d=q,x=1,y=1,z=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-unknown-id-is-silent"
+rows = 10
+cols = 30
+input = "\u001b_Ga=d,d=i,i=42\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-delete-after-alt-screen-exit"
+rows = 10
+cols = 30
+input = "\u001b[?1049h\u001b_Ga=T,i=1,q=2,C=1,f=24,s=1,v=1;/wAA\u001b\\\u001b[?1049l\u001b_Ga=d,d=a\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""

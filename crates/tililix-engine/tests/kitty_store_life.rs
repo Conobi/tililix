@@ -144,7 +144,9 @@ fn twenty_panes_cannot_exceed_the_pool() {
         .expect("valid");
     let pool = tililix_engine::graphics::budget::GraphicsPool::new(limits.pool_bytes());
     let mut panes: Vec<Env> = (0..20)
-        .map(|_| Env::on(GraphicsConfig::new(pool.clone(), limits.clone())))
+        .map(|_| {
+            Env::on(GraphicsConfig::try_new(pool.clone(), limits.clone()).expect("valid limits"))
+        })
         .collect();
     for round in 1..=30_u32 {
         for pane in &mut panes {

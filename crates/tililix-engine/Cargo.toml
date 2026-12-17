@@ -12,6 +12,8 @@ description = "Pure-Rust VT engine: storage, parser, behaviour, readers and Kitt
 harness = []
 # Counts storage kernel calls in tests.
 kernel-trace = []
+# Exposes the parser's work counters to integration tests (never on in speed gates: it adds work to the hot path).
+work-counters = []
 
 [dependencies]
 lz4_flex = { workspace = true }
@@ -57,6 +59,10 @@ harness = false
 
 [[test]]
 name = "engine_apply_alloc"
+harness = false
+
+[[test]]
+name = "rect_checksum_alloc"
 harness = false
 
 [[test]]

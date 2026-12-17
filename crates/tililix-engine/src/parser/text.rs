@@ -64,6 +64,12 @@ thread_local! {
     pub(super) static VALIDATED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+// Bytes the ground loop's text scan has examined on this thread, for the linear-work tests and gates.
+#[cfg(any(test, feature = "work-counters"))]
+thread_local! {
+    pub(super) static SCANNED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 #[cfg(test)]
 fn count_validated(n: usize) {
     VALIDATED_BYTES.with(|c| c.set(c.get().saturating_add(n as u64)));
@@ -163,6 +169,8 @@ impl<const P: usize> ParserN<P> {
             return self.ground_control(first, at, sink);
         }
         let scanned = scan(rest);
+        #[cfg(any(test, feature = "work-counters"))]
+        SCANNED_BYTES.with(|c| c.set(c.get().saturating_add(scanned.ctl() as u64)));
         self.text_run(rest, scanned, at, sink)
     }
 

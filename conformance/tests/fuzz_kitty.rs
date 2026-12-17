@@ -31,10 +31,15 @@ fn the_control_parser_never_panics() {
 
 #[test]
 fn the_decoder_never_panics_and_agrees_across_slicings() {
-    bolero::check!().with_type::<(Vec<u8>, usize)>().for_each(|(input, cut)| {
-        let whole = decode_in_slices(input, &[]);
-        let cut = cut % (input.len() + 1);
-        let split = decode_in_slices(input, &[cut]);
-        assert_eq!(whole, split, "the result must not depend on where the slices end");
-    });
+    bolero::check!()
+        .with_type::<(Vec<u8>, usize)>()
+        .for_each(|(input, cut)| {
+            let whole = decode_in_slices(input, &[]);
+            let cut = cut % (input.len() + 1);
+            let split = decode_in_slices(input, &[cut]);
+            assert_eq!(
+                whole, split,
+                "the result must not depend on where the slices end"
+            );
+        });
 }

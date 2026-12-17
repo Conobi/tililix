@@ -29,6 +29,24 @@ pub struct Expected {
     /// Where the case came from.
     #[serde(default)]
     pub note: String,
+    /// Registry row ids the case exercises, beyond what its stream shows.
+    #[serde(default)]
+    pub covers: Vec<String>,
+    /// The test the stream was ported from.
+    #[serde(default)]
+    pub source: String,
+    /// The licence of the ported test.
+    #[serde(default)]
+    pub licence: String,
+    /// Who decided the expected behaviour: `ghostty`, `xterm`, `hand`.
+    #[serde(default)]
+    pub authority: String,
+    /// `same` (the engine equals the oracle) or `differs:<divergence id>`.
+    #[serde(default)]
+    pub oracle: String,
+    /// Both subjects run with Kitty graphics on, and the dump lists placements and images.
+    #[serde(default)]
+    pub graphics: bool,
 }
 
 fn default_level() -> String {
@@ -249,7 +267,11 @@ pub fn flatten(d: &StateDump) -> BTreeMap<String, String> {
 
 /// Builds a subject of type `S`, feeds the case and compares the listed keys.
 pub fn check<S: SubjectNew>(case: &Expected) -> Result<(), String> {
-    let mut subject = S::new(Size::new(case.rows, case.cols), &SubjectConfig::default());
+    let cfg = SubjectConfig {
+        graphics: case.graphics,
+        ..SubjectConfig::default()
+    };
+    let mut subject = S::new(Size::new(case.rows, case.cols), &cfg);
     subject.feed(&case.bytes()?);
     let flat = flatten(&subject.dump(case.level()?));
     let mut errors = Vec::new();

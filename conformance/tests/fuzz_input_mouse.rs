@@ -23,17 +23,30 @@ impl Take<'_> {
 }
 
 const BUTTONS: [B; 12] = [
-    B::Unknown, B::Left, B::Middle, B::Right, B::Four, B::Five, B::Six, B::Seven, B::Eight,
-    B::Nine, B::Ten, B::Eleven,
+    B::Unknown,
+    B::Left,
+    B::Middle,
+    B::Right,
+    B::Four,
+    B::Five,
+    B::Six,
+    B::Seven,
+    B::Eight,
+    B::Nine,
+    B::Ten,
+    B::Eleven,
 ];
 
 #[test]
 fn encode_mouse_is_total_for_arbitrary_bytes() {
     bolero::check!().with_type::<Vec<u8>>().for_each(|data| {
         let mut take = Take(data);
-        let tracking = [T::None, T::X10, T::Normal, T::Button, T::Any][usize::from(take.byte() % 5)];
-        let format = [F::X10, F::Utf8, F::Sgr, F::Urxvt, F::SgrPixels][usize::from(take.byte() % 5)];
-        let Some(geometry) = MouseGeometry::new(take.u32(), take.u32(), take.u32(), take.u32()) else {
+        let tracking =
+            [T::None, T::X10, T::Normal, T::Button, T::Any][usize::from(take.byte() % 5)];
+        let format =
+            [F::X10, F::Utf8, F::Sgr, F::Urxvt, F::SgrPixels][usize::from(take.byte() % 5)];
+        let Some(geometry) = MouseGeometry::new(take.u32(), take.u32(), take.u32(), take.u32())
+        else {
             return;
         };
         let mut state = MouseState::default();
@@ -52,7 +65,12 @@ fn encode_mouse_is_total_for_arbitrary_bytes() {
                 y: f32::from_bits(take.u32()),
             };
             let before = state;
-            let out = encode_mouse(&event, MouseModes { tracking, format }, geometry, &mut state);
+            let out = encode_mouse(
+                &event,
+                MouseModes { tracking, format },
+                geometry,
+                &mut state,
+            );
             assert!(out.len() <= MOUSE_OUT_MAX);
             if event.x.is_nan() || event.y.is_nan() {
                 assert!(out.is_empty());
@@ -71,16 +89,18 @@ fn encode_mouse_is_total_for_arbitrary_bytes() {
 
 #[test]
 fn alternate_scroll_is_total_and_bounded() {
-    bolero::check!().with_type::<(i32, u8)>().for_each(|(lines, flags)| {
-        let modes = AltScrollModes {
-            alternate_screen: flags & 1 != 0,
-            mouse_tracking: flags & 2 != 0,
-            alternate_scroll: flags & 4 != 0,
-            cursor_keys_application: flags & 8 != 0,
-        };
-        if let Some(out) = alternate_scroll(*lines, modes) {
-            assert!(out.as_slice().len() <= 192);
-            assert_eq!(out.as_slice().len() % 3, 0);
-        }
-    });
+    bolero::check!()
+        .with_type::<(i32, u8)>()
+        .for_each(|(lines, flags)| {
+            let modes = AltScrollModes {
+                alternate_screen: flags & 1 != 0,
+                mouse_tracking: flags & 2 != 0,
+                alternate_scroll: flags & 4 != 0,
+                cursor_keys_application: flags & 8 != 0,
+            };
+            if let Some(out) = alternate_scroll(*lines, modes) {
+                assert!(out.as_slice().len() <= 192);
+                assert_eq!(out.as_slice().len() % 3, 0);
+            }
+        });
 }

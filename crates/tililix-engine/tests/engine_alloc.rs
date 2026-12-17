@@ -7,6 +7,9 @@ use tililix_engine::engine::{Engine, HostConfig, HostInfo};
 use tililix_engine::parser::ValidatedLimits;
 use tililix_engine::storage::{HistoryMode, Size};
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
@@ -16,7 +19,7 @@ fn feeding_allocates_nothing_after_warm_up() {
     // History off: with it on, a scroll freezes rows and allocates (the storage gates measure that).
     let host = HostConfig {
         history: HistoryMode::Off,
-        ..HostConfig::product(Size { rows: 24, cols: 80 })
+        ..HostConfig::product_seeded(Size { rows: 24, cols: 80 }, SEED)
     };
     let mut e = Engine::new(HostInfo::new(host).expect("host"), ValidatedLimits::DEFAULT);
     let mut fx = Effects::new(DrainBudget::DEFAULT);

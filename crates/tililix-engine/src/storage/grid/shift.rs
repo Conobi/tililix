@@ -31,7 +31,7 @@ impl RowMut<'_> {
             self.grow_extent(right.saturating_add(1));
             self.note_style(style);
         }
-        self.clear_simple();
+        self.demote();
     }
 
     /// After a band copy: no spacer head inside the row, no pair across an edge, the source's hints.
@@ -44,9 +44,11 @@ impl RowMut<'_> {
         self.update_flags(|f| {
             f.with_styled(f.styled() || source.styled())
                 .with_grapheme(f.grapheme() || source.grapheme())
+                .with_has_wide(f.has_wide() || source.has_wide())
+                .with_has_spacer_head(f.has_spacer_head() || source.has_spacer_head())
         });
         self.grow_extent(cols);
-        self.clear_simple();
+        self.demote();
     }
 }
 
@@ -329,7 +331,7 @@ mod tests {
         assert!(fresh.cells().iter().all(|c| *c == Cell::EMPTY));
         assert_eq!(
             (fresh.flags(), fresh.extent()),
-            (RowFlags::EMPTY.with_simple(true), 0)
+            (RowFlags::EMPTY.with_simple(true).with_plain_text(true), 0)
         );
         assert_ne!(fresh.uid().get(), 900, "a recycled row never keeps its uid");
         assert_eq!(fresh.changed_at(), g.clock.now());

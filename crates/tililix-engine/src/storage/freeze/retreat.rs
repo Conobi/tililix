@@ -75,7 +75,7 @@ impl Frozen {
         self.stored = 0;
         self.raw.clear();
         let limits = *self.tail.limits();
-        self.tail = OpenTail::new(limits);
+        self.tail = OpenTail::new(limits, self.tail.core_key());
         self.first_line = next;
         self.next_line = next;
         self.sealed_end = next;
@@ -238,7 +238,7 @@ impl Frozen {
         }
         self.raw.forget_from(self.sealed_end);
         let limits = *self.tail.limits();
-        self.tail = OpenTail::new(limits);
+        self.tail = OpenTail::new(limits, self.tail.core_key());
         let mut rep = FreezeReport::default();
         for l in &kept {
             self.tail.push_decoded(l, &mut rep);

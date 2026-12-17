@@ -8,7 +8,7 @@ use tililix_engine::engine::{Engine, EngineConfig, Fed};
 use tililix_engine::storage::{CellAttrs, Size, StyleId};
 
 fn engine(read: ReadPolicy) -> Engine {
-    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
+    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 }, SEED);
     cfg.clipboard = ClipboardPolicy { write: true, read };
     Engine::with_config(cfg).expect("an 80x24 engine")
 }
@@ -131,6 +131,9 @@ fn a_title_flood_keeps_the_last_title() {
 }
 
 use tililix_engine::effects::{Answer, ClipboardContents, FileAnswer, RequestId};
+
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
 
 const READ: &[u8] = b"\x1b]52;c;?\x07";
 
@@ -303,7 +306,7 @@ fn ris_clears_the_title_and_ends_a_sync_hold() {
 
 #[test]
 fn cancel_all_with_full_queue_keeps_order() {
-    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 });
+    let mut cfg = EngineConfig::new(Size { rows: 24, cols: 80 }, SEED);
     cfg.clipboard = ClipboardPolicy {
         write: true,
         read: ReadPolicy::Ask,

@@ -5,15 +5,16 @@ use std::collections::BTreeMap;
 use super::format::{LineFlags, LinkOwned, PaletteEntry, FORMAT_VERSION};
 use super::varint::encode_varint;
 use crate::storage::cell::Semantic;
-use crate::storage::style::{Color, LinkId, Style};
+use crate::storage::hash::{fold, K3};
+use crate::storage::style::{style_core, Color, CoreKey, LinkId, Style};
+use crate::storage::tables::probe::{Probe, ProbeTable};
 
-fn color_key(c: Color) -> u32 {
-    match c {
-        Color::Default => 0,
-        Color::Palette(n) => u32::from_be_bytes([1, 0, 0, n]),
-        Color::Rgb(r, g, b) => u32::from_be_bytes([2, r, g, b]),
-    }
-}
+/// Palette entries one block may hold: the next one a live freeze needs starts a new block, so a flood of
+/// distinct styles cannot grow a palette (and the memory it costs) without bound.
+pub(crate) const PALETTE_CAP: usize = 4_096;
+
+/// Keys that hit a full probe window and were appended without an index slot, kept so each is appended once.
+const SIDE_KEYS: usize = 64;
 
 fn put_color(out: &mut Vec<u8>, c: Color) {
     match c {
@@ -36,14 +37,23 @@ fn semantic_byte(s: Semantic) -> u8 {
 const MEMO_KEYS: usize = 65_536;
 
 /// Accumulates one block: closed lines plus the bytes of at most one open line at the end.
-#[derive(Default, Debug)]
+#[derive(Debug)]
 pub struct BlockWriter {
+    /// Keys the palette hash, as the live style table keys its cores.
+    key: CoreKey,
     links_enc: Vec<u8>,
     link_count: u32,
     link_index: BTreeMap<(Option<String>, String, u32), u32>,
     palette_enc: Vec<u8>,
     palette_count: u32,
-    palette_index: BTreeMap<[u32; 6], u32>,
+    /// Indexes the palette by `(style core, link, mark)`; ids are 1-based palette positions.
+    palette_index: ProbeTable,
+    /// The palette hash of each entry, by position, so a growth rebuild hashes nothing.
+    palette_hashes: Vec<u64>,
+    /// Positions appended past a full probe window, at most [`SIDE_KEYS`].
+    palette_side: Vec<u32>,
+    /// Entries appended past a full probe window (counted, for the hostile-input bound).
+    palette_unindexed: u32,
     line_table: Vec<u8>,
     text: Vec<u8>,
     runs: Vec<u8>,
@@ -60,6 +70,9 @@ pub struct BlockWriter {
     /// `((palette index << 1) | linked) + 1` by `style id * 4 + mark`; 0 means unknown.
     memo: Vec<u32>,
     memo_epoch: u64,
+    /// Test switch: every palette key hashes alike, so all of them share one probe window.
+    #[cfg(test)]
+    one_home: bool,
 }
 
 /// One closed line of a writer, borrowed from its buffers.
@@ -81,10 +94,65 @@ pub struct WriterLine<'a> {
     pub links: &'a [LinkOwned],
 }
 
+impl Default for BlockWriter {
+    fn default() -> BlockWriter {
+        BlockWriter::new()
+    }
+}
+
 impl BlockWriter {
-    /// An empty writer.
+    /// An empty writer with a fixed palette key, for tests and tools that write trusted data only: the
+    /// freezer keys its writers from the live tables' secret seed, which this key is not.
     pub fn new() -> BlockWriter {
-        BlockWriter::default()
+        BlockWriter::with_key(CoreKey::from_seed(0))
+    }
+
+    /// An empty writer whose palette hashes with `key`.
+    pub(crate) fn with_key(key: CoreKey) -> BlockWriter {
+        BlockWriter {
+            key,
+            links_enc: Vec::new(),
+            link_count: 0,
+            link_index: BTreeMap::new(),
+            palette_enc: Vec::new(),
+            palette_count: 0,
+            palette_index: ProbeTable::new(),
+            palette_hashes: Vec::new(),
+            palette_side: Vec::new(),
+            palette_unindexed: 0,
+            line_table: Vec::new(),
+            text: Vec::new(),
+            runs: Vec::new(),
+            cells: Vec::new(),
+            flags: Vec::new(),
+            closed_text: 0,
+            closed_runs: 0,
+            link_list: Vec::new(),
+            palette_list: Vec::new(),
+            text_ends: Vec::new(),
+            run_ends: Vec::new(),
+            run_counts: Vec::new(),
+            memo: Vec::new(),
+            memo_epoch: 0,
+            #[cfg(test)]
+            one_home: false,
+        }
+    }
+
+    /// The key of this writer's palette hash.
+    pub(crate) fn key(&self) -> CoreKey {
+        self.key
+    }
+
+    /// Entries in the palette so far.
+    pub(crate) fn palette_len(&self) -> usize {
+        self.palette_list.len()
+    }
+
+    /// Entries appended past a full probe window.
+    #[cfg(test)]
+    pub(crate) fn palette_unindexed_appends(&self) -> u32 {
+        self.palette_unindexed
     }
 
     /// The memoised `(palette index, has link)` of `(style, mark)` under table epoch `epoch`.
@@ -176,38 +244,123 @@ impl BlockWriter {
 
     /// Palette index of `(style, link, semantic)`: 0 for the all-default entry, else 1-based,
     /// adding it on first use. `style.link` is ignored (the link is the block-local `link`).
+    ///
+    /// This is the decoded path: it hashes the style itself and has no palette cap.
     pub fn intern_style(&mut self, style: Style, link: u32, semantic: Semantic) -> u32 {
-        let key = [
-            color_key(style.fg),
-            color_key(style.bg),
-            color_key(style.underline_color),
-            u32::from(style.attrs.bits()),
-            link,
-            u32::from(semantic_byte(semantic)),
-        ];
-        if key == [0; 6] {
-            return 0;
+        let core = style_core(&style, self.key);
+        self.intern_with(core, style, link, semantic, usize::MAX)
+            .unwrap_or(0)
+    }
+
+    /// As [`BlockWriter::intern_style`] but `None` when the palette already holds [`PALETTE_CAP`] entries
+    /// and the key is not among them.
+    pub(crate) fn intern_style_capped(
+        &mut self,
+        style: Style,
+        link: u32,
+        semantic: Semantic,
+    ) -> Option<u32> {
+        let core = style_core(&style, self.key);
+        self.intern_with(core, style, link, semantic, PALETTE_CAP)
+    }
+
+    fn intern_with(
+        &mut self,
+        core: u64,
+        style: Style,
+        link: u32,
+        semantic: Semantic,
+        cap: usize,
+    ) -> Option<u32> {
+        let style = Style {
+            link: LinkId::NONE,
+            ..style
+        };
+        let mark = semantic_byte(semantic);
+        if link == 0 && mark == 0 && style == Style::default() {
+            return Some(0);
         }
-        if let Some(&i) = self.palette_index.get(&key) {
-            return i;
-        }
-        self.palette_count = self.palette_count.saturating_add(1);
-        put_color(&mut self.palette_enc, style.fg);
-        put_color(&mut self.palette_enc, style.bg);
-        put_color(&mut self.palette_enc, style.underline_color);
-        encode_varint(u32::from(style.attrs.bits()), &mut self.palette_enc);
-        encode_varint(link, &mut self.palette_enc);
-        self.palette_enc.push(semantic_byte(semantic));
-        self.palette_list.push(PaletteEntry {
-            style: Style {
-                link: LinkId::NONE,
-                ..style
-            },
+        let entry = PaletteEntry {
+            style,
             link,
             semantic,
-        });
-        self.palette_index.insert(key, self.palette_count);
-        self.palette_count
+        };
+        let hash = fold(
+            core ^ (u64::from(link).wrapping_shl(8) | u64::from(mark)),
+            K3,
+        );
+        #[cfg(test)]
+        let hash = if self.one_home {
+            0x1234_5678_0000_0001
+        } else {
+            hash
+        };
+        let probe = {
+            let list = &self.palette_list;
+            self.palette_index.probe(hash, |pos| {
+                list.get(pos.wrapping_sub(1) as usize)
+                    .is_some_and(|e| e.style == style && e.link == link && e.semantic == semantic)
+            })
+        };
+        match probe {
+            Probe::Found(pos) => Some(pos),
+            Probe::Vacant(slot) => {
+                let pos = self.append_entry(entry, hash, cap)?;
+                self.palette_index.fill(slot, hash, pos);
+                if self.palette_index.wants_growth() {
+                    let ids: Vec<u32> = (1..=pos).collect();
+                    let hashes = &self.palette_hashes;
+                    // The hash ignores the salt, so a reseed build could only repeat the last one.
+                    let rebuilt = self.palette_index.rebuild(&ids, 0, false, |id, _| {
+                        hashes
+                            .get(id.wrapping_sub(1) as usize)
+                            .copied()
+                            .unwrap_or(0)
+                    });
+                    // Entries no build could place are found through the side list, within its cap.
+                    for id in rebuilt.unindexed {
+                        if self.palette_side.len() < SIDE_KEYS {
+                            self.palette_side.push(id);
+                        }
+                    }
+                }
+                Some(pos)
+            }
+            Probe::Capped => {
+                let list = &self.palette_list;
+                let known = self.palette_side.iter().copied().find(|&pos| {
+                    list.get(pos.wrapping_sub(1) as usize)
+                        .is_some_and(|e| *e == entry)
+                });
+                if known.is_some() {
+                    return known;
+                }
+                let pos = self.append_entry(entry, hash, cap)?;
+                self.palette_unindexed = self.palette_unindexed.saturating_add(1);
+                if self.palette_side.len() < SIDE_KEYS {
+                    self.palette_side.push(pos);
+                }
+                Some(pos)
+            }
+        }
+    }
+
+    /// Appends `entry` to the palette and returns its 1-based position; `None` at the cap.
+    fn append_entry(&mut self, entry: PaletteEntry, hash: u64, cap: usize) -> Option<u32> {
+        if self.palette_list.len() >= cap {
+            return None;
+        }
+        work_add!(palette_appends, 1);
+        self.palette_count = self.palette_count.saturating_add(1);
+        put_color(&mut self.palette_enc, entry.style.fg);
+        put_color(&mut self.palette_enc, entry.style.bg);
+        put_color(&mut self.palette_enc, entry.style.underline_color);
+        encode_varint(u32::from(entry.style.attrs.bits()), &mut self.palette_enc);
+        encode_varint(entry.link, &mut self.palette_enc);
+        self.palette_enc.push(semantic_byte(entry.semantic));
+        self.palette_list.push(entry);
+        self.palette_hashes.push(hash);
+        Some(self.palette_count)
     }
 
     /// The text blob; the open line's bytes are everything after the last closed line.
@@ -384,6 +537,118 @@ impl LinkOwned {
         LinkOwned {
             id: id.map(str::to_owned),
             uri: uri.to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::style::Attrs;
+
+    fn rgb(i: u32) -> Style {
+        Style {
+            fg: Color::Rgb((i & 255) as u8, ((i >> 8) & 255) as u8, 1),
+            ..Style::default()
+        }
+    }
+
+    #[test]
+    fn the_capped_and_the_uncapped_path_land_in_one_palette_slot() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(7));
+        let style = Style {
+            fg: Color::Rgb(9, 8, 7),
+            attrs: Attrs::default().with_bold(true),
+            ..Style::default()
+        };
+        let a = w.intern_style_capped(style, 0, Semantic::Prompt);
+        let b = w.intern_style(style, 0, Semantic::Prompt);
+        assert_eq!(a, Some(b));
+        assert_eq!(w.palette_len(), 1);
+    }
+
+    #[test]
+    fn the_palette_key_uses_the_block_link_and_ignores_the_live_style_link() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(3));
+        let plain = rgb(5);
+        let linked = Style {
+            link: LinkId::from_raw(77),
+            ..plain
+        };
+        let a = w.intern_style(plain, 0, Semantic::None);
+        let b = w.intern_style(linked, 0, Semantic::None); // same block link 0: same entry
+        assert_eq!(a, b);
+        let c = w.intern_style(linked, 1, Semantic::None);
+        assert_ne!(a, c, "a different block-local link is a different entry");
+    }
+
+    #[test]
+    fn past_the_probe_cap_a_style_appends_once_per_style_and_mark() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(1));
+        w.one_home = true;
+        let styles: Vec<Style> = (1..=40).map(rgb).collect();
+        for s in &styles {
+            assert!(w.intern_style_capped(*s, 0, Semantic::None).is_some());
+        }
+        assert_eq!(w.palette_len(), 40, "32 indexed plus 8 appended unindexed");
+        for s in &styles {
+            assert!(w.intern_style_capped(*s, 0, Semantic::None).is_some()); // the decoded path again
+        }
+        assert_eq!(w.palette_len(), 40, "nothing is appended twice");
+        assert_eq!(w.palette_unindexed_appends(), 8);
+    }
+
+    #[test]
+    fn the_4097th_palette_entry_is_refused_so_the_tail_cuts_and_seals() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(2));
+        for i in 1..=PALETTE_CAP as u32 {
+            assert!(
+                w.intern_style_capped(rgb(i), 0, Semantic::None).is_some(),
+                "entry {i}"
+            );
+        }
+        assert_eq!(w.palette_len(), PALETTE_CAP);
+        assert!(w
+            .intern_style_capped(rgb(PALETTE_CAP as u32 + 1), 0, Semantic::None)
+            .is_none());
+        assert!(
+            w.intern_style_capped(rgb(1), 0, Semantic::None).is_some(),
+            "an existing entry is still found at the cap"
+        );
+        // The public path has no cap.
+        assert!(w.intern_style(rgb(PALETTE_CAP as u32 + 1), 0, Semantic::None) > 0);
+    }
+
+    #[test]
+    fn the_memo_is_cleared_on_an_epoch_change_before_a_cached_index_is_read() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(4));
+        w.memo_set(5, Semantic::None, 1, 3, false);
+        assert_eq!(w.memo_get(5, Semantic::None, 1), Some((3, false)));
+        assert_eq!(w.memo_get(5, Semantic::None, 2), None);
+    }
+
+    #[test]
+    fn a_palette_round_trip_decodes_to_the_reference_in_first_use_order() {
+        let mut w = BlockWriter::with_key(CoreKey::from_seed(5));
+        let mut reference: Vec<(Style, u32, Semantic)> = Vec::new();
+        let marks = [Semantic::None, Semantic::Prompt, Semantic::Output];
+        for i in 0..3_000_u32 {
+            let style = rgb(i.wrapping_mul(2_654_435_761) % 700);
+            let (link, mark) = (i % 3, marks[(i % 3) as usize]);
+            let want = reference.iter().position(|e| *e == (style, link, mark));
+            let got = w.intern_style(style, link, mark);
+            match want {
+                Some(p) => assert_eq!(got as usize, p + 1),
+                None => {
+                    reference.push((style, link, mark));
+                    assert_eq!(got as usize, reference.len());
+                }
+            }
+        }
+        assert_eq!(w.palette_len(), reference.len());
+        for (p, (style, link, mark)) in reference.iter().enumerate() {
+            let e = w.palette_list.get(p).expect("entry");
+            assert_eq!((e.style, e.link, e.semantic), (*style, *link, *mark));
         }
     }
 }

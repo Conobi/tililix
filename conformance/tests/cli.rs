@@ -44,7 +44,6 @@ fn unknown_commands_and_flags_are_usage_errors() {
         conformance(&["run", "--self", "--bogus"]).status.code(),
         Some(2)
     );
-    assert_eq!(conformance(&["gate"]).status.code(), Some(2));
 }
 
 #[test]
@@ -125,4 +124,16 @@ fn speed_child_feeds_a_file_and_exits() {
     ]);
     assert_eq!(bad.status.code(), Some(1));
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn every_flag_the_gate_help_lists_is_accepted() {
+    // `gate --only z` reaches the gate's own validation (exit 2 with its message) only when the
+    // flags before it parse; an unknown flag is refused earlier with a different message.
+    for flag in ["--smoke", "--full", "--nightly", "--first-run"] {
+        let out = conformance(&["gate", flag, "--only", "z"]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!err.contains("unknown flag"), "{flag}: {err}");
+        assert!(err.contains("letters a to e"), "{flag}: {err}");
+    }
 }

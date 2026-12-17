@@ -180,6 +180,29 @@ fn kitty_keyboard_query_push_pop_set_act_on_the_active_stack() {
 }
 
 #[test]
+fn a_kitty_set_with_an_empty_or_missing_mode_replaces_like_libghostty() {
+    // libghostty drops a trailing empty parameter, so `=5;` has one parameter and the mode is 1.
+    // `=5;0` has two, and mode 0 is refused.
+    let cases: [(&[u8], &[u8]); 8] = [
+        (b"\x1b[=5u", b"\x1b[?5u"),
+        (b"\x1b[=5;u", b"\x1b[?5u"),
+        (b"\x1b[=5;0u", b"\x1b[?3u"),
+        (b"\x1b[=5;;u", b"\x1b[?3u"),
+        (b"\x1b[=;u", b"\x1b[?0u"),
+        (b"\x1b[=u", b"\x1b[?0u"),
+        (b"\x1b[=5;2u", b"\x1b[?7u"),
+        (b"\x1b[=;5u", b"\x1b[?3u"),
+    ];
+    for (set, reply) in cases {
+        let mut rig = Rig::new(4, 10);
+        rig.feed(b"\x1b[=3u");
+        rig.feed(set);
+        rig.feed(b"\x1b[?u");
+        assert_eq!(rig.reply_bytes(), reply, "{set:?}");
+    }
+}
+
+#[test]
 fn a_pop_flood_costs_nothing_and_leaves_the_stack_empty() {
     let mut rig = Rig::new(4, 10);
     rig.feed(b"\x1b[>31u");

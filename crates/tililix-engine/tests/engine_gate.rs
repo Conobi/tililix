@@ -12,6 +12,9 @@ use tililix_engine::engine::{Engine, EngineConfig, ViewScroll};
 use tililix_engine::parser::{Decoder, Event, Flow, Parser, Sink, ValidatedLimits};
 use tililix_engine::storage::Size;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 const GATE: &str = "wiring_gate";
 const BASELINE: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -53,7 +56,7 @@ const TAIL_TICKS: u64 = 1_000;
 /// An engine holding about 4 MiB of closed, unsealed history lines.
 fn big_tail_engine() -> Engine {
     let mut e =
-        Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 })).expect("engine");
+        Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 }, SEED)).expect("engine");
     let mut fx = Effects::new(DrainBudget::DEFAULT);
     let line = format!("{}\r\n", "t".repeat(46)).into_bytes();
     let chunk: Vec<u8> = line
@@ -111,7 +114,7 @@ fn wiring_gate() {
             }
         }
         "engine" => {
-            let mut e = Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 }))
+            let mut e = Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 }, SEED))
                 .expect("engine");
             let mut fx = Effects::new(DrainBudget::DEFAULT);
             for chunk in data.chunks(16 * 1024) {
@@ -208,7 +211,7 @@ fn engine_feed_stays_within_its_recorded_baseline() {
 #[test]
 fn fast_csi_share_through_the_engine() {
     let mut e =
-        Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 })).expect("engine");
+        Engine::with_config(EngineConfig::new(Size { rows: 24, cols: 80 }, SEED)).expect("engine");
     let mut fx = Effects::new(DrainBudget::DEFAULT);
     let sgr = b"\x1b[1;38;2;12;34;56mtext\x1b[0m\x1b[12;40H".repeat(200_000);
     for chunk in sgr.chunks(16 * 1024) {

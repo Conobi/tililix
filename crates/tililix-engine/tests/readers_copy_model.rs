@@ -63,3 +63,21 @@ fn selection_text_is_width_free() {
         assert_eq!(copy_text(&mut p).unwrap(), want, "{rows}x{cols}");
     }
 }
+
+/// A start past the end of a row takes nothing from that row, whether the line is still in the
+/// live grid or already stored.
+#[test]
+fn a_position_past_the_end_of_a_full_row_takes_nothing_from_it() {
+    let lines = ["", "", "", "", "", "aaa  aa  a a", "", "tail"];
+    for stored in [false, true] {
+        let mut p = Pane::new(5, COLS).small_blocks();
+        let mut text = lines.join("\r\n");
+        if stored {
+            text.push_str("\r\n1\r\n2\r\n3\r\n4\r\n5");
+        }
+        p.feed(&text);
+        p.settle();
+        select(&mut p, (5, 39), (6, 3));
+        assert_eq!(copy_text(&mut p).unwrap(), None, "stored {stored}");
+    }
+}

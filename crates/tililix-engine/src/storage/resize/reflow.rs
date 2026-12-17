@@ -89,6 +89,12 @@ pub(crate) fn place_line(line: &Logical, width: u16) -> Vec<PlacedRow> {
             *last = Cell::EMPTY;
         }
     }
+    // A head is padding for a wrap the new row no longer has: left in place it would sit mid-row.
+    for c in &mut cells {
+        if c.wide() == Wide::SpacerHead {
+            *c = Cell::EMPTY;
+        }
+    }
     cells.resize(w, Cell::EMPTY);
     vec![PlacedRow {
         cells,

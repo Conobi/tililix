@@ -32,6 +32,17 @@ impl Default for CellAttrs {
     }
 }
 
+/// What [`Grid::put_mixed_run`] wrote: whole scalars, never half of one.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct MixedRun {
+    /// Scalars stored.
+    pub scalars: u16,
+    /// Bytes of the text they take.
+    pub bytes: usize,
+    /// Cells they fill.
+    pub cells: u16,
+}
+
 /// Which cells an erase may touch.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FillKind {

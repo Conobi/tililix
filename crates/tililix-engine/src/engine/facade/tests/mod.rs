@@ -26,14 +26,17 @@ use crate::graphics::store::GraphicsConfig;
 use crate::parser::ValidatedLimits;
 use crate::storage::{ScreenKey, Size};
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 /// The product engine, graphics off.
 pub(crate) fn engine(rows: u16, cols: u16) -> Engine {
-    Engine::with_config(EngineConfig::new(Size { rows, cols })).expect("engine")
+    Engine::with_config(EngineConfig::new(Size { rows, cols }, SEED)).expect("engine")
 }
 
 /// An engine with the given clipboard policy.
 pub(crate) fn engine_with_clipboard(policy: ClipboardPolicy) -> Engine {
-    let mut cfg = EngineConfig::new(Size { rows: 4, cols: 10 });
+    let mut cfg = EngineConfig::new(Size { rows: 4, cols: 10 }, SEED);
     cfg.clipboard = policy;
     Engine::with_config(cfg).expect("engine")
 }
@@ -55,11 +58,11 @@ pub(crate) fn graphics_engine_with_pool(rows: u16, cols: u16, pool_bytes: u64) -
 
 pub(crate) fn graphics_engine_with_limits(rows: u16, cols: u16, limits: GraphicsLimits) -> Engine {
     let limits = limits.validated().expect("valid limits");
-    let mut cfg = HostConfig::product(Size { rows, cols });
-    cfg.graphics = Some(GraphicsConfig::new(
-        GraphicsPool::new(limits.pool_bytes()),
-        limits,
-    ));
+    let mut cfg = HostConfig::product_seeded(Size { rows, cols }, SEED);
+    cfg.graphics = Some(
+        GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+            .expect("valid limits"),
+    );
     cfg.live.file_mediums = FileMediums::On;
     // A known cell size: a placement spans whole cells, as a host with a real font reports.
     cfg.live.cell_px = (10, 20);
@@ -145,8 +148,8 @@ pub(crate) fn placements_on(e: &Engine, slot: usize) -> usize {
 pub(crate) fn one_pixel_image_charge() -> u64 {
     let limits = GraphicsLimits::default().validated().expect("limits");
     let pool = GraphicsPool::new(limits.pool_bytes());
-    let mut cfg = HostConfig::product(Size { rows: 4, cols: 10 });
-    cfg.graphics = Some(GraphicsConfig::new(pool.clone(), limits));
+    let mut cfg = HostConfig::product_seeded(Size { rows: 4, cols: 10 }, SEED);
+    cfg.graphics = Some(GraphicsConfig::try_new(pool.clone(), limits).expect("valid limits"));
     let mut e = Engine::new(HostInfo::new(cfg).expect("host"), ValidatedLimits::DEFAULT);
     let mut fx = Effects::new(DrainBudget::DEFAULT);
     e.feed(b"\x1b_Ga=T,f=32,s=1,v=1,i=1,q=2;AAAAAA==\x1b\\", &mut fx);

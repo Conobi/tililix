@@ -196,6 +196,78 @@ decided = "2026-12-15"
 }
 
 #[test]
+fn an_empty_token_in_a_trigger_needs_an_empty_parameter() {
+    let text = r#"
+[[divergence]]
+id = "p"
+class = "intended"
+trigger = { seq = "CSI Pm empty m" }
+fields = ["cells.attrs"]
+after = "stop"
+authority = "test"
+decided = "2026-12-15"
+"#;
+    for (stream, hit) in [
+        ("\x1b[1;m", true),
+        ("\x1b[;m", true),
+        ("\x1b[1:m", true),
+        ("\x1b[2;;100m", true),
+        ("\x1b[;5m", true),
+        ("\x1b[1;2m", false),
+        ("\x1b[1;0m", false),
+        ("\x1b[1m", false),
+        ("\x1b[m", false),
+    ] {
+        let mut f = file(text);
+        let v = f.classify(&[diff("cells.attrs", "a", "b")], &ctx(stream));
+        assert_eq!(v != Verdict::Unexplained, hit, "{stream:?}");
+    }
+}
+
+#[test]
+fn a_colon_in_a_trigger_needs_a_colon_group() {
+    let text = r#"
+[[divergence]]
+id = "p"
+class = "intended"
+trigger = { seq = "CSI Pm : m" }
+fields = ["cells.attrs"]
+after = "stop"
+authority = "test"
+decided = "2026-12-15"
+"#;
+    for (stream, hit) in [
+        ("\x1b[2:24m", true),
+        ("\x1b[:3;7m", true),
+        ("\x1b[2;24m", false),
+        ("\x1b[1m", false),
+    ] {
+        let mut f = file(text);
+        let v = f.classify(&[diff("cells.attrs", "a", "b")], &ctx(stream));
+        assert_eq!(v != Verdict::Unexplained, hit, "{stream:?}");
+    }
+}
+
+#[test]
+fn a_resize_entry_explains_nothing_in_a_stream_that_never_resized() {
+    let text = r#"
+[[divergence]]
+id = "r"
+class = "intended"
+trigger = { seq = "CSI Pn ; Pn H", when = "cols < 80", resize = true }
+fields = ["cells.attrs"]
+after = "stop"
+authority = "test"
+decided = "2026-12-15"
+"#;
+    let d = [diff("cells.attrs", "a", "b")];
+    let stream = Context::new(b"\x1b[2;3H", Size::new(24, 40));
+    assert_eq!(file(text).classify(&d, &stream), Verdict::Unexplained);
+    let resized = Context::after_resize(b"\x1b[2;3H", Size::new(24, 40));
+    assert_ne!(file(text).classify(&d, &resized), Verdict::Unexplained);
+}
+
+#[test]
 fn the_committed_file_parses() {
     let text =
         std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/divergences.toml")).unwrap();

@@ -30,7 +30,10 @@ fn run(case: &cases::ClearCase) -> (Vec<String>, (u16, u16)) {
     }
     o.feed(format!("\x1b[{};{}H\x1b[22J", case.cursor.0 + 1, case.cursor.1 + 1).as_bytes());
     let d = o.dump(Level::L0);
-    let cursor = (d.cursor.row.expect("cursor in the viewport"), d.cursor.col.expect("cursor in the viewport"));
+    let cursor = (
+        d.cursor.row.expect("cursor in the viewport"),
+        d.cursor.col.expect("cursor in the viewport"),
+    );
     (d.history, cursor)
 }
 
@@ -42,7 +45,11 @@ fn libghostty_agrees_with_every_case() {
         while want.last().is_some_and(String::is_empty) {
             want.pop();
         }
-        assert_eq!(history, want, "{} history (trailing blank lines are dropped on both sides)", case.name);
+        assert_eq!(
+            history, want,
+            "{} history (trailing blank lines are dropped on both sides)",
+            case.name
+        );
         assert_eq!(cursor, case.cursor_after, "{} cursor", case.name);
     }
 }

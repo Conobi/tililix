@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use crate::clipboard::{ClipboardCx, ClipboardPolicy, ClipboardStreams, QueueHost};
-use crate::effects::{Effects, Notification, Reply, ReplyQueue, RequestTable};
+use crate::effects::{Effects, Notification, ProgressState, Reply, ReplyQueue, RequestTable};
 use crate::engine::facade::getters::MouseValue;
 use crate::engine::facade::streams::{push_kitty, with_host, QueueSink};
 use crate::engine::facade::{Engine, Machine, WiringStats};
@@ -262,7 +262,10 @@ impl ApplySink<'_> {
                     body: n.body.into_owned().into(),
                 });
             }
-            Action::Progress(p) => self.fx.set_progress(p),
+            Action::Progress(p) => {
+                term.progress_shown = !matches!(p, ProgressState::Remove);
+                self.fx.set_progress(p);
+            }
             Action::Hyperlink(link) => meta::hyperlink(&mut self.cx, link),
             Action::Prompt(mark) => meta::prompt(&mut self.cx, mark),
             Action::Keypad { application } => {

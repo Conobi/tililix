@@ -1,6 +1,6 @@
 //! Strict streaming base64 for graphics payloads.
 //!
-//! Standard alphabet only. A chunk may end anywhere, even inside a group of four: the carry
+//! Standard alphabet only; a decoder built with `skipping_whitespace` also skips ASCII whitespace. A chunk may end anywhere, even inside a group of four: the carry
 //! (0 to 3 characters) lives in the stream. `=` is accepted only as the last one or two
 //! characters of the whole stream; an unpadded tail of two or three characters is accepted
 //! by [`B64Stream::finish`]. Non-zero trailing bits are accepted, as by common decoders.
@@ -27,7 +27,7 @@ const fn decode_table() -> [u8; 256] {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum B64Error {
-    /// A byte outside the standard alphabet (whitespace and URL-safe characters included).
+    /// A byte outside the standard alphabet (whitespace included, unless the decoder skips it, and URL-safe characters).
     InvalidByte,
     /// `=` after fewer than two data characters, or padding left incomplete.
     MisplacedPadding,
@@ -37,6 +37,11 @@ pub enum B64Error {
     TruncatedGroup,
 }
 
+/// The bytes a payload may carry between characters: space, tab, line feed, form feed, carriage return.
+pub(crate) fn is_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | 0x0c | b'\r')
+}
+
 /// A base64 decoder fed in slices of any size.
 #[derive(Debug, Clone, Default)]
 pub struct B64Stream {
@@ -44,12 +49,21 @@ pub struct B64Stream {
     carry_len: u8,
     pads: u8,
     finished: bool,
+    skip_whitespace: bool,
 }
 
 impl B64Stream {
-    /// A decoder at the start of a stream.
+    /// A strict decoder at the start of a stream: any byte outside the alphabet is an error.
     pub fn new() -> B64Stream {
         B64Stream::default()
+    }
+
+    /// A decoder that skips ASCII whitespace between characters, as libghostty's graphics decoder does.
+    pub fn skipping_whitespace() -> B64Stream {
+        B64Stream {
+            skip_whitespace: true,
+            ..B64Stream::default()
+        }
     }
 
     /// Upper bound of the bytes `n` more input bytes can add; used to charge before decoding.
@@ -68,6 +82,12 @@ impl B64Stream {
                     rest = rest.get(done..).unwrap_or(&[]);
                     continue;
                 }
+            }
+            if self.skip_whitespace && is_whitespace(byte) {
+                // A whole run at once, before the bulk path is tried again.
+                let run = rest.iter().take_while(|b| is_whitespace(**b)).count();
+                rest = rest.get(run..).unwrap_or(&[]);
+                continue;
             }
             // Group boundary, padding, a short tail or a bad byte: one byte at a time.
             self.push(byte, out)?;
@@ -92,25 +112,57 @@ impl B64Stream {
         // or invalid cannot make the buffer grow, and what does not fit goes byte by byte.
         let room = out.capacity().saturating_sub(out.len()) / 3;
         let quads = quads.get(..room.min(quads.len())).unwrap_or(&[]);
-        let start = out.len();
-        out.resize(start.saturating_add(quads.len().saturating_mul(3)), 0);
-        let (dst, _) = out[start..].as_chunks_mut::<3>();
         let mut done = 0usize;
-        for (quad, slot) in quads.iter().zip(dst.iter_mut()) {
-            // A u8 indexes the 256-entry table, so there is no bounds check.
-            let v = quad.map(|b| DECODE[usize::from(b)]);
-            if (v[0] | v[1] | v[2] | v[3]) & 0x80 != 0 {
+        // The first groups append one by one: whitespace-wrapped input ends a run after a group or
+        // two, and a stack block costs more to set up than such a run can save.
+        let lead = quads.len().min(4);
+        {
+            for quad in quads.iter().take(lead) {
+                let v = quad.map(|b| DECODE[usize::from(b)]);
+                if (v[0] | v[1] | v[2] | v[3]) & 0x80 != 0 {
+                    break;
+                }
+                let word = (u32::from(v[0]) << 18)
+                    | (u32::from(v[1]) << 12)
+                    | (u32::from(v[2]) << 6)
+                    | u32::from(v[3]);
+                let [_, b0, b1, b2] = word.to_be_bytes();
+                out.extend_from_slice(&[b0, b1, b2]);
+                done += 1;
+            }
+            if done < lead || lead == quads.len() {
+                return done.saturating_mul(4);
+            }
+        }
+        let quads = quads.get(lead..).unwrap_or(&[]);
+        // Groups are decoded into a stack block and appended once per block, so the work follows
+        // what is decoded, never the length of the input left, however often whitespace stops the
+        // bulk path.
+        for block in quads.chunks(64) {
+            let mut buf = [0u8; 192];
+            let mut n = 0usize;
+            for quad in block {
+                // A u8 indexes the 256-entry table, so there is no bounds check.
+                let v = quad.map(|b| DECODE[usize::from(b)]);
+                if (v[0] | v[1] | v[2] | v[3]) & 0x80 != 0 {
+                    break;
+                }
+                let word = (u32::from(v[0]) << 18)
+                    | (u32::from(v[1]) << 12)
+                    | (u32::from(v[2]) << 6)
+                    | u32::from(v[3]);
+                let [_, b0, b1, b2] = word.to_be_bytes();
+                buf[n * 3] = b0;
+                buf[n * 3 + 1] = b1;
+                buf[n * 3 + 2] = b2;
+                n += 1;
+            }
+            out.extend_from_slice(&buf[..n * 3]);
+            done += n;
+            if n < block.len() {
                 break;
             }
-            let word = (u32::from(v[0]) << 18)
-                | (u32::from(v[1]) << 12)
-                | (u32::from(v[2]) << 6)
-                | u32::from(v[3]);
-            let [_, b0, b1, b2] = word.to_be_bytes();
-            *slot = [b0, b1, b2];
-            done += 1;
         }
-        out.truncate(start.saturating_add(done.saturating_mul(3)));
         done.saturating_mul(4)
     }
 
@@ -134,6 +186,10 @@ impl B64Stream {
     }
 
     fn push(&mut self, byte: u8, out: &mut Vec<u8>) -> Result<(), B64Error> {
+        // A graphics payload may be wrapped by whitespace.
+        if self.skip_whitespace && is_whitespace(byte) {
+            return Ok(());
+        }
         if self.finished {
             return Err(B64Error::DataAfterPadding);
         }

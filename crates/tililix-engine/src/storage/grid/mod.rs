@@ -17,7 +17,7 @@ pub use check::GridFault;
 pub use flags::{RowFlags, RowPrompt};
 pub use geometry::{Region, Size, SizeError, MAX_GRID_CELLS};
 pub use stats::Stats;
-pub use types::{CellAttrs, ExtendResult, Fill, FillKind, LiveRow, NoRoom, PutOutcome};
+pub use types::{CellAttrs, ExtendResult, Fill, FillKind, LiveRow, MixedRun, NoRoom, PutOutcome};
 
 use crate::storage::cell::Cell;
 use crate::storage::ids::{Gen, RowUid};

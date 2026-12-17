@@ -18,7 +18,7 @@ use crate::engine::modes::Mode;
 use crate::engine::print::{print_one, print_text, repeat, RepBudget};
 use crate::engine::rig::cell_text;
 use crate::parser::{CharsetId, CharsetOp, GSlot};
-use crate::storage::{ScreenKey, Wide};
+use crate::storage::{CellAttrs, Color, ScreenKey, Semantic, Style, StyleId, Wide};
 use proptest::prelude::*;
 use std::fmt::Write as _;
 
@@ -85,6 +85,14 @@ struct Setup {
     pending: bool,
     prefill: Vec<(u16, u16, char, u8)>,
     styled: bool,
+    /// DECSCA: the pen protects what it writes.
+    protected: bool,
+    /// OSC 133 mark on the pen: 0 none, 1 prompt, 2 input, 3 output.
+    semantic: u8,
+    /// An OSC 8 hyperlink is open on the pen.
+    link: bool,
+    /// The prefilled cells carry a style of their own, so a write over them changes the row's text style.
+    styled_prefill: bool,
 }
 
 fn build(s: &Setup) -> Fx {
@@ -99,12 +107,42 @@ fn build(s: &Setup) -> Fx {
             set: CharsetId::DecSpecial,
         });
     }
+    let prefill_style = if s.styled_prefill {
+        fx.screens.tables_mut().intern_style(Style {
+            fg: Color::Palette(1),
+            ..Style::default()
+        })
+    } else {
+        StyleId::DEFAULT
+    };
     for &(r, c, ch, w) in &s.prefill {
-        fx.put_char(r % s.rows, c % s.cols, ch, w);
+        let grid = fx.screens.get_mut(ScreenKey::Primary).grid_mut();
+        let _ = grid.put(
+            r % s.rows,
+            c % s.cols,
+            ch,
+            w,
+            prefill_style,
+            CellAttrs::NONE,
+        );
     }
     if let Some((l, r)) = s.margins {
         let l = l.min(s.cols - 2);
         fx.margins(0, s.rows - 1, l, r.clamp(l + 1, s.cols - 1));
+    }
+    {
+        let pen = &mut fx.term.screen_state_mut().pen;
+        pen.protected = s.protected;
+        pen.semantic = [
+            Semantic::None,
+            Semantic::Prompt,
+            Semantic::Input,
+            Semantic::Output,
+        ][usize::from(s.semantic % 4)];
+        if s.link {
+            pen.style
+                .set_link(fx.screens.tables_mut(), None, "https://example.test/a");
+        }
     }
     if s.styled {
         fx.term
@@ -184,6 +222,7 @@ fn setup() -> impl Strategy<Value = Setup> {
         ),
         prop::option::of((0u16..6, 1u16..13)),
         (0u16..6, 0u16..14, any::<bool>()),
+        (any::<bool>(), 0u8..4, any::<bool>(), any::<bool>()),
         prop::collection::vec(
             (
                 0u16..6,
@@ -200,6 +239,7 @@ fn setup() -> impl Strategy<Value = Setup> {
                 (grapheme, wrap, insert, dec_special, styled),
                 margins,
                 cursor,
+                (protected, semantic, link, styled_prefill),
                 prefill,
             )| {
                 Setup {
@@ -215,6 +255,10 @@ fn setup() -> impl Strategy<Value = Setup> {
                     pending: cursor.2,
                     prefill,
                     styled,
+                    protected,
+                    semantic,
+                    link,
+                    styled_prefill,
                 }
             },
         )
@@ -248,6 +292,10 @@ fn base_setup() -> Setup {
         pending: false,
         prefill: vec![],
         styled: false,
+        protected: false,
+        semantic: 0,
+        link: false,
+        styled_prefill: false,
     }
 }
 
@@ -491,7 +539,7 @@ proptest! {
     }
 }
 
-/// A text whose mixed run reaches the scalar cap on a wide row, with short ASCII spans around the cut.
+/// A long text of wide scalars with short ASCII spans between them: one run on a wide row, with no cut to hand off at.
 fn long_mixed(parts: &[(char, usize)]) -> String {
     let mut out = String::new();
     for &(c, n) in parts {
@@ -501,9 +549,9 @@ fn long_mixed(parts: &[(char, usize)]) -> String {
 }
 
 #[test]
-fn a_mixed_run_cut_by_the_scalar_cap_hands_off_every_scalar() {
-    // Key mutation: the cap hand-off loses or repeats a scalar when an ASCII span straddles it.
-    for wide_before in 55..=66 {
+fn a_long_mixed_run_with_ascii_spans_between_wide_scalars_writes_every_scalar_once() {
+    // Key mutation: a run loses or repeats a scalar at an ASCII span inside it.
+    for wide_before in [1, 64, 130] {
         for grapheme in [true, false] {
             let g = Setup {
                 rows: 3,
@@ -526,7 +574,7 @@ fn a_mixed_run_cut_by_the_scalar_cap_hands_off_every_scalar() {
 
 proptest! {
     #[test]
-    fn a_long_mixed_text_equals_the_print_one_loop_across_the_scalar_cap(
+    fn a_long_mixed_text_equals_the_print_one_loop_on_wide_rows(
         cols in 66u16..150,
         col in 0u16..150,
         grapheme in any::<bool>(),
@@ -583,6 +631,74 @@ fn a_stale_spacer_head_above_is_released_by_a_run_like_by_the_scalar_loop() {
             run.ok();
         }
     }
+}
+
+#[test]
+fn a_narrow_ascii_write_at_column_zero_releases_the_head_above_and_a_row_without_a_head_is_left_alone(
+) {
+    // Key mutation: `release_stale_head` skips the check when the flag of the row above is set.
+    for text in ["ab", "x", "abcdef"] {
+        let prepare = || {
+            let mut fx = build(&base_setup());
+            fx.run(|cx| print_text(cx, "abcdef\u{4E16}"));
+            fx
+        };
+        let (mut run, mut each) = (prepare(), prepare());
+        assert!(run
+            .screens
+            .get(ScreenKey::Primary)
+            .grid()
+            .row_flags(0)
+            .has_spacer_head());
+        run.at(1, 0);
+        each.at(1, 0);
+        run.run(|cx| print_text(cx, text));
+        for c in text.chars() {
+            each.run(|cx| print_one(cx, c));
+        }
+        assert_eq!(dump(&run), dump(&each), "{text:?}");
+        let head = run.screens.get(ScreenKey::Primary).grid().cell(0, 5).wide();
+        assert_eq!(
+            head,
+            Wide::Narrow,
+            "the head is a narrow blank now: {text:?}"
+        );
+        // Row 2 has a line above (row 1) that never held a head: nothing to release, nothing changes.
+        run.at(2, 0);
+        each.at(2, 0);
+        run.run(|cx| print_text(cx, text));
+        for c in text.chars() {
+            each.run(|cx| print_one(cx, c));
+        }
+        assert_eq!(dump(&run), dump(&each), "no head: {text:?}");
+        run.ok();
+    }
+}
+
+#[test]
+fn a_flood_where_every_other_scalar_disqualifies_does_constant_work_per_scalar() {
+    // Key mutation: the wide run does not stop at a non-qualifying scalar (it re-measures from the start).
+    // Hard bound: the qualifier is asked at most twice per scalar (once by the run, once by the scalar path).
+    let text: String = "世\u{10EEEE}".repeat(5_000);
+    for clusters in [false, true] {
+        let mut fx = Fx::new(24, 80);
+        if clusters {
+            fx.term.modes.set(Mode::GraphemeCluster, true);
+        }
+        crate::engine::print::MEMBER_CALLS.with(|c| c.set(0));
+        fx.run(|cx| print_text(cx, &text));
+        let calls = crate::engine::print::MEMBER_CALLS.with(std::cell::Cell::get);
+        assert!(
+            calls <= 2 * 10_000,
+            "{calls} qualifier calls for 10000 scalars, clusters {clusters}"
+        );
+    }
+}
+
+#[test]
+fn a_wide_scalar_at_the_last_column_of_every_row_falls_to_the_scalar_path_and_agrees() {
+    // Key mutation: the run writes a wide scalar that does not fit and clips it.
+    same(&base_setup(), &format!("{}世ab", "x".repeat(79)).repeat(40));
 }
 
 fn clustered_setup() -> Setup {

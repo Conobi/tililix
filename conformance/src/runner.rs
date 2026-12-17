@@ -35,10 +35,30 @@ fn err<E: std::fmt::Display>(what: &str) -> impl Fn(E) -> String + '_ {
 /// A message when the spawn or the pty I/O fails, or the deadline passes (it contains `deadline`).
 pub fn pump<S: Subject, C: ChecksumSource<S>>(
     subject: &mut S,
+    hook: Option<(&mut Interceptor, &mut C)>,
+    argv: &[OsString],
+    size: Size,
+    deadline: Duration,
+) -> Result<i32, String> {
+    pump_capped(subject, hook, argv, size, deadline, OUTPUT_CAP)
+}
+
+/// Child output one run may feed to a subject: 64 MiB.
+pub const OUTPUT_CAP: usize = 64 * 1024 * 1024;
+
+/// [`pump`] with an explicit `cap` on the bytes read from the child; past it the child is killed
+/// and the run fails with a message containing `output cap`.
+///
+/// # Errors
+///
+/// As [`pump`], plus the cap.
+pub fn pump_capped<S: Subject, C: ChecksumSource<S>>(
+    subject: &mut S,
     mut hook: Option<(&mut Interceptor, &mut C)>,
     argv: &[OsString],
     size: Size,
     deadline: Duration,
+    cap: usize,
 ) -> Result<i32, String> {
     let cwd = std::env::temp_dir();
     let launch = Launch::command(argv, &cwd).map_err(err("launch"))?;
@@ -70,6 +90,7 @@ pub fn pump<S: Subject, C: ChecksumSource<S>>(
     });
 
     let mut buf = vec![0u8; 64 * 1024];
+    let mut total = 0usize;
     let outcome = (|| -> Result<(), String> {
         loop {
             let ready =
@@ -83,6 +104,11 @@ pub fn pump<S: Subject, C: ChecksumSource<S>>(
             loop {
                 match reader.read(&mut buf).map_err(err("read"))? {
                     ReadOutcome::Data(n) => {
+                        total = total.saturating_add(n);
+                        if total > cap {
+                            let _ = child.kill(libc_sigkill());
+                            return Err(format!("the child passed its {cap}-byte output cap"));
+                        }
                         let replies = match hook.as_mut() {
                             Some((ic, src)) => ic.process(subject, &buf[..n], &mut **src),
                             None => {
@@ -92,6 +118,14 @@ pub fn pump<S: Subject, C: ChecksumSource<S>>(
                         };
                         for r in replies {
                             writer.write_input(&r).map_err(err("write"))?;
+                        }
+                        // A program-requested size is applied to the subject and the pty alike.
+                        if let Some(to) = subject.take_resize_request() {
+                            if subject.resize(to).is_ok() {
+                                child
+                                    .resize(to.cols, to.rows, 0, 0)
+                                    .map_err(err("resize"))?;
+                            }
                         }
                     }
                     ReadOutcome::WouldBlock => break,

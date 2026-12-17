@@ -21,11 +21,17 @@ pub struct ScreenSet {
 impl ScreenSet {
     /// Two blank screens of `size` (history on for the primary), the primary active.
     pub fn new(size: Size, budgets: TableBudgets, seed: u64) -> Result<ScreenSet, SizeError> {
+        let tables = Tables::new(budgets, seed);
+        let mut primary = Screen::new(ScreenKey::Primary, size)?;
+        let mut alternate = Screen::new(ScreenKey::Alternate, size)?;
+        // The freeze palette hashes with the live tables' key, so a style's core is computed once.
+        primary.set_core_key(tables.core_key());
+        alternate.set_core_key(tables.core_key());
         Ok(ScreenSet {
-            primary: Screen::new(ScreenKey::Primary, size)?,
-            alternate: Screen::new(ScreenKey::Alternate, size)?,
+            primary,
+            alternate,
             active: ScreenKey::Primary,
-            tables: Tables::new(budgets, seed),
+            tables,
         })
     }
 

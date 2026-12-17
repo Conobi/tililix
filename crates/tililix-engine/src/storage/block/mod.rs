@@ -15,6 +15,7 @@ pub use format::{
 pub use decode::{decode_payload, resolve_run_bytes, DecodedBlock, LineView, Run, StyledRun};
 pub use format::{LinkOwned, PaletteEntry};
 pub use memo::{WidthEntry, WidthMemo, WidthState};
+pub(crate) use writer::PALETTE_CAP;
 pub use writer::{BlockWriter, WriterLine};
 
 use crate::storage::codec::{BlockCodec, CodecError};

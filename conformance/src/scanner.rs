@@ -28,6 +28,12 @@ pub struct Seq {
     pub intro: u8,
     /// Numeric parameters; an empty one is 0, `:` separates like `;`.
     pub params: Vec<u32>,
+    /// The last parameter is empty (`1;` or `1:`, not `1;0`), so a reader that drops it differs.
+    pub trailing_empty: bool,
+    /// Some parameter, at any position, has no digit (`;;`, a leading `;`, `1:`).
+    pub empty_param: bool,
+    /// A `:` separates two parameters (a colon sub-parameter group).
+    pub colon: bool,
     pub inter: Vec<u8>,
     /// The final byte (CSI, ESC), the control byte (C0) or 0 (strings).
     pub final_byte: u8,
@@ -44,6 +50,9 @@ impl Seq {
             end: start,
             intro: 0,
             params: Vec::new(),
+            trailing_empty: false,
+            empty_param: false,
+            colon: false,
             inter: Vec::new(),
             final_byte: 0,
             payload: Vec::new(),
@@ -177,9 +186,10 @@ impl Scanner {
     }
 
     fn push_param(&mut self) {
-        let n = self.number.take().unwrap_or(0);
+        let number = self.number.take();
         if let Some(s) = self.cur.as_mut() {
-            s.params.push(n);
+            s.empty_param |= number.is_none();
+            s.params.push(number.unwrap_or(0));
         }
         self.seen_param = true;
     }
@@ -198,6 +208,8 @@ impl Scanner {
         self.state = State::Ground;
         let mut seq = self.cur.take()?;
         if self.seen_param {
+            seq.trailing_empty = self.number.is_none();
+            seq.empty_param |= seq.trailing_empty;
             seq.params.push(self.number.take().unwrap_or(0));
         }
         seq.final_byte = final_byte;
@@ -307,6 +319,11 @@ impl Scanner {
                     None
                 }
                 b';' | b':' => {
+                    if b == b':' {
+                        if let Some(s) = self.cur.as_mut() {
+                            s.colon = true;
+                        }
+                    }
                     self.push_param();
                     None
                 }

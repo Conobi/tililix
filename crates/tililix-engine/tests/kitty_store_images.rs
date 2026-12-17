@@ -118,8 +118,9 @@ fn a_full_pool_answers_enospc_and_never_touches_another_panes_images() {
         .validated()
         .expect("valid");
     let pool = GraphicsPool::new(limits.pool_bytes());
-    let mut a = Env::on(GraphicsConfig::new(pool.clone(), limits.clone()));
-    let mut b = Env::on(GraphicsConfig::new(pool.clone(), limits));
+    let mut a =
+        Env::on(GraphicsConfig::try_new(pool.clone(), limits.clone()).expect("valid limits"));
+    let mut b = Env::on(GraphicsConfig::try_new(pool.clone(), limits).expect("valid limits"));
     for n in 1..=3 {
         a.px(n, 1, 1);
     }

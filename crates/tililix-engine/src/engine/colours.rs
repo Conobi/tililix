@@ -68,9 +68,12 @@ fn dynamic(
         (DynSlot::Background, ColourRequest::Query) => {
             answer(out, ColourSlot::Background, Some(colours.bg), terminator)
         }
-        (DynSlot::Cursor, ColourRequest::Query) => {
-            answer(out, ColourSlot::Cursor, colours.cursor, terminator)
-        }
+        (DynSlot::Cursor, ColourRequest::Query) => answer(
+            out,
+            ColourSlot::Cursor,
+            Some(colours.cursor.unwrap_or(colours.fg)),
+            terminator,
+        ),
         _ => {}
     }
 }

@@ -77,7 +77,8 @@ struct Engine {
 impl Engine {
     fn new() -> Engine {
         let limits = GraphicsLimits::default();
-        let cfg = GraphicsConfig::new(GraphicsPool::new(limits.pool_bytes()), limits);
+        let cfg = GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+            .expect("valid limits");
         Engine {
             state: GraphicsState::new(&cfg, ScreenKey::Primary),
             streams: KittyStreams::new(&cfg.limits),

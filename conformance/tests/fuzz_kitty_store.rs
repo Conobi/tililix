@@ -88,7 +88,7 @@ fn random_commands_keep_the_store_consistent_and_the_pool_balanced() {
                 .validated()
                 .expect("valid limits");
             let pool = GraphicsPool::new(limits.pool_bytes());
-            let cfg = GraphicsConfig::new(pool.clone(), limits);
+            let cfg = GraphicsConfig::try_new(pool.clone(), limits).expect("valid limits");
             let mut state = GraphicsState::new(&cfg, ScreenKey::Primary);
             let mut scr = FakeScreen::new(24, 80, (10, 20));
             if !*history {

@@ -1,14 +1,15 @@
 //! The open tail: the open line, the trim and keep rules, pieces, and sealing.
 
 use super::row::{emit_cell, keep_end, narrow_simple, pad_wide, push_scalar};
+use super::runs::{cell_key, content_or, encode_cells, encode_narrow, Acc};
 use super::{FreezeLimits, FreezeReport, FrozenLine};
 use crate::storage::block::{
-    Block, BlockWriter, LineFlags, LinkOwned, PaletteEntry, WriterLine, PIECE_PAYLOAD_BYTES,
-    PIECE_SLACK_BYTES,
+    Block, BlockWriter, LineFlags, LinkOwned, PaletteEntry, WriterLine, PALETTE_CAP,
+    PIECE_PAYLOAD_BYTES, PIECE_SLACK_BYTES,
 };
 use crate::storage::cell::{Cell, Semantic, Wide};
 use crate::storage::grid::{Row, RowFlags, RowPrompt};
-use crate::storage::style::StyleId;
+use crate::storage::style::{CoreKey, StyleId};
 use crate::storage::tables::Tables;
 
 /// Most payload bytes one plain scalar can add: four of text and two five-byte varints of a style run.
@@ -110,9 +111,9 @@ pub(crate) struct OpenTail {
 }
 
 impl OpenTail {
-    pub(crate) fn new(limits: FreezeLimits) -> OpenTail {
+    pub(crate) fn new(limits: FreezeLimits, key: CoreKey) -> OpenTail {
         OpenTail {
-            writer: BlockWriter::new(),
+            writer: BlockWriter::with_key(key),
             line: None,
             ready: Vec::new(),
             scratch: Vec::with_capacity(272),
@@ -123,6 +124,19 @@ impl OpenTail {
             stage_ends: Vec::new(),
             stage_cut: 0,
             stage_head: 0,
+        }
+    }
+
+    /// The key its writers hash palettes with.
+    pub(crate) fn core_key(&self) -> CoreKey {
+        self.writer.key()
+    }
+
+    /// Rekeys the palette hash of a tail that holds nothing yet (the screen set hands the live tables' key
+    /// over once, at construction).
+    pub(crate) fn set_core_key(&mut self, key: CoreKey) {
+        if self.line.is_none() && self.writer.closed_lines() == 0 {
+            self.writer = BlockWriter::with_key(key);
         }
     }
 
@@ -288,7 +302,8 @@ impl OpenTail {
         if self.line.is_some() || self.writer.closed_lines() == 0 {
             return false;
         }
-        let writer = std::mem::take(&mut self.writer);
+        let fresh = BlockWriter::with_key(self.writer.key());
+        let writer = std::mem::replace(&mut self.writer, fresh);
         self.ready.push(Block::from_writer(writer));
         self.piece_base = 0;
         self.style_cache = [None; STYLE_CACHE_SLOTS];
@@ -301,6 +316,10 @@ impl OpenTail {
     /// fields `close_open` reads).
     fn load(&mut self, line: &FrozenLine, report: &mut FreezeReport) {
         let has = |f: LineFlags| line.flags.has(f);
+        // A decoded line is never split: if its runs could pass the palette cap, start a fresh block first.
+        if self.writer.palette_len().saturating_add(line.runs.len()) > PALETTE_CAP {
+            self.seal(report);
+        }
         let base = line
             .flags
             .without(LineFlags::ASCII)
@@ -367,6 +386,20 @@ impl OpenTail {
         self.start_line(carry, report);
     }
 
+    /// Ends the open line as a piece, seals the block and starts the next piece in a new one.
+    fn cut_and_seal(&mut self, report: &mut FreezeReport) {
+        let Some(line) = self.line.as_ref() else {
+            return;
+        };
+        let inherit = line.flags.without(LineFlags::KITTY_PLACEHOLDER).bits()
+            & (LineFlags::LEGACY_WIDTH.bits() | LineFlags::NO_REFLOW.bits());
+        let carry = LineFlags::from_bits(inherit).unwrap_or_default();
+        self.close_open(false, LineFlags::CONTINUES, report);
+        report.pieces_cut = report.pieces_cut.saturating_add(1);
+        self.seal(report);
+        self.start_line(carry, report);
+    }
+
     fn snapshot_keep(&mut self) {
         let text_len = self.writer.open_text_len();
         let run_bytes = self.writer.open_run_bytes();
@@ -422,13 +455,21 @@ impl OpenTail {
         let simple_row =
             flags.simple() && (!flags.wrap() || usize::from(row.extent()) == row.cells().len());
         if simple_row && self.fits(span.len()) {
-            self.append_simple(span, row.text_style(), tables);
+            self.append_simple(span, row.text_style(), tables, report);
             report.simple_rows = report.simple_rows.saturating_add(1);
             return;
         }
+        if self.limits.use_row_encoder {
+            self.append_runs(row, span, tables, report);
+            return;
+        }
         let mut done = 0;
-        if self.fits_run(span.len()) {
-            done = self.append_run(span, tables);
+        // `append_run` keeps its last style across the span, so no palette cut may fall inside it: it runs
+        // only while the palette has room for a new entry per cell.
+        if self.fits_run(span.len())
+            && self.writer.palette_len().saturating_add(span.len()) <= PALETTE_CAP
+        {
+            done = self.append_run(span, tables, report);
             report.run_cells = report
                 .run_cells
                 .saturating_add(u64::try_from(done).unwrap_or(u64::MAX));
@@ -436,6 +477,154 @@ impl OpenTail {
         for cell in span.get(done..).unwrap_or(&[]) {
             self.append_cell(cell, tables, report);
         }
+    }
+
+    /// Appends the span `row.cells()[lo..]` (`span`) run by run, taking whatever a limit or a cluster leaves
+    /// to the per-cell path: a run is a stretch of cells with one style and mark, whose text is encoded in one
+    /// loop after a single style lookup.
+    fn append_runs(
+        &mut self,
+        row: &Row,
+        span: &[Cell],
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) {
+        let flags = row.flags();
+        if !flags.grapheme()
+            && !flags.has_wide()
+            && !flags.has_spacer_head()
+            && self.fits_run(span.len())
+            // Room for a new entry per cell: no palette cut can fall inside the row.
+            && self.writer.palette_len().saturating_add(span.len()) <= PALETTE_CAP
+            && self.append_narrow(row, span, tables, report)
+        {
+            report.run_cells = report
+                .run_cells
+                .saturating_add(u64::try_from(span.len()).unwrap_or(u64::MAX));
+            return;
+        }
+        // A default-style `PLAIN_TEXT` row has no cluster and one key (blank cells included): its run needs no
+        // key check.
+        let keyed = !(flags.plain_text() && row.text_style() == StyleId::DEFAULT);
+        let mut done = 0_usize;
+        while done < span.len() && self.fits_run(span.len().saturating_sub(done)) {
+            let rest = span.get(done..).unwrap_or(&[]);
+            let (taken, ran) = if keyed {
+                self.run::<true>(rest, tables, report)
+            } else {
+                self.run::<false>(rest, tables, report)
+            };
+            done = done.saturating_add(taken);
+            report.run_cells = report
+                .run_cells
+                .saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
+            if !ran {
+                // A cluster: the per-cell path takes it, then the loop resumes.
+                let Some(cell) = span.get(done) else { break };
+                self.append_cell(cell, tables, report);
+                done = done.saturating_add(1);
+            }
+        }
+        for cell in span.get(done..).unwrap_or(&[]) {
+            self.append_cell(cell, tables, report);
+        }
+    }
+
+    /// Appends a span of narrow cells (no wide cell, spacer or cluster, and no palette cut possible) as one text
+    /// block, then records its style runs. `false` leaves everything unchanged: a cluster is among the cells.
+    fn append_narrow(
+        &mut self,
+        row: &Row,
+        span: &[Cell],
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) -> bool {
+        let or = content_or(span);
+        if or & 0x8000_0000 != 0 {
+            return false;
+        }
+        let Some(line) = self.line.as_mut() else {
+            return false;
+        };
+        let base = line.cells;
+        let mut acc = Acc {
+            cells: base,
+            ascii: line.ascii,
+            simple: line.simple,
+        };
+        encode_narrow(self.writer.text_mut(), span, or, &mut acc);
+        line.ascii = acc.ascii;
+        line.simple = acc.simple;
+        // The runs, each noted at the cell count before it as the per-cell path would. A default-style `PLAIN_TEXT`
+        // row is one run; any other row changes key wherever its cells do.
+        let mut note = |this: &mut OpenTail, at: usize, cell: &Cell| {
+            if let Some(line) = this.line.as_mut() {
+                line.cells = base.saturating_add(u32::try_from(at).unwrap_or(u32::MAX));
+            }
+            this.note_style(cell.style(), cell.semantic(), tables, report);
+        };
+        if row.flags().plain_text() && row.text_style() == StyleId::DEFAULT {
+            if let Some(first) = span.first() {
+                note(self, 0, first);
+            }
+        } else {
+            let mut cur = None;
+            for (at, cell) in span.iter().enumerate() {
+                let key = cell_key(cell);
+                if cur != Some(key) {
+                    cur = Some(key);
+                    note(self, at, cell);
+                }
+            }
+        }
+        if let Some(line) = self.line.as_mut() {
+            line.cells = acc.cells;
+        }
+        true
+    }
+
+    /// Encodes the leading run of `cells`: skips leading spacers, notes the style once, writes the text of the
+    /// stretch with that style. Returns the cells taken and whether the run reached the end of its key (`false`
+    /// when a cluster stopped it before any cell).
+    fn run<const KEYED: bool>(
+        &mut self,
+        cells: &[Cell],
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) -> (usize, bool) {
+        let skipped = cells
+            .iter()
+            .take_while(|c| matches!(c.wide(), Wide::SpacerTail | Wide::SpacerHead))
+            .count();
+        let Some(first) = cells.get(skipped) else {
+            return (skipped, true);
+        };
+        if first.cluster_index().is_some() {
+            return (skipped, false);
+        }
+        self.note_style(first.style(), first.semantic(), tables, report);
+        let Some(line) = self.line.as_mut() else {
+            return (skipped, false);
+        };
+        let mut acc = Acc {
+            cells: line.cells,
+            ascii: line.ascii,
+            simple: line.simple,
+        };
+        let rest = cells.get(skipped..).unwrap_or(&[]);
+        let text = self.writer.text_mut();
+        text.reserve(rest.len().saturating_mul(4));
+        let n = encode_cells::<KEYED>(
+            text,
+            rest,
+            cell_key(first),
+            tables.clusters_refused(),
+            &mut acc,
+        );
+        line.cells = acc.cells;
+        line.ascii = acc.ascii;
+        line.simple = acc.simple;
+        (skipped.saturating_add(n), true)
     }
 
     /// Whether `cells` plain scalars cannot reach a limit: each adds at most 4 text bytes and one style run of
@@ -455,7 +644,7 @@ impl OpenTail {
     /// Appends the leading plain scalars of a span that `fits_run` cleared, up to the first cluster, and returns
     /// how many cells it took: scalars go straight to the text and the style is noted only when it changes. A
     /// cluster can be long and cuts pieces, so the caller finishes the span on the per-cell path.
-    fn append_run(&mut self, span: &[Cell], tables: &Tables) -> usize {
+    fn append_run(&mut self, span: &[Cell], tables: &Tables, report: &mut FreezeReport) -> usize {
         let mut last: Option<(StyleId, Semantic)> = None;
         let mut taken = 0_usize;
         let refused = tables.clusters_refused();
@@ -471,7 +660,7 @@ impl OpenTail {
             taken = taken.saturating_add(1);
             let key = (cell.style(), cell.semantic());
             if last != Some(key) {
-                self.note_style(key.0, key.1, tables);
+                self.note_style(key.0, key.1, tables, report);
                 last = Some(key);
             }
             let cells = if wide == Wide::Wide { 2 } else { 1 };
@@ -506,11 +695,17 @@ impl OpenTail {
     }
 
     /// Appends the cells of a SIMPLE row: ASCII scalars and empty cells, all in the row's one style.
-    fn append_simple(&mut self, span: &[Cell], style: StyleId, tables: &Tables) {
+    fn append_simple(
+        &mut self,
+        span: &[Cell],
+        style: StyleId,
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) {
         // A default row only needs a run when the line is currently inside a styled run.
         let in_run = self.line.as_ref().is_some_and(|l| l.last_idx != 0);
         if (style != StyleId::DEFAULT || in_run) && !span.is_empty() {
-            self.note_style(style, Semantic::None, tables);
+            self.note_style(style, Semantic::None, tables, report);
         }
         let Some(line) = self.line.as_mut() else {
             return;
@@ -539,6 +734,7 @@ impl OpenTail {
         style: StyleId,
         semantic: Semantic,
         tables: &Tables,
+        report: &mut FreezeReport,
     ) -> (u32, bool) {
         let slot = usize::from(style.get())
             .checked_rem(STYLE_CACHE_SLOTS)
@@ -552,15 +748,50 @@ impl OpenTail {
         if let Some(hit) = self.writer.memo_get(style.get(), semantic, epoch) {
             return hit;
         }
+        self.palette_intern(style, semantic, tables, report)
+    }
+
+    /// Interns a style the cache and the memo do not know into the writer's palette, with its link.
+    // Kept out of line: its retry loop and piece cut would keep the cache and memo hits of every run
+    // from inlining.
+    #[inline(never)]
+    fn palette_intern(
+        &mut self,
+        style: StyleId,
+        semantic: Semantic,
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) -> (u32, bool) {
+        debug_assert!(
+            self.line.is_some(),
+            "a palette lookup belongs to an open line"
+        );
+        let epoch = tables.epoch();
+        let slot = usize::from(style.get())
+            .checked_rem(STYLE_CACHE_SLOTS)
+            .unwrap_or(0);
         let st = tables.style(style);
-        let (link, linked) = match tables.link(st.link) {
-            Some(l) => (
-                self.writer.intern_link_from(l.id, l.uri, st.link.get()),
-                true,
-            ),
-            None => (0, false),
+        // Two tries at most: a fresh block's palette is empty, so the second always has room.
+        let mut interned = None;
+        for _ in 0..2 {
+            let (link, linked) = match tables.link(st.link) {
+                Some(l) => (
+                    self.writer.intern_link_from(l.id, l.uri, st.link.get()),
+                    true,
+                ),
+                None => (0, false),
+            };
+            if let Some(idx) = self.writer.intern_style_capped(st, link, semantic) {
+                interned = Some((idx, linked));
+                break;
+            }
+            // The palette is full: end this piece, seal the block and retry in a fresh, empty one.
+            self.cut_and_seal(report);
+        }
+        // Nothing interned (unreachable with an empty palette): remember nothing.
+        let Some((idx, linked)) = interned else {
+            return (0, false);
         };
-        let idx = self.writer.intern_style(st, link, semantic);
         self.writer
             .memo_set(style.get(), semantic, epoch, idx, linked);
         if let Some(entry) = self.style_cache.get_mut(slot) {
@@ -570,8 +801,14 @@ impl OpenTail {
     }
 
     /// Records a run when the style differs from the previous cell's.
-    fn note_style(&mut self, style: StyleId, semantic: Semantic, tables: &Tables) {
-        let (idx, linked) = self.palette_index(style, semantic, tables);
+    fn note_style(
+        &mut self,
+        style: StyleId,
+        semantic: Semantic,
+        tables: &Tables,
+        report: &mut FreezeReport,
+    ) {
+        let (idx, linked) = self.palette_index(style, semantic, tables, report);
         let Some(line) = self.line.as_mut() else {
             return;
         };
@@ -600,7 +837,7 @@ impl OpenTail {
                 if !self.fits(1) {
                     self.cut_piece(report);
                 }
-                self.note_style(cell.style(), cell.semantic(), tables);
+                self.note_style(cell.style(), cell.semantic(), tables, report);
                 if let Some(line) = self.line.as_mut() {
                     self.writer.text_mut().push(byte);
                     line.cells = line.cells.saturating_add(1);
@@ -614,7 +851,7 @@ impl OpenTail {
             self.cut_piece(report);
         }
         if em.cells > 0 {
-            self.note_style(cell.style(), cell.semantic(), tables);
+            self.note_style(cell.style(), cell.semantic(), tables, report);
         }
         let Some(line) = self.line.as_mut() else {
             return;

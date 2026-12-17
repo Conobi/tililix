@@ -3,7 +3,7 @@
 use super::flags::RowFlags;
 use super::row::{Row, RowMut};
 use super::simple::keeps_simple;
-use super::types::{CellAttrs, ExtendResult, NoRoom, PutOutcome};
+use super::types::{CellAttrs, ExtendResult, MixedRun, NoRoom, PutOutcome};
 use super::Grid;
 use crate::storage::cell::{Cell, CellFlags, Content, Wide};
 use crate::storage::style::StyleId;
@@ -18,12 +18,14 @@ impl RowMut<'_> {
                 let tail = col.saturating_add(1);
                 if self.cell(tail).wide() == Wide::SpacerTail {
                     self.set(tail, Cell::EMPTY);
+                    self.note_blank();
                 }
             }
             Wide::SpacerTail => {
                 if let Some(head) = col.checked_sub(1) {
                     if self.cell(head).wide() == Wide::Wide {
                         self.set(head, Cell::EMPTY);
+                        self.note_blank();
                     }
                 }
             }
@@ -31,8 +33,17 @@ impl RowMut<'_> {
         }
     }
 
+    /// Settles `SIMPLE` and `PLAIN_TEXT` after a write: `kept` is the row's text style when a write that
+    /// holds plain scalars only leaves it plain, `None` otherwise. `SIMPLE` is cleared by the caller.
+    fn settle_plain(&mut self, kept: Option<StyleId>) {
+        match kept {
+            Some(text_style) => self.text_style = text_style,
+            None => self.demote(),
+        }
+    }
+
     /// Writes the printable-ASCII run from `col`, clipped to the row end; returns how many cells it wrote.
-    /// A vector fill, then the scalars; pair checks, the `SIMPLE` decision, the extent and the style hint run once.
+    /// One store per cell; pair checks (only on a row that held a wide cell), the `SIMPLE` decision, the extent and the style hint run once.
     pub(super) fn put_printable(
         &mut self,
         col: u16,
@@ -49,10 +60,13 @@ impl RowMut<'_> {
             return 0;
         }
         let end = col.saturating_add(n);
-        self.break_pair_at(col);
-        self.break_pair_at(end.saturating_sub(1));
+        // `HAS_WIDE` is a superset hint: a row that never held a wide cell has no pair to break.
+        if self.flags.has_wide() {
+            self.break_pair_at(col);
+            self.break_pair_at(end.saturating_sub(1));
+        }
         let kept = keeps_simple(
-            self.flags.simple(),
+            self.flags.plain_text(),
             self.extent,
             self.text_style,
             col,
@@ -61,75 +75,98 @@ impl RowMut<'_> {
         );
         let flags = CellFlags::new(Wide::Narrow, attrs.semantic, attrs.protected);
         if let Some(span) = self.cells.get_mut(usize::from(col)..usize::from(end)) {
-            span.fill(Cell::new(Content::EMPTY, style, flags));
             for (cell, &byte) in span.iter_mut().zip(bytes) {
-                cell.set_content(Content::scalar(char::from(byte)));
+                *cell = Cell::new(Content::scalar(char::from(byte)), style, flags);
             }
         }
-        match kept {
-            Some(text_style) => self.text_style = text_style,
-            None => self.clear_simple(),
-        }
+        self.settle_plain(kept);
         self.grow_extent(end);
         self.note_style(style);
         n
     }
 
-    /// Writes `text` from `col` as one segment: each scalar takes `widths[i]` cells (1: one store; 2: head and
-    /// spacer tail), clipped to the row end; returns the scalars written, which stop before the first scalar that
-    /// does not fit. A width other than 1 or 2 in the part that would be written refuses the run: nothing is
-    /// written and 0 is returned. Pair checks run at the two ends only (the cells between are all overwritten);
-    /// the row loses `SIMPLE` as a per-scalar write does; the extent and the style hint are updated once.
-    pub(super) fn put_mixed_run(
+    /// Writes the leading scalars of `text` from `col` as one segment (no cell past column `last`), asking `width(scalar, rest_after_it)` for
+    /// each one's cell count (1: one store; 2: head and spacer tail). The run ends at the first scalar the callback
+    /// refuses (`None`, or a width other than 1 or 2) or that does not fit the row; what was written stays
+    /// written. The left pair check runs just before the first store (a run that writes nothing changes
+    /// nothing), the right one once after the last; the row loses `SIMPLE`, and the extent and the style hint are
+    /// updated once.
+    // Inlined: the width callback owns the caller's per-run state, which must stay in registers across the
+    // per-scalar loop; a call through a closure reference would reload it for every scalar.
+    #[inline(always)]
+    pub(super) fn put_mixed_run<F: FnMut(char, &str) -> Option<u8>>(
         &mut self,
         col: u16,
+        last: u16,
         text: &str,
-        widths: &[u8],
         style: StyleId,
         attrs: CellAttrs,
-    ) -> u16 {
-        let room = self.cols().saturating_sub(col);
-        let (mut used, mut count) = (0u16, 0u16);
-        for (&w, _) in widths.iter().zip(text.chars()) {
-            if !matches!(w, 1 | 2) {
-                return 0;
-            }
-            let next = used.saturating_add(u16::from(w));
-            if next > room {
-                break;
-            }
-            used = next;
-            count = count.saturating_add(1);
-        }
-        if count == 0 {
-            return 0;
-        }
-        let end = col.saturating_add(used);
-        self.break_pair_at(col);
-        self.break_pair_at(end.saturating_sub(1));
+        mut width: F,
+    ) -> MixedRun {
+        let room = self.cols().min(last.saturating_add(1)).saturating_sub(col);
         let narrow = CellFlags::new(Wide::Narrow, attrs.semantic, attrs.protected);
         let head = CellFlags::new(Wide::Wide, attrs.semantic, attrs.protected);
         let tail = CellFlags::new(Wide::SpacerTail, attrs.semantic, attrs.protected);
+        let had_wide = self.flags.has_wide();
+        let (mut run, mut kept, mut any_wide) = (MixedRun::default(), None, false);
         let mut at = usize::from(col);
-        for (ch, &w) in text.chars().zip(widths).take(usize::from(count)) {
+        let mut scalars = text.chars();
+        while let Some(ch) = scalars.next() {
+            let after = scalars.as_str();
+            let Some(w @ (1 | 2)) = width(ch, after) else {
+                break;
+            };
+            let cells = run.cells.saturating_add(u16::from(w));
+            if cells > room {
+                break;
+            }
+            if run.scalars == 0 {
+                // `HAS_WIDE` is a superset hint: a row that never held a wide cell has no pair to break.
+                if had_wide {
+                    self.break_pair_at(col);
+                }
+                kept = keeps_simple(
+                    self.flags.plain_text(),
+                    self.extent,
+                    self.text_style,
+                    col,
+                    style,
+                    attrs,
+                );
+            }
             let content = Content::scalar(ch);
             if w == 2 {
+                any_wide = true;
                 if let Some([first, second]) = self.cells.get_mut(at..at.saturating_add(2)) {
                     *first = Cell::new(content, style, head);
                     *second = Cell::new(Content::EMPTY, style, tail);
                 }
-                at = at.saturating_add(2);
-            } else {
-                if let Some(cell) = self.cells.get_mut(at) {
-                    *cell = Cell::new(content, style, narrow);
-                }
-                at = at.saturating_add(1);
+            } else if let Some(cell) = self.cells.get_mut(at) {
+                *cell = Cell::new(content, style, narrow);
             }
+            at = at.saturating_add(usize::from(w));
+            run.cells = cells;
+            // At most one scalar per cell, so the count cannot pass `room`.
+            run.scalars = run.scalars.wrapping_add(1);
+            run.bytes = text.len().saturating_sub(after.len());
+        }
+        if run.scalars == 0 {
+            return run;
+        }
+        let end = col.saturating_add(run.cells);
+        // The cell after the run lost its head if the run overwrote it.
+        if had_wide && self.cell(end).wide() == Wide::SpacerTail {
+            self.set(end, Cell::EMPTY);
+            self.note_blank();
         }
         self.clear_simple();
+        self.settle_plain(kept);
+        if any_wide {
+            self.note_wide();
+        }
         self.grow_extent(end);
         self.note_style(style);
-        count
+        run
     }
 
     /// Writes `content` as a narrow or wide cell at `col`, breaking any pair it overlaps.
@@ -150,6 +187,18 @@ impl RowMut<'_> {
         if wide {
             self.break_pair_at(tail);
         }
+        let kept = if content.cluster_index().is_some() {
+            None
+        } else {
+            keeps_simple(
+                self.flags.plain_text(),
+                self.extent,
+                self.text_style,
+                col,
+                style,
+                attrs,
+            )
+        };
         let kind = if wide { Wide::Wide } else { Wide::Narrow };
         self.set(
             col,
@@ -164,6 +213,10 @@ impl RowMut<'_> {
             self.set(tail, Cell::new(Content::EMPTY, style, flags));
         }
         self.clear_simple();
+        self.settle_plain(kept);
+        if wide {
+            self.note_wide();
+        }
         self.grow_extent(col.saturating_add(width));
         self.note_style(style);
         if content.cluster_index().is_some() {
@@ -176,7 +229,7 @@ impl RowMut<'_> {
     pub(super) fn replace_content(&mut self, col: u16, content: Content) {
         let cell = self.cell(col);
         self.set(col, Cell::new(content, cell.style(), cell.flags()));
-        self.clear_simple();
+        self.demote();
         self.note_cluster();
     }
 
@@ -202,6 +255,7 @@ impl RowMut<'_> {
             ),
         );
         self.clear_simple();
+        self.note_wide();
         self.grow_extent(col.saturating_add(2));
     }
 
@@ -219,6 +273,7 @@ impl RowMut<'_> {
         let tail = col.saturating_add(1);
         if self.cell(tail).wide() == Wide::SpacerTail {
             self.set(tail, Cell::EMPTY);
+            self.note_blank();
         }
         self.clear_simple();
     }
@@ -229,12 +284,24 @@ impl RowMut<'_> {
         let cols = self.cols();
         let last = cols.saturating_sub(1);
         self.break_pair_at(last);
+        // A head in the row's text style is plain only in the default style: clearing `wrap` blanks it, and a
+        // blank inside styled text would break the one-style rule.
+        let kept = keeps_simple(
+            self.flags.plain_text(),
+            self.extent,
+            self.text_style,
+            last,
+            style,
+            attrs,
+        )
+        .filter(|text_style| *text_style == StyleId::DEFAULT);
         let head = CellFlags::new(Wide::SpacerHead, attrs.semantic, attrs.protected);
         self.set(last, Cell::new(Content::EMPTY, style, head));
         self.grow_extent(cols);
         self.note_style(style);
         self.clear_simple();
-        self.update_flags(|f| f.with_wrap(true));
+        self.settle_plain(kept);
+        self.update_flags(|f| f.with_wrap(true).with_has_spacer_head(true));
     }
 }
 
@@ -259,24 +326,29 @@ impl Grid {
         }
     }
 
-    /// [`RowMut::put_mixed_run`] on `row`: the scalars of `text` with their measured widths (1 or 2), from
-    /// `col`; returns the scalars written. Clears `SIMPLE`.
-    pub fn put_mixed_run(
+    /// [`RowMut::put_mixed_run`] on `row`: the leading scalars of `text` that `width` accepts, from `col`
+    /// up to column `last` (a right margin) at most.
+    /// Clears `SIMPLE`.
+    // Inlined with the row writer it wraps, for the same reason.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)] // mirrors the row writer it forwards to, one argument for each input
+    pub fn put_mixed_run<F: FnMut(char, &str) -> Option<u8>>(
         &mut self,
         row: u16,
         col: u16,
+        last: u16,
         text: &str,
-        widths: &[u8],
         style: StyleId,
         attrs: CellAttrs,
-    ) -> u16 {
+        width: F,
+    ) -> MixedRun {
         // An empty run must not stamp the row (`row_mut` does).
-        if col >= self.size.cols || text.is_empty() || widths.is_empty() {
-            return 0;
+        if col >= self.size.cols || text.is_empty() {
+            return MixedRun::default();
         }
         match self.row_mut(row) {
-            Some(mut r) => r.put_mixed_run(col, text, widths, style, attrs),
-            None => 0,
+            Some(mut r) => r.put_mixed_run(col, last, text, style, attrs, width),
+            None => MixedRun::default(),
         }
     }
 
@@ -452,7 +524,7 @@ impl Grid {
     }
 
     /// Sets the host-owned flags (wrap, continuation, prompt, placeholder, no-reflow, legacy
-    /// width); `SIMPLE`, `STYLED` and `GRAPHEME` are the engine's and are not changed. A change of
+    /// width); the engine's hint bits are not changed. A change of
     /// nothing stamps nothing. Clearing `wrap` blanks a spacer head, which only a wrapped row may hold.
     pub fn set_row_flags(&mut self, row: u16, flags: RowFlags) {
         let Some(current) = self.row_at(row).map(Row::flags) else {

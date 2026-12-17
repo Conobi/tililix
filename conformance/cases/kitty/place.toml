@@ -1,0 +1,181 @@
+# Kitty graphics and clipboard cases, compared between libghostty-vt and the engine.
+
+[[case]]
+name = "kitty-place-after-transmit"
+rows = 10
+cols = 30
+input = "\u001b_Ga=t,i=1,f=24,s=1,v=1,q=2;/wAA\u001b\\\u001b_Ga=p,i=1,c=3,r=2,q=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-place-unknown-image"
+rows = 10
+cols = 30
+input = "\u001b_Ga=p,i=99\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-cursor-moves-without-c1"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=2,c=3,r=2,q=2,f=24,s=1,v=1;/wAA\u001b\\X"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-cursor-stays-with-c1"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=3,c=3,r=2,C=1,q=2,f=24,s=1,v=1;/wAA\u001b\\X"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-z-above-and-below"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=4,z=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=5,z=-1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=6,z=-1073741825,q=2,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-source-rectangle"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=7,f=32,s=2,v=2,x=1,y=1,w=1,h=1,q=2;AP8A/wD/AP8A/wD/AP8A/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-cell-offsets"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=8,X=3,Y=4,q=2,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-wider-than-the-screen"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=9,c=50,r=2,q=2,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-taller-than-the-screen-scrolls"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=10,c=2,r=15,q=2,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-same-placement-id-replaces"
+rows = 10
+cols = 30
+input = "\u001b_Ga=t,i=11,f=24,s=1,v=1,q=2;/wAA\u001b\\\u001b_Ga=p,i=11,p=1,c=2,q=2\u001b\\\u001b_Ga=p,i=11,p=1,c=4,r=2,q=2\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-relative-placement"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=12,p=1,C=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=13,P=12,Q=1,H=2,V=1,C=1,q=2,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-scrolls-with-text"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=14,C=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u000a\u000a\u000a\u000a"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-scrolls-out-of-view"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=15,c=2,r=2,q=2,f=24,s=1,v=1;/wAA\u001b\\\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a\u000a"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-alternate-screen-has-its-own"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=16,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b[?1049h\u001b_Ga=T,i=17,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b[?1049l"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-erase-display-clears-nothing-here"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=18,C=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b[2J"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-virtual-placement-with-placeholders"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=5,U=1,c=2,r=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b[38;5;5m\U0010eeee\U00000305\U00000305\U0010eeee\U00000305\U0000030d\u001b[39m"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-virtual-placement-without-placeholders"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=6,U=1,c=2,r=1,q=2,f=24,s=1,v=1;/wAA\u001b\\text"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-resize-less-width-clamps-nothing"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=19,c=3,r=1,q=2,f=24,s=1,v=1;/wAA\u001b\\\u001b[8;10;20t"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""

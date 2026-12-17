@@ -1,5 +1,18 @@
 //! Cells, styles, grids, scroll and erase, frozen scrollback blocks, history, resize and anchors.
 
+/// Adds to a work counter under test or the `work-counters` feature; expands to nothing otherwise.
+#[cfg(any(test, feature = "work-counters"))]
+macro_rules! work_add {
+    ($field:ident, $n:expr) => {
+        $crate::storage::work::add(|w| &mut w.$field, $n)
+    };
+}
+/// Adds to a work counter under test or the `work-counters` feature; expands to nothing otherwise.
+#[cfg(not(any(test, feature = "work-counters")))]
+macro_rules! work_add {
+    ($field:ident, $n:expr) => {};
+}
+
 pub mod anchor;
 pub mod batch;
 pub mod block;
@@ -22,6 +35,8 @@ pub mod style;
 pub mod tables;
 pub mod usage;
 pub mod view;
+#[cfg(any(test, feature = "work-counters"))]
+pub mod work;
 pub mod wrap;
 
 pub use anchor::{
@@ -36,8 +51,8 @@ pub use cell::{Cell, CellFlags, Content, Semantic, Wide};
 pub use codec::{BlockCodec, CodecError, Lz4Safe};
 pub use freeze::{FreezeLimits, FreezeReport, Frozen, FrozenLine};
 pub use grid::{
-    CellAttrs, ExtendResult, Fill, FillKind, Grid, GridFault, LiveRow, NoRoom, PutOutcome, Region,
-    RowFlags, RowPrompt, Size, SizeError, Stats, MAX_GRID_CELLS,
+    CellAttrs, ExtendResult, Fill, FillKind, Grid, GridFault, LiveRow, MixedRun, NoRoom,
+    PutOutcome, Region, RowFlags, RowPrompt, Size, SizeError, Stats, MAX_GRID_CELLS,
 };
 pub use history::{
     BudgetError, ClearEpoch, HistoryBudget, HistoryMode, HistorySnapshot, HistoryState,

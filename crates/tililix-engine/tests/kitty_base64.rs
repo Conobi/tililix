@@ -96,17 +96,45 @@ fn only_the_alphabet_is_accepted_at_every_position() {
 }
 
 #[test]
-fn whitespace_and_url_safe_characters_are_errors() {
+fn ascii_whitespace_is_skipped_as_libghostty_does() {
     for text in [
         &b"QU JD"[..],
         b"QUJD\n",
         b"\nQUJD",
         b"QU\r\nJD",
         b"QUJD ",
-        b"QU-D",
-        b"QU_D",
-        b"QU\0D",
+        b"Q\tU\x0cJD",
+        b"QQ== ",
+        b"QQ =\n=",
     ] {
+        let want = decode(
+            &text
+                .iter()
+                .copied()
+                .filter(|b| !b" \t\n\r\x0c".contains(b))
+                .collect::<Vec<_>>(),
+        );
+        assert!(want.is_ok(), "{text:?}");
+        let mut s = B64Stream::skipping_whitespace();
+        let mut out = Vec::new();
+        let got = s
+            .feed(text, &mut out)
+            .and_then(|()| s.finish(&mut out))
+            .map(|()| out);
+        assert_eq!(got, want, "{text:?}");
+    }
+}
+
+#[test]
+fn strict_decoding_still_refuses_whitespace() {
+    for text in [&b"QU JD"[..], b"QUJD\n", b"\nQUJD"] {
+        assert_eq!(decode(text), Err(B64Error::InvalidByte), "{text:?}");
+    }
+}
+
+#[test]
+fn url_safe_and_control_characters_are_errors() {
+    for text in [&b"QU-D"[..], b"QU_D", b"QU\0D", b"QU\x0bD"] {
         assert_eq!(decode(text), Err(B64Error::InvalidByte), "{text:?}");
     }
 }
@@ -173,4 +201,19 @@ fn max_decoded_bounds_the_real_output() {
     }
     assert_eq!(B64Stream::max_decoded(0), 0);
     assert_eq!(B64Stream::max_decoded(4), 3);
+}
+
+/// A payload wrapped in spaces, or made only of them, decodes to the right bytes. The cost of
+/// such input is bounded by an instruction-count report in `kitty_perf`.
+#[test]
+fn whitespace_wrapped_payloads_decode_correctly() {
+    let spaced: Vec<u8> = b"QUJD ".repeat(1 << 16);
+    let blank = vec![b' '; 1 << 18];
+    for (name, input, want) in [("spaced", &spaced, (1 << 16) * 3), ("blank", &blank, 0)] {
+        let mut stream = B64Stream::skipping_whitespace();
+        let mut out = Vec::with_capacity(input.len());
+        stream.feed(input, &mut out).expect("valid");
+        stream.finish(&mut out).expect("complete");
+        assert_eq!(out.len(), want, "{name}");
+    }
 }

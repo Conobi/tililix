@@ -110,3 +110,12 @@ impl Interceptor {
         subject.replies()
     }
 }
+
+/// A source for runs that never meet DECRQCRA (the oracle answers it itself): every sum is 0.
+pub struct NoChecksum;
+
+impl<S: Subject> ChecksumSource<S> for NoChecksum {
+    fn checksum(&mut self, _: &mut S, _: RawRect, _: u8) -> u16 {
+        0
+    }
+}

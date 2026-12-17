@@ -3,7 +3,7 @@
 
 use std::fmt::Debug;
 
-use crate::dump::{ProbeDump, RowDump, ScreenProbe, StateDump};
+use crate::dump::{Colour, ProbeDump, RowDump, ScreenProbe, StateDump, Width};
 
 /// One differing field.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,14 +45,29 @@ pub fn diff(theirs: &StateDump, ours: &StateDump) -> Vec<FieldDiff> {
     acc.cmp("size", none, &theirs.size, &ours.size);
     acc.cmp("screen", none, &theirs.screen_key, &ours.screen_key);
     rows(&mut acc, "cells", &theirs.screen, &ours.screen);
-    acc.cmp(
-        "history.len",
-        none,
-        &theirs.history.len(),
-        &ours.history.len(),
-    );
-    for (i, (a, b)) in theirs.history.iter().zip(&ours.history).enumerate() {
-        acc.cmp("history", || format!("line {i}"), a, b);
+    // libghostty prunes scrollback by page and by bytes, so a side holding the whole configured
+    // history is compared with the other by their common last lines.
+    let (mut a, mut b) = (&theirs.history[..], &ours.history[..]);
+    let cap = theirs.history_cap.max(ours.history_cap);
+    if cap > 0 && a.len().max(b.len()) >= cap {
+        // The first line left may be the tail of one a page cut in two.
+        let n = a.len().min(b.len()).saturating_sub(1);
+        a = &a[a.len() - n..];
+        b = &b[b.len() - n..];
+    }
+    acc.cmp("history.len", none, &a.len(), &b.len());
+    for (i, (x, y)) in a.iter().zip(b).enumerate() {
+        // libghostty's text reader leaves out cells that were never written inside a soft-wrapped
+        // line (a skipped column, an inserted blank); the engine keeps them as spaces. Lines that
+        // differ only by spaces are the same text.
+        if x != y
+            && x.chars()
+                .filter(|c| *c != ' ')
+                .eq(y.chars().filter(|c| *c != ' '))
+        {
+            continue;
+        }
+        acc.cmp("history", || format!("line {i}"), x, y);
     }
     acc.cmp("cursor.row", none, &theirs.cursor.row, &ours.cursor.row);
     acc.cmp("cursor.col", none, &theirs.cursor.col, &ours.cursor.col);
@@ -116,9 +131,22 @@ pub fn diff(theirs: &StateDump, ours: &StateDump) -> Vec<FieldDiff> {
     );
     acc.cmp("replies", none, &theirs.replies.len(), &ours.replies.len());
     for (i, (a, b)) in theirs.replies.iter().zip(&ours.replies).enumerate() {
-        acc.cmp("replies", || format!("reply {i}"), a, b);
+        if a != b {
+            // Readable text, so an entry can state the reply it explains.
+            let (a, b) = (String::from_utf8_lossy(a), String::from_utf8_lossy(b));
+            acc.cmp("replies", || format!("reply {i}"), &a, &b);
+        }
     }
     acc.cmp("events", none, &theirs.events, &ours.events);
+    match (&theirs.graphics, &ours.graphics) {
+        (Some(a), Some(b)) => {
+            acc.cmp("graphics.order", none, &a.order(), &b.order());
+            acc.cmp("graphics.placements", none, &a.canonical(), &b.canonical());
+            acc.cmp("graphics.images", none, &a.images, &b.images);
+        }
+        (None, None) => {}
+        (a, b) => acc.cmp("graphics", none, &a.is_some(), &b.is_some()),
+    }
     match (&theirs.probes, &ours.probes) {
         (Some(a), Some(b)) => probes(&mut acc, a, b),
         (None, None) => {}
@@ -155,8 +183,19 @@ fn rows(acc: &mut Acc, base: &str, a: &[RowDump], b: &[RowDump]) {
             let at = || format!("row {i} col {j}");
             acc.cmp(&p_text, at, &c.text, &d.text);
             acc.cmp(&p_width, at, &c.width, &d.width);
+            // A spacer head is never drawn, so the style it carries is not compared.
+            if c.width == Width::SpacerHead && d.width == Width::SpacerHead {
+                continue;
+            }
             acc.cmp(&p_fg, at, &c.fg, &d.fg);
-            acc.cmp(&p_bg, at, &c.bg, &d.bg);
+            // The oracle's reader reads a cell cleared by erase or scroll as having no background:
+            // libghostty keeps that colour outside the style the reader looks at. A blank cell whose
+            // oracle background is the default is therefore not compared; a printed space carries
+            // its style and is.
+            let cleared_blank = c.text == " " && c.bg == Colour::Default;
+            if !cleared_blank {
+                acc.cmp(&p_bg, at, &c.bg, &d.bg);
+            }
             acc.cmp(&p_ulc, at, &c.underline_colour, &d.underline_colour);
             acc.cmp(&p_ul, at, &c.underline, &d.underline);
             acc.cmp(&p_attrs, at, &c.attrs, &d.attrs);

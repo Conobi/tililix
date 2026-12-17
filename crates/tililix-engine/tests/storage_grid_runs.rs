@@ -71,19 +71,15 @@ fn an_ascii_run_clips_at_the_row_end_and_put_ascii_keeps_its_contract() {
 mod mixed {
     use super::*;
     use proptest::prelude::*;
-    use tililix_engine::storage::{PutOutcome, Wide};
+    use tililix_engine::storage::{MixedRun, PutOutcome, Wide};
 
-    /// Widths of `text`, as the printer measures them (1 up to U+00FF, else the table's).
-    fn widths(text: &str) -> Vec<u8> {
-        text.chars()
-            .map(|c| {
-                if u32::from(c) <= 0xFF {
-                    1
-                } else {
-                    tililix_engine::unicode::props(u32::from(c)).cell_width()
-                }
-            })
-            .collect()
+    /// The width of `c` as the printer measures it (1 up to U+00FF, else the table's).
+    fn width(c: char, _after: &str) -> Option<u8> {
+        Some(if u32::from(c) <= 0xFF {
+            1
+        } else {
+            tililix_engine::unicode::props(u32::from(c)).cell_width()
+        })
     }
 
     #[test]
@@ -93,7 +89,11 @@ mod mixed {
         wide_at(&mut g, 0, 2, '世');
         wide_at(&mut g, 0, 5, '界');
         let t = "世a";
-        assert_eq!(g.put_mixed_run(0, 3, t, &widths(t), ST, CellAttrs::NONE), 2);
+        assert_eq!(
+            g.put_mixed_run(0, 3, u16::MAX, t, ST, CellAttrs::NONE, width)
+                .scalars,
+            2
+        );
         assert_eq!(
             g.cell(0, 2).content().bits(),
             0,
@@ -115,43 +115,113 @@ mod mixed {
     fn a_mixed_run_writes_one_narrow_cell_and_two_wide_ones_and_stops_at_the_row_end() {
         let mut g = grid(7);
         let t = "世é界x";
-        assert_eq!(g.put_mixed_run(0, 2, t, &widths(t), ST, CellAttrs::NONE), 3);
+        assert_eq!(
+            g.put_mixed_run(0, 2, u16::MAX, t, ST, CellAttrs::NONE, width)
+                .scalars,
+            3
+        );
         assert_eq!(g.cell(0, 4).scalar(), Some('é'));
         assert_eq!(
-            g.put_mixed_run(1, 6, "世", &[2], ST, CellAttrs::NONE),
-            0,
+            g.put_mixed_run(1, 6, u16::MAX, "世", ST, CellAttrs::NONE, width),
+            MixedRun::default(),
             "a wide scalar needs two cells"
         );
-        assert_eq!(g.put_mixed_run(1, 9, "a", &[1], ST, CellAttrs::NONE), 0);
-        assert_eq!(g.put_mixed_run(1, 0, "", &[], ST, CellAttrs::NONE), 0);
+        assert_eq!(
+            g.put_mixed_run(1, 9, u16::MAX, "a", ST, CellAttrs::NONE, width),
+            MixedRun::default()
+        );
+        assert_eq!(
+            g.put_mixed_run(1, 0, u16::MAX, "", ST, CellAttrs::NONE, width),
+            MixedRun::default()
+        );
+    }
+
+    /// Widths of `text` by the same table.
+    fn widths_of(text: &str) -> Vec<u8> {
+        text.chars().filter_map(|c| width(c, "")).collect()
     }
 
     #[test]
-    fn a_mixed_run_with_a_width_other_than_one_or_two_writes_nothing() {
-        // Key mutation: `put_mixed_run` trusts the caller's widths.
-        for bad in [0u8, 3, 4, 200, u8::MAX] {
-            for widths in [[bad, 1, 1], [1, bad, 1], [1, 1, bad]] {
+    fn a_run_stops_at_a_refused_scalar_and_keeps_what_it_wrote() {
+        // Key mutation: the run rolls back, or goes on past a refusal.
+        for bad in [None, Some(0u8), Some(3), Some(200), Some(u8::MAX)] {
+            for at in 0..3usize {
                 let mut g = grid(12);
-                let before: Vec<_> = (0..12).map(|c| g.cell(0, c)).collect();
-                let flags = g.row_flags(0);
+                let mut seen = 0;
+                let run = g.put_mixed_run(0, 2, u16::MAX, "abc", ST, CellAttrs::NONE, |_, _| {
+                    seen += 1;
+                    if seen == at + 1 {
+                        bad
+                    } else {
+                        Some(1)
+                    }
+                });
+                assert_eq!(usize::from(run.scalars), at, "{bad:?} at {at}");
+                assert_eq!((usize::from(run.cells), run.bytes), (at, at));
+                assert_eq!(g.cell(0, 2).scalar(), (at > 0).then_some('a'));
                 assert_eq!(
-                    g.put_mixed_run(0, 2, "abc", &widths, ST, CellAttrs::NONE),
+                    g.cell(0, 2 + at as u16).content().bits(),
                     0,
-                    "{widths:?}"
+                    "nothing after the refusal"
                 );
-                let after: Vec<_> = (0..12).map(|c| g.cell(0, c)).collect();
-                assert_eq!(before, after, "{widths:?}");
-                assert_eq!(g.row_flags(0), flags, "{widths:?}");
                 let tables = Tables::new(TableBudgets::default(), 1);
                 assert_eq!(g.validate(&tables), Ok(()));
             }
         }
-        // Widths past the scalars of the text are never read.
         let mut g = grid(12);
+        let flags = g.row_flags(0);
+        let run = g.put_mixed_run(0, 2, u16::MAX, "abc", ST, CellAttrs::NONE, |_, _| None);
+        assert_eq!(run, MixedRun::default());
         assert_eq!(
-            g.put_mixed_run(0, 0, "ab", &[1, 1, 9], ST, CellAttrs::NONE),
-            2
+            g.row_flags(0),
+            flags,
+            "a run that writes nothing changes no flag"
         );
+    }
+
+    #[test]
+    fn a_run_longer_than_any_old_cap_is_one_call_and_sees_the_text_after_each_scalar() {
+        let mut g = Grid::new(Size { rows: 1, cols: 400 }).expect("size");
+        let text: String = "世é".repeat(100);
+        let mut tails = Vec::new();
+        let run = g.put_mixed_run(0, 0, u16::MAX, &text, ST, CellAttrs::NONE, |c, after| {
+            tails.push(after.len());
+            width(c, after)
+        });
+        assert_eq!(run.scalars, 200);
+        assert_eq!((run.cells, run.bytes), (300, text.len()));
+        assert!(tails.windows(2).all(|w| w[0] > w[1]) && tails.last() == Some(&0));
+    }
+
+    #[test]
+    fn a_run_never_passes_its_last_column() {
+        // Key mutation: the run ignores the margin and fills to the row end.
+        let mut g = grid(12);
+        let run = g.put_mixed_run(0, 2, 5, "世世世", ST, CellAttrs::NONE, width);
+        assert_eq!(
+            (run.scalars, run.cells),
+            (2, 4),
+            "columns 2..=5 hold two wide scalars"
+        );
+        assert_eq!(g.cell(0, 6).content().bits(), 0);
+        let run = g.put_mixed_run(1, 2, 4, "世世", ST, CellAttrs::NONE, width);
+        assert_eq!(
+            (run.scalars, run.cells),
+            (1, 2),
+            "a wide scalar needs two columns before the margin"
+        );
+    }
+
+    #[test]
+    fn a_wide_head_the_run_overwrites_at_its_last_cell_blanks_the_tail_after_it() {
+        // Key mutation: the right-edge pair check is dropped.
+        let mut g = grid(12);
+        wide_at(&mut g, 0, 5, '界');
+        let run = g.put_mixed_run(0, 3, u16::MAX, "ab\u{e9}", ST, CellAttrs::NONE, width);
+        assert_eq!(run.scalars, 3);
+        assert_eq!(g.cell(0, 6).content().bits(), 0);
+        let tables = Tables::new(TableBudgets::default(), 1);
+        assert_eq!(g.validate(&tables), Ok(()));
     }
 
     proptest! {
@@ -177,9 +247,9 @@ mod mixed {
                 g
             };
             let text: String = text.into_iter().collect();
-            let w = widths(&text);
-            let (mut run, mut each) = (build(), build());
-            let wrote = run.put_mixed_run(0, col, &text, &w, ST, CellAttrs::NONE);
+                        let (mut run, mut each) = (build(), build());
+            let w = widths_of(&text);
+            let wrote = run.put_mixed_run(0, col, u16::MAX, &text, ST, CellAttrs::NONE, width).scalars;
             let (mut n, mut at) = (0u16, col);
             for (ch, &cw) in text.chars().zip(&w) {
                 if each.put(0, at, ch, cw, ST, CellAttrs::NONE) != PutOutcome::Written {
@@ -195,4 +265,41 @@ mod mixed {
             prop_assert_eq!(run.row_flags(0), each.row_flags(0));
         }
     }
+}
+
+#[test]
+fn a_run_over_a_row_without_wide_cells_skips_the_pair_checks_and_one_with_a_pair_still_breaks_it() {
+    // Key mutation: the pair check is skipped when `has_wide` is set.
+    let mut t = Tables::new(TableBudgets::default(), 1);
+    for start in [2_u16, 4] {
+        let mut g = grid(10);
+        wide_at(&mut g, 0, 3, '世');
+        assert!(g.row_flags(0).has_wide());
+        assert_eq!(
+            g.put_printable(
+                0,
+                start,
+                Printable::prefix_of(b"abcdef"),
+                ST,
+                CellAttrs::NONE
+            ),
+            6
+        );
+        assert_eq!(g.validate(&t), Ok(()), "start {start}");
+        for c in 3..5 {
+            assert_ne!(
+                g.cell(0, c).wide(),
+                tililix_engine::storage::Wide::SpacerTail
+            );
+        }
+    }
+    let mut g = grid(10);
+    let _ = g.put_printable(1, 0, Printable::prefix_of(b"abcdef"), ST, CellAttrs::NONE);
+    let _ = g.put_printable(1, 2, Printable::prefix_of(b"xyz"), ST, CellAttrs::NONE);
+    assert!(
+        !g.row_flags(1).has_wide(),
+        "an ASCII-only row never gains the hint"
+    );
+    assert_eq!(g.validate(&t), Ok(()));
+    let _ = &mut t;
 }

@@ -49,8 +49,27 @@ fn erase_span(cx: &mut Ctx<'_>, row: u16, cols: Range<u16>, fill: Fill, reset_wr
     });
 }
 
+/// A cell boundary at column `x` of `row`, as libghostty splits it before ECH and DCH: when `x` is 0 or 1 of a
+/// row that continues the one above and starts with a wide cell, the spacer head ending the row above no longer
+/// stands in for anything, so it becomes a narrow blank (the row above keeps its `wrap`).
+pub(crate) fn release_head_above(cx: &mut Ctx<'_>, row: u16, x: u16) {
+    let grid = cx.screen.grid_mut();
+    let last = grid.cols().saturating_sub(1);
+    if row == 0 || x > 1 || !grid.row_flags(row).wrap_continuation() {
+        return;
+    }
+    let above = row.saturating_sub(1);
+    let head =
+        grid.cell(row, 0).wide() == Wide::Wide && grid.cell(above, last).wide() == Wide::SpacerHead;
+    if head {
+        keep_flags(grid, above, false, |g| {
+            g.erase_cells(above, last..last.saturating_add(1), Fill::BLANK)
+        });
+    }
+}
+
 /// Blanks the spacer head ending a soft-wrapped `row`, whatever its protection.
-fn blank_spacer_head(cx: &mut Ctx<'_>, row: u16, fill: Fill) {
+pub(crate) fn blank_spacer_head(cx: &mut Ctx<'_>, row: u16, fill: Fill) {
     let grid = cx.screen.grid_mut();
     let last = grid.cols().saturating_sub(1);
     let head = grid.row_flags(row).wrap()
@@ -93,6 +112,8 @@ fn erase_chars(cx: &mut Ctx<'_>, n: u16) {
     };
     let end = col.saturating_add(n.max(1)).min(cx.term.size.cols);
     let fill = fill(cx, false);
+    release_head_above(cx, row, col);
+    release_head_above(cx, row, end);
     erase_span(cx, row, col..end, fill, true);
     cx.term.screen_state_mut().cursor.pending_wrap = false;
 }

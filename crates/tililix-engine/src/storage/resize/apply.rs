@@ -1,7 +1,7 @@
 //! `Screen::resize_grid`: build the new rows, fit a window, install them, freeze the overflow.
 
 use super::cells::{cells_of_line, row_flags_of};
-use super::fit::choose_window;
+use super::fit::{choose_window, Window};
 use super::pull::Picked;
 use super::reflow::{collect_lines, map_cursor, place_line, Logical, SrcRow};
 use super::{CursorTrack, ResizeError, ResizeOpts, ResizeReport, MAX_THAW_ROWS};
@@ -65,8 +65,8 @@ fn copy_rows(grid: &Grid) -> Option<Vec<SrcRow>> {
     Some(out)
 }
 
-/// The live rows cut or padded to `size.cols`, wrap flags kept. In a row whose width changed a
-/// wide cell cut in two and every spacer head become empty cells.
+/// The live rows cut or padded to `size.cols`, wrap flags kept except on a row that grew. In a row whose
+/// width changed a wide cell cut in two and every spacer head become empty cells.
 fn cut_rows(grid: &Grid, size: Size) -> Option<Vec<NewRow>> {
     let cols = usize::from(size.cols);
     let mut out: Vec<NewRow> = Vec::new();
@@ -92,9 +92,20 @@ fn cut_rows(grid: &Grid, size: Size) -> Option<Vec<NewRow>> {
             }
             cells.resize(cols, Cell::EMPTY);
         }
+        // A row that grew no longer ends where it wrapped, as in libghostty.
+        let mut flags = host_flags(grid.row_flags(r));
+        let grew = cols > src.len();
+        if grew && r > 0 {
+            if let Some(above) = usize::from(r).checked_sub(1).and_then(|i| out.get_mut(i)) {
+                // The row above ended its wrap: this one no longer continues it.
+                if !above.flags.wrap() {
+                    flags = flags.with_wrap_continuation(false);
+                }
+            }
+        }
         out.push(NewRow {
             cells,
-            flags: host_flags(grid.row_flags(r)),
+            flags: if grew { flags.with_wrap(false) } else { flags },
         });
     }
     Some(out)
@@ -254,6 +265,15 @@ fn is_blank(row: &NewRow) -> bool {
         && row.cells.iter().all(|c| *c == Cell::EMPTY)
 }
 
+/// Rows of the wrapped paragraph that holds row `cursor`, under that row.
+fn paragraph_tail(rows: &[NewRow], cursor: usize) -> usize {
+    rows.iter()
+        .skip(cursor)
+        .take_while(|r| r.flags.wrap())
+        .count()
+        .min(rows.len().saturating_sub(cursor).saturating_sub(1))
+}
+
 /// Drops blank rows from the bottom but keeps rows `0..=floor` (the lowest tracked row).
 fn trim_blank_tail(rows: &mut Vec<NewRow>, floor: usize) {
     while rows.len() > floor.saturating_add(1) && rows.last().is_some_and(is_blank) {
@@ -354,7 +374,23 @@ impl Screen {
         } else {
             (rows.len(), last.saturating_sub(cursor))
         };
-        let win = choose_window(n, usize::from(size.rows), cursor, below, pull);
+        // The cursor's line is its whole wrapped paragraph: the rows of it under the cursor row
+        // stay in view, and only what lies below the paragraph is cut.
+        let tail = paragraph_tail(&rows, cursor);
+        let below = below.max(tail);
+        let mut win = choose_window(n, usize::from(size.rows), cursor, below, pull);
+        // A paragraph taller than the grid ends at the bottom and its top rows go to history,
+        // rather than losing its tail; the cursor then sits on the top shown row.
+        let para_end = cursor.saturating_add(tail).saturating_add(1);
+        if win.start.saturating_add(win.keep) < para_end {
+            let keep = usize::from(size.rows).max(1).min(para_end);
+            win = Window {
+                start: para_end.saturating_sub(keep),
+                keep,
+                dropped: n.saturating_sub(para_end),
+                want_pull: 0,
+            };
+        }
         let picked = if win.want_pull > 0 {
             self.pick_rows(tables, win.want_pull, size.cols)
         } else {

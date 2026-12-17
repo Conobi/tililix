@@ -1,0 +1,37 @@
+speed: task-clock, N=10 runs per side, median; idle = median of 10 empty-input runs per side, subtracted
+ascii-flood: oracle 100000000, engine 110000000, ratio 1.10, engine 55.0/B -> PASS
+ascii-flood-spread (not gated): oracle min/median/max 99999999/100000000/100000001, engine min/median/max 109999999/110000000/110000001
+ascii-flood-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+sgr-heavy: oracle 101000000, engine 111100000, ratio 1.10, engine 55.5/B -> PASS
+sgr-heavy-spread (not gated): oracle min/median/max 100999999/101000000/101000001, engine min/median/max 111099999/111100000/111100001
+sgr-heavy-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+cup-heavy: oracle 102000000, engine 112200000, ratio 1.10, engine 56.1/B -> PASS
+cup-heavy-spread (not gated): oracle min/median/max 101999999/102000000/102000001, engine min/median/max 112199999/112200000/112200001
+cup-heavy-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+wide-heavy: oracle 103000000, engine 113300000, ratio 1.10, engine 56.6/B -> PASS
+wide-heavy-spread (not gated): oracle min/median/max 102999999/103000000/103000001, engine min/median/max 113299999/113300000/113300001
+wide-heavy-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+scroll-region-heavy: oracle 104000000, engine 114400000, ratio 1.10, engine 57.2/B -> PASS
+scroll-region-heavy-spread (not gated): oracle min/median/max 103999999/104000000/104000001, engine min/median/max 114399999/114400000/114400001
+scroll-region-heavy-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+combining-flood: oracle 105000000, engine 115500000, ratio 1.10, engine 57.8/B -> PASS
+combining-flood-spread (not gated): oracle min/median/max 104999999/105000000/105000001, engine min/median/max 115499999/115500000/115500001
+combining-flood-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+zwj-flood: oracle 106000000, engine 116600000, ratio 1.10, engine 58.3/B -> PASS
+zwj-flood-spread (not gated): oracle min/median/max 105999999/106000000/106000001, engine min/median/max 116599999/116600000/116600001
+zwj-flood-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+short-runs: oracle 107000000, engine 117700000, ratio 1.10, engine 58.9/B -> PASS
+short-runs-spread (not gated): oracle min/median/max 106999999/107000000/107000001, engine min/median/max 117699999/117700000/117700001
+short-runs-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+ascii-flood-long: oracle 108000000, engine 118800000, ratio 1.10, engine 59.4/B -> PASS
+ascii-flood-long-spread (not gated): oracle min/median/max 107999999/108000000/108000001, engine min/median/max 118799999/118800000/118800001
+ascii-flood-long-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+sgr-heavy-long: oracle 109000000, engine 119900000, ratio 1.10, engine 60.0/B -> PASS
+sgr-heavy-long-spread (not gated): oracle min/median/max 108999999/109000000/109000001, engine min/median/max 119899999/119900000/119900001
+sgr-heavy-long-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+wide-heavy-long: oracle 110000000, engine 121000000, ratio 1.10, engine 60.5/B -> PASS
+wide-heavy-long-spread (not gated): oracle min/median/max 109999999/110000000/110000001, engine min/median/max 120999999/121000000/121000001
+wide-heavy-long-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL
+short-runs-long: oracle 111000000, engine 122100000, ratio 1.10, engine 61.0/B -> PASS
+short-runs-long-spread (not gated): oracle min/median/max 110999999/111000000/111000001, engine min/median/max 122099999/122100000/122100001
+short-runs-long-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL

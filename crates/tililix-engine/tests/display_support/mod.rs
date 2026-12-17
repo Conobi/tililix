@@ -34,7 +34,8 @@ impl<S: ScreenPort> DEnv<S> {
 
     pub fn with_limits(scr: S, limits: GraphicsLimits) -> DEnv<S> {
         let limits = limits.validated().expect("valid limits");
-        let cfg = GraphicsConfig::new(GraphicsPool::new(limits.pool_bytes()), limits);
+        let cfg = GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+            .expect("valid limits");
         DEnv {
             state: GraphicsState::new(&cfg, ScreenKey::Primary),
             streams: KittyStreams::new(&cfg.limits),

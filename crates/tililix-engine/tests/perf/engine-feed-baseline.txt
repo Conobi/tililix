@@ -1,4 +1,4 @@
 # instructions:u per KiB of input and per wheel tick, recorded locally
-engine_feed_instr_per_kib=99552
-scroll_view_pages_instr_per_tick=411297
-scroll_view_tail_instr_per_tick=19338
+engine_feed_instr_per_kib=92348
+scroll_view_pages_instr_per_tick=411285
+scroll_view_tail_instr_per_tick=19331

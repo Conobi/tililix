@@ -9,8 +9,8 @@
 id = "sgr-colon-colour-extra-member"
 class = "intended"
 trigger = { seq = ["CSI 38 5 1 2 m", "CSI 48 5 1 2 m", "CSI 58 5 1 2 m"] }
-fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs"]
-after = "stop"
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "probes.active.pen", "replies", "probes.inactive.pen"]
+after = "mask(cells.fg, cells.bg, cells.underline_colour, cells.attrs, probes.active.pen, replies, probes.inactive.pen)"
 theirs = "reads colour index 1, then `2` as faint (the 256-colour arm ignores the colon count)"
 ours = "skips the whole colon group"
 authority = "colon groups are atomic: taken whole or skipped whole"
@@ -20,52 +20,90 @@ decided = "2026-12-16"
 id = "sgr-cut-colour-forms"
 class = "intended"
 trigger = { seq = ["CSI 38 5 m", "CSI 38 2 m", "CSI 48 5 m", "CSI 48 2 m", "CSI 58 5 m", "CSI 58 2 m", "CSI 38 7 m", "CSI 48 7 m", "CSI 58 7 m", "CSI 58 4 m"] }
-fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline"]
-after = "stop"
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline", "probes.active.pen", "replies", "probes.inactive.pen"]
+after = "mask(cells.fg, cells.bg, cells.underline_colour, cells.attrs, cells.underline, probes.active.pen, replies, probes.inactive.pen)"
 theirs = "a cut or unknown extended colour is `unknown(38)`, then the rest are read as attributes (`38;5` is blink; `38:5` is blink)"
 ours = "a cut or unknown semicolon colour ends the list; a short colon group is skipped whole"
 authority = "what follows a broken colour was never meant as attributes"
 decided = "2026-12-16"
 
 [[divergence]]
+id = "sgr-colon-after-an-empty-parameter"
+class = "intended"
+trigger = { seq = "CSI 0 empty : m" }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline", "probes.active.pen", "replies", "probes.inactive.pen"]
+after = "mask(cells.fg, cells.bg, cells.underline_colour, cells.attrs, cells.underline, probes.active.pen, replies, probes.inactive.pen)"
+theirs = "`CSI : 3 ; 7 m`, a colon group on an empty first parameter, drops the whole sequence, so the `7` that follows changes nothing"
+ours = "the group belongs to the empty parameter and is skipped whole; the parameters after the `;` are applied"
+authority = "colon groups are atomic, taken whole or skipped whole; an empty parameter is 0 and the parameters after a `;` are independent of it (xterm, VTE)"
+decided = "2026-12-18"
+
+[[divergence]]
 id = "csi-trailing-empty-param"
 class = "intended"
-trigger = { seq = "CSI Pm m" }
-fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline"]
-after = "stop"
-theirs = "the collector drops a final parameter with no digit (`1;` is `[1]`)"
+trigger = { seq = "CSI Pm empty m" }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "cells.underline", "probes.active.pen", "probes.active.kitty_flags", "replies", "probes.inactive.pen"]
+after = "mask(cells.fg, cells.bg, cells.underline_colour, cells.attrs, cells.underline, probes.active.pen, probes.active.kitty_flags, replies, probes.inactive.pen)"
+theirs = "the collector reads an empty parameter its own way: a final one is dropped (`1;` is `[1]`), `;;` and a leading `;` differ too"
 ours = "an empty parameter is 0, so `1;` is bold then reset, as xterm reads it"
 authority = "empty and zero parameters are one value; xterm and vte agree"
 decided = "2026-12-16"
 
 [[divergence]]
-id = "osc-title-cut-inside-scalar"
+id = "sgr-colon-unknown-colour-space"
 class = "intended"
-trigger = { seq = ["OSC 0", "OSC 2"] }
-fields = ["title"]
-after = "stop"
-theirs = "cuts a title at 1024 bytes even inside a scalar; the product's lossy conversion ends it in U+FFFD"
-ours = "cuts at the last scalar boundary within 1024 bytes, so the title stays valid UTF-8"
-authority = "a host-facing title is always valid text"
-decided = "2026-12-16"
+trigger = { seq = ["CSI 38 1 : m", "CSI 48 1 : m", "CSI 58 1 : m"] }
+fields = ["cells.fg", "cells.bg", "cells.underline_colour", "cells.attrs", "probes.active.pen", "replies", "probes.inactive.pen"]
+after = "mask(cells.fg, cells.bg, cells.underline_colour, cells.attrs, cells.underline, probes.active.pen, replies, probes.inactive.pen)"
+theirs = "`38:1` (colour space 1, transparent) reads the 1 as bold on top of the unknown 38"
+ours = "`38:1` is one colon group, taken whole: it sets nothing"
+authority = "ITU-T T.416 8.6.1 (SGR 38/48/58): the colour space is part of the group, and space 1 is transparent, which draws nothing; xterm reads colon sub-parameters as part of their parameter"
+decided = "2026-12-18"
 
 [[divergence]]
 id = "osc-title-without-separator"
 class = "intended"
 trigger = { seq = ["OSC 0", "OSC 2"] }
 fields = ["title", "events"]
-after = "stop"
+after = "mask(title, events)"
 theirs = "`OSC 0 BEL` without a separator changes nothing"
 ours = "`OSC 0 BEL` clears the title, as `OSC 0 ; BEL` does (the event does not record the separator)"
 authority = "owner decision 2026-12-16: accepted divergence"
 decided = "2026-12-16"
+
+[divergence.theirs_is]
+title = '"hi"'
+events = '[]'
+
+[divergence.ours_is]
+title = '""'
+events = '[Title("")]'
+
+[[divergence]]
+id = "osc-title-cut-inside-scalar"
+class = "intended"
+trigger = { seq = ["OSC 0", "OSC 2"] }
+fields = ["title", "events"]
+after = "mask(title, events)"
+theirs = "cuts a title at 1024 bytes even inside a scalar; the product's lossy conversion ends it in U+FFFD"
+ours = "cuts at the last scalar boundary within 1024 bytes, so the title stays valid UTF-8"
+authority = "a host-facing title is always valid text"
+decided = "2026-12-16"
+
+[divergence.theirs_is]
+title = '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa�"'
+events = '[Title("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa�")]'
+
+[divergence.ours_is]
+title = '"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"'
+events = '[Title("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")]'
 
 [[divergence]]
 id = "osc-notification-and-progress-refusals"
 class = "intended"
 trigger = { seq = ["OSC 9", "OSC 777"] }
 fields = ["events"]
-after = "stop"
+after = "mask(events)"
 theirs = "shows a notification for `9;12`, for an empty body and for `777;notify;;`; sets progress for `9;4;1;+5`; parses a progress payload over 64 bytes"
 ours = "all of these are malformed and produce nothing"
 authority = "the app's current notification filter (empty title, digits-only body) and the progress payload bound"
@@ -76,7 +114,7 @@ id = "osc-8-parameters-over-512"
 class = "intended"
 trigger = { seq = "OSC 8" }
 fields = ["cells.link"]
-after = "stop"
+after = "mask(cells.link)"
 theirs = "accepts the parameters and links the cell"
 ours = "refuses parameters over 512 bytes: no link"
 authority = "bounds the id a program can plant in a link"
@@ -84,11 +122,397 @@ decided = "2026-12-16"
 
 [[divergence]]
 id = "rep-insert-mode-joining-scalars-capped"
-class = "todo"
+class = "intended"
 trigger = { seq = "CSI Pn b" }
 fields = ["cells", "cursor.row", "cursor.col", "cursor.pending_wrap"]
 after = "stop"
 theirs = "repeats any scalar the full count under insert mode, one shift per copy"
 ours = "repeats Extend, ZWJ, regional indicator, Prepend, SpacingMark, Hangul jamo and wide scalars under insert mode at a row's width of the REP allowance per copy, so a count past about rows + 3 is cut"
 authority = "the allowance bounds REP work per byte; those scalars can join a neighbour or themselves, so they cannot go a row at a time yet"
+decided = "2026-12-17"
+
+[[divergence]]
+id = "legacy-width-by-printer"
+class = "intended"
+trigger = { seq = ["CSI ? 2027 l"] }
+fields = ["cells.text", "cells.width"]
+after = "stop"
+theirs = "with grapheme clustering off, a variation selector or a combining mark after a wide or narrow scalar is dropped or kept as the scalar width table says"
+ours = "the printer keeps the variation selector or the combining mark in the cell it follows, by its own width rules"
+authority = "the printer decides width and attachment; a cell keeps what it was given"
+decided = "2026-12-18"
+
+[[divergence]]
+id = "cluster-turning-wide-at-last-column-stays-narrow"
+class = "intended"
+trigger = { seq = ["CSI ? 7 l"] }
+fields = ["cells.text", "cells.width"]
+after = "stop"
+theirs = "with wraparound off, a cluster that would turn wide at the last column loses its selector and the cursor rewinds"
+ours = "the cluster stays narrow and attached to its cell"
+authority = "nothing is dropped from a cluster the program printed"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'cells.width' = 'Wide'
+
+[divergence.ours_is]
+'cells.width' = 'Narrow'
+
+[[divergence]]
+id = "vs15-narrowing-differs"
+class = "intended"
+trigger = { seq = ["CSI ? 2027 h"] }
+fields = ["cells.width", "cursor.pending_wrap"]
+after = "stop"
+theirs = "an emoji-presentation scalar followed by VS15 stays two columns wide here"
+ours = "the cell is narrowed to one column and a pending wrap is cleared"
+authority = "needs an owner decision: Unicode says VS15 narrows, libghostty's own tests expect it too, yet its build keeps the cell wide"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+'cells.width' = 'Wide'
+'cursor.pending_wrap' = 'true'
+
+[divergence.ours_is]
+'cells.width' = 'Narrow'
+'cursor.pending_wrap' = 'false'
+
+[[divergence]]
+id = "pending-wrap-revalidated-after-margin-change"
+class = "intended"
+trigger = { seq = ["ESC 8", "CSI Pn ; Pn s", "CSI ! p"] }
+fields = ["cursor.pending_wrap"]
+after = "stop"
+theirs = "a restored cursor, a new left or right margin or a soft reset leaves a stale pending wrap, on the inactive screen too"
+ours = "the pending wrap is revalidated against the margins on both screens, so a wrap that no longer sits on the limit goes"
+authority = "invariant: a pending wrap only exists at the right limit"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'cursor.pending_wrap' = 'true'
+
+[divergence.ours_is]
+'cursor.pending_wrap' = 'false'
+
+[[divergence]]
+id = "ris-progress-remove"
+class = "intended"
+trigger = { seq = ["ESC c"] }
+fields = ["events"]
+after = "mask(events)"
+theirs = "a full reset reports the progress bar as removed, whether or not one was shown"
+ours = "a full reset reports the removal only when a progress bar was shown"
+authority = "the host hides a bar that exists; a reset with none shown needs no effect"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+'events' = '[Progress("Remove")]'
+
+[divergence.ours_is]
+'events' = '[]'
+
+[[divergence]]
+id = "da2-product-default"
+class = "intended"
+trigger = { seq = ["CSI > c"] }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "answers `CSI > 1 ; 1 ; 0 c`"
+ours = "answers `CSI > 1 ; 0 ; 0 c` until the cutover sets the firmware number"
+authority = "the cutover sets da2_firmware to 1"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'replies' = '"\u{1b}[>1;1;0c"'
+
+[divergence.ours_is]
+'replies' = '"\u{1b}[>1;0;0c"'
+
+[[divergence]]
+id = "colour-scheme-reports"
+class = "intended"
+trigger = { seq = ["CSI ? 996 n"] }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "stays silent"
+ours = "answers with the colour scheme"
+authority = "behaviour spec: colour-scheme reports are supported"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'replies' = '0'
+
+[divergence.ours_is]
+'replies' = '1'
+
+[[divergence]]
+id = "xtversion-carries-the-version"
+class = "intended"
+trigger = { seq = ["CSI > q"] }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "answers `tililix`"
+ours = "answers `tililix` and the version"
+authority = "the product names its version"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'replies' = '"\u{1b}P>|tililix\u{1b}\\"'
+
+[divergence.ours_is]
+'replies' = '"\u{1b}P>|tililix 1\u{1b}\\"'
+
+[[divergence]]
+id = "xtrestore-without-save-is-a-noop"
+class = "intended"
+trigger = { seq = ["CSI ? Pm r"] }
+fields = ["cursor", "probes.modes", "modes", "cells", "history"]
+after = "stop"
+theirs = "restores a default for a mode that was never saved, which moves the cursor home"
+ours = "restoring a mode that was never saved changes nothing"
+authority = "behaviour spec: XTRESTORE without a save is a no-op"
+decided = "2026-12-18"
+
+[divergence.theirs_is]
+'cursor.visible' = 'true'
+
+[divergence.ours_is]
+'cursor.visible' = 'false'
+
+[[divergence]]
+id = "kitty-auto-id-from-the-top"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies", "graphics.order", "graphics.placements", "graphics.images"]
+after = "stop"
+theirs = "assigns the first free id from 1 up when a program names only an image number"
+ours = "assigns from 2147483647 down, so an id a program picks later does not collide with one it was given"
+authority = "auto ids stay clear of the ids programs choose"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=1,I=7;OK\u{1b}\\"'
+"graphics.order" = '[("above-text", 0, 1)]'
+"graphics.placements" = '[PlacementDump { image: 1, placement: 0, kind: "fixed", layer: "above-text", z: 0, col: 0, row: 0, grid_cols: 1, grid_rows: 1, pixel_w: 1, pixel_h: 1, source: [0, 0, 1, 1], cell_offset: [0, 0] }]'
+"graphics.images" = '[ImageDump { id: 1, width: 1, height: 1, pixels: 7593310196735934163 }]'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=2147483647,I=7;OK\u{1b}\\"'
+"graphics.order" = '[("above-text", 0, 2147483647)]'
+"graphics.placements" = '[PlacementDump { image: 2147483647, placement: 0, kind: "fixed", layer: "above-text", z: 0, col: 0, row: 0, grid_cols: 1, grid_rows: 1, pixel_w: 1, pixel_h: 1, source: [0, 0, 1, 1], cell_offset: [0, 0] }]'
+"graphics.images" = '[ImageDump { id: 2147483647, width: 1, height: 1, pixels: 7593310196735934163 }]'
+
+[[divergence]]
+id = "kitty-compose-reply-names-the-frame"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "an animation compose answers with the image id only"
+ours = "answers with the image id and the frame number `r=`"
+authority = "the reply says which frame was edited"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=1;OK\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=1,r=2;OK\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-compose-error-names-the-frame"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "a compose that names a missing source frame answers `ENOENT` with the image id only"
+ours = "the same `ENOENT` carries the frame number `r=`"
+authority = "the reply says which frame was edited"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=1;ENOENT: source frame not found\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=1,r=1;ENOENT: source frame not found\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-file-read-failure-is-one-code"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "a file the host cannot read is `EINVAL: invalid data`"
+ours = "every failed read is `EBADF:file could not be read`, the host's reason is never forwarded"
+authority = "a program learns nothing about the host's files from the reply"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=11;EINVAL: invalid data\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=11;EBADF:file could not be read\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-temp-file-policy-is-the-hosts"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "refuses a temporary file outside the temp dir with `EINVAL: temporary file not in temp dir`"
+ours = "asks the host to read it and answers the host's failure as `EBADF:file could not be read`; the host owns the path policy"
+authority = "the engine holds no file policy; the host decides what it may read"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=12;EINVAL: temporary file not in temp dir\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=12;EBADF:file could not be read\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-shared-memory-refused"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "opens the named shared memory object and fails with `EINVAL: invalid data` when it is missing"
+ours = "refuses the shared memory medium: `EINVAL: unsupported medium`"
+authority = "the engine opens no host object itself"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=13;EINVAL: invalid data\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=13;EINVAL: unsupported medium\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-incomplete-payload-wording"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "answers a payload shorter than the declared size, or with a cut base64 group, as `EINVAL: invalid data`"
+ours = "same code, worded `EINVAL: image data incomplete`"
+authority = "the reply names what is wrong"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '"\u{1b}_Gi=18;EINVAL: invalid data\u{1b}\\"'
+
+[divergence.ours_is]
+"replies" = '"\u{1b}_Gi=18;EINVAL: image data incomplete\u{1b}\\"'
+
+[[divergence]]
+id = "kitty-bad-base64-gets-an-error-reply"
+class = "intended"
+trigger = { seq = "APC" }
+fields = ["replies"]
+after = "mask(replies)"
+theirs = "stays silent on a payload with bytes outside the base64 alphabet, whatever `q` is"
+ours = "answers `EINVAL`, unless `q=2`, as the protocol says"
+authority = "errors are answered unless the program asked for silence"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+"replies" = '0'
+
+[divergence.ours_is]
+"replies" = '1'
+
+[[divergence]]
+id = "csi-zero-count-is-one"
+class = "intended"
+trigger = { seq = ["CSI 0 I", "CSI 0 Z", "CSI 0 a", "CSI 0 e", "CSI 0 L", "CSI 0 M", "CSI 0 S", "CSI 0 T", "CSI 0 P"] }
+fields = ["cells", "cursor.row", "cursor.col", "cursor.pending_wrap", "history"]
+after = "stop"
+theirs = "an explicit count of 0 on CHT, CBT, HPR, VPR, IL, DL, SU, SD and DCH does nothing"
+ours = "an explicit 0 reads as 1, as an omitted count does"
+authority = "empty and zero parameters are one value; xterm reads 0 as the default"
+decided = "2026-12-17"
+
+[[divergence]]
+id = "cbt-keeps-pending-wrap"
+class = "intended"
+trigger = { seq = "CSI Pn Z" }
+fields = ["cursor.pending_wrap"]
+after = "stop"
+theirs = "backward tabulation leaves a pending wrap set"
+ours = "backward tabulation clears it, as every cursor movement does"
+authority = "a pending wrap only survives printing and no-op moves"
+decided = "2026-12-17"
+
+[divergence.theirs_is]
+'cursor.pending_wrap' = 'true'
+
+[divergence.ours_is]
+'cursor.pending_wrap' = 'false'
+
+[[divergence]]
+id = "ris-resets-dynamic-colours"
+class = "intended"
+trigger = { seq = "ESC c" }
+fields = ["colours", "pwd", "events", "cells.fg", "cells.bg", "cells.underline_colour"]
+after = "mask(colours, pwd, events, cells.fg, cells.bg, cells.underline_colour)"
+theirs = "a full reset keeps colours set by OSC 10, 11, 12 and 4; the wrapper keeps the working directory and the title"
+ours = "a full reset restores the host's colours and clears the working directory and the title"
+authority = "a reset returns every terminal setting to the host's defaults"
+decided = "2026-12-17"
+
+
+[[divergence]]
+id = "rep-count-capped-history"
+class = "intended"
+trigger = { seq = "CSI Pn b" }
+fields = ["history"]
+after = "mask(history)"
+theirs = "a count past one screen scrolls the repeated cells into history one by one"
+ours = "the work bucket skips the lines that would only scroll out; the live cells equal the same number of single prints"
+authority = "bounds REP work per input byte"
+decided = "2026-12-17"
+
+[[divergence]]
+id = "wrap-chains-end-at-row-moves"
+class = "intended"
+trigger = { seq = ["CSI Pn L", "CSI Pn M", "CSI Pn S", "CSI Pn T", "CSI L", "CSI M", "CSI S", "CSI T", "ESC D", "ESC M", "ESC #8", "CSI Pn J", "CSI J", "CSI ? Pn J", "CSI ? J"] }
+fields = ["history", "cells.wrap"]
+after = "mask(history, cells.wrap)"
+theirs = "an insert, a delete, a scroll, an index, a reverse index, DECALN or an erase of rows leaves the wrap flag of the row above the move, so the next text joins the old line"
+ours = "the row above the move stops continuing, so unrelated rows are not joined by copy, search or reflow"
+authority = "owner decision 2026-12-18: the engine's way, as VTE and Tilix do; libghostty leaves the row above the insertion point stale (Terminal.zig insertLines and deleteLines)"
+decided = "2026-12-18"
+
+[[divergence]]
+id = "resize-shrink-keeps-the-cursor-line"
+class = "intended"
+trigger = { seq = ["CSI Pn ; Pn H"], when = "rows < 6", resize = true }
+fields = ["cells", "history", "cursor.row", "cursor.col", "cursor.pending_wrap"]
+after = "stop"
+theirs = "fewer rows push the top rows into history and keep the bottom ones, blank tail rows trimmed first"
+ours = "the cursor's whole wrapped line stays, a line taller than the grid ends at the bottom with its top rows in history, and only what lies below the line is cut"
+authority = "owner decision 2026-12-18: the engine's cursor-line rule, as VTE does (Terminal::screen_set_size in vte.cc drops rows only below the cursor's paragraph, bounded by the overflow); the alternate screen shares the cause"
+decided = "2026-12-18"
+
+[[divergence]]
+id = "resize-narrower-keeps-the-cursor-line"
+class = "intended"
+trigger = { seq = ["CSI Pn ; Pn H"], when = "cols < 12", resize = true }
+fields = ["cells", "history", "cursor.row", "cursor.col", "cursor.pending_wrap"]
+after = "stop"
+theirs = "a narrower grid whose reflowed text outgrows the rows pushes the top rows into history and keeps the bottom ones; a cursor past the end of its row's text lands on the row its column wraps to"
+ours = "the cursor's whole wrapped line stays and only what lies below it is cut; a cursor past the end of its row's text keeps its row and clamps to the last column"
+authority = "owner decision 2026-12-18: the engine's cursor-line rule, as VTE does (screen_set_size in vte.cc); VTE keeps a cursor past the end of the text as cells beyond the text end on the same row (ring.cc frozen_row_column_to_text_offset line 1281, frozen_row_text_offset_to_column lines 1311 and 1368), clamped to the grid"
+decided = "2026-12-18"
+
+[[divergence]]
+id = "resize-wider-cursor-past-the-text"
+class = "intended"
+trigger = { seq = ["CSI Pn ; Pn H"], when = "cols > 12", resize = true }
+fields = ["cells.wrap", "cursor.row", "cursor.col"]
+after = "stop"
+theirs = "a cursor parked past the end of a reflowed line keeps its column in the line, so the line wraps on to hold it"
+ours = "the cursor stays on the line's last row, clamped to the last column of the grid"
+authority = "VTE keeps the cells a cursor sits beyond the end of the text and re-adds them at the text's new end, on the same row (ring.cc lines 1228, 1281, 1311 and 1368), so the row is not stretched to hold the cursor"
 decided = "2026-12-18"

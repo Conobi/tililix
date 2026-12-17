@@ -110,7 +110,7 @@ pub fn cache_root() -> Result<PathBuf, String> {
 }
 
 const MAX_ENTRIES: usize = 5000;
-const MAX_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 fn sha256_of(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;

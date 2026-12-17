@@ -112,7 +112,6 @@ impl Screen {
         if pos.line < end || in_open_prefix {
             return Ok(Place::Frozen(pos));
         }
-        let last_col = u32::from(self.grid.size().cols).saturating_sub(1);
         let mut found = None;
         self.walk_all(|w| {
             if w.line < pos.line {
@@ -123,7 +122,7 @@ impl Screen {
             }
             let hit = pos.off >= w.start && (!w.wrap || pos.off < w.start.saturating_add(w.len));
             if hit {
-                let col = pos.off.saturating_sub(w.start).min(last_col);
+                let col = pos.off.saturating_sub(w.start);
                 found = Some(if w.pending {
                     Place::Pending { uid: w.uid, col }
                 } else {

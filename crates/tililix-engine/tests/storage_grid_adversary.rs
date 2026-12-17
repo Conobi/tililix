@@ -100,10 +100,14 @@ fn hostile_row_flags_cannot_set_the_engine_owned_bits() {
     let mut g = Grid::new(Size { rows: 2, cols: 6 }).unwrap();
     let _ = g.put(0, 0, '日', 2, D, NONE);
     assert!(!g.row_flags(0).simple());
-    let everything = RowFlags::from_bits(0x03FF).expect("all defined bits");
+    let everything = RowFlags::from_bits(0x1FFF).expect("all defined bits");
     g.set_row_flags(0, everything);
     assert!(!g.row_flags(0).simple(), "SIMPLE stays off");
     assert!(!g.row_flags(0).grapheme(), "GRAPHEME stays off");
+    assert!(
+        !g.row_flags(0).has_spacer_head(),
+        "HAS_SPACER_HEAD stays off"
+    );
     g.set_row_flags(1, RowFlags::EMPTY);
     assert!(
         g.row_flags(1).simple(),

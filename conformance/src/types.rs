@@ -1,7 +1,7 @@
 //! Engine-neutral value types that every subject, dump and corpus shares.
 
 /// A grid size in cells; both sides are at least 1.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Size {
     pub rows: u16,
     pub cols: u16,
@@ -76,6 +76,11 @@ pub struct SubjectConfig {
     pub modes_2027: bool,
     /// Oracle only: answer DECRQCRA with these XTCHECKSUM bits (`None` = never answer).
     pub xt_checksum_extension: Option<u8>,
+    /// Engine only: whether growing the grid pulls history lines into view (the product's setting).
+    pub resize_pull_history: bool,
+    /// Kitty graphics on in both subjects: they store images and every dump lists the placements and
+    /// the images they show.
+    pub graphics: bool,
 }
 
 impl Default for SubjectConfig {
@@ -87,6 +92,8 @@ impl Default for SubjectConfig {
             terminfo: "xterm-tililix-256color".to_owned(),
             modes_2027: true,
             xt_checksum_extension: None,
+            resize_pull_history: true,
+            graphics: false,
         }
     }
 }

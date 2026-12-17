@@ -10,7 +10,10 @@ const KITTY_PLACEHOLDER: u16 = 0x0040;
 const NO_REFLOW: u16 = 0x0080;
 const SIMPLE: u16 = 0x0100;
 const LEGACY_WIDTH: u16 = 0x0200;
-const ENGINE_OWNED: u16 = GRAPHEME | STYLED | SIMPLE;
+const HAS_SPACER_HEAD: u16 = 0x0400;
+const HAS_WIDE: u16 = 0x0800;
+const PLAIN_TEXT: u16 = 0x1000;
+const ENGINE_OWNED: u16 = GRAPHEME | STYLED | SIMPLE | HAS_SPACER_HEAD | HAS_WIDE | PLAIN_TEXT;
 const KNOWN: u16 = WRAP
     | WRAP_CONTINUATION
     | GRAPHEME
@@ -19,7 +22,10 @@ const KNOWN: u16 = WRAP
     | KITTY_PLACEHOLDER
     | NO_REFLOW
     | SIMPLE
-    | LEGACY_WIDTH;
+    | LEGACY_WIDTH
+    | HAS_SPACER_HEAD
+    | HAS_WIDE
+    | PLAIN_TEXT;
 
 /// The OSC 133 mark of a row.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -47,8 +53,15 @@ macro_rules! row_bits {
     )*};
 }
 
-/// The per-row flag word. `GRAPHEME`, `STYLED` and `SIMPLE` belong to the engine: the host
-/// cannot set them, and they are conservative hints (never clear on a row that qualifies).
+/// The per-row flag word. `GRAPHEME`, `STYLED`, `HAS_SPACER_HEAD`, `HAS_WIDE`, `SIMPLE` and
+/// `PLAIN_TEXT` belong to the engine: the host cannot set or clear them. The first four are
+/// supersets (never clear on a row that qualifies); the last two are certain (never set on a row
+/// that does not qualify).
+///
+/// `PLAIN_TEXT` rule: no cluster; every non-blank cell has style `text_style` (which may carry a hyperlink:
+/// the encoder looks that link up once per row) and default attributes. A blank cell inside the extent counts
+/// as plain only when `text_style` is the default style, so a writer that blanks a cell in a styled row, or
+/// writes a spacer head into one, clears the bit.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
 pub struct RowFlags(u16);
 
@@ -65,6 +78,9 @@ impl RowFlags {
         pub(crate) grapheme, with_grapheme, GRAPHEME, "cluster hint (some cell may hold a cluster)";
         pub(crate) styled, with_styled, STYLED, "styled hint (some cell may have a non-default style)";
         pub(crate) simple, with_simple, SIMPLE, "simple-row";
+        pub(crate) has_spacer_head, with_has_spacer_head, HAS_SPACER_HEAD, "spacer-head hint (a spacer head may be on the row)";
+        pub(crate) has_wide, with_has_wide, HAS_WIDE, "wide hint (a wide or tail cell may be on the row)";
+        pub(crate) plain_text, with_plain_text, PLAIN_TEXT, "plain-text (no cluster; every non-blank cell in `text_style` with default attributes)";
     }
 
     /// The raw bits.
@@ -161,10 +177,31 @@ mod tests {
 
     #[test]
     fn reserved_bits_are_rejected() {
-        for bit in 10..16 {
+        for bit in 13..16 {
             assert_eq!(RowFlags::from_bits(1 << bit), None, "bit {bit}");
         }
-        assert!(RowFlags::from_bits(0x03FF).is_some());
+        assert!(RowFlags::from_bits(0x1FFF).is_some());
+    }
+
+    #[test]
+    fn the_row_hints_are_engine_owned_and_known() {
+        // Key mutation: a new bit is left out of ENGINE_OWNED.
+        let hints = RowFlags::EMPTY
+            .with_has_spacer_head(true)
+            .with_has_wide(true)
+            .with_plain_text(true);
+        assert_eq!(hints.bits(), 0x1C00);
+        assert!(RowFlags::from_bits(0x1C00).is_some());
+        assert_eq!(
+            RowFlags::EMPTY.with_settable_from(hints),
+            RowFlags::EMPTY,
+            "a host cannot set them"
+        );
+        assert_eq!(
+            hints.with_settable_from(RowFlags::EMPTY),
+            hints,
+            "a host cannot clear them"
+        );
     }
 
     #[test]

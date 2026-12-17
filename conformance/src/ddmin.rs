@@ -15,14 +15,32 @@ pub struct Minimised {
 /// single bytes (never part of one). `fails(input)` is assumed true; a false answer returns the
 /// input unchanged. Stops after `budget` and returns the smallest failing input found so far.
 pub fn ddmin(input: &[u8], budget: Duration, fails: &mut dyn FnMut(&[u8]) -> bool) -> Minimised {
+    ddmin_capped(input, budget, MAX_RUNS, fails)
+}
+
+/// The most times one minimisation calls `fails`.
+pub const MAX_RUNS: usize = 2_000;
+
+/// [`ddmin`] with an explicit cap on the calls to `fails`; reaching it counts as a timeout.
+pub fn ddmin_capped(
+    input: &[u8],
+    budget: Duration,
+    max_runs: usize,
+    fails: &mut dyn FnMut(&[u8]) -> bool,
+) -> Minimised {
     let start = Instant::now();
+    let runs = std::cell::Cell::new(0usize);
+    let mut fails = |b: &[u8]| {
+        runs.set(runs.get().saturating_add(1));
+        fails(b)
+    };
     let parts = units(input);
     let build = |idx: &[usize]| -> Vec<u8> {
         idx.iter()
             .flat_map(|&i| input[parts[i].clone()].iter().copied())
             .collect()
     };
-    let expired = || start.elapsed() >= budget;
+    let expired = || start.elapsed() >= budget || runs.get() >= max_runs;
     let mut keep: Vec<usize> = (0..parts.len()).collect();
     if expired() {
         return Minimised {

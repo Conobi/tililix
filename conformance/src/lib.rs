@@ -7,21 +7,29 @@
 // `Subject::resize` returns `Result<(), ()>`: the signature the behaviour contract fixes.
 #![allow(clippy::result_unit_err)]
 
+pub mod checksum_rect;
 pub mod cli;
 pub mod compare;
 pub mod corpus;
+pub mod coverage;
 pub mod ddmin;
 pub mod diff;
+pub mod differential;
 pub mod divergence;
 pub mod dump;
+pub mod dump_graphics;
 pub mod engine;
 pub mod esctest;
+pub mod esctest_runs;
 pub mod expected;
 pub mod fetch;
+pub mod gate;
+pub mod grammar;
 pub mod intercept;
 pub mod mutant;
 pub mod oracle;
 pub mod probe;
+pub mod resize_matrix;
 pub mod runner;
 pub mod scanner;
 pub mod scratch;

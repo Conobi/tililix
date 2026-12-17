@@ -74,10 +74,10 @@ impl Env {
     /// A pane on a private pool (the pool is as large as `limits.pool_bytes()` says).
     pub fn new(limits: GraphicsLimits) -> Env {
         let limits = limits.validated().expect("valid limits");
-        Env::on(GraphicsConfig::new(
-            GraphicsPool::new(limits.pool_bytes()),
-            limits,
-        ))
+        Env::on(
+            GraphicsConfig::try_new(GraphicsPool::new(limits.pool_bytes()), limits)
+                .expect("valid limits"),
+        )
     }
 
     /// The primary screen of a pane on the pool of `cfg`.

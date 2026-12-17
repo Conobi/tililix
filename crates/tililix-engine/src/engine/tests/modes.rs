@@ -373,8 +373,13 @@ fn decrqm_reports_set_reset_unknown_and_derives_column_132_from_the_size() {
     assert_eq!(decrqm(&t, false, 7), ModeState::Set);
     assert_eq!(decrqm(&t, false, 4), ModeState::Reset);
     assert_eq!(decrqm(&t, false, 9999), ModeState::NotRecognised);
-    assert_eq!(decrqm(&t, true, 7), ModeState::NotRecognised);
+    assert_eq!(decrqm(&t, true, 8), ModeState::NotRecognised);
     assert_eq!(decrqm(&t, false, 3), ModeState::Reset);
+    assert_eq!(decrqm(&t, false, 117), ModeState::PermReset);
+    assert_eq!(decrqm(&t, true, 117), ModeState::NotRecognised);
+    for n in [1u16, 5, 7, 10, 11, 13, 14, 15, 16, 17, 18, 19] {
+        assert_eq!(decrqm(&t, true, n), ModeState::PermReset, "ANSI {n}");
+    }
     t.size = Size {
         rows: 10,
         cols: 132,

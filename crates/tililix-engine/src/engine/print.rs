@@ -140,10 +140,13 @@ fn print_rest<const CLUSTERS: bool>(cx: &mut Ctx<'_>, mut rest: &str, mut pred: 
 
 /// A printable-ASCII span this long inside a mixed run is left to the ASCII writer.
 const ASCII_SPAN_STOP: usize = 8;
-/// Fewest scalars a mixed run takes: below it the scalar path is cheaper than the run's setup.
-const MIN_RUN: usize = 2;
-/// Scalars measured per `put_mixed_run` call; a longer run is two calls (the split is invisible).
-const RUN_MAX: usize = 64;
+
+#[cfg(any(test, feature = "work-counters"))]
+thread_local! {
+    /// Calls of [`member`] on this thread: a test proves a hostile flood asks the qualifier a bounded number of
+    /// times per scalar without a clock (read through `engine::work`).
+    pub(crate) static MEMBER_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// What a mixed run knows about one scalar: its width (1 or 2) and its properties above U+00FF.
 struct Member {
@@ -159,6 +162,8 @@ struct Member {
 // Inlined: it runs once per scalar of every run, and a call would cost more than its body.
 #[inline(always)]
 fn member<const CLUSTERS: bool>(p: Option<Props>, prev: Option<Props>) -> Option<Member> {
+    #[cfg(any(test, feature = "work-counters"))]
+    MEMBER_CALLS.with(|c| c.set(c.get().saturating_add(1)));
     let Some(p) = p else {
         return Some(Member {
             width: 1,
@@ -176,7 +181,7 @@ fn member<const CLUSTERS: bool>(p: Option<Props>, prev: Option<Props>) -> Option
 }
 
 /// [`member`] for a scalar read from the text: the placeholder never joins a run.
-// Inlined: the per-scalar path of `mixed_run`; the placeholder test and the props read fold into the caller's loop.
+// Inlined: the per-scalar path of the run; the placeholder test and the props read fold into the caller's loop.
 #[inline(always)]
 fn member_of<const CLUSTERS: bool>(c: char, prev: Option<Props>) -> Option<Member> {
     let cp = u32::from(c);
@@ -186,13 +191,86 @@ fn member_of<const CLUSTERS: bool>(c: char, prev: Option<Props>) -> Option<Membe
     member::<CLUSTERS>((cp > 0xFF).then(|| props(cp)), prev)
 }
 
+/// The width callback of one mixed run: decides, scalar by scalar as the grid stores them, whether the next one
+/// joins, keeping the predecessor the cluster pre-check needs and the first scalar above U+00FF.
+struct Qualifier<const CLUSTERS: bool> {
+    /// Properties of the previous scalar above U+00FF.
+    prev: Option<Props>,
+    /// The previous scalar when it was up to U+00FF: its properties are read only if a successor needs them.
+    low: Option<u8>,
+    /// The first scalar above U+00FF and its index in the run.
+    first_high: Option<(char, u16)>,
+    /// Scalars accepted so far.
+    scalars: u16,
+    /// Inside a short printable-ASCII span already accepted.
+    in_span: bool,
+}
+
+impl<const CLUSTERS: bool> Qualifier<CLUSTERS> {
+    /// A qualifier for a run after a scalar with properties `prev`.
+    fn new(prev: Option<Props>) -> Self {
+        Qualifier {
+            prev,
+            low: None,
+            first_high: None,
+            scalars: 0,
+            in_span: false,
+        }
+    }
+
+    /// The width of `c` (with `after` the text behind it), or `None` when the run ends before it.
+    // Inlined: runs once per scalar of every run; a call would cost more than its body.
+    #[inline(always)]
+    fn ask(&mut self, c: char, after: &str) -> Option<u8> {
+        if c.is_ascii() {
+            if !(' '..'\u{7f}').contains(&c) {
+                return None;
+            }
+            if !self.in_span {
+                // A long printable-ASCII span is the ASCII writer's.
+                if Printable::prefix_of(after.as_bytes())
+                    .len()
+                    .saturating_add(1)
+                    >= ASCII_SPAN_STOP
+                {
+                    return None;
+                }
+                self.in_span = true;
+            }
+            self.low = u8::try_from(u32::from(c)).ok();
+            // Bounded by the row's cells, so it cannot wrap; wrapping costs one add where saturating costs three.
+            self.scalars = self.scalars.wrapping_add(1);
+            return Some(1);
+        }
+        self.in_span = false;
+        let prev = match self.low.take() {
+            Some(b) if CLUSTERS => Some(props(u32::from(b))),
+            _ => self.prev,
+        };
+        let m = member_of::<CLUSTERS>(c, prev)?;
+        if m.props.is_some() && self.first_high.is_none() {
+            self.first_high = Some((c, self.scalars));
+        }
+        match m.props {
+            Some(_) => {
+                self.prev = m.props;
+                self.low = None;
+            }
+            None => self.low = u8::try_from(u32::from(c)).ok(),
+        }
+        // Bounded by the row's cells, so it cannot wrap; wrapping costs one add where saturating costs three.
+        self.scalars = self.scalars.wrapping_add(1);
+        Some(m.width)
+    }
+}
+
 /// Writes the leading scalars of `rest` that qualify as one row segment of the cursor's row; returns the bytes
 /// consumed (0: the first scalar is not for a run and [`print_scalar`] takes it, which includes a wide scalar at
 /// the last column). Equal to the scalar loop for every state it accepts: ASCII charset with no shift and no IRM
 /// (the caller's `fast_eligible`), autowrap on, a band of two columns or more, and with clusters on a known
-/// predecessor for every scalar above U+00FF. When 0 is returned nothing has changed: a run too short to pay
-/// is declined before any state moves, and once two scalars are measured the writer always writes them.
-// Out of line: inlined, its frame (the width buffer) weighs on every scalar that declines it.
+/// predecessor for every scalar above U+00FF. When 0 is returned nothing has changed: the first scalar is known
+/// to fit before anything moves, and the grid stores each scalar as the qualifier accepts it.
+// Out of line: inlined, its frame weighs on every scalar that declines it.
 #[inline(never)]
 fn mixed_run<const CLUSTERS: bool>(
     cx: &mut Ctx<'_>,
@@ -200,12 +278,12 @@ fn mixed_run<const CLUSTERS: bool>(
     first: Member,
     pred: &mut Pred,
 ) -> usize {
-    if rest.starts_with('\u{10EEEE}') {
+    // A control scalar never joins, and the placeholder marks its row.
+    if rest.starts_with(|c: char| c.is_ascii() || c == '\u{10EEEE}') {
         return 0;
     }
     let prev = pred.props();
-    // Where the run starts once a pending wrap is settled (a wrap lands on the left margin), so that a run
-    // too short to pay is declined before anything changes.
+    // Where the run starts once a pending wrap is settled (a wrap lands on the left margin).
     let region = cx.term.region;
     let here = place(cx);
     let (start, limit) = if cx.term.screen_state().cursor.pending_wrap {
@@ -220,118 +298,115 @@ fn mixed_run<const CLUSTERS: bool>(
         return 0;
     }
     let room = usize::from(sat_sub(limit, start)).saturating_add(1);
-    let mut widths = [0u8; RUN_MAX];
-    let (mut used, mut count, mut cells) = (0usize, 0usize, 0usize);
-    let (mut last, mut first_high) = (None::<Member>, None::<char>);
-    let mut prev = prev;
-    let mut tail = rest;
-    let mut next = Some(first);
-    while count < RUN_MAX {
-        let Some(c) = tail.chars().next() else { break };
-        if c.is_ascii() {
-            let span = Printable::prefix_of(tail.as_bytes()).len();
-            if span >= ASCII_SPAN_STOP {
-                break;
-            }
-            // A short printable-ASCII span: one cell each, and a scalar up to U+00FF never joins.
-            let take = span
-                .min(RUN_MAX.saturating_sub(count))
-                .min(room.saturating_sub(cells));
-            if take == 0 {
-                break;
-            }
-            let bytes = tail.as_bytes();
-            for (slot, _) in widths.iter_mut().skip(count).zip(0..take) {
-                *slot = 1;
-            }
-            let Some(&b) = bytes.get(take.saturating_sub(1)) else {
-                break;
-            };
-            prev = Some(props(u32::from(b)));
-            last = Some(Member {
-                width: 1,
-                props: None,
-            });
-            count = count.saturating_add(take);
-            cells = cells.saturating_add(take);
-            used = used.saturating_add(take);
-            tail = tail.get(take..).unwrap_or_default();
-            next = None;
-            continue;
-        }
-        let Some(m) = next.take().or_else(|| member_of::<CLUSTERS>(c, prev)) else {
-            break;
-        };
-        let after = cells.saturating_add(usize::from(m.width));
-        if after > room {
-            break;
-        }
-        if let Some(slot) = widths.get_mut(count) {
-            *slot = m.width;
-        }
-        if m.props.is_some() && first_high.is_none() {
-            first_high = Some(c);
-        }
-        prev = m
-            .props
-            .or_else(|| u8::try_from(u32::from(c)).ok().map(|b| props(u32::from(b))));
-        cells = after;
-        count = count.saturating_add(1);
-        used = used.saturating_add(c.len_utf8());
-        last = Some(m);
-        tail = tail.get(c.len_utf8()..).unwrap_or_default();
-    }
-    let (Some(last), Some(head)) = (last, rest.get(..used)) else {
-        return 0;
-    };
-    // One scalar costs less through the scalar path than through the run's setup.
-    if count < MIN_RUN {
+    if usize::from(first.width) > room {
         return 0;
     }
     settle_pending(cx, true);
     let at = place(cx);
     debug_assert!(at.col == start && at.limit == limit);
-    let widths = widths.get(..count).unwrap_or_default();
-    let kind = |i: usize| match (widths.first(), widths.get(i)) {
-        (Some(2), _) if i == 1 => Wide::SpacerTail,
-        (_, Some(2)) => Wide::Wide,
-        _ => Wide::Narrow,
-    };
-    release_stale_head(cx, at.row, at.col, kind(0));
-    if cells > 1 {
-        release_stale_head(cx, at.row, sat_add(at.col, 1), kind(1));
+    if has_head_above(cx, at.row, at.col) {
+        release_run_heads::<CLUSTERS>(cx, at, rest, &first, prev);
     }
     let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
     let attrs = cell_attrs(&cx.term.screen_state().pen);
-    let wrote = cx
-        .screen
-        .grid_mut()
-        .put_mixed_run(at.row, at.col, head, widths, style, attrs);
-    debug_assert_eq!(usize::from(wrote), count);
-    if wrote == 0 {
+    let mut q = Qualifier::<CLUSTERS>::new(prev);
+    let run = cx.screen.grid_mut().put_mixed_run(
+        at.row,
+        at.col,
+        at.limit,
+        rest,
+        style,
+        attrs,
+        |c, after| q.ask(c, after),
+    );
+    let used = run.bytes;
+    let Some(head) = rest.get(..used).filter(|_| run.scalars > 0) else {
         return 0;
-    }
-    if let (false, Some(c)) = (CLUSTERS, first_high) {
+    };
+    if let (false, Some((c, index))) = (CLUSTERS, q.first_high) {
         // Mode 2027 off: the legacy-width mark `flag_row` sets per scalar above U+00FF, once per segment.
-        flag_row(cx, at.row, c);
+        if index < run.scalars {
+            flag_row(cx, at.row, c);
+        }
     }
-    let (col, pending) = advance(at.col, u16::try_from(cells).unwrap_or(u16::MAX), at.limit);
+    let (col, pending) = advance(at.col, run.cells, at.limit);
     let cursor = &mut cx.term.screen_state_mut().cursor;
     cursor.col = col;
     cursor.pending_wrap = pending;
     let final_char = head.chars().next_back();
     cx.term.previous_char = final_char;
-    *pred = match (
-        CLUSTERS,
-        last.props,
-        final_char.and_then(|c| u8::try_from(u32::from(c)).ok()),
-    ) {
-        (false, _, _) => Pred::Unknown,
-        (true, Some(p), _) => Pred::Lone(p),
-        (true, None, Some(b)) => Pred::Low(b),
-        (true, None, None) => Pred::Unknown,
+    *pred = match (CLUSTERS, final_char) {
+        (true, Some(c)) if u32::from(c) > 0xFF => Pred::Lone(props(u32::from(c))),
+        (true, Some(c)) => u8::try_from(u32::from(c)).map_or(Pred::Unknown, Pred::Low),
+        _ => Pred::Unknown,
     };
     used
+}
+
+/// Whether the cells a write at `col` of `row` may land on at the left edge can have a stale spacer head above.
+// One flag read on every run start: inlined so the common no-head case costs no call.
+#[inline]
+fn has_head_above(cx: &Ctx<'_>, row: u16, col: u16) -> bool {
+    row != 0
+        && col <= 1
+        && cx
+            .screen
+            .grid()
+            .row_flags(row.saturating_sub(1))
+            .has_spacer_head()
+}
+
+/// [`release_stale_head`] for the first two cells of a run, with the kinds the scalar loop would pass: the
+/// second scalar's width is only asked here, on the rare row whose line above held a spacer head.
+// Rare path (a spacer head sits above): kept out of line so it does not bloat the run writers' hot code.
+#[inline(never)]
+fn release_run_heads<const CLUSTERS: bool>(
+    cx: &mut Ctx<'_>,
+    at: Place,
+    rest: &str,
+    first: &Member,
+    prev: Option<Props>,
+) {
+    let wide = first.width > 1;
+    release_stale_head_at_edge(
+        cx,
+        at.row,
+        at.col,
+        if wide { Wide::Wide } else { Wide::Narrow },
+    );
+    if at.col != 0 {
+        return;
+    }
+    let second = if wide {
+        Some(Wide::SpacerTail)
+    } else {
+        // The run's second cell exists when the next scalar qualifies after the first and fits beside it.
+        let mut q = Qualifier::<CLUSTERS>::new(prev);
+        let mut chars = rest.char_indices();
+        let c1 = chars.next();
+        let c2 = chars.next();
+        match (c1, c2) {
+            (Some((i1, c1)), Some((i2, c2))) => {
+                let after1 = rest
+                    .get(i1.saturating_add(c1.len_utf8())..)
+                    .unwrap_or_default();
+                let after2 = rest
+                    .get(i2.saturating_add(c2.len_utf8())..)
+                    .unwrap_or_default();
+                q.ask(c1, after1).and_then(|_| q.ask(c2, after2)).map(|w| {
+                    if w > 1 {
+                        Wide::Wide
+                    } else {
+                        Wide::Narrow
+                    }
+                })
+            }
+            _ => None,
+        }
+    };
+    if let Some(kind) = second {
+        release_stale_head_at_edge(cx, at.row, 1, kind);
+    }
 }
 
 /// Resolves a pending wrap before the next cell: wraps, or just forgets it when autowrap is off.
@@ -351,7 +426,15 @@ fn settle_pending(cx: &mut Ctx<'_>, wrap_on: bool) {
 /// stale spacer head's pair, so the call costs two compares everywhere else.
 #[inline]
 fn release_stale_head(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
-    if row != 0 && col <= 1 {
+    // The flag of the row above is a superset hint: a line that never held a head costs one word, not two cells.
+    if row != 0
+        && col <= 1
+        && cx
+            .screen
+            .grid()
+            .row_flags(row.saturating_sub(1))
+            .has_spacer_head()
+    {
         release_stale_head_at_edge(cx, row, col, new);
     }
 }
@@ -865,7 +948,7 @@ impl RepBudget {
 ///
 /// Each REP may spend what is left plus [`REP_RATE`] cells per byte of its own sequence (`CSI`, the digits of
 /// the count, `b`), never more than the most one REP can print: one screen and one row to reach the steady
-/// state, a period of at most `cols + 2` cells to find it, and a remainder under the period. The cap counts
+/// state, a period of at most `cols + 2` cells and one more to find it, and a remainder under the period. The cap counts
 /// cell moves, whatever the mode. The bucket starts full once per engine and nothing else refills it, RIS included, so
 /// the work of any stream is at most one such cap plus [`REP_RATE`] cell moves per byte of REP sequence.
 /// The level depends only on the sequences seen and the terminal size, never on how the input was cut into
@@ -1091,7 +1174,10 @@ pub(crate) fn repeat(cx: &mut Ctx<'_>, budget: &mut RepBudget, count: u16) {
     }
 }
 
-/// The part of REP past the steady state: finds the period of the cursor and prints the count modulo it.
+/// The part of REP past the steady state: prints until the cursor's state has gone round once, then the count
+/// modulo that period. The state is two prints long, so a scalar that joins its own copy (a regional indicator
+/// takes two prints for one cell) has the period it really has. What is not found within `2 * cols + 4` prints
+/// is printed one by one, within the budget.
 fn repeat_steady(
     cx: &mut Ctx<'_>,
     budget: &mut RepBudget,
@@ -1104,18 +1190,26 @@ fn repeat_steady(
         (cur.col, cur.pending_wrap)
     };
     let start = state(cx);
-    let mut period = 0u64;
-    let limit = u64::from(cx.term.size.cols).saturating_add(2);
-    while period < limit && take(budget, 1) == 1 {
+    let (mut previous, mut first) = (start, start);
+    let mut printed = 0u64;
+    let limit = u64::from(cx.term.size.cols)
+        .saturating_mul(2)
+        .saturating_add(4);
+    while printed < beyond && printed < limit && take(budget, 1) == 1 {
         print_one(cx, c);
-        period = period.saturating_add(1);
-        if state(cx) == start {
-            break;
+        printed = printed.saturating_add(1);
+        let now = state(cx);
+        if printed == 1 {
+            first = now;
+        } else if previous == start && now == first {
+            let period = printed.saturating_sub(1);
+            let left = beyond.saturating_sub(printed);
+            let extra = take(budget, left.checked_rem(period).unwrap_or(0));
+            emit(cx, c, extra);
+            return;
         }
+        previous = now;
     }
-    if period == 0 || state(cx) != start {
-        return;
-    }
-    let extra = take(budget, beyond.checked_rem(period).unwrap_or(0));
-    emit(cx, c, extra);
+    let rest = take(budget, beyond.saturating_sub(printed));
+    emit(cx, c, rest);
 }

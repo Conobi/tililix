@@ -28,14 +28,9 @@ impl GraphicsConfig {
         pool: Arc<GraphicsPool>,
         limits: GraphicsLimits,
     ) -> Result<GraphicsConfig, LimitsError> {
-        Ok(GraphicsConfig::new(pool, limits.validated()?))
-    }
-
-    /// A config for one pane on `pool`, with fresh pane counters. `limits` must come from
-    /// [`GraphicsLimits::validated`]; a host builds its config with [`GraphicsConfig::try_new`].
-    pub fn new(pool: Arc<GraphicsPool>, limits: GraphicsLimits) -> GraphicsConfig {
+        let limits = limits.validated()?;
         let pane = PaneShare::new(&limits);
-        GraphicsConfig { pool, pane, limits }
+        Ok(GraphicsConfig { pool, pane, limits })
     }
 }
 

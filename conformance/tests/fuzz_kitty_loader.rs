@@ -70,7 +70,13 @@ fn the_chunked_loader_never_panics_and_always_balances() {
                     Request::ReadFile(read) => {
                         let n = payload.len().min(read.max_bytes as usize);
                         let buf = payload[..n].to_vec();
-                        rig.answer_file(id, FileAnswer::Bytes { buf, lease: read.lease });
+                        rig.answer_file(
+                            id,
+                            FileAnswer::Bytes {
+                                buf,
+                                lease: read.lease,
+                            },
+                        );
                     }
                     Request::Decode(job) => {
                         let answer = run(job);
@@ -101,7 +107,10 @@ fn the_decoder_never_panics_on_any_input_and_releases_its_leases() {
                 }
                 _ => {
                     let (width, height) = (w % 300, h % 300);
-                    (DecodeKind::WidenRgb { width, height }, pixel_charge(width, height))
+                    (
+                        DecodeKind::WidenRgb { width, height },
+                        pixel_charge(width, height),
+                    )
                 }
             };
             let job = DecodeJob {
@@ -120,17 +129,34 @@ fn the_decoder_never_panics_on_any_input_and_releases_its_leases() {
 
 /// Builds one mutated answer from `job`; takes the job by value so whatever it does not hand
 /// back (the input and its lease) is dropped here, as a worker would, before the ledger is read.
-fn mutate(job: DecodeJob, variant: u8, size: (u32, u32), len: usize, foreign: bool) -> DecodeAnswer {
+fn mutate(
+    job: DecodeJob,
+    variant: u8,
+    size: (u32, u32),
+    len: usize,
+    foreign: bool,
+) -> DecodeAnswer {
     let len = len % 128;
     match variant % 4 {
         0 => {
-            let lease = if foreign { test_lease(len as u64 + 1) } else { job.output_lease };
+            let lease = if foreign {
+                test_lease(len as u64 + 1)
+            } else {
+                job.output_lease
+            };
             match PixelBuf::new(vec![0; len].into_boxed_slice(), lease) {
-                Ok(buf) => DecodeAnswer::Pixels { width: size.0 % 8, height: size.1 % 8, buf },
+                Ok(buf) => DecodeAnswer::Pixels {
+                    width: size.0 % 8,
+                    height: size.1 % 8,
+                    buf,
+                },
                 Err(_) => DecodeAnswer::Failed(DecodeError::Internal),
             }
         }
-        1 => DecodeAnswer::Bytes { buf: vec![0; len], lease: job.output_lease },
+        1 => DecodeAnswer::Bytes {
+            buf: vec![0; len],
+            lease: job.output_lease,
+        },
         2 => DecodeAnswer::Failed(DecodeError::Cancelled),
         _ => run(job),
     }

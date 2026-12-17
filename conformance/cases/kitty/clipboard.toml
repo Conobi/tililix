@@ -1,0 +1,71 @@
+# Kitty graphics and clipboard cases, compared between libghostty-vt and the engine.
+
+[[case]]
+name = "kitty-osc52-write"
+rows = 3
+cols = 20
+input = "\u001b]52;c;aGVsbG8=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc52-read"
+rows = 3
+cols = 20
+input = "\u001b]52;c;?\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc52-bad-base64-write"
+rows = 3
+cols = 20
+input = "\u001b]52;c;@@@\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc52-clear"
+rows = 3
+cols = 20
+input = "\u001b]52;c;\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc52-primary-selection"
+rows = 3
+cols = 20
+input = "\u001b]52;p;eA==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc52-two-writes-then-read"
+rows = 3
+cols = 20
+input = "\u001b]52;c;b25l\u001b\\\u001b]52;c;dHdv\u001b\\\u001b]52;c;?\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-osc5522-read-types"
+rows = 3
+cols = 20
+input = "\u001b]5522;type=read\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""

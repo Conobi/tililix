@@ -2,6 +2,7 @@
 
 use crate::engine::coord::{sat_add, sat_sub};
 use crate::engine::cursor;
+use crate::engine::erase::{blank_spacer_head, release_head_above};
 use crate::engine::pen;
 use crate::engine::scroll::{end_soft_wraps, run_region, Ctx, ScrollCause};
 use crate::storage::Grid;
@@ -62,6 +63,11 @@ pub(crate) fn delete_chars(cx: &mut Ctx<'_>, n: u16) {
     }
     let n = n.max(1).min(room_to_margin(col, r.right));
     let fill = pen::fill_of(&cx.term.screen_state().pen, cx.tables, false);
+    release_head_above(cx, row, col);
+    release_head_above(cx, row, sat_add(col, n));
+    if sat_add(r.right, 1) == cx.screen.grid().cols() {
+        blank_spacer_head(cx, row, fill);
+    }
     keep_flags(cx.screen.grid_mut(), row, true, |g| {
         g.delete_cells(row, col, n, r.right, fill);
     });

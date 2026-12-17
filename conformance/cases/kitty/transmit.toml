@@ -1,0 +1,261 @@
+# Kitty graphics and clipboard cases, compared between libghostty-vt and the engine.
+
+[[case]]
+name = "kitty-rgb-1x1"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=1,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-rgba-2x2"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=2,f=32,s=2,v=2;AP8A/wD/AP8A/wD/AP8A/w==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-png-1x1"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=3,f=100;iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGPgEpH7DwABpAE8k4sOtwAAAABJRU5ErkJggg==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-png-3x2-sized-in-cells"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=4,f=100,c=3,r=2;iVBORw0KGgoAAAANSUhEUgAAAAMAAAACCAYAAACddGYaAAAAEUlEQVR4nGPgEpH7D8MMyBwAV1kHYzmDy0UAAAAASUVORK5CYII=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-zlib-rgb"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=5,f=24,s=2,v=2,o=z;eJz7z8DwH4YAHe4D/Q==\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-zlib-rgba"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=6,f=32,s=2,v=1,o=z;eJxj+M8AhgAP+AP9\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-chunked-two"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=7,f=24,s=2,v=1,m=1;/wAA\u001b\\\u001b_Gm=0;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-chunked-three"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=8,f=24,s=3,v=1,m=1;/wAA\u001b\\\u001b_Gm=1;/wAA\u001b\\\u001b_Gm=0;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-chunked-png"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=9,f=100,m=1;iVBORw0K\u001b\\\u001b_Gm=0;GgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPgEpH7D8IMMAYAJowE7aLIR4MAAAAASUVORK5CYII=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-file-medium-reads-a-slice"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=10,f=24,s=1,v=1,t=f,S=3;L2V0Yy9wYXNzd2Q=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-file-medium-missing"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=11,f=24,s=1,v=1,t=f;L25vbmV4aXN0ZW50L3RpbGlsaXg=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-file-read-failure-is-one-code"
+note = ""
+
+[[case]]
+name = "kitty-temp-file-outside-the-temp-dir"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=12,f=24,s=1,v=1,t=t;L2V0Yy9wYXNzd2Q=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-temp-file-policy-is-the-hosts"
+note = ""
+
+[[case]]
+name = "kitty-shared-memory-missing"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=13,f=24,s=1,v=1,t=s;L3RpbGlsaXgtbm8tc3VjaC1zaG0=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-shared-memory-refused"
+note = ""
+
+[[case]]
+name = "kitty-query-supported"
+rows = 10
+cols = 30
+input = "\u001b_Ga=q,i=14,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-query-bad-format"
+rows = 10
+cols = 30
+input = "\u001b_Ga=q,i=15,f=99,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-image-number-reply"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,I=7,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-auto-id-from-the-top"
+note = ""
+
+[[case]]
+name = "kitty-quiet-1-hides-ok"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=16,f=24,s=1,v=1,q=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-quiet-1-keeps-errors"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=17,f=24,s=1,v=1,q=1;!!!!\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-bad-base64-gets-an-error-reply"
+note = ""
+
+[[case]]
+name = "kitty-payload-too-short"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=18,f=24,s=2,v=2;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-incomplete-payload-wording"
+note = ""
+
+[[case]]
+name = "kitty-payload-too-long"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=19,f=24,s=1,v=1;/wAA/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-bad-base64"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=20,f=24,s=1,v=1;@@@@\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-bad-base64-gets-an-error-reply"
+note = ""
+
+[[case]]
+name = "kitty-unpadded-base64"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=18,f=24,s=1,v=1;AAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "differs:kitty-incomplete-payload-wording"
+note = ""
+
+[[case]]
+name = "kitty-base64-with-whitespace"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=22,f=24,s=1,v=1;AA AA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-too-large-an-image"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=23,f=32,s=20000,v=20000,q=0;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-no-id-no-reply"
+rows = 10
+cols = 30
+input = "\u001b_Ga=t,f=24,s=1,v=1;/wAA\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""
+
+[[case]]
+name = "kitty-retransmit-same-id"
+rows = 10
+cols = 30
+input = "\u001b_Ga=T,i=24,f=24,s=1,v=1;/wAA\u001b\\\u001b_Ga=T,i=24,f=32,s=2,v=1;AP8A/wD/AP8=\u001b\\"
+graphics = true
+authority = "hand"
+oracle = "same"
+note = ""

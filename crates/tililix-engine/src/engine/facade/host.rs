@@ -1,5 +1,7 @@
 //! Host facts: what the host fixes at construction and what it may change between feeds.
 
+use std::num::NonZeroU64;
+
 use crate::clipboard::ClipboardPolicy;
 use crate::effects::{Da1, HostText, Scheme};
 use crate::engine::modes::{Mode, ModeDefaults};
@@ -63,8 +65,9 @@ pub struct HostConfig {
     pub history: HistoryMode,
     /// Style, cluster and link table budgets.
     pub tables: TableBudgets,
-    /// Drawn by the host from OS entropy; the engine never reads entropy or a clock.
-    pub seed: u64,
+    /// Seed of the table hashes. [`HostConfig::product`] draws it from the OS; the engine itself never
+    /// reads entropy or a clock.
+    pub seed: NonZeroU64,
     /// The terminfo name XTGETTCAP reports.
     pub terminfo_name: HostText,
     /// The XTVERSION text.
@@ -104,14 +107,18 @@ fn literal(text: &str) -> HostText {
 impl HostConfig {
     /// The product defaults for `size`: history on, 2027 on, graphics off, clipboard denied.
     ///
-    /// The table hash seed is a fixed constant, for tests and the harness. A host that parses untrusted
-    /// output must set `seed` to a value drawn from OS entropy, or a program can aim at hash collisions.
+    /// The seed is drawn from the OS here and nowhere else, so a program cannot aim at hash collisions.
     pub fn product(size: Size) -> HostConfig {
+        HostConfig::product_seeded(size, super::seed::fresh())
+    }
+
+    /// As [`product`](Self::product) with a given seed: deterministic, for tests and differentials.
+    pub fn product_seeded(size: Size, seed: NonZeroU64) -> HostConfig {
         HostConfig {
             size,
             history: HistoryMode::On(HistoryBudget::default()),
             tables: TableBudgets::default(),
-            seed: 1,
+            seed,
             terminfo_name: literal("xterm-tililix-256color"),
             xtversion: literal("tililix 1"),
             answerback: literal(""),

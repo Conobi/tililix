@@ -12,6 +12,9 @@ use std::process::ExitCode;
 use tililix_engine::engine::rig::Rig;
 use tililix_engine::storage::batch::MaintainBudget;
 
+/// The fixed table hash seed of this file's engines.
+const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let [_, mode, path] = args.as_slice() else {
@@ -36,7 +39,7 @@ fn main() -> ExitCode {
         use tililix_engine::effects::{DrainBudget, Effects};
         use tililix_engine::engine::{Engine, EngineConfig};
         let size = tililix_engine::storage::Size { rows: 24, cols: 80 };
-        let mut engine = Engine::with_config(EngineConfig::new(size)).expect("engine");
+        let mut engine = Engine::with_config(EngineConfig::new(size, SEED)).expect("engine");
         let mut fx = Effects::new(DrainBudget::DEFAULT);
         for chunk in bytes.chunks(64 << 10) {
             engine.feed(chunk, &mut fx);

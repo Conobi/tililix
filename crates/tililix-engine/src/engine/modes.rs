@@ -323,6 +323,14 @@ pub(crate) fn apply_op(term: &mut Term, op: ModeOp<'_>, host: &mut dyn ModeHost)
 /// DECRQM answer for one number: mode 3 follows the width, the rest the stored bit.
 #[must_use]
 pub(crate) fn decrqm(term: &Term, ansi: bool, n: u16) -> ModeState {
+    // Erase colour (DEC 117) is fixed reset here, and so are the ANSI modes xterm lists as
+    // unimplemented (GATM, SRTM, VEM, HEM, PUM, FEAM, FETM, MATM, TTM, SATM, TSM, EBM): a program
+    // hears "unsupported", not "unknown".
+    if ((!ansi && n == 117) || (ansi && matches!(n, 1 | 5 | 7 | 10 | 11 | 13..=19)))
+        && Mode::from_number(ansi, n).is_none()
+    {
+        return ModeState::PermReset;
+    }
     let Some(mode) = Mode::from_number(ansi, n) else {
         return ModeState::NotRecognised;
     };

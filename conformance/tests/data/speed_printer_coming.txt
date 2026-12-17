@@ -1,0 +1,11 @@
+ascii-flood: oracle 118000000, engine 462560000, ratio 3.92, engine 231.3/B -> FAIL
+ascii-flood-rig (not gated): engine 470000000 (235.0/B), facade share 3.7 instructions per byte
+ascii-flood-idle-compression (not gated): oracle 0 (0.0/B), engine 0 (0.0/B)
+sgr-heavy: oracle 210000000, engine 611100000, ratio 2.91, engine 305.5/B -> FAIL
+sgr-heavy-no-maintenance (not gated): oracle 210000000, engine 590000000, ratio 2.81, engine 295.0/B
+cup-heavy: oracle 300000000, engine 495000000, ratio 1.65, engine 247.5/B -> FAIL
+wide-heavy: oracle 150000000, engine 499500000, ratio 3.33, engine 249.7/B -> FAIL
+scroll-region-heavy: oracle 400000000, engine 484000000, ratio 1.21, engine 242.0/B -> FAIL
+short-runs: oracle 359000000, engine 1217536442, ratio 3.39, engine 290.3/B -> FAIL
+short-runs-base-guard (not gated): oracle 359000000, engine 1100000000
+skipped (OSC or alternate screen, not run by the test dispatcher): alt-screen-app, prompt-redraw, status-line

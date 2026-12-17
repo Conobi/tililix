@@ -7,7 +7,10 @@ const START: &[u8] = b"\x1b[200~";
 const END: &[u8] = b"\x1b[201~";
 
 fn count(haystack: &[u8], needle: &[u8]) -> usize {
-    haystack.windows(needle.len()).filter(|w| *w == needle).count()
+    haystack
+        .windows(needle.len())
+        .filter(|w| *w == needle)
+        .count()
 }
 
 #[test]
@@ -28,6 +31,9 @@ fn paste_is_total_for_arbitrary_strings() {
         assert_eq!(out.iter().filter(|b| **b == 0x1B).count(), 2, "{text:?}");
         assert_eq!(count(&out, END), 1, "{text:?}");
         let plain = encode(text, false);
-        assert!(!plain.contains(&0x1B) && !plain.contains(&b'\n'), "{text:?}");
+        assert!(
+            !plain.contains(&0x1B) && !plain.contains(&b'\n'),
+            "{text:?}"
+        );
     });
 }

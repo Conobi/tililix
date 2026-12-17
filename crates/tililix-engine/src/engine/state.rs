@@ -9,8 +9,10 @@ use super::tabs::TabStops;
 use crate::input::KittyStack;
 use crate::parser::{CursorShape, Redraw, Rgb, StatusDisplay};
 #[cfg(any(test, feature = "harness"))]
+use crate::storage::GridFault;
+#[cfg(any(test, feature = "harness"))]
 use crate::storage::ScreenSet;
-use crate::storage::{GridFault, Region, ScreenKey, Semantic, Size, Style, StylePen};
+use crate::storage::{Region, ScreenKey, Semantic, Size, Style, StylePen};
 use crate::unicode::ClusterScan;
 
 /// Cursor position and the pending-wrap flag; the flag is meaningful only at the right limit.
@@ -517,6 +519,7 @@ pub(crate) struct TermConfig {
 
 impl TermConfig {
     /// Table defaults for `size`.
+    #[cfg(any(test, feature = "harness"))]
     #[must_use]
     pub(crate) fn new(size: Size) -> Self {
         TermConfig {
@@ -552,6 +555,8 @@ pub(crate) struct Term {
     pub(crate) modify_other_keys_2: bool,
     /// The last printed scalar, for REP.
     pub(crate) previous_char: Option<char>,
+    /// A progress bar was set and not removed since: RIS then tells the host to hide it.
+    pub(crate) progress_shown: bool,
     pub(crate) scratch: ScrollScratch,
 }
 
@@ -579,6 +584,7 @@ impl Term {
             status_display: StatusDisplay::Main,
             modify_other_keys_2: false,
             previous_char: None,
+            progress_shown: false,
             scratch: ScrollScratch::default(),
         };
         term.reset_cursor_style();
@@ -625,6 +631,7 @@ impl Term {
 }
 
 /// A broken invariant, named by its arm.
+#[cfg(any(test, feature = "harness"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Violation {
     ActiveKey,

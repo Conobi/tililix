@@ -1,5 +1,6 @@
 //! A safe SipHash-1-3 keyed by the host's seed, so attacker-chosen table keys cannot be
-//! made to collide. `RandomState` and `DefaultHasher` are banned in this crate.
+//! made to collide, and the folded-multiply hash the probe tables use. `RandomState` and `DefaultHasher` are
+//! banned in this crate; the one `RandomState` use is the seed draw in `engine/facade/seed.rs`.
 
 use std::hash::{BuildHasher, Hasher};
 
@@ -167,12 +168,93 @@ impl BuildHasher for SeededSip13Build {
     }
 }
 
+/// The splitmix64 finaliser of `seed`, as a pure function.
+pub(crate) fn splitmix(seed: u64) -> u64 {
+    let mut state = seed;
+    splitmix64(&mut state)
+}
+
 fn splitmix64(state: &mut u64) -> u64 {
     *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
     let mut z = *state;
     z = (z ^ z.wrapping_shr(30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     z = (z ^ z.wrapping_shr(27)).wrapping_mul(0x94d0_49bb_1331_11eb);
     z ^ z.wrapping_shr(31)
+}
+
+/// Folded multiply: the 128-bit product of the operands, high half XOR low half.
+// Inlined: it runs five times per style lookup and a call would cost more than its body.
+#[inline(always)]
+pub(crate) fn fold(a: u64, b: u64) -> u64 {
+    work_add!(fold_calls, 1);
+    let p = u128::from(a).wrapping_mul(u128::from(b));
+    (p.wrapping_shr(64) as u64) ^ (p as u64)
+}
+
+pub(crate) const K0: u64 = 0xA076_1D64_78BD_642F;
+pub(crate) const K1: u64 = 0xE703_7ED1_A0B4_28DB;
+pub(crate) const K2: u64 = 0x8EBC_6AF0_9C88_C6E3;
+pub(crate) const K3: u64 = 0x5899_65CC_7537_4CC3;
+/// Added after every word step so a zero state cannot absorb the rest of the input.
+pub(crate) const STEP: u64 = 0x1D8E_4E27_C47D_124F;
+
+/// Builds seeded fold hashes: cheap (one multiply per word), not collision-proof against an attacker who
+/// knows the seed. `Copy`, no allocation; the state is never zero.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FoldBuild {
+    state: u64,
+}
+
+impl FoldBuild {
+    /// The builder of `seed`; every seed, zero included, gives a non-zero state.
+    pub(crate) fn new(seed: u64) -> FoldBuild {
+        FoldBuild {
+            state: splitmix(seed ^ K0) | 1,
+        }
+    }
+
+    /// The initial hash state.
+    #[cfg(test)]
+    pub(crate) fn state(self) -> u64 {
+        self.state
+    }
+
+    /// A builder with a state derived from this one, for a rebuild after too many collisions.
+    #[cfg(test)]
+    pub(crate) fn reseed(self) -> FoldBuild {
+        FoldBuild {
+            state: splitmix(self.state) | 1,
+        }
+    }
+
+    /// Hash of `words`; the length is part of it.
+    pub(crate) fn hash_words(self, words: &[u64]) -> u64 {
+        let mut h = self.state;
+        for &w in words {
+            h = fold(h ^ w, K1).wrapping_add(STEP);
+        }
+        fold(h ^ (words.len() as u64), K2)
+    }
+
+    /// Hash of `bytes` as little-endian words (the tail zero-padded); the byte length is part of it.
+    pub(crate) fn hash_bytes(self, bytes: &[u8]) -> u64 {
+        let mut h = self.state;
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in &mut chunks {
+            let mut word = [0u8; 8];
+            word.copy_from_slice(chunk);
+            h = fold(h ^ u64::from_le_bytes(word), K1).wrapping_add(STEP);
+        }
+        let rest = chunks.remainder();
+        if !rest.is_empty() {
+            let mut word = [0u8; 8];
+            if let Some(head) = word.get_mut(..rest.len()) {
+                head.copy_from_slice(rest);
+            }
+            h = fold(h ^ u64::from_le_bytes(word), K1).wrapping_add(STEP);
+        }
+        fold(h ^ (bytes.len() as u64), K2)
+    }
 }
 
 #[cfg(test)]
@@ -375,5 +457,80 @@ mod tests {
         assert_eq!((h.ntail, h.length), (7, 15));
         h.push(0xFF, 1);
         assert_eq!(h.ntail, 0, "the eighth pending byte absorbs the word");
+    }
+
+    /// The wide product folded, the oracle for `fold` over every pair of a 12-bit domain.
+    fn fold_ref(a: u64, b: u64) -> u64 {
+        let p = u128::from(a) * u128::from(b);
+        ((p >> 64) as u64) ^ (p as u64)
+    }
+
+    #[test]
+    fn fold_equals_the_wide_product_over_a_12_bit_domain_and_the_edges() {
+        for a in 0..4096_u64 {
+            for b in 0..4096_u64 {
+                assert_eq!(fold(a, b), fold_ref(a, b));
+            }
+        }
+        let edges = [
+            0,
+            1,
+            2,
+            u64::MAX,
+            u64::MAX - 1,
+            1 << 63,
+            0xFFFF_FFFF,
+            1 << 32,
+        ];
+        for &a in &edges {
+            for &b in &edges {
+                assert_eq!(fold(a, b), fold_ref(a, b));
+            }
+        }
+    }
+
+    #[test]
+    fn a_zero_state_never_absorbs_the_input() {
+        // fold(0, k) = 0 would make every later word irrelevant: no step may reach a fixed point.
+        let build = FoldBuild::new(0xABCD);
+        let mut seen = std::collections::HashSet::with_hasher(SeededSip13Build::new(1));
+        for w in 0..4096_u64 {
+            assert!(seen.insert(build.hash_words(&[w])), "word {w} collided");
+        }
+        for seed in [0, 1, u64::MAX] {
+            assert_ne!(
+                FoldBuild::new(seed).hash_words(&[0]),
+                FoldBuild::new(seed).hash_words(&[1])
+            );
+            assert_ne!(
+                FoldBuild::new(seed).state(),
+                0,
+                "the initial state is never zero (seed {seed})"
+            );
+        }
+    }
+
+    #[test]
+    fn the_length_is_part_of_the_hash() {
+        let b = FoldBuild::new(9);
+        assert_ne!(b.hash_words(&[5]), b.hash_words(&[5, 0]));
+        assert_ne!(b.hash_bytes(b""), b.hash_bytes(&[0; 8]));
+        for n in [0_usize, 1, 7, 8, 9, 259, 260] {
+            assert_ne!(
+                b.hash_bytes(&vec![b'a'; n]),
+                b.hash_bytes(&vec![b'a'; n + 1])
+            );
+        }
+    }
+
+    #[test]
+    fn different_seeds_give_different_hashes_and_one_seed_is_stable() {
+        let (a, b) = (FoldBuild::new(1), FoldBuild::new(2));
+        assert_ne!(a.hash_words(&[7, 8, 9]), b.hash_words(&[7, 8, 9]));
+        assert_eq!(
+            a.hash_words(&[7, 8, 9]),
+            FoldBuild::new(1).hash_words(&[7, 8, 9])
+        );
+        assert_ne!(a.hash_words(&[1]), a.reseed().hash_words(&[1]));
     }
 }

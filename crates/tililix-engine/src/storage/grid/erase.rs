@@ -37,7 +37,7 @@ impl RowMut<'_> {
             self.grow_extent(hi);
             self.note_style(fill.style);
         }
-        self.clear_simple();
+        self.demote();
         let to_end = end == cols;
         let from_start = start == 0;
         if to_end || from_start {
@@ -136,7 +136,7 @@ impl RowMut<'_> {
         }
         self.repair_edges(col, right);
         self.grow_extent(cols);
-        self.clear_simple();
+        self.demote();
         self.note_style(fill_style);
         width.saturating_sub(n)
     }

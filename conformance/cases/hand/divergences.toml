@@ -1,0 +1,156 @@
+# Hand cases for the reviewed differences in divergences.toml: each differs by the entry it names.
+
+[[case]]
+name = "hand-sgr-colon-extra"
+rows = 3
+cols = 10
+input = "\u001b[38:5:1:2mX"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:sgr-colon-colour-extra-member"
+
+[[case]]
+name = "hand-title-cut-in-scalar"
+rows = 3
+cols = 10
+input = "\u001b]0;aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\U000020ac\U000020ac\u0007"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:osc-title-cut-inside-scalar"
+
+[[case]]
+name = "hand-title-without-separator"
+rows = 3
+cols = 10
+input = "\u001b]0;hi\u0007\u001b]0\u0007"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:osc-title-without-separator"
+
+[[case]]
+name = "hand-notification-empty-body"
+rows = 3
+cols = 10
+input = "\u001b]777;notify;;\u0007"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:osc-notification-and-progress-refusals"
+
+[[case]]
+name = "hand-ris-dynamic-colours"
+rows = 3
+cols = 10
+input = "\u001b]10;rgb:ff/00/00\u0007\u001b]7;file:///tmp\u0007\u001bc"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:ris-resets-dynamic-colours"
+
+[[case]]
+name = "hand-ris-without-progress"
+rows = 3
+cols = 10
+input = "\u001bc"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:ris-progress-remove"
+
+[[case]]
+name = "hand-zero-count-il"
+rows = 4
+cols = 10
+input = "ab\u000d\u000acd\u001b[1;1H\u001b[0L"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:csi-zero-count-is-one"
+
+[[case]]
+name = "hand-zero-count-dch"
+rows = 3
+cols = 10
+input = "abcd\u001b[1;1H\u001b[0P"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:csi-zero-count-is-one"
+
+[[case]]
+name = "hand-cbt-after-pending-wrap"
+rows = 3
+cols = 5
+input = "abcde\u001b[Z"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:cbt-keeps-pending-wrap"
+
+[[case]]
+name = "hand-legacy-width-vs16"
+rows = 3
+cols = 10
+input = "\u001b[?2027l\U00002764\U0000fe0f"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:legacy-width-by-printer"
+
+[[case]]
+name = "hand-kitty-keyboard-trailing-empty-mode"
+rows = 3
+cols = 10
+level = "L2"
+input = "\u001b[=5;u"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "same"
+
+[[case]]
+name = "hand-sgr-bright-black-background-then-more-parameters"
+rows = 3
+cols = 12
+level = "L1"
+input = "\u001b[100;25mab \u001b[1;100;24;1mcd \u001b[0m"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "same"
+
+[[case]]
+name = "hand-sgr-transparent-colour-space-is-one-group"
+rows = 3
+cols = 12
+level = "L1"
+input = "\u001b[38:1mA"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:sgr-colon-unknown-colour-space"
+
+[[case]]
+name = "hand-sgr-colon-group-on-an-empty-parameter"
+rows = 3
+cols = 12
+level = "L1"
+input = "\u001b[:3;7mA"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:sgr-colon-after-an-empty-parameter"
+
+[[case]]
+name = "hand-sgr-cut-extended-colour"
+rows = 3
+cols = 12
+level = "L1"
+input = "\u001b[38;5mA"
+source = "hand-written"
+licence = "MIT"
+authority = "hand"
+oracle = "differs:sgr-cut-colour-forms"

@@ -2,9 +2,11 @@
 
 mod chunking;
 mod csi;
+mod csi_work;
 mod csibuf;
 mod ground;
 mod limits_kinds;
+mod newline;
 mod one_pass;
 mod one_step;
 mod reference_self;

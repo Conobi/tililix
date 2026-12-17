@@ -205,6 +205,8 @@ pub fn plausible(id: &str, bytes: &[u8]) -> bool {
                 || params.ends_with([';', ':'])
                 || has(&[";;", ";:", ":;", "::"])
         }
+        "sgr-colon-after-an-empty-parameter" => params.starts_with(':'),
+        "sgr-colon-unknown-colour-space" => has(&["38:1", "48:1", "58:1"]),
         "sgr-colon-colour-extra-member" | "sgr-cut-colour-forms" => {
             has(&["38", "48", "58", "53"]) || params.contains(':')
         }

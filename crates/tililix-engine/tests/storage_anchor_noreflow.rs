@@ -44,10 +44,15 @@ fn a_cut_wrapped_row_moves_the_offsets_after_it_and_clamps_the_column() {
         rig.s.anchor_pos(edge),
         AnchorState::At(Pos { line, off: 11 })
     );
-    rig.resize(4, 12, false, false); // widening pads the cells, the column stays
+    rig.resize(4, 12, false, false); // widening pads the cells, the column stays, the wrap ends
+    let second = at(&rig.s, 1, 3).line;
+    assert_ne!(second, line, "the widened first row no longer continues");
     assert_eq!(
         rig.s.anchor_pos(inside),
-        AnchorState::At(Pos { line, off: 15 })
+        AnchorState::At(Pos {
+            line: second,
+            off: 3
+        })
     );
 }
 

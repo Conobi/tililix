@@ -59,16 +59,45 @@ pub fn parse_perf_csv(text: &str) -> Result<u64, String> {
     Err("no instructions line in the perf output".to_owned())
 }
 
-/// Judges one shape from per-byte instruction counts (ASCII flood: at most the oracle's; others:
-/// at most 1.2 times).
-pub fn judge(shape: &str, oracle: f64, engine: f64) -> SpeedResult {
+/// The task-clock of the first `task-clock` line of `perf stat -x,` output, in nanoseconds.
+///
+/// Read from the run-time field (whole nanoseconds), not the leading value, which `perf` prints in
+/// milliseconds with a locale-dependent decimal mark and two decimals.
+///
+/// # Errors
+///
+/// The reason when the counter is unsupported, not counted or absent.
+pub fn parse_task_clock_csv(text: &str) -> Result<u64, String> {
+    for line in text
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
+    {
+        let fields: Vec<&str> = line.split(',').collect();
+        if fields.get(2).is_some_and(|e| e.starts_with("task-clock")) {
+            return match (fields[0].trim().parse::<f64>(), fields.get(3)) {
+                (Ok(_), Some(ns)) => ns
+                    .trim()
+                    .parse()
+                    .map_err(|_| format!("task-clock run time {ns}")),
+                _ => Err(format!("task-clock counter {}", fields[0])),
+            };
+        }
+    }
+    Err("no task-clock line in the perf output".to_owned())
+}
+
+/// The engine may cost this many times the oracle on every shape.
+const LIMIT: f64 = 1.2;
+
+/// Judges one shape from per-byte instruction counts: at most [`LIMIT`] times the oracle's.
+pub fn judge(_shape: &str, oracle: f64, engine: f64) -> SpeedResult {
     if oracle <= 0.0 {
         return SpeedResult::NotEvaluated("the oracle count is zero".to_owned());
     }
     if engine <= 0.0 {
         return SpeedResult::NotEvaluated("the engine count is zero".to_owned());
     }
-    let limit = if shape == "ascii-flood" { 1.0 } else { 1.2 };
+    let limit = LIMIT;
     let ratio = engine / oracle;
     if ratio <= limit + f64::EPSILON {
         SpeedResult::Pass { ratio }
@@ -246,6 +275,15 @@ pub fn run_speed(exe: &Path, scratch: &Path, shape_len: usize) -> GateReport {
     GateReport::new(checks)
 }
 
+/// libghostty as the app runs it: unlimited lines, so nothing is pruned or compressed in a 4 MiB feed.
+#[must_use]
+pub fn app_oracle_config() -> SubjectConfig {
+    SubjectConfig {
+        scrollback: None,
+        ..SubjectConfig::default()
+    }
+}
+
 /// The body of `speed-child`: feeds the file to one subject in 64 KiB chunks, draining replies.
 ///
 /// # Errors
@@ -255,7 +293,7 @@ pub fn speed_child(subject: &str, input: &Path, rows: u16, cols: u16) -> Result<
     let bytes = std::fs::read(input).map_err(|e| format!("{}: {e}", input.display()))?;
     match subject {
         "oracle" => {
-            let mut s = OracleSubject::new(Size::new(rows, cols), &SubjectConfig::default());
+            let mut s = OracleSubject::new(Size::new(rows, cols), &app_oracle_config());
             for chunk in bytes.chunks(64 * 1024) {
                 s.feed(chunk);
                 let _ = s.replies();

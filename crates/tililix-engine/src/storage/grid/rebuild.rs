@@ -1,7 +1,7 @@
 //! Whole-grid operations: blank everything, and install rebuilt rows.
 
 use super::{spare_capacity, Grid, Order, Row, RowFlags, Size};
-use crate::storage::cell::Cell;
+use crate::storage::cell::{Cell, Wide};
 #[cfg(test)]
 use crate::storage::cell::{CellFlags, Content};
 use crate::storage::style::StyleId;
@@ -27,8 +27,9 @@ pub(crate) enum RebuildError {
 }
 
 impl Grid {
-    /// A live row holding a copy of `cells` with the host flags `flags`; the extent and the
-    /// `STYLED`/`GRAPHEME` hints are derived, `SIMPLE` is clear. The width is checked by `rebuild`.
+    /// A live row holding a copy of `cells` with the host flags of `flags`; the extent and the
+    /// `STYLED`, `GRAPHEME`, `HAS_WIDE` and `HAS_SPACER_HEAD` hints are derived, `SIMPLE` and
+    /// `PLAIN_TEXT` are clear (never claimed without a scan). The width is checked by `rebuild`.
     pub(crate) fn mint_row(
         &mut self,
         cells: &[Cell],
@@ -42,12 +43,22 @@ impl Grid {
             .iter()
             .rposition(|c| *c != Cell::EMPTY)
             .map_or(0, |i| i.saturating_add(1));
-        let mut flags = flags;
+        // Only the host's bits are taken from `flags`; every hint is derived here.
+        let mut flags = RowFlags::EMPTY.with_settable_from(flags);
         if cells.iter().any(|c| c.style() != StyleId::DEFAULT) {
             flags = flags.with_styled(true);
         }
         if cells.iter().any(|c| c.cluster_index().is_some()) {
             flags = flags.with_grapheme(true);
+        }
+        if cells
+            .iter()
+            .any(|c| matches!(c.wide(), Wide::Wide | Wide::SpacerTail))
+        {
+            flags = flags.with_has_wide(true);
+        }
+        if cells.iter().any(|c| c.wide() == Wide::SpacerHead) {
+            flags = flags.with_has_spacer_head(true);
         }
         Ok(Row {
             cells: own.into_boxed_slice(),
@@ -140,5 +151,54 @@ mod tests {
         let row = g.mint_row(&cells, RowFlags::EMPTY).unwrap();
         assert_eq!(row.extent(), 2);
         assert!(row.flags().styled() && !row.flags().simple());
+    }
+
+    #[test]
+    fn a_minted_row_recomputes_the_may_contain_bits_and_never_trusts_the_certain_one() {
+        // Key mutation: a hint is cleared (not set) on restore.
+        let d = StyleId::DEFAULT;
+        let mut g = Grid::new(Size { rows: 2, cols: 4 }).unwrap();
+        let stale = RowFlags::EMPTY
+            .with_plain_text(true)
+            .with_simple(true)
+            .with_has_wide(false)
+            .with_wrap(true);
+        let wide = [
+            Cell::new(
+                Content::scalar('世'),
+                d,
+                CellFlags::NONE.with_wide(Wide::Wide),
+            ),
+            Cell::new(
+                Content::EMPTY,
+                d,
+                CellFlags::NONE.with_wide(Wide::SpacerTail),
+            ),
+            Cell::EMPTY,
+            Cell::EMPTY,
+        ];
+        let row = g.mint_row(&wide, stale).unwrap();
+        let f = row.flags();
+        assert!(f.has_wide() && !f.plain_text() && !f.simple() && f.wrap());
+        let head = [
+            Cell::EMPTY,
+            Cell::EMPTY,
+            Cell::EMPTY,
+            Cell::new(
+                Content::EMPTY,
+                d,
+                CellFlags::NONE.with_wide(Wide::SpacerHead),
+            ),
+        ];
+        assert!(g
+            .mint_row(&head, RowFlags::EMPTY)
+            .unwrap()
+            .flags()
+            .has_spacer_head());
+        assert!(!g
+            .mint_row(&[Cell::EMPTY; 4], RowFlags::EMPTY)
+            .unwrap()
+            .flags()
+            .has_wide());
     }
 }

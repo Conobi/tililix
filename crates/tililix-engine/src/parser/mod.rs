@@ -43,3 +43,23 @@ pub use registry::{
     REGISTRY,
 };
 pub use stats::ParserStats;
+
+/// Work counters of the current thread, for the hard bounds of the worst-case gates (feature `work-counters`).
+#[cfg(feature = "work-counters")]
+pub mod work {
+    /// Zeroes every counter.
+    pub fn reset() {
+        super::text::SCANNED_BYTES.with(|c| c.set(0));
+        super::machine::CSI_PARAM_STEPS.with(|c| c.set(0));
+    }
+
+    /// Bytes the ground loop's text scan examined since `reset`.
+    pub fn scanned_bytes() -> u64 {
+        super::text::SCANNED_BYTES.with(|c| c.get())
+    }
+
+    /// Parameter slots `CSI` bodies have written (or been refused) since `reset`.
+    pub fn csi_param_steps() -> u64 {
+        super::machine::CSI_PARAM_STEPS.with(|c| c.get())
+    }
+}

@@ -26,9 +26,23 @@ mod scroll;
 mod state;
 mod tabs;
 
+/// Work counters of the current thread, for the hard bounds of the worst-case gates (feature `work-counters`).
+#[cfg(feature = "work-counters")]
+pub mod work {
+    /// Zeroes every counter.
+    pub fn reset() {
+        super::print::MEMBER_CALLS.with(|c| c.set(0));
+    }
+
+    /// Times the printer asked whether a scalar may join a run since `reset`.
+    pub fn member_calls() -> usize {
+        super::print::MEMBER_CALLS.with(std::cell::Cell::get)
+    }
+}
+
 pub use facade::{
-    Engine, EngineConfig, HostConfig, HostError, HostInfo, HostLive, ScreenAnchorEvent, ViewScroll,
-    WiringStats,
+    ChecksumFlags, Engine, EngineConfig, HostConfig, HostError, HostInfo, HostLive, Rect,
+    ScreenAnchorEvent, ViewScroll, WiringStats,
 };
 pub use feed::Fed;
 pub use modes::{Mode, ModeDefaults, ModeError};

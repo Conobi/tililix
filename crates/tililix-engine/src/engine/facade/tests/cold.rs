@@ -1,6 +1,6 @@
 use super::*;
 use crate::clipboard::ReadPolicy;
-use crate::effects::{Answer, ClipboardContents};
+use crate::effects::{Answer, ClipboardContents, ProgressState};
 use crate::engine::modes::Mode;
 
 #[test]
@@ -114,6 +114,32 @@ fn ris_inside_a_feed_resets_and_the_rest_of_the_feed_prints_on_the_new_state() {
     let screen = e.m.screens.get(ScreenKey::Primary);
     assert_eq!(screen.pending_len(), 0);
     assert_eq!(screen.frozen().first_line(), screen.frozen().frozen_end());
+}
+
+#[test]
+fn ris_hides_a_progress_bar_only_when_one_is_shown() {
+    let progress = |fx: Vec<Effect>| -> Vec<ProgressState> {
+        fx.into_iter()
+            .filter_map(|f| match f {
+                Effect::Progress(p) => Some(p),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut e = engine(4, 10);
+    assert_eq!(progress(drained(&mut e, b"\x1bc").1), []);
+    assert_eq!(progress(drained(&mut e, b"\x1b]9;4;1;50\x07").1).len(), 1);
+    assert_eq!(
+        progress(drained(&mut e, b"\x1bc").1),
+        [ProgressState::Remove]
+    );
+    assert_eq!(progress(drained(&mut e, b"\x1bc").1), []);
+    drained(&mut e, b"\x1b]9;4;1;50\x07");
+    assert_eq!(
+        progress(drained(&mut e, b"\x1b]9;4;0\x07\x1bc").1),
+        [ProgressState::Remove]
+    );
+    assert_eq!(progress(drained(&mut e, b"\x1bc").1), []);
 }
 
 #[test]

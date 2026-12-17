@@ -30,9 +30,15 @@ fn foreground_background_and_cursor_set_and_query() {
 }
 
 #[test]
-fn a_cursor_colour_query_is_unanswered_while_none_is_set() {
-    // Key mutation: the unset cursor colour is answered.
-    assert_eq!(reply_of(b"\x1b]12;?\x07"), "");
+fn a_cursor_colour_query_answers_with_the_foreground_while_none_is_set() {
+    // Key mutation: the unset cursor colour is left unanswered.
+    let fg = reply_of(b"\x1b]10;?\x07").replace("]10;", "]12;");
+    assert!(fg.starts_with("\x1b]12;rgb:"), "{fg:?}");
+    assert_eq!(reply_of(b"\x1b]12;?\x07"), fg);
+    assert_eq!(
+        reply_of(b"\x1b]10;rgb:01/02/03\x07\x1b]12;?\x07"),
+        "\x1b]12;rgb:0101/0202/0303\x07"
+    );
 }
 
 #[test]
@@ -53,7 +59,8 @@ fn resets_restore_the_defaults_and_bump_the_generation_only_on_change() {
     rig.feed(b"\x1b]4;1;rgb:ff/00/00\x07\x1b]4;2;rgb:00/ff/00\x07\x1b]104\x07");
     assert!(rig.term().colours.palette_set[0] & 0b110 == 0);
     rig.feed(b"\x1b]10;rgb:01/02/03\x07\x1b]110\x07\x1b]11;rgb:01/02/03\x07\x1b]111\x07\x1b]12;rgb:01/02/03\x07\x1b]112\x07\x1b]12;?\x07");
-    assert!(rig.reply_bytes().is_empty());
+    let back = String::from_utf8(rig.reply_bytes()).unwrap();
+    assert!(back.starts_with("\x1b]12;rgb:"), "{back:?}");
 }
 
 #[test]

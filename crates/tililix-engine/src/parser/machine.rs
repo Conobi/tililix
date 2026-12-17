@@ -1,6 +1,6 @@
 //! The parser: one small struct, `feed`, the consistency invariant and the escape, CSI and DCS-header steps.
 
-use super::csi::{CsiBuf, Phase, Refusal};
+use super::csi::{drops_empty_tail, CsiBuf, Phase, Refusal};
 use super::event::{Csi, Esc, Event, Flow, Leader, SepSet, Sink};
 use super::kinds::{dcs_kind, Handling, StrKind};
 use super::limits::{ValidatedLimits, MAX_INTERMEDIATES, MAX_PARAMS, STRING_BUFFER_MAX};
@@ -129,6 +129,12 @@ struct OnePass {
     fin: u8,
     /// Bytes consumed after `ESC [`, the final byte included.
     len: usize,
+}
+
+// Parameter writes (and refused ones) `csi_one_pass` has made on this thread, for the constant-work tests and gates.
+#[cfg(any(test, feature = "work-counters"))]
+thread_local! {
+    pub(super) static CSI_PARAM_STEPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 impl<const P: usize> ParserN<P> {
@@ -438,7 +444,7 @@ impl<const P: usize> ParserN<P> {
                 }
                 b';' if inter_len == 0 => {
                     started = true;
-                    *self.csi.params.get_mut(count)? = u16::try_from(value).unwrap_or(u16::MAX);
+                    self.store_param(count, value)?;
                     count = count.saturating_add(1);
                     value = 0;
                 }
@@ -448,8 +454,9 @@ impl<const P: usize> ParserN<P> {
                 }
                 0x3C..=0x3F if i == 0 => leader = Leader::from_byte(b),
                 0x40..=0x7E => {
-                    if started {
-                        *self.csi.params.get_mut(count)? = u16::try_from(value).unwrap_or(u16::MAX);
+                    let empty_tail = i.checked_sub(1).and_then(|j| rest.get(j)) == Some(&b';');
+                    if started && !(empty_tail && drops_empty_tail(leader, b)) {
+                        self.store_param(count, value)?;
                         count = count.saturating_add(1);
                     }
                     return Some(OnePass {
@@ -465,6 +472,16 @@ impl<const P: usize> ParserN<P> {
             }
         }
         None
+    }
+
+    /// Stores one saturated parameter; `None` when the slots are full (the byte-wise machine then refuses it).
+    // Inlined: it runs once per parameter inside the one-pass loop, where a call would cost more than the store.
+    #[inline(always)]
+    fn store_param(&mut self, at: usize, value: u32) -> Option<()> {
+        #[cfg(any(test, feature = "work-counters"))]
+        CSI_PARAM_STEPS.with(|c| c.set(c.get().saturating_add(1)));
+        *self.csi.params.get_mut(at)? = u16::try_from(value).unwrap_or(u16::MAX);
+        Some(())
     }
 
     fn count_refusal(&mut self, refusal: Refusal) {

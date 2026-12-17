@@ -6,7 +6,7 @@
 //! reallocated a logarithmic number of times.
 
 use super::plan::Plan;
-use crate::graphics::base64::{B64Error, B64Stream};
+use crate::graphics::base64::{is_whitespace, B64Error, B64Stream};
 use crate::graphics::budget::{Charger, Lease};
 use crate::graphics::kernels::{b64_decoded_len, b64_max_decoded, staging_next};
 
@@ -37,6 +37,8 @@ pub struct Staged {
     data: Vec<u8>,
     lease: Lease,
     total: u64,
+    /// Whitespace characters among the `total` bytes: skipped, so never data.
+    skipped: u64,
     /// Times the buffer's capacity changed, each one a possible copy of everything staged so far.
     copies: u64,
     /// Length of the run of `=` that ends the stream so far: padding is not data, wherever the
@@ -48,10 +50,11 @@ impl Staged {
     /// An empty buffer paid by `lease` (normally an empty `Upload` lease).
     pub fn new(lease: Lease) -> Staged {
         Staged {
-            b64: B64Stream::new(),
+            b64: B64Stream::skipping_whitespace(),
             data: Vec::new(),
             lease,
             total: 0,
+            skipped: 0,
             copies: 0,
             padding: 0,
         }
@@ -84,7 +87,12 @@ impl Staged {
         charger: &mut Charger<'_>,
         params: StageParams,
     ) -> Result<(), Fail> {
-        let total = self.total.saturating_add(bytes.len() as u64);
+        let blanks = bytes.iter().filter(|&&b| is_whitespace(b)).count() as u64;
+        let skipped = self.skipped.saturating_add(blanks);
+        let total = self
+            .total
+            .saturating_add(bytes.len() as u64)
+            .saturating_sub(skipped);
         let needed = u64::try_from(b64_max_decoded(
             usize::try_from(total).unwrap_or(usize::MAX),
         ))
@@ -113,16 +121,21 @@ impl Staged {
         }
         // `=` is legal only as the last two characters of the stream. Anywhere else the decoder
         // would refuse it, so it is refused here, before the size is judged by it.
-        let last_data = bytes.iter().rposition(|&b| b != b'=');
+        let last_data = bytes.iter().rposition(|&b| b != b'=' && !is_whitespace(b));
         let padding = match last_data {
-            None => self.padding.saturating_add(bytes.len() as u64),
+            None => self
+                .padding
+                .saturating_add(bytes.iter().filter(|&&b| b == b'=').count() as u64),
             Some(last) => {
                 let interior =
                     self.padding > 0 || bytes.get(..last).is_some_and(|head| head.contains(&b'='));
                 if interior {
                     return Err(Fail::Base64);
                 }
-                bytes.len().saturating_sub(last).saturating_sub(1) as u64
+                bytes
+                    .get(last..)
+                    .map_or(0, |tail| tail.iter().filter(|&&b| b == b'=').count())
+                    as u64
             }
         };
         if padding > 2 {
@@ -148,7 +161,8 @@ impl Staged {
         if self.data.capacity() != before {
             self.copies = self.copies.saturating_add(1);
         }
-        self.total = total;
+        self.total = total.saturating_add(skipped);
+        self.skipped = skipped;
         self.padding = padding;
         self.b64
             .feed(bytes, &mut self.data)
