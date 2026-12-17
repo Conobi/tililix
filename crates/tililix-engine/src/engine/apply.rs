@@ -11,7 +11,7 @@ use crate::engine::facade::streams::{push_kitty, with_host, QueueSink};
 use crate::engine::facade::{Engine, Machine, WiringStats};
 use crate::engine::feed::Fed;
 use crate::engine::modes::{apply_op, FollowUp, Mode, ModeHost};
-use crate::engine::print::{print_event, repeat, RepBudget};
+use crate::engine::print::{print_event, RepBucket};
 use crate::engine::reports::{self, HostFacts, ReplyOut};
 use crate::engine::screens::ModeFollower;
 use crate::engine::scroll::{self, Ctx};
@@ -112,6 +112,9 @@ impl ModeHost for HotHost<'_> {
                 mode: Mode::ReportVisibility,
                 on: true,
             } => self.out.reply(Reply::Visibility(self.facts.visible)),
+            FollowUp::FocusEnabled => self.out.reply(Reply::Focus {
+                gained: self.facts.focused,
+            }),
             FollowUp::SizeReports(false) | FollowUp::Notifications { .. } => {}
             FollowUp::Column132(_) | FollowUp::AltScreen { .. } => {
                 debug_assert!(false, "a screen-changing mode op runs cold");
@@ -139,7 +142,7 @@ pub(crate) struct ApplySink<'a> {
     pub(crate) decoder: &'a mut Decoder,
     pub(crate) rest: Rest<'a>,
     pub(crate) fx: &'a mut Effects,
-    pub(crate) budget: &'a mut RepBudget,
+    pub(crate) rep: &'a mut RepBucket,
     pub(crate) stop: Stop,
 }
 
@@ -189,7 +192,7 @@ impl ApplySink<'_> {
             Action::Edit(EditOp::DeleteLines(n)) => edit::delete_lines(cx, n),
             Action::Edit(EditOp::InsertColumns(n)) => edit::insert_columns(cx, n),
             Action::Edit(EditOp::DeleteColumns(n)) => edit::delete_columns(cx, n),
-            Action::Edit(EditOp::Repeat(n)) => repeat(cx, self.budget, n),
+            Action::Edit(EditOp::Repeat(n)) => self.rep.repeat(cx, n),
             Action::Scroll(op) => scroll::scroll(cx, op),
             Action::Sgr(params) => pen::apply_sgr(cx.term, params),
             Action::Protection(op) => pen::apply_protection(cx.term, op),
@@ -203,10 +206,7 @@ impl ApplySink<'_> {
             Action::RestoreCursor => cursor::restore(cx.term),
             Action::CursorStyle(op) => cursor::apply_cursor_style(cx.term, op),
             Action::StatusDisplay(s) => cx.term.status_display = s,
-            Action::Reset(ResetKind::Soft) => {
-                reset::decstr(cx.term);
-                self.rest.mouse.clear();
-            }
+            Action::Reset(ResetKind::Soft) => reset::decstr(cx.term),
             Action::Mode(op) => {
                 self.rest.mouse.observe(&op, &cx.term.modes);
                 if needs_screens(&op) {
@@ -418,7 +418,6 @@ impl Engine {
         self.m
             .graphics
             .on_feed_bytes(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
-        let mut budget = RepBudget::per_feed(self.m.term.size, bytes.len());
         let mut done = 0usize;
         loop {
             let rest_bytes = bytes.get(done..).unwrap_or(&[]);
@@ -434,6 +433,7 @@ impl Engine {
                 facts,
                 mouse,
                 route,
+                rep,
                 ..
             } = &mut self.m;
             let (screen, inactive, tables) = screens.split_pair();
@@ -457,7 +457,7 @@ impl Engine {
                     route,
                 },
                 fx,
-                budget: &mut budget,
+                rep,
                 stop: Stop::None,
             };
             done = done.saturating_add(self.parser.feed(rest_bytes, &self.limits, &mut sink));
@@ -470,6 +470,9 @@ impl Engine {
                 break;
             }
         }
+        self.m.graphics.on_feed_unconsumed(
+            u64::try_from(bytes.len().saturating_sub(done)).unwrap_or(u64::MAX),
+        );
         self.m.after_feed(done);
         Fed {
             consumed: done,

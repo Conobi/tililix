@@ -2,7 +2,7 @@
 
 use crate::effects::{DrainBudget, Effect, Effects, ReplyQueue, Scheme, REPLY_QUEUE_CAP};
 use crate::engine::modes::{apply_op, Mode};
-use crate::engine::print::{print_event, repeat, RepBudget};
+use crate::engine::print::{print_event, RepBucket};
 use crate::engine::reports::{self, HostFacts};
 use crate::engine::resize::{self, ResizePolicy};
 use crate::engine::screens::ModeFollower;
@@ -71,13 +71,14 @@ pub struct Rig {
     fx: Effects,
     hook: LogHook,
     pull_history: bool,
+    rep: RepBucket,
 }
 
 struct Pump<'a> {
     decoder: &'a mut Decoder,
     term: &'a mut Term,
     screens: &'a mut ScreenSet,
-    budget: RepBudget,
+    rep: &'a mut RepBucket,
     cfg: &'a TermConfig,
     facts: &'a mut HostFacts,
     queue: &'a mut ReplyQueue,
@@ -142,13 +143,13 @@ impl Pump<'_> {
                     tables,
                     hook: &mut *self.hook,
                 };
-                apply(&mut cx, &mut self.budget, other);
+                apply(&mut cx, self.rep, other);
             }
         }
     }
 }
 
-fn apply(cx: &mut Ctx<'_>, budget: &mut RepBudget, action: Action<'_>) {
+fn apply(cx: &mut Ctx<'_>, rep: &mut RepBucket, action: Action<'_>) {
     match action {
         Action::Print(text) => print_event(cx, text),
         Action::Backspace => cursor::apply_move(cx.term, &*cx.screen, CursorOp::Back(1)),
@@ -169,7 +170,7 @@ fn apply(cx: &mut Ctx<'_>, budget: &mut RepBudget, action: Action<'_>) {
         Action::Edit(EditOp::DeleteLines(n)) => edit::delete_lines(cx, n),
         Action::Edit(EditOp::InsertColumns(n)) => edit::insert_columns(cx, n),
         Action::Edit(EditOp::DeleteColumns(n)) => edit::delete_columns(cx, n),
-        Action::Edit(EditOp::Repeat(n)) => repeat(cx, budget, n),
+        Action::Edit(EditOp::Repeat(n)) => rep.repeat(cx, n),
         Action::Scroll(op) => scroll::scroll(cx, op),
         Action::Sgr(params) => pen::apply_sgr(cx.term, params),
         Action::Protection(op) => pen::apply_protection(cx.term, op),
@@ -209,17 +210,17 @@ impl Rig {
             fx: Effects::new(DrainBudget::DEFAULT),
             hook: LogHook::default(),
             pull_history: true,
+            rep: RepBucket::new(),
         }
     }
 
-    /// Feeds bytes; REP gets a fresh per-feed budget.
+    /// Feeds bytes.
     pub fn feed(&mut self, bytes: &[u8]) {
-        let budget = RepBudget::per_feed(self.term.size, bytes.len());
         let mut pump = Pump {
             decoder: &mut self.decoder,
             term: &mut self.term,
             screens: &mut self.screens,
-            budget,
+            rep: &mut self.rep,
             cfg: &self.cfg,
             facts: &mut self.facts,
             queue: &mut self.queue,

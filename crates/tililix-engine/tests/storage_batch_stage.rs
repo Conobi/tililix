@@ -257,3 +257,31 @@ fn lines_read_back_whole_across_many_compactions() {
     s.settle(&t);
     assert_eq!(read(&s), want);
 }
+
+/// Catches: line-end offsets are `u32` and absolute, so after about 4 GiB of staging `stage_row`
+/// refuses; the refused rows must still freeze, in order, and the stage must start over.
+#[test]
+fn a_stage_whose_offsets_pass_u32_falls_back_and_keeps_every_line_in_order() {
+    let (mut s, t) = world(3, 80);
+    s.frozen_mut().set_limits(limits(1 << 20, 1, 4096));
+    s.frozen_mut().debug_age_stage(u32::MAX - 100);
+    for i in 0..40 {
+        put(&mut s, 0, &format!("line {i:03} {}", "y".repeat(30)));
+        scroll(&mut s, &t, 1);
+    }
+    s.settle(&t);
+    let got = lines(&s);
+    assert_eq!(got.len(), 40);
+    for (i, l) in got.iter().enumerate() {
+        assert!(
+            l.text.starts_with(&format!("line {i:03} ")),
+            "line {i}: {}",
+            l.text
+        );
+    }
+    assert!(s.frozen().check().is_ok());
+    assert!(
+        s.frozen().staged_lines() == 0,
+        "the settled stage starts over"
+    );
+}

@@ -466,3 +466,53 @@ fn a_transfer_larger_than_the_transfer_cap_is_refused_for_what_it_needs() {
     drop(staged);
     assert_eq!(env.pool.used(), 0);
 }
+
+/// 16 MiB of raw RGBA (2048 x 2048), as base64.
+fn big_payload() -> (Vec<u8>, Vec<u8>) {
+    let data: Vec<u8> = (0..16 << 20_u32).map(|i| (i % 251) as u8).collect();
+    let text = b64(&data);
+    (data, text)
+}
+
+#[test]
+fn staging_a_large_upload_reallocates_a_logarithmic_number_of_times() {
+    let limits = GraphicsLimits::default();
+    let p = params(&limits);
+    let plan = plan("a=t,f=32,s=2048,v=2048", FileMediums::Off).expect("plan");
+    let (data, text) = big_payload();
+    let env = Env::new(&limits);
+    let mut staged = env.staged();
+    for slice in text.chunks(65_536) {
+        env.feed(&mut staged, slice, &plan, p).expect("fits");
+    }
+    // One reallocation per 64 KiB step would be 256.
+    let copies = staged.staging_copies();
+    assert!(
+        (1..=40).contains(&copies),
+        "{copies} reallocations for 16 MiB"
+    );
+    assert!(staged.capacity() as u64 <= staged.held());
+    staged.finish().expect("complete");
+    assert_eq!(staged.into_parts().0, data);
+}
+
+#[test]
+fn one_mebibyte_fed_a_byte_at_a_time_stages_the_same_bytes_with_few_copies() {
+    let limits = GraphicsLimits::default();
+    let p = params(&limits);
+    let plan = plan("a=t,f=32,s=512,v=512", FileMediums::Off).expect("plan");
+    let data: Vec<u8> = (0..1 << 20_u32).map(|i| (i % 253) as u8).collect();
+    let text = b64(&data);
+    let env = Env::new(&limits);
+    let mut staged = env.staged();
+    for byte in text.chunks(1) {
+        env.feed(&mut staged, byte, &plan, p).expect("fits");
+    }
+    let copies = staged.staging_copies();
+    assert!(
+        (1..=16).contains(&copies),
+        "{copies} reallocations for 1 MiB"
+    );
+    staged.finish().expect("complete");
+    assert_eq!(staged.into_parts().0, data);
+}

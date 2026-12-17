@@ -232,3 +232,33 @@ fn the_host_is_read_like_a_browser_opener_reads_it() {
         "userinfo is not the host"
     );
 }
+
+/// Catches: two separate no-id links to one URI merging into one span (live rows).
+#[test]
+fn two_adjacent_links_without_ids_to_one_uri_are_two_spans() {
+    let mut v = VRig::new(3, 20);
+    two_links(
+        &mut v,
+        ("aaaa", "https://a.test/", None),
+        ("bbbb", "https://a.test/", None),
+    );
+    v.capture();
+    let a = v.frame.link_span_at(0, 1).unwrap();
+    let b = v.frame.link_span_at(0, 5).unwrap();
+    assert_eq!((a.first, a.last), ((0, 0), (0, 3)));
+    assert_eq!((b.first, b.last), ((0, 4), (0, 7)));
+}
+
+/// Pins: one explicit id and URI is one link, even when two runs carry it.
+#[test]
+fn the_same_id_and_uri_in_two_runs_is_one_span() {
+    let mut v = VRig::new(3, 20);
+    two_links(
+        &mut v,
+        ("aaaa", "https://a.test/", Some("k")),
+        ("bbbb", "https://a.test/", Some("k")),
+    );
+    v.capture();
+    let a = v.frame.link_span_at(0, 1).unwrap();
+    assert_eq!((a.first, a.last), ((0, 0), (0, 7)));
+}

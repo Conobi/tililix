@@ -254,6 +254,10 @@ const fn build_table() -> [u8; TABLE_LEN] {
 
 static TABLE: [u8; TABLE_LEN] = build_table();
 
+/// Size of the break table, for the size budget test.
+#[cfg(test)]
+pub(crate) const TABLE_BYTES: usize = std::mem::size_of::<[u8; TABLE_LEN]>();
+
 /// Whether there is a grapheme break between a scalar of class `gb1` and the next of class
 /// `gb2`, advancing `state`. Call it in sequence with one state per cluster; it expects no
 /// C0 controls (they are class `Other`). The Latin-1 gate of the printer is not applied

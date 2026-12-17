@@ -65,7 +65,7 @@ impl MouseValue {
         }
     }
 
-    /// RIS and DECSTR.
+    /// RIS only: DECSTR keeps the mouse modes, as libghostty does.
     pub(crate) fn clear(&mut self) {
         *self = MouseValue::default();
     }

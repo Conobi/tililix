@@ -103,6 +103,9 @@ fn literal(text: &str) -> HostText {
 
 impl HostConfig {
     /// The product defaults for `size`: history on, 2027 on, graphics off, clipboard denied.
+    ///
+    /// The table hash seed is a fixed constant, for tests and the harness. A host that parses untrusted
+    /// output must set `seed` to a value drawn from OS entropy, or a program can aim at hash collisions.
     pub fn product(size: Size) -> HostConfig {
         HostConfig {
             size,
@@ -139,16 +142,21 @@ impl HostConfig {
 pub struct HostInfo(pub(crate) HostConfig);
 
 impl HostInfo {
-    /// Validates the grid size and the live values.
+    /// Validates the grid size and the live values. A side of 0 becomes 1: the grid is never empty.
     ///
     /// # Errors
     ///
     /// [`HostError::SizeTooLarge`] over the cell cap, [`HostError::Absurd`] for a cell side over
     /// [`MAX_CELL_PX`].
     pub fn new(config: HostConfig) -> Result<HostInfo, HostError> {
-        Size::checked(config.size.rows, config.size.cols).map_err(|_| HostError::SizeTooLarge)?;
+        let size = Size::checked(config.size.rows, config.size.cols)
+            .map_err(|_| HostError::SizeTooLarge)?;
         let live = config.live.validated()?;
-        Ok(HostInfo(HostConfig { live, ..config }))
+        Ok(HostInfo(HostConfig {
+            size,
+            live,
+            ..config
+        }))
     }
 
     /// The grid size.

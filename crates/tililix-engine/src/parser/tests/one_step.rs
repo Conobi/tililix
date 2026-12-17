@@ -133,7 +133,8 @@ fn consistent_alone_is_not_inductive_for_a_held_ascii_lead() {
     parser.tail = [0x41, 0x41, 0x41];
     parser.tail_len = 3;
     assert!(parser.consistent() && !is_proper_utf8_prefix(parser.held()));
-    parser.feed(&[0x80], &lim, &mut Rec::default());
+    // `feed` itself would assert the invariant in debug builds; this shape is unreachable, so skip that check.
+    parser.feed_bytes(&[0x80], &lim, &mut Rec::default());
     assert!(!parser.consistent());
 }
 

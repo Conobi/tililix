@@ -257,6 +257,8 @@ pub(crate) enum FollowUp {
     SizeReports(bool),
     /// Mode 2033 or 2031 was set or reset.
     Notifications { mode: Mode, on: bool },
+    /// Focus events (1004) went from off to on: the host answers with the current focus.
+    FocusEnabled,
 }
 
 /// Receives the follow-ups of `apply_op`; the facade and the host bridge implement it.
@@ -291,6 +293,7 @@ pub(crate) fn set_mode(term: &mut Term, host: &mut dyn ModeHost, mode: Mode, on:
             host.follow_up(term, FollowUp::AltScreen { mode, on });
         }
         Mode::SizeReports => host.follow_up(term, FollowUp::SizeReports(on)),
+        Mode::FocusEvents if changed && on => host.follow_up(term, FollowUp::FocusEnabled),
         Mode::ReportVisibility | Mode::ReportColourScheme => {
             host.follow_up(term, FollowUp::Notifications { mode, on });
         }

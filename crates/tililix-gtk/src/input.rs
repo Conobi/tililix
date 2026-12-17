@@ -318,6 +318,9 @@ impl GhosttyInput {
         };
         match encode_key(&event, &modes) {
             Ok(bytes) if bytes.is_empty() => KeyOutcome::Nothing,
+            Ok(bytes) if text_flow::dropped_the_commit(&event, &modes, bytes.as_slice()) => {
+                text_flow::long_text(&event, &modes)
+            }
             Ok(bytes) => KeyOutcome::Bytes(bytes.as_slice().to_vec()),
             Err(KeyError::TextTooLong) => text_flow::long_text(&event, &modes),
         }

@@ -40,7 +40,7 @@ const MEMO_KEYS: usize = 65_536;
 pub struct BlockWriter {
     links_enc: Vec<u8>,
     link_count: u32,
-    link_index: BTreeMap<(Option<String>, String), u32>,
+    link_index: BTreeMap<(Option<String>, String, u32), u32>,
     palette_enc: Vec<u8>,
     palette_count: u32,
     palette_index: BTreeMap<[u32; 6], u32>,
@@ -134,9 +134,21 @@ impl BlockWriter {
         }
     }
 
-    /// Block-local link index (1-based) of `(id, uri)`, adding it on first use.
+    /// Block-local link index (1-based) of `(id, uri)`, adding it on first use; links without an
+    /// id merge by URI (see [`BlockWriter::intern_link_from`]).
     pub fn intern_link(&mut self, id: Option<&str>, uri: &str) -> u32 {
-        let key = (id.map(str::to_owned), uri.to_owned());
+        self.intern_link_from(id, uri, 0)
+    }
+
+    /// Like [`BlockWriter::intern_link`]. A link without an
+    /// id is its own link: `source` (the table's link id, 0 when unknown) keeps two such links
+    /// with one URI apart; with an id, `(id, uri)` alone names the link.
+    pub fn intern_link_from(&mut self, id: Option<&str>, uri: &str, source: u32) -> u32 {
+        let key = (
+            id.map(str::to_owned),
+            uri.to_owned(),
+            if id.is_some() { 0 } else { source },
+        );
         if let Some(&i) = self.link_index.get(&key) {
             return i;
         }

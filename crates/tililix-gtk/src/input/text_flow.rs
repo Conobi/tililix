@@ -1,7 +1,8 @@
 //! Typed-text routing: what a commit does, and how a text too long for one key event is sent.
 
 use tililix_engine::input::{
-    classify_typed_text, encode_key, Key, KeyEvent, KeyModes, KeyText, TypedText, MAX_KEY_TEXT,
+    classify_typed_text, encode_key, Key, KeyEvent, KeyModes, KeyText, KittyFlags, TypedText,
+    MAX_KEY_TEXT,
 };
 
 use super::KeyOutcome;
@@ -49,20 +50,39 @@ pub(super) fn is_function_key(key: Key, unshifted: Option<char>) -> bool {
     key != Key::Unidentified && unshifted.is_none()
 }
 
-/// The outcome of an event whose text is over the encoder's limit. A function key re-encodes
-/// with no text (the text is not typed for an arrow key); anything else sends the classified
-/// text in pieces: raw when no Kitty flag is set, as text-only events (`Key::Unidentified`)
-/// through the encoder when one is, so report-all framing is kept.
+/// True for the keys an input method confirms a composition with. The commit arrives with them,
+/// and the input method consumes the key: only the text is sent, as for a short commit. An
+/// arrow or F-key never carries a commit.
+pub(super) fn ends_a_composition(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Enter | Key::NumpadEnter | Key::Escape | Key::Tab | Key::Backspace
+    )
+}
+
+/// True when `bytes`, the encoding of a key that confirms a composition, lost the commit: the
+/// key's own bytes (`\r`, `\t`, a `CSI u` frame) stand where the text should be. A frame that
+/// reports the associated text carries it, and so does any output holding the text itself.
+pub(super) fn dropped_the_commit(event: &KeyEvent<'_>, modes: &KeyModes, bytes: &[u8]) -> bool {
+    let text = event.text.as_str().as_bytes();
+    let reports_text = modes
+        .kitty
+        .contains(KittyFlags::REPORT_ALL | KittyFlags::REPORT_ASSOCIATED);
+    ends_a_composition(event.key)
+        && !text.is_empty()
+        && !bytes.is_empty()
+        && !reports_text
+        && !bytes.windows(text.len()).any(|w| w == text)
+}
+
+/// The outcome of an event whose text is over the encoder's limit. A key that does not end a
+/// composition (arrow, F-key) re-encodes with no text, as the text is not typed for it. Every
+/// other event, Enter, Escape, Tab and Backspace included, sends the text in pieces and nothing
+/// else: raw when no Kitty flag is set, as text-only events through the encoder when one is, so
+/// report-all framing is kept.
 pub(super) fn long_text(event: &KeyEvent<'_>, modes: &KeyModes) -> KeyOutcome {
-    if is_function_key(event.key, event.unshifted) {
-        let bare = KeyEvent {
-            text: KeyText::EMPTY,
-            ..*event
-        };
-        return match encode_key(&bare, modes) {
-            Ok(bytes) if !bytes.is_empty() => KeyOutcome::Bytes(bytes.as_slice().to_vec()),
-            _ => KeyOutcome::Nothing,
-        };
+    if is_function_key(event.key, event.unshifted) && !ends_a_composition(event.key) {
+        return key_alone(event, modes);
     }
     let text = event.text.as_str();
     let mut out = Vec::with_capacity(text.len());
@@ -88,6 +108,18 @@ pub(super) fn long_text(event: &KeyEvent<'_>, modes: &KeyModes) -> KeyOutcome {
         KeyOutcome::Nothing
     } else {
         KeyOutcome::Bytes(out)
+    }
+}
+
+/// The event's own bytes with its text removed.
+fn key_alone(event: &KeyEvent<'_>, modes: &KeyModes) -> KeyOutcome {
+    let bare = KeyEvent {
+        text: KeyText::EMPTY,
+        ..*event
+    };
+    match encode_key(&bare, modes) {
+        Ok(bytes) if !bytes.is_empty() => KeyOutcome::Bytes(bytes.as_slice().to_vec()),
+        _ => KeyOutcome::Nothing,
     }
 }
 

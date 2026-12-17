@@ -68,3 +68,47 @@ proptest! {
         prop_assert_eq!(walk.current(), fast.current());
     }
 }
+
+#[test]
+fn a_call_catches_up_only_a_bounded_number_of_frames_and_the_next_call_the_rest() {
+    let mut env = Env::new(big().with_images(100).with_placements(100));
+    for id in 1..=50_u32 {
+        image(&mut env, id, 1, 1, [1, 1, 1, 255]);
+        for _ in 1..100 {
+            env.apc(&format!(
+                "a=f,f=32,s=1,v=1,i={id},X=1,z=40,q=2;{}",
+                solid(1, 1, [2, 2, 2, 255])
+            ));
+        }
+        place(&mut env, id);
+        env.apc(&format!("a=a,i={id},r=1,z=40,s=3,q=2"));
+    }
+    let ids: Vec<ImageId> = (1..=50).filter_map(ImageId::new).collect();
+    // 100 frames each: 40 images are 4,000 frames, the 41st would pass 4,096.
+    let left = env.state.note_visible(&ids, 0);
+    assert!(left, "work was left over");
+    let stats = env.state.store().anim_stats();
+    assert_eq!((stats.catch_ups, stats.catch_ups_deferred), (40, 10));
+    env.state.note_visible(&ids, 0);
+    let stats = env.state.store().anim_stats();
+    assert_eq!((stats.catch_ups, stats.catch_ups_deferred), (50, 10));
+    assert!(!env.state.note_visible(&ids, 0), "nothing is left");
+    env.check();
+}
+
+#[test]
+fn one_image_longer_than_the_budget_is_still_caught_up_alone() {
+    let mut env = Env::new(big());
+    image(&mut env, 1, 1, 1, [1, 1, 1, 255]);
+    for _ in 1..1000 {
+        env.apc(&format!(
+            "a=f,f=32,s=1,v=1,i=1,X=1,z=40,q=2;{}",
+            solid(1, 1, [2, 2, 2, 255])
+        ));
+    }
+    place(&mut env, 1);
+    env.apc("a=a,i=1,r=1,z=40,s=3,q=2");
+    let id = ImageId::new(1).unwrap();
+    env.state.note_visible(&[id], 0);
+    assert_eq!(env.state.store().anim_stats().catch_ups, 1);
+}

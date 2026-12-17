@@ -301,6 +301,9 @@ pub struct Tables {
     /// `(parent, mark) -> child`: a cache of content interning, holding at most `clusters.max_entries` edges.
     extensions: Index<ExtKey, u32>,
     requested: bool,
+    /// Set once any cluster was refused (too long or pool full); never cleared. Only then can a
+    /// wide cell hold a narrow first scalar.
+    clusters_refused: bool,
 }
 
 impl Tables {
@@ -322,7 +325,13 @@ impl Tables {
             epoch: 0,
             version: 0,
             requested: false,
+            clusters_refused: false,
         }
+    }
+
+    /// Whether a cluster was ever refused: only then may a wide cell hold a narrow scalar.
+    pub(crate) fn clusters_refused(&self) -> bool {
+        self.clusters_refused
     }
 
     /// Bumps when a sweep or a reset may have reused ids: a cached id is only valid for its epoch.
@@ -413,10 +422,11 @@ impl Tables {
     /// the entry or byte budget is full (counts `cluster_degraded` and asks for a sweep; the writer
     /// keeps the cell's first scalar). Indices start at 1.
     pub fn intern_cluster(&mut self, text: &str) -> Option<u32> {
-        if text.is_empty()
-            || text.len() > MAX_CLUSTER_BYTES
-            || !cluster_fits(text.chars().count(), text.len())
-        {
+        if text.is_empty() {
+            return None;
+        }
+        if text.len() > MAX_CLUSTER_BYTES || !cluster_fits(text.chars().count(), text.len()) {
+            self.clusters_refused = true;
             return None;
         }
         if let Some(&index) = self.cluster_index.get(text) {
@@ -432,6 +442,7 @@ impl Tables {
             || next_bytes > u64::from(self.budgets.clusters.max_bytes)
         {
             self.counters.cluster_degraded = self.counters.cluster_degraded.saturating_add(1);
+            self.clusters_refused = true;
             self.requested = true;
             return None;
         }
@@ -442,6 +453,7 @@ impl Tables {
             self.budgets.max_pinned_bytes,
         ) else {
             self.counters.cluster_degraded = self.counters.cluster_degraded.saturating_add(1);
+            self.clusters_refused = true;
             return None;
         };
         self.cluster_index.insert(entry, index);

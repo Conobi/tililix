@@ -3,6 +3,7 @@
 //! Defaults are the spec's table; the host overrides the screen and pool sizes (its own
 //! constants), tests use [`GraphicsLimits::tiny`].
 
+use crate::graphics::decode::{MAX_PIXELS, MAX_SIDE};
 use crate::graphics::kernels::MAX_CHAIN;
 
 /// Largest value any byte or pixel limit may take (1 TiB): keeps every sum far from `u64`.
@@ -127,13 +128,18 @@ impl GraphicsLimits {
             (self.images == 0, "images"),
             (self.placements == 0, "placements"),
             (self.frames == 0, "frames"),
-            (self.image_side == 0, "image_side"),
+            // The decoder refuses what is past its own ceilings, so a larger limit would accept
+            // raw images the same host then cannot decode; a file read is sized in 32 bits.
             (
-                self.image_pixels == 0 || self.image_pixels > LIMIT_CEILING,
+                self.image_side == 0 || self.image_side > MAX_SIDE,
+                "image_side",
+            ),
+            (
+                self.image_pixels == 0 || self.image_pixels > MAX_PIXELS,
                 "image_pixels",
             ),
             (
-                self.png_bytes == 0 || self.png_bytes > LIMIT_CEILING,
+                self.png_bytes == 0 || self.png_bytes > u64::from(u32::MAX),
                 "png_bytes",
             ),
             (

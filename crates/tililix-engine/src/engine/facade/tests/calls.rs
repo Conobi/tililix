@@ -132,6 +132,42 @@ fn reset_cancels_a_suspended_request_then_resets_everything() {
 }
 
 #[test]
+fn a_host_reset_drops_a_half_received_string() {
+    // Key mutation: the parser survives the reset, so the text lands in the dead title string.
+    let mut e = engine(4, 20);
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    e.feed(b"\x1b]0;half a title", &mut fx);
+    e.reset(&mut fx);
+    e.feed(b"hello", &mut fx);
+    assert_eq!(text(&e)[0], "hello");
+    // A scalar cut by the reset does not complete with the next bytes either.
+    e.reset(&mut fx);
+    e.feed(b"\xe4\xb8", &mut fx);
+    e.reset(&mut fx);
+    e.feed(b"\x96", &mut fx);
+    assert_eq!(text(&e)[0], "\u{FFFD}");
+}
+
+#[test]
+fn a_host_reset_tells_the_host_the_working_directory_is_gone() {
+    let mut e = engine(4, 20);
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    e.feed(b"\x1b]7;file:///tmp/x\x07", &mut fx);
+    assert!(fx
+        .drain()
+        .any(|f| matches!(f, Effect::Pwd(p) if p == b"file:///tmp/x")));
+    e.reset(&mut fx);
+    assert!(fx
+        .drain()
+        .any(|f| matches!(f, Effect::Pwd(p) if p.is_empty())));
+    e.reset(&mut fx);
+    assert!(
+        !fx.drain().any(|f| matches!(f, Effect::Pwd(_))),
+        "nothing to clear the second time"
+    );
+}
+
+#[test]
 fn update_host_never_replies_and_validates() {
     let mut e = engine(4, 10);
     let before = e.m.facts.cell_px;
@@ -202,12 +238,37 @@ fn set_focused_replies_only_on_change_with_mode_1004() {
     e.set_focused(true);
     assert_eq!(reply_bytes(&e), b"", "mode 1004 is off");
     e.feed(b"\x1b[?1004h", &mut fx);
+    assert_eq!(
+        reply_bytes(&e),
+        b"\x1b[I",
+        "turning the mode on reports the focus"
+    );
     e.set_focused(true);
-    assert_eq!(reply_bytes(&e), b"", "no change");
+    assert_eq!(reply_bytes(&e), b"\x1b[I", "no change");
     e.set_focused(false);
-    assert_eq!(reply_bytes(&e), b"\x1b[O");
+    assert_eq!(reply_bytes(&e), b"\x1b[I\x1b[O");
     e.set_focused(true);
-    assert_eq!(reply_bytes(&e), b"\x1b[O\x1b[I");
+    assert_eq!(reply_bytes(&e), b"\x1b[I\x1b[O\x1b[I");
+}
+
+#[test]
+fn turning_1004_on_while_focused_queues_the_current_focus() {
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    let mut e = engine(4, 10);
+    e.set_focused(true);
+    e.feed(b"\x1b[?1004h", &mut fx);
+    assert_eq!(reply_bytes(&e), b"\x1b[I");
+    // Already on: setting it again is no edge.
+    e.feed(b"\x1b[?1004h", &mut fx);
+    assert_eq!(reply_bytes(&e), b"\x1b[I");
+
+    let mut e = engine(4, 10);
+    e.feed(b"\x1b[?1004h", &mut fx);
+    assert_eq!(
+        reply_bytes(&e),
+        b"\x1b[O",
+        "unfocused pane reports focus out"
+    );
 }
 
 #[test]

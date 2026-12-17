@@ -33,6 +33,26 @@ impl Frame {
         }
     }
 
+    /// Whether two cells carry one link: the same explicit id and URI, or, with no id (each such
+    /// link is its own), the same table id on rows of the same kind.
+    fn same_link(&self, a: (usize, usize), b: (usize, usize)) -> bool {
+        let (Some(la), Some(lb)) = (self.link_at(a.0, a.1), self.link_at(b.0, b.1)) else {
+            return false;
+        };
+        if la != lb {
+            return false;
+        }
+        la.id.is_some() || self.link_slot(a) == self.link_slot(b)
+    }
+
+    /// The kind of row and table id of the link under a cell (the lead cell of a wide one).
+    fn link_slot(&self, at: (usize, usize)) -> Option<(RowKind, u32)> {
+        let (row, col) = self.lead_cell(at.0, at.1)?;
+        let frame_row = self.rows.get(row)?;
+        let cell = frame_row.cells.get(col)?;
+        Some((frame_row.kind, self.style(row, cell.style()).link.get()))
+    }
+
     /// The link of the cell at (`row`, `col`), as stored: the URI is never edited or opened.
     /// `None` outside the frame, on text with no link, and on concealed (SGR 8) text.
     pub fn link_at(&self, row: usize, col: usize) -> Option<LinkRef<'_>> {
@@ -73,7 +93,7 @@ impl Frame {
     /// The run of cells that carry the same link as the cell at (`row`, `col`), across wrapped
     /// rows, visiting at most [`WALK_CAP`] cells.
     pub fn link_span_at(&self, row: usize, col: usize) -> Option<LinkSpan> {
-        let link = self.link_at(row, col)?;
+        self.link_at(row, col)?;
         let (mut first, mut last) = ((row, col), (row, col));
         let (mut back_done, mut fwd_done) = (false, false);
         let mut budget = WALK_CAP.saturating_sub(1);
@@ -89,7 +109,7 @@ impl Frame {
                 }
                 match self
                     .step(*end, forward)
-                    .filter(|&(r, c)| self.link_at(r, c) == Some(link))
+                    .filter(|&next| self.same_link((row, col), next))
                 {
                     Some(next) => {
                         *end = next;

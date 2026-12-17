@@ -57,16 +57,44 @@ fn next_c1(bytes: &[u8]) -> Option<usize> {
 /// (whose dispatch costs more than it saves on a short slice). Set by measurement.
 const STD_UTF8_BELOW: usize = 16;
 
+// Bytes the validators have examined on this thread: the whole slice for `simdutf8`, which reports only
+// after scanning it, and up to the first error for `std`. Lets a test prove the work is linear without a clock.
+#[cfg(test)]
+thread_local! {
+    pub(super) static VALIDATED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn count_validated(n: usize) {
+    VALIDATED_BYTES.with(|c| c.set(c.get().saturating_add(n as u64)));
+}
+
+/// `std` validation, which stops at the first error, so its cost is the length it consumed.
+fn validate_std(tail: &[u8]) -> Result<&str, std::str::Utf8Error> {
+    let result = std::str::from_utf8(tail);
+    #[cfg(test)]
+    count_validated(match &result {
+        Ok(_) => tail.len(),
+        Err(e) => e.valid_up_to().saturating_add(e.error_len().unwrap_or(1)),
+    });
+    result
+}
+
 /// Validates the bytes after a text piece's ASCII prefix.
+///
+/// `simdutf8` reports an error only after scanning the whole slice, so it is used once per run, while no error
+/// has been seen (`after_error` false); after one, `std` stops at the next error and the run stays linear.
 #[inline]
-fn validate(tail: &[u8]) -> Result<&str, std::str::Utf8Error> {
+fn validate(tail: &[u8], after_error: bool) -> Result<&str, std::str::Utf8Error> {
     if tail.is_empty() {
         return Ok("");
     }
-    if tail.len() < STD_UTF8_BELOW {
-        return std::str::from_utf8(tail);
+    if after_error || tail.len() < STD_UTF8_BELOW {
+        return validate_std(tail);
     }
-    simdutf8::basic::from_utf8(tail).or_else(|_| std::str::from_utf8(tail))
+    #[cfg(test)]
+    count_validated(tail.len());
+    simdutf8::basic::from_utf8(tail).or_else(|_| validate_std(tail))
 }
 
 /// Emits one event per stretch of `whole` (valid UTF-8: `prefix` then `rest`) between C1 scalars, which are
@@ -164,6 +192,7 @@ impl<const P: usize> ParserN<P> {
         let interrupted = end < rest.len();
         let mut known = Some(scanned);
         let mut off = 0usize;
+        let mut after_error = false;
         while off < run.len() {
             let chunk = run.get(off..).unwrap_or(&[]);
             let base = at.saturating_add(off);
@@ -174,7 +203,7 @@ impl<const P: usize> ParserN<P> {
             };
             let lead = prefix.len();
             let tail = chunk.get(lead..).unwrap_or(&[]);
-            match validate(tail) {
+            match validate(tail, after_error) {
                 Ok(text) => {
                     if let Some(n) = emit_text(chunk, prefix, text, check_c1, sink) {
                         return Go::Stop(base.saturating_add(n));
@@ -182,10 +211,15 @@ impl<const P: usize> ParserN<P> {
                     break;
                 }
                 Err(e) => {
+                    after_error = true;
                     let good = e.valid_up_to();
                     let head = tail
                         .get(..good)
-                        .and_then(|h| simdutf8::basic::from_utf8(h).ok())
+                        .and_then(|h| {
+                            #[cfg(test)]
+                            count_validated(h.len());
+                            simdutf8::basic::from_utf8(h).ok()
+                        })
                         .unwrap_or("");
                     if let Some(n) = emit_text(chunk, prefix, head, check_c1, sink) {
                         return Go::Stop(base.saturating_add(n));

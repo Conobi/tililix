@@ -265,8 +265,10 @@ impl Effects {
         self.sync_changed = true;
     }
 
-    /// `id` comes from the engine's `RequestTable`. The host drains after every feed, which bounds
-    /// the list: the table allows at most nine outstanding requests.
+    /// `id` comes from the engine's `RequestTable`. The table bounds the requests outstanding at once, not
+    /// the effects of one undrained feed: a request that a RIS cancels frees its slot for the next one.
+    /// What bounds the list is the reply queue, which every request reserves an entry in (about 13,000
+    /// effects at the 256 KiB cap), and the host draining after every feed.
     pub(crate) fn push_request(&mut self, id: RequestId, r: Request) {
         self.ordered.push(Effect::Request(id, r));
     }

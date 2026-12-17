@@ -14,6 +14,8 @@ pub(crate) struct RisReport {
     pub(crate) sync_changed: bool,
     /// A title was set: the host must be told it is empty.
     pub(crate) title_cleared: bool,
+    /// A working directory was set: the host must be told it is empty.
+    pub(crate) pwd_cleared: bool,
 }
 
 /// RIS, state half: the primary screen, every mode at its default, default margins and tab stops,
@@ -24,6 +26,7 @@ pub(crate) fn ris(term: &mut Term, cfg: &TermConfig) -> RisReport {
     let report = RisReport {
         sync_changed: term.modes.get(Mode::SyncOutput),
         title_cleared: !term.title.is_empty(),
+        pwd_cleared: !term.pwd.is_empty(),
     };
     let mut colours = core::mem::replace(&mut term.colours, Colours::new(cfg.colours));
     colours.reset_to(cfg.colours);

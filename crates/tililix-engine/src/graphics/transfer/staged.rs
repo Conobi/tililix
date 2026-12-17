@@ -1,8 +1,9 @@
 //! The payload of one transfer: base64 decoded into a Vec whose size a lease pays for.
 //!
-//! The lease grows in steps that depend only on the number of payload characters seen, so a
-//! payload is refused at the same point however it was sliced; the Vec is reserved to the
-//! lease, so real memory never exceeds the charge.
+//! The lease grows by a step or by a quarter, whichever is more, as a function of the number of
+//! payload characters seen only, so a payload is refused at the same point however it was sliced;
+//! the Vec is reserved to the lease, so real memory never exceeds the charge and the buffer is
+//! reallocated a logarithmic number of times.
 
 use super::plan::Plan;
 use crate::graphics::base64::{B64Error, B64Stream};
@@ -36,6 +37,8 @@ pub struct Staged {
     data: Vec<u8>,
     lease: Lease,
     total: u64,
+    /// Times the buffer's capacity changed, each one a possible copy of everything staged so far.
+    copies: u64,
     /// Length of the run of `=` that ends the stream so far: padding is not data, wherever the
     /// slices cut the stream.
     padding: u64,
@@ -49,6 +52,7 @@ impl Staged {
             data: Vec::new(),
             lease,
             total: 0,
+            copies: 0,
             padding: 0,
         }
     }
@@ -61,6 +65,12 @@ impl Staged {
     /// Capacity of the decoded buffer; never above [`Staged::held`].
     pub fn capacity(&self) -> usize {
         self.data.capacity()
+    }
+
+    /// Times the buffer grew: the cost of staging, linear in the payload only if this stays
+    /// logarithmic in it.
+    pub fn staging_copies(&self) -> u64 {
+        self.copies
     }
 
     /// Decodes `bytes` (any slice of the payload, even inside a group of four).
@@ -87,6 +97,13 @@ impl Staged {
         while self.lease.bytes() < chargeable {
             let held = self.lease.bytes();
             let next = staging_next(held, chargeable, params.step, params.loading_max);
+            // Charged a quarter ahead (never past the declared size), so the buffer, which is
+            // reserved to the lease, grows geometrically and not once per step.
+            let ahead = held
+                .saturating_add(held / 4)
+                .min(cap)
+                .min(params.loading_max.max(chargeable));
+            let next = next.max(ahead);
             charger
                 .grow(&mut self.lease, next.saturating_sub(held))
                 .map_err(|_| Fail::NoSpace)?;
@@ -124,9 +141,13 @@ impl Staged {
         let room = usize::try_from(self.lease.bytes().min(plan.declared_cap))
             .unwrap_or(usize::MAX)
             .saturating_sub(self.data.len());
+        let before = self.data.capacity();
         self.data
             .try_reserve_exact(room)
             .map_err(|_| Fail::NoSpace)?;
+        if self.data.capacity() != before {
+            self.copies = self.copies.saturating_add(1);
+        }
         self.total = total;
         self.padding = padding;
         self.b64

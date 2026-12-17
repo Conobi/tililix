@@ -4,6 +4,7 @@ use super::rows::mode_of;
 use super::space::{LineSpace, SpaceError};
 use super::types::{LineRead, LineResume, ReadLimits, MAX_READ_BYTES};
 use super::BlockCache;
+use crate::storage::block::LineFlags;
 use crate::storage::freeze::id_of;
 use crate::storage::history::ReadError;
 use crate::storage::ids::Pos;
@@ -13,15 +14,24 @@ use crate::unicode::{clusters, WidthMode};
 /// The first scalar of a Kitty placeholder cluster.
 const PLACEHOLDER: char = '\u{10EEEE}';
 
-/// The text of a line as readers see it: trailing spaces trimmed, every placeholder cluster
-/// one space. Borrows `text` when nothing changes.
+/// The text of a line as readers see it: trailing spaces trimmed unless the line `continues`
+/// into the next (a cut of an over-long line: its spaces are interior), every placeholder
+/// cluster one space. Borrows `text` when nothing changes.
 fn emitted<'t>(
     text: &'t str,
     mode: WidthMode,
+    continues: bool,
     scratch: &'t mut String,
 ) -> Result<&'t str, ReadError> {
+    let trim = |s: &'t str| {
+        if continues {
+            s
+        } else {
+            s.trim_end_matches(' ')
+        }
+    };
     if !text.contains(PLACEHOLDER) {
-        return Ok(text.trim_end_matches(' '));
+        return Ok(trim(text));
     }
     scratch.clear();
     scratch
@@ -34,7 +44,7 @@ fn emitted<'t>(
             scratch.push_str(cl);
         }
     }
-    Ok(scratch.trim_end_matches(' '))
+    Ok(trim(scratch))
 }
 
 /// Whether `byte` is a cluster boundary of `s` (or its start or end).
@@ -202,7 +212,8 @@ impl LineSpace<'_> {
                 Err(SpaceError::Read(e)) => return Err(e),
             };
             let mode = mode_of(got.flags());
-            let em = emitted(got.text(), mode, &mut scratch)?;
+            let continues = got.flags().has(LineFlags::CONTINUES);
+            let em = emitted(got.text(), mode, continues, &mut scratch)?;
             let is_first = first_is_start && line == first.line.get();
             let is_last = last.is_some_and(|l| line == l.line.get());
             let lo = if is_first && resume.byte > 0 {
@@ -216,7 +227,8 @@ impl LineSpace<'_> {
                 Some(l) if is_last => byte_of_cell(got.text(), mode, l.off, false, em.len()),
                 _ => em.len(),
             };
-            if lo > hi || !is_boundary(em, lo, mode) {
+            let known = lo == 0 || cache.is_known_cut(line, lo);
+            if lo > hi || !(known || is_boundary(em, lo, mode)) {
                 return Err(ReadError::BadResume);
             }
             let rest = em.get(lo..hi).ok_or(ReadError::BadResume)?;
@@ -245,6 +257,7 @@ impl LineSpace<'_> {
             next = LineResume {
                 byte: lo.saturating_add(cut),
             };
+            cache.note_cut(line, next.byte);
             return Ok(LineRead {
                 lines,
                 bytes: written,

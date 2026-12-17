@@ -53,6 +53,10 @@ impl GraphicsState {
     pub fn set_limit(&mut self, bytes: u64, scr: &mut dyn ScreenPort) {
         self.pane.set_screen_limit(self.screen, bytes);
         if bytes == 0 {
+            // A disabled screen never runs `begin_apc` again: its unfinished upload would keep
+            // its lease until a reset. A pending request stays with the host, which answers or
+            // cancels it, and the answer is refused for lack of room.
+            self.transfers.abort_load();
             self.release(scr);
             return;
         }

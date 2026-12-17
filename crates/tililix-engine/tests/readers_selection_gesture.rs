@@ -2,6 +2,7 @@
 
 mod selection_support;
 use selection_support::*;
+use tililix_engine::readers::selection::Hit;
 use tililix_engine::readers::selection::{
     Granularity::{Char, Line, Word},
     Selection, SelectionError, Synced,
@@ -320,6 +321,67 @@ fn a_step_that_resolves_to_gone_changes_nothing() {
     p.feed("\x1b[3;1H\x1b[M");
     let before = (p.span(), p.anchors());
     assert_eq!(p.extend(h, Char), Err(SelectionError::Gone));
+    assert_eq!((p.span(), p.anchors()), before);
+    p.release();
+}
+
+/// Catches: a drag step refused on its second end after the first end already moved.
+#[test]
+fn a_refused_step_moves_neither_end_nor_the_granularity() {
+    let mut p = Pane::history();
+    let pruned = p.stored(0, 0);
+    p.budget_lines(1);
+    p.feed("\r\nx");
+    assert!(p.first_line() > pruned.line, "the stored line was pruned");
+    p.feed("\x1b[1;1Haaa bbb ccc");
+    p.press(p.hit(0, 9), Word).expect("a press");
+    p.extend(p.hit(0, 1), Word)
+        .expect("a step to an earlier word");
+    let before = (p.span(), p.anchors());
+    let stale = Hit::new(0, 0, None, pruned, p.screen().live_epoch());
+    assert_eq!(p.extend(stale, Char), Err(SelectionError::AlreadyPruned));
+    assert_eq!(
+        (p.span(), p.anchors()),
+        before,
+        "the range did not half-move"
+    );
+    assert_eq!(p.sel.as_ref().map(Selection::granularity), Some(Word));
+    p.release();
+}
+
+/// Pins: Shift+click after a word selection extends from the first cell of the word, as for a
+/// plain click (`origin[0]` to the cell); a click before the word leaves its far half out.
+#[test]
+fn shift_click_after_a_word_selection_runs_from_the_first_cell_of_the_word() {
+    let mut p = Pane::new(4, 20);
+    p.feed("hello world");
+    p.press(p.hit(0, 8), Word).expect("a press");
+    p.extend(p.hit(0, 14), Char).expect("a step after the word");
+    let (a, b) = p.span().expect("a span");
+    assert_eq!((a.off, b.off), (6, 14), "from the word's first cell");
+    p.extend(p.hit(0, 1), Char).expect("a step before the word");
+    let (a, b) = p.span().expect("a span");
+    assert_eq!(
+        (a.off, b.off),
+        (1, 6),
+        "the far half of the word is not kept"
+    );
+    p.release();
+}
+
+/// Catches: a hit made on the other screen's frame resolving on this one (live epochs are per
+/// screen and can be equal).
+#[test]
+fn a_hit_from_the_other_screens_frame_is_gone_on_press_and_on_drag() {
+    let mut p = Pane::new(4, 20);
+    p.feed("hello world");
+    let own = p.hit(0, 2).on_screen(ScreenKey::Primary);
+    let foreign = p.hit(0, 2).on_screen(ScreenKey::Alternate);
+    assert_eq!(p.press(foreign, Word), Err(SelectionError::Gone));
+    assert_eq!(p.anchors(), 0);
+    p.press(own, Word).expect("a press on its own screen");
+    let before = (p.span(), p.anchors());
+    assert_eq!(p.extend(foreign, Char), Err(SelectionError::Gone));
     assert_eq!((p.span(), p.anchors()), before);
     p.release();
 }

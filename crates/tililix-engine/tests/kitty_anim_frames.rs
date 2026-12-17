@@ -221,22 +221,29 @@ fn a_frame_charge_never_evicts_the_edited_image() {
 }
 
 #[test]
-fn an_upload_staged_under_full_pressure_may_evict_its_target() {
-    // The loader's staging charge has no pin. Three 1 KiB images leave 1 KiB of the 4 KiB
-    // screen budget; the base64 text of a 16x16 frame is larger than that, so staging it
-    // evicts image 1, the oldest and the very target, and the frame is answered ENOENT.
-    // Harmless: no corruption, the books balance. Flip this test when a loader pin lands.
+fn an_upload_staged_under_full_pressure_evicts_others_never_its_target() {
+    // Three 1 KiB images leave 1 KiB of the 4 KiB screen budget; the base64 text of a 16x16
+    // frame is larger than that. Staging it evicts the oldest image that is not its target
+    // (as libghostty's frame reservation does), so the frame lands on image 1.
     let mut env = Env::new(limits());
     for id in 1..=3 {
         image(&mut env, id, 16, 16, [id as u8, 1, 1, 255]);
     }
     assert_eq!(env.cfg.pool.used(), 3_072);
     let reply = frame(&mut env, 1, 16, 16, [3, 3, 3, 255], "q=0");
-    assert!(reply.contains("ENOENT"), "{reply}");
-    assert!(env.state.store().image(ImageId::new(1).unwrap()).is_none());
-    assert!(env.state.store().image(ImageId::new(2).unwrap()).is_some());
+    assert!(reply.contains("OK"), "{reply}");
+    let store = env.state.store();
+    let target = store
+        .image(ImageId::new(1).unwrap())
+        .expect("the target stays");
+    assert_eq!(target.frame_count(), 2);
+    assert!(
+        store.image(ImageId::new(2).unwrap()).is_none(),
+        "the oldest other goes"
+    );
     env.check();
 }
+
 #[test]
 fn a_new_frame_copies_its_base_frame_under_the_payload() {
     let mut env = Env::new(limits());

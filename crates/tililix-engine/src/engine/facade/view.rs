@@ -127,16 +127,18 @@ impl Machine {
                 off: offset_at_row(&text, width, k),
             })
         } else {
-            // Only the last screens of the tail (the open line and pending rows) need the copy.
+            // Only the last screens of the tail (the open line and pending rows) need the copy,
+            // and only from the open line on: the closed tail is already counted.
             #[cfg(test)]
             {
                 *view_tail_copies += 1;
             }
             let lines = screens
                 .get(ScreenKey::Primary)
-                .lines(screens.tables())
+                .lines_from(screens.tables(), hs.frozen_end, usize::MAX)
                 .ok()?;
-            Some(lines.pos_at_row(width, target, 0, cache).ok()??)
+            let below_closed = target.saturating_sub(sealed).saturating_sub(tail.rows());
+            Some(lines.pos_at_copied_row(width, below_closed)?)
         };
         let screen = screens.get_mut(ScreenKey::Primary);
         let new = match next {

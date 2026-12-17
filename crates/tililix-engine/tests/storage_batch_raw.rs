@@ -127,3 +127,31 @@ fn compressing_under_a_held_snapshot_counts_the_raw_block_it_holds() {
     s.trim_snapshots();
     assert_eq!(s.snapshot_held_bytes(), 0);
 }
+
+/// A bulk flush of the stage (settle) may leave raw sealed bytes over the cap by at most what the
+/// stage held; one more compression pass brings them back under it.
+#[test]
+fn a_bulk_stage_flush_overshoots_the_raw_cap_by_at_most_the_stage() {
+    let cap = 20_000_u64;
+    let stage = 1 << 20;
+    let (mut s, t) = world(3, 80);
+    s.frozen_mut().set_limits(FreezeLimits {
+        max_raw_sealed_bytes: usize::try_from(cap).unwrap(),
+        max_staged_bytes: stage,
+        compress_at_seal: false,
+        seal_lines: 64,
+        batch_rows: 1,
+        ..FreezeLimits::default()
+    });
+    flood(&mut s, &t, 6_000);
+    s.settle(&t);
+    let raw = s.frozen().raw_pending_bytes();
+    assert!(
+        raw <= cap + u64::try_from(stage).unwrap(),
+        "raw {raw} within the cap plus the stage"
+    );
+    let _ = s.frozen_mut().compress_raw(usize::MAX, Some(cap));
+    assert!(s.frozen().raw_pending_bytes() <= cap + 64 * 130);
+    assert_eq!(lines(&s).len(), 6_000, "no line lost");
+    assert!(s.frozen().check().is_ok());
+}

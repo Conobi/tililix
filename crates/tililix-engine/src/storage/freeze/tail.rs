@@ -1,6 +1,6 @@
 //! The open tail: the open line, the trim and keep rules, pieces, and sealing.
 
-use super::row::{emit_cell, keep_end, narrow_simple, push_scalar};
+use super::row::{emit_cell, keep_end, narrow_simple, pad_wide, push_scalar};
 use super::{FreezeLimits, FreezeReport, FrozenLine};
 use crate::storage::block::{
     Block, BlockWriter, LineFlags, LinkOwned, PaletteEntry, WriterLine, PIECE_PAYLOAD_BYTES,
@@ -458,6 +458,7 @@ impl OpenTail {
     fn append_run(&mut self, span: &[Cell], tables: &Tables) -> usize {
         let mut last: Option<(StyleId, Semantic)> = None;
         let mut taken = 0_usize;
+        let refused = tables.clusters_refused();
         for cell in span {
             let wide = cell.wide();
             if matches!(wide, Wide::SpacerTail | Wide::SpacerHead) {
@@ -475,12 +476,21 @@ impl OpenTail {
             }
             let cells = if wide == Wide::Wide { 2 } else { 1 };
             let (ascii, simple) = match cell.scalar() {
-                Some(c) => (
-                    push_scalar(self.writer.text_mut(), c),
-                    cells == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'),
-                ),
+                Some(c) => {
+                    let ascii = push_scalar(self.writer.text_mut(), c);
+                    if cells == 2 && refused {
+                        pad_wide(self.writer.text_mut(), c);
+                    }
+                    (
+                        ascii,
+                        cells == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'),
+                    )
+                }
                 None => {
                     self.writer.text_mut().push(b' ');
+                    if cells == 2 && refused {
+                        self.writer.text_mut().push(b' ');
+                    }
                     (true, cells == 1)
                 }
             };
@@ -544,7 +554,10 @@ impl OpenTail {
         }
         let st = tables.style(style);
         let (link, linked) = match tables.link(st.link) {
-            Some(l) => (self.writer.intern_link(l.id, l.uri), true),
+            Some(l) => (
+                self.writer.intern_link_from(l.id, l.uri, st.link.get()),
+                true,
+            ),
             None => (0, false),
         };
         let idx = self.writer.intern_style(st, link, semantic);
@@ -633,6 +646,13 @@ fn plain_flags() -> LineFlags {
 }
 
 impl OpenTail {
+    /// See [`Frozen::debug_age_stage`](super::Frozen::debug_age_stage).
+    pub(crate) fn debug_age_stage(&mut self, cut: u32) {
+        if self.stage_ends.is_empty() && self.stage_text.is_empty() {
+            self.stage_cut = cut;
+        }
+    }
+
     /// Staged lines not yet encoded.
     pub(crate) fn staged_lines(&self) -> usize {
         self.stage_ends.len().saturating_sub(self.stage_head)

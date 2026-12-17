@@ -1,15 +1,18 @@
 //! A screen read as lines: sealed history, the closed tail, the open line, pending rows and the
 //! live rows, at one instant.
 
-use super::space::{LineSpace, LineText};
+use super::locate::offset_at_row;
+use super::space::{Got, LineSpace, LineText};
 use super::types::{WidthProgress, WidthStep};
 use super::BlockCache;
 use crate::storage::block::LineFlags;
 use crate::storage::cell::Cell;
 use crate::storage::codec::BlockCodec;
+use crate::storage::freeze::id_of;
 use crate::storage::freeze::{emit_cell, keep_end};
 use crate::storage::grid::{RowFlags, RowPrompt, RowView};
 use crate::storage::history::{HistoryView, ReadError};
+use crate::storage::ids::{LineId, Pos};
 use crate::storage::screen::Screen;
 use crate::storage::tables::Tables;
 use crate::sync::Arc;
@@ -19,6 +22,8 @@ use crate::sync::Arc;
 pub struct ScreenLines {
     view: Arc<HistoryView>,
     codec: Arc<dyn BlockCodec>,
+    /// Id of `mem[0]`; a bounded copy starts inside the tail.
+    mem_first: u64,
     mem: Vec<LineText>,
 }
 
@@ -28,10 +33,33 @@ impl ScreenLines {
             list: &self.view.list,
             first: self.view.first_line,
             sealed_end: self.view.sealed_end,
+            mem_first: self.mem_first,
             mem: &self.mem,
             codec: &*self.codec,
             index: &self.view.index,
         }
+    }
+
+    /// The position `row` rows below the top of the first copied line, at `width`; `None` past
+    /// the copy. For a copy that starts at the open line, the rows are counted from there.
+    pub fn pos_at_copied_row(&self, width: u16, row: u64) -> Option<Pos> {
+        let mut at = 0_u64;
+        for (i, l) in self.mem.iter().enumerate() {
+            let rows = u64::from(Got::Mem(l).rows(width));
+            let next = at.saturating_add(rows);
+            if row < next {
+                let k = u32::try_from(row.saturating_sub(at)).unwrap_or(u32::MAX);
+                let id = self
+                    .mem_first
+                    .saturating_add(u64::try_from(i).unwrap_or(u64::MAX));
+                return Some(Pos {
+                    line: id_of(id),
+                    off: offset_at_row(l, width, k),
+                });
+            }
+            at = next;
+        }
+        None
     }
 
     /// Scans the sealed blocks not yet exact at `width` within `step`.
@@ -118,15 +146,39 @@ fn is_blank(row: &RowView<'_>) -> bool {
 }
 
 impl Screen {
-    /// The screen's lines at this instant, text of the unsealed part copied: history, the open
-    /// line, pending rows and live rows (trailing blank rows are not lines). `Err(NotReady)`
-    /// only when a reserve fails.
+    /// The screen's lines at this instant, text of the whole unsealed part copied: history, the
+    /// closed tail, the open line, pending rows and live rows (trailing blank rows are not
+    /// lines). The copy is as large as the tail; readers of one line use [`Screen::lines_from`].
+    /// `Err(NotReady)` only when a reserve fails.
     pub fn lines(&self, tables: &Tables) -> Result<ScreenLines, ReadError> {
+        self.lines_from(tables, self.frozen.first_line(), usize::MAX)
+    }
+
+    /// Like [`Screen::lines`], but the unsealed part is copied from line `first` on and stops
+    /// once `max_bytes` of text and line records are spent (the line at `first` is always
+    /// copied). Lines before the copy and past a cut read as absent; the open line, pending and
+    /// live rows are copied only when the closed tail went in whole. Row positions of the result
+    /// are not meaningful: use it to read lines by id.
+    pub fn lines_from(
+        &self,
+        tables: &Tables,
+        first: LineId,
+        max_bytes: usize,
+    ) -> Result<ScreenLines, ReadError> {
         let (view, codec) = self.frozen.reader_parts();
         let mut mem: Vec<LineText> = Vec::new();
-        self.frozen
-            .tail_texts(&mut mem)
+        let (mem_first, whole) = self
+            .frozen
+            .tail_texts_from(first.get(), max_bytes, &mut mem)
             .ok_or(ReadError::NotReady)?;
+        if !whole {
+            return Ok(ScreenLines {
+                view,
+                codec,
+                mem_first,
+                mem,
+            });
+        }
         let mut j = Joiner {
             tables,
             lines: Vec::new(),
@@ -159,7 +211,12 @@ impl Screen {
         mem.try_reserve(j.lines.len())
             .map_err(|_| ReadError::NotReady)?;
         mem.append(&mut j.lines);
-        Ok(ScreenLines { view, codec, mem })
+        Ok(ScreenLines {
+            view,
+            codec,
+            mem_first,
+            mem,
+        })
     }
 
     /// Scans the sealed blocks not yet exact at `width` within `step`; the maintenance timer's

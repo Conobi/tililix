@@ -179,6 +179,102 @@ fn a_long_commit_with_an_arrow_key_keeps_the_arrow() {
     );
 }
 
+/// A key that confirms a composition is consumed by the input method: whatever the commit's
+/// length and the Kitty flags, the commit is delivered as typed text and nothing else, unless
+/// the frame reports the associated text (flags 16 and 8), where the frame carries it.
+/// Catches: the commit vanishing behind the key's own bytes, or a key following the commit.
+#[test]
+fn a_commit_with_a_confirming_key_is_delivered_as_text_at_every_length() {
+    for sequence in [&b""[..], b"\x1b[>1u", b"\x1b[>9u", b"\x1b[>31u"] {
+        let t = terminal(sequence);
+        let mut input = GhosttyInput::new();
+        for (keyval, keycode) in CONFIRMING_KEYS {
+            for commit in ["語".repeat(3), "語".repeat(100)] {
+                let outcome = press(&mut input, &t, keyval, keycode, &commit, false);
+                let delivered = super::reviewed::delivered_new(&outcome, &commit);
+                let carried_by_frame = sequence == b"\x1b[>31u"
+                    && commit.len() == 9
+                    && matches!(
+                        keyval,
+                        gdk::Key::Escape | gdk::Key::Tab | gdk::Key::KP_Enter
+                    );
+                if carried_by_frame {
+                    let KeyOutcome::Bytes(bytes) = outcome else {
+                        panic!("a frame");
+                    };
+                    assert!(bytes.starts_with(b"\x1b[") && bytes.ends_with(b"u"));
+                    continue;
+                }
+                assert_eq!(
+                    delivered,
+                    super::reviewed::Delivered::Typed(commit.clone().into_bytes()),
+                    "{:?} {} bytes {sequence:?}",
+                    keyval.name(),
+                    commit.len()
+                );
+            }
+        }
+    }
+}
+
+const CONFIRMING_KEYS: [(gdk::Key, u32); 5] = [
+    (gdk::Key::Return, 36),
+    (gdk::Key::KP_Enter, 104),
+    (gdk::Key::Escape, 9),
+    (gdk::Key::Tab, 23),
+    (gdk::Key::BackSpace, 22),
+];
+
+/// The 9 short-commit cases libghostty lost, each with the bytes it sent and the bytes now sent.
+/// Catches: a case drifting back to the key's own bytes, or the old bytes changing under it.
+#[test]
+fn the_cases_that_lost_a_short_commit_are_pinned_old_and_new() {
+    use super::reference::ReferenceInput;
+    let commit = "語語語";
+    let kitty_9 = &b"\x1b[>9u"[..];
+    let kitty_31 = &b"\x1b[>31u"[..];
+    let cases: [(gdk::Key, u32, &[u8], &[u8]); 9] = [
+        (gdk::Key::KP_Enter, 104, b"", b"\r"),
+        (gdk::Key::Tab, 23, b"", b"\t"),
+        (gdk::Key::Tab, 23, b"\x1b[>1u", b"\t"),
+        (gdk::Key::KP_Enter, 104, kitty_9, b"\x1b[57414u"),
+        (gdk::Key::Escape, 9, kitty_9, b"\x1b[27u"),
+        (gdk::Key::Tab, 23, kitty_9, b"\x1b[9u"),
+        (
+            gdk::Key::KP_Enter,
+            104,
+            kitty_31,
+            b"\x1b[57414;;35486:35486:35486u",
+        ),
+        (
+            gdk::Key::Escape,
+            9,
+            kitty_31,
+            b"\x1b[27;;35486:35486:35486u",
+        ),
+        (gdk::Key::Tab, 23, kitty_31, b"\x1b[9;;35486:35486:35486u"),
+    ];
+    for (keyval, keycode, sequence, old_bytes) in cases {
+        let t = terminal(sequence);
+        let old =
+            ReferenceInput::new().encode_key_press(keyval, keycode, none(), commit, false, &t);
+        let new = press(&mut GhosttyInput::new(), &t, keyval, keycode, commit, false);
+        let name = keyval.name();
+        let carried = sequence == kitty_31;
+        assert_eq!(old.as_deref(), Some(old_bytes), "old {name:?} {sequence:?}");
+        if carried {
+            // Associated text: the frame already carries the commit, nothing changes.
+            assert_eq!(new, KeyOutcome::Bytes(old_bytes.to_vec()), "{name:?}");
+        } else {
+            assert_eq!(
+                new,
+                KeyOutcome::Bytes(commit.as_bytes().to_vec()),
+                "{name:?} {sequence:?}"
+            );
+        }
+    }
+}
+
 /// Under a Kitty flag a text-only event is the text itself, even with report-all (`CSI u` frames
 /// are for keys, not for text): the pieces concatenate to the commit, as before the switch.
 #[test]
@@ -209,11 +305,12 @@ fn a_megabyte_commit_is_bounded() {
     assert!(bytes.len() <= 6 * commit.len(), "{}", bytes.len());
 }
 
-/// An empty result is deliberate: Backspace with a commit encodes to nothing (the widget types
-/// the commit), a release and a composing event never fail, and only a live press over the limit
-/// is an error the host handles.
+/// Backspace with a short commit encodes to nothing, and the widget then types the commit
+/// itself (`keys.rs`, `Nothing => commit_text`): the encoder never returns raw text, the widget
+/// does. A release and a composing event never fail, and only a live press over the limit is
+/// an error the host handles by sending the text in pieces.
 #[test]
-fn fallback_fires_only_on_text_too_long() {
+fn the_encoder_returns_no_raw_text_and_only_an_overlong_press_is_handled_by_the_host() {
     let t = terminal(b"");
     let mut input = GhosttyInput::new();
     assert_eq!(

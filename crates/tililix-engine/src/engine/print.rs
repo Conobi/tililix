@@ -10,7 +10,7 @@ use crate::engine::scroll::{self, Ctx};
 use crate::engine::state::ClusterMemo;
 use crate::parser::{CharsetId, StatusDisplay};
 use crate::storage::{
-    Cell, Content, ExtendResult, Fill, PutOutcome, Semantic, Size, Tables, Wide, MAX_CLUSTER_BYTES,
+    Cell, Content, ExtendResult, Fill, PutOutcome, Semantic, Tables, Wide, MAX_CLUSTER_BYTES,
     MAX_CLUSTER_SCALARS,
 };
 use crate::unicode::{
@@ -838,10 +838,12 @@ fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) -> bool {
     true
 }
 
-/// Most repeats the sequences of one feed may cost per input byte.
+/// Cells a REP earns per byte of its own sequence.
 const REP_RATE: u64 = 64;
 
-/// What REP may still print during one feed: one screen plus 64 cells per byte fed.
+/// What one REP may still cost, in cells moved: one per printed cell. Under insert mode ASCII also costs one
+/// per copy, because [`emit_inserting`] shifts a row once per run; any other scalar there shifts the row for
+/// every copy and costs a row's width.
 pub(crate) struct RepBudget {
     remaining: u64,
 }
@@ -853,23 +855,179 @@ impl RepBudget {
         RepBudget { remaining }
     }
 
-    /// The allowance of a feed of `bytes_fed` bytes on a grid of `size`.
-    pub(crate) fn per_feed(size: Size, bytes_fed: usize) -> RepBudget {
-        let screen = u64::from(size.rows).saturating_mul(u64::from(size.cols));
-        let bytes = u64::try_from(bytes_fed).unwrap_or(u64::MAX);
-        RepBudget {
-            remaining: screen.saturating_add(bytes.saturating_mul(REP_RATE)),
-        }
-    }
-
     /// Cells still allowed.
     pub(crate) fn remaining(&self) -> u64 {
         self.remaining
     }
 }
 
+/// The REP allowance, in cells moved, carried from one REP to the next.
+///
+/// Each REP may spend what is left plus [`REP_RATE`] cells per byte of its own sequence (`CSI`, the digits of
+/// the count, `b`), never more than the most one REP can print: one screen and one row to reach the steady
+/// state, a period of at most `cols + 2` cells to find it, and a remainder under the period. The cap counts
+/// cell moves, whatever the mode. The bucket starts full once per engine and nothing else refills it, RIS included, so
+/// the work of any stream is at most one such cap plus [`REP_RATE`] cell moves per byte of REP sequence.
+/// The level depends only on the sequences seen and the terminal size, never on how the input was cut into
+/// feeds, so any split of a stream gives the same terminal.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RepBucket {
+    /// Cells left after the last REP; `None` is full.
+    level: Option<u64>,
+    /// Cell moves spent in all, for the tests.
+    spent: u64,
+}
+
+impl RepBucket {
+    /// A full bucket.
+    pub(crate) const fn new() -> RepBucket {
+        RepBucket {
+            level: None,
+            spent: 0,
+        }
+    }
+
+    /// Cell moves REPs have spent so far.
+    #[allow(dead_code)] // read by tests only
+    pub(crate) const fn spent(&self) -> u64 {
+        self.spent
+    }
+
+    /// REP of `count` on `cx`, paid from the bucket.
+    pub(crate) fn repeat(&mut self, cx: &mut Ctx<'_>, count: u16) {
+        let cols = u64::from(cx.term.size.cols);
+        let screen = u64::from(cx.term.size.rows).saturating_mul(cols);
+        let cap = screen
+            .saturating_add(cols.saturating_mul(3))
+            .saturating_add(4);
+        let digits = u64::from(count.checked_ilog10().map_or(0, |d| d.saturating_add(1)));
+        let credit = REP_RATE.saturating_mul(digits.saturating_add(3));
+        let level = self
+            .level
+            .unwrap_or(cap)
+            .min(cap)
+            .saturating_add(credit)
+            .min(cap);
+        let mut budget = RepBudget::new(level);
+        repeat(cx, &mut budget, count);
+        self.spent = self
+            .spent
+            .saturating_add(level.saturating_sub(budget.remaining()));
+        self.level = Some(budget.remaining());
+    }
+}
+
+/// Whether `c` repeated under insert mode can go a row at a time: a scalar of one cell that no neighbour or
+/// copy of itself can join, through a plain ASCII charset. That is printable ASCII and Latin-1, and, from the
+/// engine's own break table, every other one-cell scalar that starts a new cluster after a copy of itself
+/// (box drawing, symbols, narrow letters); with clusters off, any one-cell scalar. Extenders, joiners, regional
+/// indicators, prepends, spacing marks, Hangul jamo, zero-width and wide scalars stay on the per-print path.
+pub(crate) fn row_batchable(cx: &Ctx<'_>, c: char) -> bool {
+    let st = cx.term.screen_state();
+    let mut probe = st.charsets;
+    if probe.resolve_for_print() != CharsetId::Ascii || probe != st.charsets {
+        return false;
+    }
+    let cp = u32::from(c);
+    if cp <= 0xFF {
+        return (0x20..=0x7E).contains(&cp) || cp >= 0xA0;
+    }
+    let p = props(cp);
+    p.cell_width() == 1 && (!cx.term.modes.get(Mode::GraphemeCluster) || breaks_after_scalar(p, p))
+}
+
+/// [`print_one`] that also says whether the scalar now stands alone in its cell, which is what lets the
+/// next copy of it start a new cluster without reading the cell.
+fn print_one_alone(cx: &mut Ctx<'_>, c: char) -> bool {
+    if discarded(cx) {
+        return false;
+    }
+    let cp = u32::from(c);
+    let p = (cp > 0xFF).then(|| props(cp));
+    if cx.term.modes.get(Mode::GraphemeCluster) {
+        !matches!(print_scalar::<true>(cx, c, p, Pred::Unknown), Pred::Unknown)
+    } else {
+        print_scalar::<false>(cx, c, p, Pred::Unknown);
+        true
+    }
+}
+
+/// Prints `c` as a single print does right after another copy of itself: it never joins what is left of the
+/// cursor.
+fn print_after_copy(cx: &mut Ctx<'_>, c: char) {
+    let cp = u32::from(c);
+    let p = (cp > 0xFF).then(|| props(cp));
+    let pred = match (p, u8::try_from(cp)) {
+        (Some(p), _) => Pred::Lone(p),
+        (None, Ok(b)) => Pred::Low(b),
+        (None, Err(_)) => Pred::Unknown,
+    };
+    if cx.term.modes.get(Mode::GraphemeCluster) {
+        print_scalar::<true>(cx, c, p, pred);
+    } else {
+        print_scalar::<false>(cx, c, p, pred);
+    }
+}
+
+/// `n` copies of the batchable `c` under insert mode, a row at a time. Copies take the full path until one
+/// stands alone in its cell (the first may join the cell before); a scalar that never does within three
+/// copies drops the rest. Each later row run of `k` copies is what `k` single prints leave: the tail
+/// of the row shifts right by `k` once (the cells past the margin drop; the last screen column never shifts,
+/// as in a single print) and `k` cells are written; autowrap and pending wrap are settled before each run
+/// exactly as a single print settles them. The first copy of a run is written knowing its predecessor is a
+/// copy, as a single print is: a run that starts after a wrap has some other cell to its left, and a join
+/// must not read it. That is O(columns) per row touched, not per copy.
+fn emit_inserting(cx: &mut Ctx<'_>, c: char, n: u64) {
+    if n == 0 {
+        return;
+    }
+    let mut left = n;
+    let mut alone = false;
+    for _ in 0..3 {
+        if left == 0 {
+            return;
+        }
+        left = left.saturating_sub(1);
+        if print_one_alone(cx, c) {
+            alone = true;
+            break;
+        }
+    }
+    if !alone {
+        return;
+    }
+    while left > 0 {
+        let wrap_on = cx.term.modes.get(Mode::Wraparound);
+        settle_pending(cx, wrap_on);
+        let at = place(cx);
+        let room = u64::from(at.limit.saturating_sub(at.col)).saturating_add(1);
+        let k = left.min(room);
+        // A single print shifts the row only inside the margins and only while its cell ends before the
+        // last screen column; those prints are one run of columns, whose first column takes the shift.
+        let region = cx.term.region;
+        let first = at.col.max(region.left);
+        let last = u64::from(at.col)
+            .saturating_add(k)
+            .saturating_sub(1)
+            .min(u64::from(region.right))
+            .min(u64::from(cx.term.size.cols.saturating_sub(2)));
+        if u64::from(first) <= last {
+            let shifts = last.saturating_sub(u64::from(first)).saturating_add(1);
+            edit::insert_at(cx, at.row, first, u16::try_from(shifts).unwrap_or(u16::MAX));
+        }
+        cx.term.modes.set(Mode::Insert, false);
+        print_after_copy(cx, c);
+        emit(cx, c, k.saturating_sub(1));
+        cx.term.modes.set(Mode::Insert, true);
+        left = left.saturating_sub(k);
+    }
+}
+
 /// Prints `c` `n` times, ASCII in runs.
 fn emit(cx: &mut Ctx<'_>, c: char, n: u64) {
+    if cx.term.modes.get(Mode::Insert) && row_batchable(cx, c) {
+        return emit_inserting(cx, c, n);
+    }
     match u8::try_from(c).ok().filter(|b| (0x20..=0x7E).contains(b)) {
         Some(byte) => {
             let chunk = [byte; 256];
@@ -904,9 +1062,17 @@ pub(crate) fn repeat(cx: &mut Ctx<'_>, budget: &mut RepBudget, count: u16) {
     let want = u64::from(count.max(1));
     let cells = u64::from(cx.term.size.rows).saturating_mul(u64::from(cx.term.size.cols));
     let steady = cells.saturating_add(u64::from(cx.term.size.cols));
+    // Under insert mode a scalar that cannot go a row at a time shifts the row for every print, so it costs
+    // a row's width; everything else costs one cell.
+    let irm = cx.term.modes.get(Mode::Insert);
+    let unit = if irm && !row_batchable(cx, c) {
+        u64::from(cx.term.size.cols).max(1)
+    } else {
+        1
+    };
     let take = |budget: &mut RepBudget, n: u64| {
-        let n = n.min(budget.remaining);
-        budget.remaining = budget.remaining.saturating_sub(n);
+        let n = n.min(budget.remaining.checked_div(unit).unwrap_or(0));
+        budget.remaining = budget.remaining.saturating_sub(n.saturating_mul(unit));
         n
     };
     let first = take(budget, want.min(steady));
@@ -914,6 +1080,25 @@ pub(crate) fn repeat(cx: &mut Ctx<'_>, budget: &mut RepBudget, count: u16) {
     if want <= steady || first < steady {
         return;
     }
+    // The screen is uniform from here, and inserting a cell into a row of the same cell changes nothing but
+    // the cursor, so the rest runs as plain overwriting.
+    if irm {
+        cx.term.modes.set(Mode::Insert, false);
+    }
+    repeat_steady(cx, budget, c, want.saturating_sub(steady), &take);
+    if irm {
+        cx.term.modes.set(Mode::Insert, true);
+    }
+}
+
+/// The part of REP past the steady state: finds the period of the cursor and prints the count modulo it.
+fn repeat_steady(
+    cx: &mut Ctx<'_>,
+    budget: &mut RepBudget,
+    c: char,
+    beyond: u64,
+    take: &dyn Fn(&mut RepBudget, u64) -> u64,
+) {
     let state = |cx: &Ctx<'_>| {
         let cur = &cx.term.screen_state().cursor;
         (cur.col, cur.pending_wrap)
@@ -931,9 +1116,6 @@ pub(crate) fn repeat(cx: &mut Ctx<'_>, budget: &mut RepBudget, count: u16) {
     if period == 0 || state(cx) != start {
         return;
     }
-    let extra = take(
-        budget,
-        want.saturating_sub(steady).checked_rem(period).unwrap_or(0),
-    );
+    let extra = take(budget, beyond.checked_rem(period).unwrap_or(0));
     emit(cx, c, extra);
 }

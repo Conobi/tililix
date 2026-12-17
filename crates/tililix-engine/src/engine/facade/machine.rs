@@ -13,6 +13,7 @@ use crate::effects::{
 };
 use crate::engine::feed::Answered;
 use crate::engine::modes::Mode;
+use crate::engine::print::RepBucket;
 use crate::engine::reports::HostFacts;
 use crate::engine::reset;
 use crate::engine::resize::ResizePolicy;
@@ -70,8 +71,9 @@ pub(crate) struct Machine {
     pub(crate) host_da1: Da1,
     pub(crate) live: HostLive,
     pub(crate) resize: ResizePolicy,
-    pub(crate) focused: bool,
     pub(crate) mouse: MouseValue,
+    /// What the next REP may still cost.
+    pub(crate) rep: RepBucket,
     pub(crate) view: ViewTop,
     /// Block cache of the view reads, built by the first `scroll_view` (1 MiB).
     pub(crate) view_cache: Option<crate::storage::BlockCache>,
@@ -112,6 +114,7 @@ impl Machine {
         facts.da3_unit_id = c.da3_unit_id;
         facts.scheme = c.scheme;
         facts.visible = c.visible;
+        facts.focused = c.focused;
         facts.cell_px = c.live.cell_px;
         let mut graphics = match &c.graphics {
             Some(cfg) => Graphics::new(cfg.clone(), c.live.file_mediums),
@@ -134,8 +137,8 @@ impl Machine {
             resize: ResizePolicy {
                 pull_history: c.resize_pull_history,
             },
-            focused: c.focused,
             mouse: MouseValue::default(),
+            rep: RepBucket::new(),
             view: ViewTop::Follow,
             view_cache: None,
             tail: crate::readers::view::TailCount::default(),
@@ -293,6 +296,9 @@ impl Machine {
         }
         if report.title_cleared {
             fx.set_title(String::new());
+        }
+        if report.pwd_cleared {
+            fx.set_pwd(Vec::new());
         }
     }
 

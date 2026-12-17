@@ -114,7 +114,11 @@ fn view_workload() {
                 }
                 k.rig().cur = 5;
             }
-            k.lines(8, "post ");
+            if far {
+                // only the last row of the line stays in the grid; with more lines below it,
+                // the placements could no longer reach the window and would cost no walk
+                k.lines(5, "post ");
+            }
             k.settle();
             for _ in 0..LONG_CAPTURES {
                 if !setup {

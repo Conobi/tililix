@@ -41,6 +41,10 @@ pub struct Hit {
     pub pos: Pos,
     /// `Frame::live_epoch()` of the frame the click was made on.
     pub frame_live_epoch: u64,
+    /// The screen the frame showed. A hit made by `Frame::hit_at` carries it and a press or drag
+    /// on another screen is `Gone` (live epochs are per screen and can be equal); `None` is not
+    /// checked, for a caller that already made sure.
+    pub screen: Option<ScreenKey>,
 }
 
 impl Hit {
@@ -58,7 +62,15 @@ impl Hit {
             uid,
             pos,
             frame_live_epoch,
+            screen: None,
         }
+    }
+
+    /// This hit as made on a frame of `screen`.
+    #[must_use]
+    pub const fn on_screen(mut self, screen: ScreenKey) -> Hit {
+        self.screen = Some(screen);
+        self
     }
 }
 

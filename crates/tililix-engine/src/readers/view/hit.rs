@@ -219,6 +219,6 @@ impl Frame {
             crate::readers::frame::RowId::Live(uid) => Some(uid),
             _ => None,
         };
-        Some(Hit::new(row, col, uid, pos, self.live_epoch()))
+        Some(Hit::new(row, col, uid, pos, self.live_epoch()).on_screen(self.screen_key()))
     }
 }

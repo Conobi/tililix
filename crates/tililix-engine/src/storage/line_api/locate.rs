@@ -71,9 +71,7 @@ impl LineSpace<'_> {
             let rows = u64::from(Got::Mem(l).rows(width));
             let next = at.saturating_add(rows);
             if abs < next {
-                let id = self
-                    .sealed_end
-                    .saturating_add(u64::try_from(i).unwrap_or(0));
+                let id = self.mem_first.saturating_add(u64::try_from(i).unwrap_or(0));
                 return Ok(Some((
                     id_of(id),
                     u32::try_from(abs.saturating_sub(at)).unwrap_or(0),

@@ -17,6 +17,11 @@ pub struct TickOutcome {
 /// Ids accepted per `note_visible` call; the rest are ignored.
 pub const MAX_VISIBLE_IDS: usize = 4096;
 
+/// Frames one `note_visible` call may catch up over: a catch-up walks every frame of its image.
+/// An image past the budget is left for the next call, so a scroll that reveals many long
+/// animations costs a bounded amount per frame capture.
+pub const CATCH_UP_FRAMES_MAX: usize = 4096;
+
 impl GraphicsState {
     /// Advances every visible animated image whose frame is due at `now_ms`.
     pub fn tick(&mut self, now_ms: u64) -> TickOutcome {
@@ -51,8 +56,9 @@ impl GraphicsState {
     }
 
     /// Replaces the set of visible animated images with those of `images` that have a
-    /// placement, catching up the ones that just became visible. True when a catch-up changed
-    /// a frame.
+    /// placement, catching up the ones that just became visible, as many as
+    /// [`CATCH_UP_FRAMES_MAX`] frames allow (the first one always). True when a catch-up changed
+    /// a frame, or some images were left for the next call (which then has work to do).
     pub fn note_visible(&mut self, images: &[ImageId], now_ms: u64) -> bool {
         let store = &mut self.images;
         let mut next = std::collections::BTreeSet::new();
@@ -65,10 +71,18 @@ impl GraphicsState {
             }
         }
         let mut changed = false;
+        let mut spent = 0_usize;
+        let mut deferred = Vec::new();
         for &id in &next {
             if store.anims.visible.contains(&id) {
                 continue;
             }
+            let cost = store.image(id).map_or(0, |i| i.frame_count());
+            if spent > 0 && spent.saturating_add(cost) > CATCH_UP_FRAMES_MAX {
+                deferred.push(id);
+                continue;
+            }
+            spent = spent.saturating_add(cost);
             store.anims.stats.catch_ups = store.anims.stats.catch_ups.saturating_add(1);
             let moved = store
                 .image_mut(id)
@@ -79,6 +93,18 @@ impl GraphicsState {
                 store.touch();
                 changed = true;
             }
+        }
+        for id in &deferred {
+            next.remove(id);
+        }
+        store.anims.stats.catch_ups_deferred = store
+            .anims
+            .stats
+            .catch_ups_deferred
+            .saturating_add(deferred.len() as u64);
+        if !deferred.is_empty() {
+            store.touch();
+            changed = true;
         }
         store.anims.visible = next;
         changed

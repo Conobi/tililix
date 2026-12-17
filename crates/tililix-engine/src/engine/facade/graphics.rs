@@ -93,14 +93,22 @@ impl Graphics {
         self.config.is_some()
     }
 
-    /// Credits `n` fed bytes to the scroll-work meter and to each state's loader meter.
+    /// Starts a feed of `n` bytes: they earn the scroll-work meter and age loading transfers. The
+    /// loader's own credit is earned by the APC bytes it consumes, not here.
     pub(crate) fn on_feed_bytes(&mut self, n: u64) {
         if self.config.is_none() {
             return;
         }
         self.meter.on_apc_bytes(n);
         for state in self.states.iter_mut().flatten() {
-            state.on_apc_bytes(n);
+            state.note_input(n);
+        }
+    }
+
+    /// A feed stopped with `n` bytes unconsumed (a suspending request): they will be fed again.
+    pub(crate) fn on_feed_unconsumed(&mut self, n: u64) {
+        for state in self.states.iter_mut().flatten() {
+            state.forget_input(n);
         }
     }
 
@@ -225,6 +233,12 @@ impl GraphicsHook for Graphics {
         let mut port = TermPort::rows(screen, self.cell_px, region);
         state.erase_display(&mut port);
         self.unreachable = self.unreachable.saturating_add(port.unreachable);
+    }
+
+    fn screen_left(&mut self, key: ScreenKey) {
+        if let Some(state) = self.states.get_mut(slot(key)).and_then(Option::as_mut) {
+            state.abort_load();
+        }
     }
 
     fn alternate_released(&mut self, screen: &mut Screen) {

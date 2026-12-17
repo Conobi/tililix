@@ -54,14 +54,23 @@ pub struct KittyStreams {
 }
 
 /// `i`, `I`, `p` and `q` read from a control prefix, for a reply to a command that cannot be read.
-fn prefix_ids(prefix: &[u8]) -> (Identifiers, Quiet) {
+///
+/// `next` is the byte after the prefix. Unless it is a `,`, the last pair was cut and its digits
+/// are a number the program did not send, so it is not read.
+fn prefix_ids(prefix: &[u8], next: Option<u8>) -> (Identifiers, Quiet) {
     let mut ids = Identifiers {
         image_id: 0,
         image_number: 0,
         placement_id: 0,
     };
     let mut quiet = Quiet::No;
-    for pair in prefix.split(|b| *b == b',') {
+    let whole = if next == Some(b',') {
+        prefix
+    } else {
+        let cut = prefix.iter().rposition(|b| *b == b',');
+        prefix.get(..cut.unwrap_or(0)).unwrap_or(&[])
+    };
+    for pair in whole.split(|b| *b == b',') {
         let (Some(&key), Some(b'=')) = (pair.first(), pair.get(1)) else {
             continue;
         };
@@ -147,7 +156,7 @@ impl KittyStreams {
             return Flow::Continue;
         }
         if let Some((transfers, _)) = cx.host.parts() {
-            transfers.on_apc_bytes(bytes.len() as u64);
+            transfers.earn(bytes.len() as u64);
         }
         let mut payload = bytes;
         if let State::Control(buf) = &mut self.state {
@@ -156,7 +165,7 @@ impl KittyStreams {
             let room = self.control_max.saturating_sub(buf.len());
             buf.extend_from_slice(head.get(..room.min(head.len())).unwrap_or(&[]));
             if head.len() > room {
-                return self.control_too_long(cx);
+                return self.control_too_long(head.get(room).copied(), cx);
             }
             let Some(i) = cut else {
                 return Flow::Continue;
@@ -182,11 +191,11 @@ impl KittyStreams {
         })
     }
 
-    fn control_too_long(&mut self, cx: &mut ApcCx<'_>) -> Flow {
+    fn control_too_long(&mut self, next: Option<u8>, cx: &mut ApcCx<'_>) -> Flow {
         let State::Control(prefix) = std::mem::replace(&mut self.state, State::Idle) else {
             return Flow::Continue;
         };
-        let (ids, quiet) = prefix_ids(&prefix);
+        let (ids, quiet) = prefix_ids(&prefix, next);
         let reply = match cx.host.parts() {
             Some((transfers, _)) => {
                 transfers.abort_load();

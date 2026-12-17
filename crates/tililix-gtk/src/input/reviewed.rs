@@ -17,18 +17,25 @@ pub(super) enum Reviewed {
     NewlineOrTabIsPaste,
     /// With Alt and mode 1036, only a single-scalar text gets the ESC prefix.
     AltPrefixNeedsSingleScalar,
-    /// Over 128 bytes: a function key keeps its own bytes; under a Kitty flag the commit is typed
-    /// whole where libghostty sent the key's `CSI u` and lost the text.
+    /// Over 128 bytes: an arrow or F-key keeps its own bytes; Enter, Escape, Tab and Backspace
+    /// confirm the composition and send only the commit, as for a short one; under a Kitty flag
+    /// the commit is typed whole where libghostty sent the key's `CSI u` and lost the text.
     LongTextHandledByTheHost,
+    /// A commit confirmed with Enter, keypad Enter, Escape or Tab is typed as it is: the input
+    /// method consumed the key, and libghostty sent the key's own bytes (`\r`, `\t`, a `CSI u`
+    /// frame) in the commit's place, so the composed text vanished. A frame reporting the
+    /// associated text already carries it and is kept.
+    ConfirmingKeyKeepsCommit,
 }
 
 /// Every reviewed key difference, for the stale-entry check of the differential tests.
 #[cfg(test)]
-pub(super) const ALL: [Reviewed; 4] = [
+pub(super) const ALL: [Reviewed; 5] = [
     Reviewed::TypedControlsDropped,
     Reviewed::NewlineOrTabIsPaste,
     Reviewed::AltPrefixNeedsSingleScalar,
     Reviewed::LongTextHandledByTheHost,
+    Reviewed::ConfirmingKeyKeepsCommit,
 ];
 
 /// What the PTY ends up with, or the paste policy is handed.
@@ -68,6 +75,8 @@ pub(super) struct KeyInputs {
     alt_esc_prefix: bool,
     kitty: bool,
     function_key: bool,
+    ends_composition: bool,
+    reports_text: bool,
 }
 
 impl KeyInputs {
@@ -82,6 +91,7 @@ impl KeyInputs {
         terminal: &Terminal,
     ) -> Self {
         let modes = terminal.input_modes();
+        let key = keymap::key_from_gdk(keyval, keycode);
         // A composing event encodes no text, but the widget still types what the input method
         // committed with it.
         let text = if release {
@@ -99,10 +109,10 @@ impl KeyInputs {
             ctrl_held: state.contains(gdk::ModifierType::CONTROL_MASK),
             alt_esc_prefix: modes.alt_esc_prefix,
             kitty: modes.kitty_flags != 0,
-            function_key: text_flow::is_function_key(
-                keymap::key_from_gdk(keyval, keycode),
-                keymap::unshifted_char(keyval),
-            ),
+            function_key: text_flow::is_function_key(key, keymap::unshifted_char(keyval)),
+            ends_composition: text_flow::ends_a_composition(key),
+            // Report-all and report-associated: the frame carries the text.
+            reports_text: modes.kitty_flags & 0b11000 == 0b11000,
         }
     }
 
@@ -123,9 +133,16 @@ impl KeyInputs {
             // A function key keeps its own bytes. Under a Kitty flag libghostty drops a long
             // text for the key's `CSI u`; the engine types the commit whole, as raw text.
             let typed_whole = matches!(new, Delivered::Typed(bytes) if bytes == text.as_bytes());
-            if self.function_key || (self.kitty && typed_whole) {
+            // Enter, Escape, Tab and Backspace confirm the composition: the commit alone.
+            if (self.function_key && !self.ends_composition) || typed_whole {
                 return Some(Reviewed::LongTextHandledByTheHost);
             }
+        }
+        if self.ends_composition
+            && !self.reports_text
+            && matches!(new, Delivered::Typed(bytes) if bytes == text.as_bytes())
+        {
+            return Some(Reviewed::ConfirmingKeyKeepsCommit);
         }
         if self.alt_held && self.alt_esc_prefix && !self.kitty && text.chars().count() > 1 {
             let prefixed = matches!(

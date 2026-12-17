@@ -62,23 +62,28 @@ fn wide_pairs_survive_every_edit_at_every_column() {
     }
 }
 
-#[test]
-fn rep_flood_stays_bounded_by_bytes_fed() {
-    // Key mutation: the budget is not decremented.
-    let mut rig = Rig::new(4, 10);
+/// Cells on the visible screen after `reps` REPs of 65535 on a 4 x 300 grid, then a clear, `y` and one more REP.
+fn filled_after_rep_flood(reps: usize) -> usize {
+    let mut rig = Rig::new(4, 300);
     let mut bytes = b"x".to_vec();
-    for _ in 0..2000 {
+    for _ in 0..reps {
         bytes.extend_from_slice(b"\x1b[65535b");
     }
+    bytes.extend_from_slice(b"\x1b[2J\x1b[Hy\x1b[65535b");
     rig.feed(&bytes);
-    // Budget: one screen plus 64 cells per byte fed; each cell fills one column of a 10-wide row.
-    let cells = 4 * 10 + 64 * bytes.len();
-    let lines = rig.history_lines().len();
-    assert!(
-        lines <= cells / 10 + 4,
-        "{lines} history lines from {cells} budgeted cells"
-    );
     assert_eq!(rig.invariants(), Ok(()));
+    rig.rows_text().iter().map(|r| r.chars().count()).sum()
+}
+
+#[test]
+fn rep_flood_stays_bounded_by_bytes_fed() {
+    // Key mutation: the allowance is not spent. A fresh bucket lets the REP after the clear fill the 1,200
+    // cells of the screen (1,036 cells after the scroll); after a flood it earns only 64 cells per byte of its own `CSI 65535 b`
+    // (8 bytes), and `y` is the first cell.
+    assert_eq!(filled_after_rep_flood(0), 1036);
+    // One REP leaves 169 of the 2,104-cell cap, which the next one adds to its 512.
+    assert_eq!(filled_after_rep_flood(1), 1 + 169 + 512);
+    assert_eq!(filled_after_rep_flood(2000), 1 + 512);
 }
 
 #[test]
@@ -226,4 +231,43 @@ fn text_while_the_status_line_is_selected_never_reaches_the_screen() {
     let mut rig = Rig::new(2, 6);
     rig.feed(b"\x1b[1$}hidden\x1b[0$}");
     assert_eq!(rig.rows_text(), ["", ""]);
+}
+
+#[test]
+fn rep_under_insert_mode_is_split_invariant() {
+    // Key mutation: the REP allowance depends on the length of the feed call. Pinned from a fuzz failure: a
+    // 2 x 11 grid, `a`, IRM on, then a REP of 65535, cut inside the IRM sequence.
+    let bytes = b"a\x1b[4h\x1b[65535b";
+    for cut in 0..=bytes.len() {
+        let mut whole = Rig::new(2, 11);
+        whole.set_history(false);
+        whole.feed(bytes);
+        let mut split = Rig::new(2, 11);
+        split.set_history(false);
+        split.feed(&bytes[..cut]);
+        split.feed(&bytes[cut..]);
+        assert!(split.snapshot() == whole.snapshot(), "cut at {cut}");
+    }
+}
+
+#[test]
+fn rep_is_split_invariant_on_a_wide_grid_where_a_small_feed_cannot_cover_a_screen() {
+    // Key mutation: as above, without IRM: a 50 x 200 screen is more than a one-byte feed's allowance.
+    let bytes = b"ab\x1b[65535b\x1b[3;3Hz\x1b[40000b\x1b[?7lq\x1b[9999b";
+    let mut whole = Rig::new(50, 200);
+    whole.set_history(false);
+    whole.feed(bytes);
+    for cut in 0..=bytes.len() {
+        let mut split = Rig::new(50, 200);
+        split.set_history(false);
+        split.feed(&bytes[..cut]);
+        split.feed(&bytes[cut..]);
+        assert!(split.snapshot() == whole.snapshot(), "cut at {cut}");
+    }
+    let mut bytewise = Rig::new(50, 200);
+    bytewise.set_history(false);
+    for b in bytes {
+        bytewise.feed(std::slice::from_ref(b));
+    }
+    assert!(bytewise.snapshot() == whole.snapshot(), "byte at a time");
 }

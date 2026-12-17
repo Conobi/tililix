@@ -86,6 +86,10 @@ impl Frame {
         let locals = std::mem::take(&mut self.view.locals);
         let mut sink = FrameRows::with_locals(old, cols, window, locals);
         let done = plan.fill(&mut self.view.cache, &mut sink);
+        let done = match self.view.fault.take() {
+            Some(error) => done.and(Err(error)),
+            None => done,
+        };
         let built = sink.finish(window);
         let counts = built.counts;
         self.rows = built.rows;
@@ -118,6 +122,8 @@ impl Frame {
         r.frozen_rows_filled = counts.frozen;
         r.corrupt_rows = counts.corrupt;
         r.frozen_styles_degraded = self.view.locals.degraded_styles();
+        r.frozen_clusters_degraded = self.view.locals.degraded_clusters();
+        r.frozen_links_degraded = self.view.locals.degraded_links();
         let sealed_end = self.view.key.map_or(0, |k| k.sealed_end);
         self.view.rows_key = if done.is_ok() { self.view.key } else { None };
         self.view.sealed_only = done.is_ok()

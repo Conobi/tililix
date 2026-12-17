@@ -89,6 +89,9 @@ pub(crate) struct LineSpace<'a> {
     pub(crate) list: &'a BlockList,
     pub(crate) first: u64,
     pub(crate) sealed_end: u64,
+    /// Id of `mem[0]`, at or after `sealed_end`; lines in between are not held. Row positions are
+    /// exact only when `mem_first == sealed_end`.
+    pub(crate) mem_first: u64,
     pub(crate) mem: &'a [LineText],
     pub(crate) codec: &'a dyn BlockCodec,
     pub(crate) index: &'a Mutex<Option<Arc<RowIndex>>>,
@@ -97,7 +100,7 @@ pub(crate) struct LineSpace<'a> {
 impl<'a> LineSpace<'a> {
     /// One past the last readable line.
     pub(crate) fn end(&self) -> u64 {
-        self.sealed_end
+        self.mem_first
             .saturating_add(u64::try_from(self.mem.len()).unwrap_or(u64::MAX))
     }
 
@@ -119,8 +122,12 @@ impl<'a> LineSpace<'a> {
             return Ok(None);
         }
         if id >= self.sealed_end {
-            let i = usize::try_from(id.saturating_sub(self.sealed_end)).unwrap_or(usize::MAX);
-            return Ok(self.mem.get(i).map(Got::Mem));
+            let i = usize::try_from(id.saturating_sub(self.mem_first)).unwrap_or(usize::MAX);
+            return Ok(if id < self.mem_first {
+                None
+            } else {
+                self.mem.get(i).map(Got::Mem)
+            });
         }
         let Some(entry) = self.list.find(id).and_then(|i| self.list.get(i)) else {
             return Ok(None);
@@ -153,11 +160,12 @@ impl<'a> LineSpace<'a> {
             return Ok(false);
         }
         if id >= self.sealed_end {
-            let i = usize::try_from(id.saturating_sub(self.sealed_end)).unwrap_or(usize::MAX);
-            return Ok(self
-                .mem
-                .get(i)
-                .is_some_and(|l| l.flags.has(LineFlags::CONTINUES)));
+            let i = usize::try_from(id.saturating_sub(self.mem_first)).unwrap_or(usize::MAX);
+            return Ok(id >= self.mem_first
+                && self
+                    .mem
+                    .get(i)
+                    .is_some_and(|l| l.flags.has(LineFlags::CONTINUES)));
         }
         let Some(entry) = self.list.find(id).and_then(|i| self.list.get(i)) else {
             return Ok(false);
@@ -278,7 +286,7 @@ impl<'a> LineSpace<'a> {
             return Ok(before.saturating_add(inside).saturating_sub(ix.base));
         }
         let mut row = Self::sealed_rows(ix);
-        let upto = usize::try_from(id.saturating_sub(self.sealed_end)).unwrap_or(usize::MAX);
+        let upto = usize::try_from(id.saturating_sub(self.mem_first)).unwrap_or(usize::MAX);
         for l in self.mem.iter().take(upto) {
             row = row.saturating_add(u64::from(Got::Mem(l).rows(width)));
         }

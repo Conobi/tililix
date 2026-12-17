@@ -21,7 +21,7 @@ fn count(haystack: &[u8], needle: &[u8]) -> usize {
 fn reference_body(text: &str, lf_to_cr: bool) -> Vec<u8> {
     text.chars()
         .map(|c| match c {
-            '\u{80}'..='\u{9f}' => ' ',
+            '\u{80}'..='\u{9f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => ' ',
             '\n' if lf_to_cr => '\r',
             c if c.is_ascii() && STRIPPED_BYTES.contains(&(c as u8)) => ' ',
             c => c,

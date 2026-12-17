@@ -81,3 +81,14 @@ theirs = "accepts the parameters and links the cell"
 ours = "refuses parameters over 512 bytes: no link"
 authority = "bounds the id a program can plant in a link"
 decided = "2026-12-16"
+
+[[divergence]]
+id = "rep-insert-mode-joining-scalars-capped"
+class = "todo"
+trigger = { seq = "CSI Pn b" }
+fields = ["cells", "cursor.row", "cursor.col", "cursor.pending_wrap"]
+after = "stop"
+theirs = "repeats any scalar the full count under insert mode, one shift per copy"
+ours = "repeats Extend, ZWJ, regional indicator, Prepend, SpacingMark, Hangul jamo and wide scalars under insert mode at a row's width of the REP allowance per copy, so a count past about rows + 3 is cut"
+authority = "the allowance bounds REP work per byte; those scalars can join a neighbour or themselves, so they cannot go a row at a time yet"
+decided = "2026-12-18"

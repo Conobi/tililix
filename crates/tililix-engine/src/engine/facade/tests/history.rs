@@ -101,6 +101,10 @@ fn a_dropped_view_anchor_returns_the_view_to_follow() {
     );
     e.feed(&lines(50), &mut fx);
     e.feed(b"\x1b[3J", &mut fx);
+    assert!(
+        matches!(e.view_top(), ViewTop::Follow),
+        "ED 3 returns the view at once, before the host drains the events"
+    );
     e.take_history_events(&mut Vec::new(), &mut Vec::new());
     assert!(matches!(e.view_top(), ViewTop::Follow));
 }

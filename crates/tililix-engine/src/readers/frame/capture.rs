@@ -97,6 +97,9 @@ impl Frame {
             }
         };
         check_window(rows, cols, req.window_rows, self.cap)?;
+        // a dropped `Pending` leaves its plan and number work behind: neither may reach this capture
+        self.view.plan = None;
+        self.view.numbers.work = None;
         let new_seen = screen.begin_capture();
         let epoch = screen.frozen().clear_epoch();
         let stale = epoch != self.view.clear_epoch;

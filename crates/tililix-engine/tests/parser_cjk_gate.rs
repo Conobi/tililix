@@ -86,3 +86,77 @@ fn cjk_validation_stays_within_its_per_byte_budget() {
         "validation costs {per_byte:.3} instructions per byte, over the budget of {VALIDATION_BUDGET}; the simdutf8 decision is the owner's"
     );
 }
+
+const FLOOD_GATE: &str = "invalid_flood_gate";
+const FLOOD_BYTES: usize = 4 << 20;
+/// What the host reads from a pty at a time.
+const FLOOD_CHUNK: usize = 256 << 10;
+/// One invalid byte in valid ASCII may cost this many times the per-byte instructions of valid ASCII.
+const FLOOD_FACTOR: f64 = 2.0;
+/// A flood of invalid bytes makes one replacement event per byte, so it cannot cost what ASCII runs do; these
+/// absolute budgets (measured 220 and 137) sit far below the 50 000 and more a quadratic scan costs.
+const FF_BUDGET: f64 = 300.0;
+const ALT_BUDGET: f64 = 200.0;
+
+fn flood(mode: &str) -> Vec<u8> {
+    match mode {
+        "ascii" => vec![b'a'; FLOOD_BYTES],
+        "ff" => vec![0xFF; FLOOD_BYTES],
+        "alt" => [0xFFu8, b'a'].repeat(FLOOD_BYTES / 2),
+        "one_bad" => {
+            let mut data = vec![b'a'; FLOOD_BYTES];
+            data[FLOOD_BYTES / 2] = 0xFF;
+            data
+        }
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+#[ignore = "child of the gate; reads GATE_MODE"]
+fn invalid_flood_gate() {
+    let mode = std::env::var("GATE_MODE").unwrap_or_default();
+    let data = flood(&mode);
+    let mut parser = Parser::new();
+    let mut sink = support::Counting::default();
+    for chunk in data.chunks(FLOOD_CHUNK) {
+        parser.feed(chunk, &ValidatedLimits::DEFAULT, &mut sink);
+    }
+    std::hint::black_box(sink.events);
+}
+
+#[test]
+#[ignore = "local speed gate: needs perf and perf_event_paranoid <= 1"]
+fn invalid_utf8_floods_cost_what_valid_ascii_costs() {
+    let name = FLOOD_GATE;
+    let Some(idle) = support::perf::instructions(name, "idle") else {
+        println!("not run here: no hardware counters");
+        return;
+    };
+    let mut per_byte = Vec::new();
+    for mode in ["ascii", "ff", "alt", "one_bad"] {
+        let Some(n) = support::perf::instructions(name, mode) else {
+            println!("not run here: the {mode} child failed");
+            return;
+        };
+        per_byte.push((mode, n.saturating_sub(idle) as f64 / FLOOD_BYTES as f64));
+    }
+    for (mode, cost) in &per_byte {
+        println!("flood {mode}: {cost:.3} instructions/byte");
+    }
+    let ascii = per_byte[0].1;
+    for (mode, cost) in &per_byte[1..] {
+        let (limit, what) = match *mode {
+            "ff" => (FF_BUDGET, "the flood budget".to_owned()),
+            "alt" => (ALT_BUDGET, "the flood budget".to_owned()),
+            _ => (
+                ascii * FLOOD_FACTOR,
+                format!("{FLOOD_FACTOR} x ascii ({ascii:.3})"),
+            ),
+        };
+        assert!(
+            *cost <= limit,
+            "{mode} costs {cost:.3} instructions per byte, over {what} ({limit:.3})"
+        );
+    }
+}

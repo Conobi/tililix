@@ -559,3 +559,22 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_frame_whose_staging_finds_no_room_is_refused_and_keeps_its_image() {
+    // Two frames fit beside the image; the staging of a third needs room only the image's own
+    // pixels could give, and the image is not evicted for it.
+    let mut env = Env::new(limits().with_screen_bytes(3_584));
+    image(&mut env, 1, 16, 16, [1, 2, 3, 255]);
+    for r in ["4294967295", "4294967295"] {
+        env.apc(&format!(
+            "a=f,f=32,s=1,v=1,i=1,r={r},c=0,x=0,y=0,z=0;BwgJZA=="
+        ));
+        assert!(env.last.contains("OK"), "{}", env.last);
+    }
+    let before = state_hash(&env, 1);
+    env.apc("a=f,f=32,s=1,v=1,i=1,r=0,c=0,x=0,y=0,z=0;BwgJZA==");
+    assert!(env.last.contains("ENOSPC"), "{}", env.last);
+    assert_eq!(before, state_hash(&env, 1));
+    assert!(env.state.store().image(ImageId::new(1).unwrap()).is_some());
+}

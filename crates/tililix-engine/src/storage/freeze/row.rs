@@ -38,6 +38,18 @@ pub(crate) struct Emitted {
     pub simple: bool,
 }
 
+/// After the scalar of a wide cell: a cluster the pool refused leaves its narrow first scalar in
+/// the wide cell, and the blank keeps the text as wide as the cells the line counts. Ideographs
+/// and Hangul, the bulk of wide text, skip the width lookup.
+#[inline]
+pub(super) fn pad_wide(out: &mut Vec<u8>, c: char) {
+    if !matches!(c, '\u{3400}'..='\u{9FFF}' | '\u{AC00}'..='\u{D7A3}')
+        && crate::unicode::print_width(u32::from(c)) < 2
+    {
+        out.push(b' ');
+    }
+}
+
 pub(super) fn push_scalar(out: &mut Vec<u8>, c: char) -> bool {
     if c.is_ascii() {
         out.push(if c.is_ascii_control() {
@@ -54,7 +66,8 @@ pub(super) fn push_scalar(out: &mut Vec<u8>, c: char) -> bool {
 }
 
 /// Appends the text of `cell` to `out`: controls and empty or dead cells become a space,
-/// a cluster is copied scalar by scalar, spacers add nothing.
+/// a cluster is copied scalar by scalar, spacers add nothing. A wide cell always adds text two
+/// cells wide, so a degraded cluster never leaves the line text narrower than its cell count.
 pub(crate) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emitted {
     let width = match cell.wide() {
         Wide::SpacerTail | Wide::SpacerHead => {
@@ -69,12 +82,18 @@ pub(crate) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emit
     };
     let (ascii, simple) = if let Some(c) = cell.scalar() {
         let a = push_scalar(out, c);
+        if width == 2 && tables.clusters_refused() {
+            pad_wide(out, c);
+        }
         let s = width == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}');
         (a, s)
     } else if let Some(index) = cell.cluster_index() {
         let text = tables.cluster(index);
         if text.is_empty() {
             out.push(b' ');
+            if width == 2 && tables.clusters_refused() {
+                out.push(b' ');
+            }
             (true, width == 1)
         } else {
             let mut ascii = true;

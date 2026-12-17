@@ -120,6 +120,10 @@ name = "parser_alloc"
 harness = false
 
 [[test]]
+name = "readers_copy_dhat"
+harness = false
+
+[[test]]
 name = "readers_frame_dhat"
 harness = false
 

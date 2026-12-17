@@ -108,15 +108,18 @@ fn xtgettcap_answers_tn_from_the_table_and_misses_the_rest() {
 }
 
 #[test]
-fn xtgettcap_answers_at_most_64_names_per_request() {
-    // Key mutation: the per-request name cap removed.
-    let mut request = b"\x1bP+q".to_vec();
-    for _ in 0..100 {
-        request.extend_from_slice(b"4142;");
+fn xtgettcap_answers_every_name_of_a_request() {
+    // Key mutation: a per-request name cap. The DCS budget (4 KiB) allows about 800 names of this shape.
+    for names in [100usize, 700] {
+        let mut request = b"\x1bP+q".to_vec();
+        for _ in 0..names {
+            request.extend_from_slice(b"4142;");
+        }
+        request.extend_from_slice(b"\x1b\\");
+        assert!(request.len() <= 4096, "{} bytes", request.len());
+        let reply = ask(4, 10, &request);
+        assert_eq!(reply.matches("\x1bP0+r\x1b\\").count(), names);
     }
-    request.extend_from_slice(b"\x1b\\");
-    let reply = ask(4, 10, &request);
-    assert_eq!(reply.matches("\x1bP0+r\x1b\\").count(), 64);
 }
 
 #[test]

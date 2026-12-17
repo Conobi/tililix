@@ -1,5 +1,8 @@
 //! Runs only with `RUSTFLAGS='--cfg shuttle'`: the publish and revocation protocol under
 //! randomised schedules.
+//!
+//! Run: RUSTFLAGS='--cfg shuttle' cargo test -p tililix-engine --test storage_history_shuttle --test sync_shuttle --test kitty_pool_shuttle
+//! (use a target directory of its own: the flag rebuilds the whole crate).
 #![cfg(shuttle)]
 
 mod history_support;

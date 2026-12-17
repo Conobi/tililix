@@ -262,7 +262,8 @@ fn locate_work_per_capture_is_capped() {
     }
     k.line("img");
     let report = k.capture(ViewRequest::follow(6));
-    assert_eq!(report.locates, u32::try_from(KITTY_LOCATE_MAX).unwrap());
+    assert_eq!(report.locates, 5_000, "grid placements cost no walk");
+    assert_eq!(report.locate_refused, 0);
     assert_eq!(
         k.frame.kitty().placements.len(),
         1_024,
@@ -277,8 +278,8 @@ fn placements_inside_one_enormous_line_cost_a_bounded_walk() {
     for p in 1..=4_096_u32 {
         k.place(p, 5);
     }
+    // the line is the newest one, so the placements on its first rows are in reach of the grid
     k.line(&"w".repeat(1_000_000));
-    k.lines(8, "post ");
     k.settle();
     let report = k.capture(ViewRequest::follow(6));
     assert_eq!(
@@ -338,7 +339,8 @@ fn placements_at_the_far_end_of_one_enormous_line_cost_one_walk() {
         k.place(p, 5);
     }
     k.rig().cur = 5;
-    k.lines(8, "post ");
+    // five more lines leave only the last row of the long line in the grid
+    k.lines(5, "post ");
     k.settle();
     let report = k.capture(ViewRequest::follow(6));
     assert_eq!(report.locate_walks, 1);
@@ -380,4 +382,74 @@ fn placeholder_images_in_scrolled_rows_appear_on_the_capture_after_the_window_mo
     let second = k.capture(ViewRequest::at(top, 6));
     assert_eq!(k.placed(), [(0, 0)], "one run of four cells on row 0");
     assert!(!second.graphics_deferred && !second.needs_retry);
+}
+
+/// Catches: a visible placement dropped because thousands of hidden ones with lower image ids
+/// used the lookup budget first (the list was walked in id order, not by distance from the view).
+#[test]
+fn a_visible_placement_is_drawn_after_thousands_of_hidden_ones_with_lower_ids() {
+    let mut k = KRig::new(6, 20);
+    for p in 1..=4_200_u32 {
+        k.place(p, 0);
+    }
+    k.line("old");
+    k.lines(20, "post ");
+    k.place(5_000, 3);
+    k.line("img");
+    let report = k.capture(ViewRequest::follow(6));
+    let drawn = k.placed();
+    assert_eq!(drawn.len(), 1, "only the visible one is drawn: {drawn:?}");
+    assert_eq!(drawn[0].1, 3);
+    assert!(
+        report.locates < 16,
+        "hidden placements cost no lookup: {}",
+        report.locates
+    );
+}
+
+/// Catches: the same loss in a scrolled window, where the visible placement is in history.
+#[test]
+fn a_placement_in_a_scrolled_window_is_drawn_after_thousands_of_others() {
+    let mut k = KRig::new(6, 20);
+    for p in 1..=4_200_u32 {
+        k.place(p, 0);
+    }
+    k.line("old");
+    k.lines(20, "post ");
+    k.place(5_000, 3);
+    k.line("img");
+    k.lines(40, "tail ");
+    k.settle();
+    let top = k.anchor_on_line(21);
+    k.capture(ViewRequest::at(top, 6));
+    let drawn = k.placed();
+    assert_eq!(drawn.len(), 1, "{drawn:?}");
+    assert_eq!(drawn[0].1, 3);
+    assert!((-1..6).contains(&drawn[0].0), "{drawn:?}");
+}
+
+/// Catches: the walk budget dropping placements without a trace, or not bounding the walks.
+#[test]
+fn placements_past_the_walk_budget_are_counted_not_lost_silently() {
+    let mut k = KRig::new(6, 20);
+    let unlimited = HistoryBudget::new(None, 1 << 30, 1 << 20).expect("budget");
+    k.rig().s.set_history_budget(unlimited);
+    let placed = KITTY_LOCATE_MAX + 100;
+    for p in 1..=u32::try_from(placed).unwrap() {
+        k.place(p, 0);
+        k.line("x");
+    }
+    k.settle();
+    let top = k.anchor_on_line(0);
+    let report = k.capture(ViewRequest::at(top, u16::try_from(placed).unwrap()));
+    assert_eq!(
+        report.locates,
+        u32::try_from(placed).unwrap(),
+        "every placement in reach is answered or refused"
+    );
+    assert_eq!(
+        report.locate_refused,
+        100 - 5,
+        "the rest, less the five grid rows holding one"
+    );
 }

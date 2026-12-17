@@ -251,3 +251,11 @@ fn hit_at_carries_the_row_identity_for_live_rows_and_none_for_frozen_ones() {
         "frozen rows have no identity"
     );
 }
+
+/// Catches: a hit that does not say which screen's frame it came from.
+#[test]
+fn hit_at_names_the_screen_of_its_frame() {
+    let v = follow_frame(3, 10, &["abc"]);
+    let hit = v.frame.hit_at(0, 1).expect("a hit");
+    assert_eq!(hit.screen, Some(v.frame.screen_key()));
+}

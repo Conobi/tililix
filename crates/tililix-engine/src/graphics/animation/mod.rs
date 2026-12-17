@@ -362,6 +362,8 @@ pub struct AnimStats {
     pub tick_steps: u64,
     /// Catch-ups after an image became visible.
     pub catch_ups: u64,
+    /// Images left for a later call because a call's catch-up budget was spent.
+    pub catch_ups_deferred: u64,
 }
 
 /// What the store keeps next to its images for animation.

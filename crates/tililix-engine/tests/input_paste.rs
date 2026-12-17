@@ -172,6 +172,46 @@ fn scalars_next_to_the_c1_range_are_kept() {
     assert_eq!(encode("Â\u{80}\u{a0}", false), "Â \u{a0}".as_bytes());
 }
 
+/// The nine bidi reorder controls: U+202A to U+202E and U+2066 to U+2069.
+const BIDI: [char; 9] = [
+    '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}',
+    '\u{2069}',
+];
+
+#[test]
+fn each_bidi_reorder_control_becomes_one_space_in_both_modes() {
+    for c in BIDI {
+        let text = format!("a{c}b");
+        assert_eq!(encode(&text, true), framed(b"a b"), "{:#x}", c as u32);
+        assert_eq!(encode(&text, false), b"a b", "{:#x}", c as u32);
+    }
+    assert_eq!(encode("\u{202e}\u{2066}", false), b"  ");
+}
+
+#[test]
+fn scalars_next_to_the_bidi_controls_are_kept() {
+    // U+2029, U+202F, U+2065 and U+206A share their lead bytes; U+200E/U+200F are marks, not reorders.
+    for c in [
+        '\u{2029}', '\u{202f}', '\u{2065}', '\u{206a}', '\u{200e}', '\u{200f}', '\u{e2}',
+    ] {
+        let text = format!("a{c}b");
+        assert_eq!(encode(&text, false), text.as_bytes(), "{:#x}", c as u32);
+        assert_eq!(
+            encode(&text, true),
+            framed(text.as_bytes()),
+            "{:#x}",
+            c as u32
+        );
+    }
+}
+
+#[test]
+fn a_bidi_control_cannot_hide_an_end_marker_it_only_separates() {
+    // Replacing the control by a space never joins the halves of a marker.
+    assert_eq!(encode("\x1b[20\u{202e}1~", true), framed(b" [20 1~"));
+    assert_eq!(encode("[201~\u{2067}", true), framed(b"[201~ "));
+}
+
 #[test]
 fn the_sixteen_stripped_bytes_each_become_a_space_in_both_modes() {
     for byte in STRIPPED_BYTES {

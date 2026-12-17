@@ -257,6 +257,9 @@ fn rep_counts_past_one_screen_agree_with_libghostty() {
     let setups: &[&str] = &[
         "ab", "世", "a世", "abcde", "\x1b[2;3Hx", "\x1b[?7lab", "\x1b[?69h\x1b[3;7s\x1b[1;4Hab",
         "\x1b[?69h\x1b[3;7s\x1b[2;2H世", "\x1b[2;4r\x1b[3;1Hab", "e\u{301}",
+        // Insert mode: the row-batched REP against libghostty's one shift per copy.
+        "\x1b[4hab", "\x1b[4hworld\x1b[1;3Hab", "\x1b[4h世ab", "\x1b[4h\x1b[2;3Hxyz\x1b[2;4H-",
+        "\x1b[4h\x1b[?7lab", "\x1b[4h─", "\x1b[4hw\x1b[1;3H─","\x1b[4h\x1b[?69h\x1b[3;7s\x1b[1;4Hab", "\x1b[4h\x1b[2;4r\x1b[3;1Hab",
     ];
     let mut failures = Vec::new();
     for (rows, cols) in [(3u16, 6u16), (4, 7), (5, 10), (2, 9)] {

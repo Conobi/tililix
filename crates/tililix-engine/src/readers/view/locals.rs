@@ -1,5 +1,6 @@
 //! The id namespace of frozen rows: styles, clusters and links numbered for one fill.
 
+use crate::sync::Arc;
 use std::collections::BTreeMap;
 
 use crate::storage::block::LinkOwned;
@@ -10,6 +11,18 @@ pub const LOCAL_CLUSTER_BYTES_MAX: usize = 8 << 20;
 
 /// Links one fill may intern.
 pub const LOCAL_LINKS_MAX: usize = 65_535;
+
+/// Id and URI bytes of the links one fill may intern; past it a link cell loses its link.
+pub const LOCAL_LINK_BYTES_MAX: usize = 4 << 20;
+
+/// A link held once: the lookup key and the table entry share the strings.
+#[derive(Debug)]
+struct HeldLink {
+    id: Option<Arc<str>>,
+    uri: Arc<str>,
+}
+
+type LinkKey = (Option<Arc<str>>, Arc<str>);
 
 /// Styles a fill may number: the 16-bit id space minus the default.
 const STYLES_MAX: usize = 65_535;
@@ -45,10 +58,13 @@ pub struct FrameLocals {
     clusters: Vec<Box<str>>,
     cluster_ids: BTreeMap<Box<str>, u32>,
     cluster_bytes: usize,
-    links: Vec<LinkOwned>,
-    link_ids: BTreeMap<(Option<String>, String), LinkId>,
+    links: Vec<HeldLink>,
+    /// Links with an explicit id only: one without an id is a link of its own every time.
+    link_ids: BTreeMap<LinkKey, LinkId>,
+    link_bytes: usize,
     degraded_styles: u32,
     degraded_clusters: u32,
+    degraded_links: u32,
 }
 
 impl FrameLocals {
@@ -74,19 +90,44 @@ impl FrameLocals {
         id
     }
 
-    /// The local id of a hyperlink; `LinkId::NONE` once the link space is full.
+    /// The local id of a hyperlink. Links with the same explicit id and URI share one id; a link
+    /// without an id is always a new one, as in the live table. `LinkId::NONE` (counted) once the
+    /// link count or byte cap is reached.
     pub fn link(&mut self, link: &LinkOwned) -> LinkId {
-        let key = (link.id.clone(), link.uri.clone());
-        if let Some(id) = self.link_ids.get(&key) {
+        let key: Option<LinkKey> = link
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .map(|id| (Some(id.into()), link.uri.as_str().into()));
+        if let Some(id) = key.as_ref().and_then(|k| self.link_ids.get(k)) {
             return *id;
         }
-        if self.links.len() >= LOCAL_LINKS_MAX || self.links.try_reserve(1).is_err() {
+        let bytes = link
+            .uri
+            .len()
+            .saturating_add(link.id.as_ref().map_or(0, String::len));
+        let total = self.link_bytes.saturating_add(bytes);
+        if self.links.len() >= LOCAL_LINKS_MAX
+            || total > LOCAL_LINK_BYTES_MAX
+            || self.links.try_reserve(1).is_err()
+        {
+            self.degraded_links = self.degraded_links.saturating_add(1);
             return LinkId::NONE;
         }
-        self.links.push(link.clone());
-        let id = LinkId::from_raw(u32::try_from(self.links.len()).unwrap_or(u32::MAX));
-        self.link_ids.insert(key, id);
-        id
+        let (id, uri) = match key {
+            Some((id, uri)) => (id, uri),
+            None => (None, link.uri.as_str().into()),
+        };
+        self.links.push(HeldLink {
+            id: id.clone(),
+            uri: Arc::clone(&uri),
+        });
+        self.link_bytes = total;
+        let local = LinkId::from_raw(u32::try_from(self.links.len()).unwrap_or(u32::MAX));
+        if id.is_some() {
+            self.link_ids.insert((id, uri), local);
+        }
+        local
     }
 
     /// The local index of a cluster text; `u32::MAX` (no cluster) once the byte cap is reached.
@@ -144,6 +185,11 @@ impl FrameLocals {
         self.degraded_clusters
     }
 
+    /// Links that lost their link to the count or byte cap since the last `clear`.
+    pub fn degraded_links(&self) -> u32 {
+        self.degraded_links
+    }
+
     /// Empties every table and counter, keeping the allocations' capacity where the maps allow.
     pub fn clear(&mut self) {
         self.styles.clear();
@@ -153,8 +199,10 @@ impl FrameLocals {
         self.cluster_bytes = 0;
         self.links.clear();
         self.link_ids.clear();
+        self.link_bytes = 0;
         self.degraded_styles = 0;
         self.degraded_clusters = 0;
+        self.degraded_links = 0;
     }
 
     /// Lowers the style cap for tests of the degrade path.
@@ -172,16 +220,11 @@ impl FrameLocals {
             .saturating_add(self.cluster_bytes.saturating_mul(2))
             .saturating_add(self.clusters.capacity().saturating_mul(16))
             .saturating_add(self.cluster_ids.len().saturating_mul(node))
+            .saturating_add(self.link_bytes)
             .saturating_add(
                 self.links
-                    .iter()
-                    .map(|l| {
-                        l.uri
-                            .len()
-                            .saturating_add(l.id.as_ref().map_or(0, String::len))
-                    })
-                    .fold(0_usize, usize::saturating_add)
-                    .saturating_mul(2),
+                    .capacity()
+                    .saturating_mul(std::mem::size_of::<HeldLink>()),
             )
             .saturating_add(self.link_ids.len().saturating_mul(node))
     }

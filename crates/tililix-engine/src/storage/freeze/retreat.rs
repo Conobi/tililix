@@ -285,6 +285,13 @@ impl Frozen {
         self.check_ledger()
     }
 
+    /// Test seam: starts an empty stage at line-end offset `cut`, as if that many staged bytes had
+    /// passed since the stage last emptied. A stage that holds lines is left alone.
+    #[doc(hidden)]
+    pub fn debug_age_stage(&mut self, cut: u32) {
+        self.tail.debug_age_stage(cut);
+    }
+
     /// Test seam: replaces block `i` by one whose payload does not decode.
     #[doc(hidden)]
     pub fn debug_corrupt_block(&mut self, i: usize) {

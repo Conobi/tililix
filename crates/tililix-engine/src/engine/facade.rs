@@ -45,6 +45,8 @@ pub struct EngineConfig {
 
 impl EngineConfig {
     /// Defaults for `size`: default parser limits, clipboard denied, 8 reads, 256 KiB of replies.
+    ///
+    /// The hash seed is a fixed 0, for tests and the harness; a host must set `seed` from OS entropy.
     pub fn new(size: Size) -> EngineConfig {
         EngineConfig {
             size,
@@ -89,8 +91,8 @@ impl Engine {
     ///
     /// [`SizeError::TooLarge`] when the grid exceeds the cell cap; nothing is allocated then.
     pub fn with_config(cfg: EngineConfig) -> Result<Engine, SizeError> {
-        Size::checked(cfg.size.rows, cfg.size.cols)?;
-        let mut host = HostConfig::product(cfg.size);
+        let size = Size::checked(cfg.size.rows, cfg.size.cols)?;
+        let mut host = HostConfig::product(size);
         host.seed = cfg.seed;
         host.live.clipboard = cfg.clipboard;
         let m = Machine::new(&HostInfo(host), cfg.reply_cap, cfg.max_reads)?;

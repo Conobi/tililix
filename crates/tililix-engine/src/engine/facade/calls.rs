@@ -33,8 +33,10 @@ impl Engine {
         )
     }
 
-    /// RIS from the host: cancels requests, resets the terminal, both screens, graphics and the view.
+    /// RIS from the host: cancels requests, resets the terminal, both screens, graphics and the view, and
+    /// drops a half-received sequence or string.
     pub fn reset(&mut self, fx: &mut Effects) {
+        self.parser.reset_stream();
         self.m.ris(fx);
     }
 
@@ -65,8 +67,8 @@ impl Engine {
 
     /// The pane gained or lost focus; replies `CSI I`/`CSI O` only on a change while mode 1004 is set.
     pub fn set_focused(&mut self, focused: bool) {
-        let changed = self.m.focused != focused;
-        self.m.focused = focused;
+        let changed = self.m.facts.focused != focused;
+        self.m.facts.focused = focused;
         if changed && self.m.term.modes.get(Mode::FocusEvents) {
             self.m.reply(Reply::Focus { gained: focused });
         }

@@ -239,3 +239,50 @@ fn placeholders_read_as_one_blank_and_trailing_blanks_are_trimmed() {
     .unwrap();
     assert_eq!(out, " x\n");
 }
+
+/// Catches: every resume inside a long non-ASCII line rescanning the line from its start to
+/// check the cut, which made chunked reads of one 100 KB line quadratic in the chunk count.
+#[test]
+fn resuming_inside_a_long_line_does_not_rescan_it() {
+    let mut rig = Rig::new(4, 80).small_blocks(8);
+    rig.line(&"é".repeat(50_000));
+    rig.lines(10, "z");
+    rig.s.settle(&rig.t);
+    let snap = rig.s.history();
+    let first = Pos {
+        line: snap.first_line(),
+        off: 0,
+    };
+    let lim = limits(1, 64);
+    let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+    let (mut out, mut resume, mut calls) = (String::new(), LineResume::default(), 0);
+    loop {
+        let r = snap
+            .read_lines(first, &lim, resume, &mut cache, &mut out)
+            .unwrap();
+        calls += 1;
+        if r.next_line > snap.first_line() {
+            break;
+        }
+        resume = r.next;
+        assert!(calls < 10_000);
+    }
+    assert!(calls > 1_500, "{calls} chunks of at most 64 bytes");
+    assert_eq!(out, format!("{}\n", "é".repeat(50_000)));
+    assert_eq!(
+        cache.resume_scans(),
+        0,
+        "every resume was a cut the cache made"
+    );
+    // A resume the cache did not make is still checked, and refused mid-cluster.
+    let mut other = BlockCache::new(DEFAULT_CACHE_BYTES);
+    let r = snap.read_lines(
+        first,
+        &lim,
+        LineResume { byte: 1 },
+        &mut other,
+        &mut String::new(),
+    );
+    assert!(matches!(r, Err(ReadError::BadResume)));
+    assert_eq!(other.resume_scans(), 1);
+}

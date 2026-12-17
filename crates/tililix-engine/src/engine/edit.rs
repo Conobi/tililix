@@ -34,6 +34,11 @@ pub(crate) fn insert_chars(cx: &mut Ctx<'_>, n: u16) {
         c.pending_wrap = false;
         (c.row, c.col)
     };
+    insert_at(cx, row, col, n);
+}
+
+/// The shift of ICH at `(row, col)`: nothing outside the margins, and at most the room up to the right margin.
+pub(crate) fn insert_at(cx: &mut Ctx<'_>, row: u16, col: u16, n: u16) {
     let r = cx.term.region;
     if col < r.left || col > r.right {
         return;

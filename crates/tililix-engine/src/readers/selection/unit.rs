@@ -114,6 +114,10 @@ fn word_unit(got: &Got<'_>, at: Pos, press: bool, line: Bounds) -> Bounds {
     }
 }
 
+/// A unit reads the line under the pointer and nothing else; the line asked for is always
+/// copied, so a zero budget copies that line alone, not the tail around it.
+const UNIT_WINDOW_BYTES: usize = 0;
+
 /// The cells a press (`press`) or a drag step at `at` covers at `g`. Any read failure degrades
 /// to the cell: a press is never lost to a corrupt block or a failed reserve.
 pub(super) fn bounds_at(
@@ -132,7 +136,7 @@ pub(super) fn bounds_at(
         return cell;
     }
     let screen = set.get(key);
-    let Ok(lines) = screen.lines(set.tables()) else {
+    let Ok(lines) = screen.lines_from(set.tables(), at.line, UNIT_WINDOW_BYTES) else {
         return cell;
     };
     let Ok(got) = lines.space().line_free(at.line.get(), cache) else {

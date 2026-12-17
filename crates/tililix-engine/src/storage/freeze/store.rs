@@ -293,23 +293,42 @@ impl Frozen {
         )
     }
 
-    /// Appends the closed tail lines (ids `sealed_end..frozen_end`) as plain text; `None` when
-    /// a reserve fails.
-    pub(crate) fn tail_texts(
+    /// Appends the closed tail lines from `first` (clamped into the tail) as plain text until
+    /// `max_bytes` of text and line records are spent; the first line is always taken. Returns
+    /// the id of the first line appended and whether the whole rest of the tail went in; `None`
+    /// when a reserve fails.
+    pub(crate) fn tail_texts_from(
         &self,
+        first: u64,
+        max_bytes: usize,
         out: &mut Vec<crate::storage::line_api::LineText>,
-    ) -> Option<()> {
-        let n = usize::try_from(self.next_line.saturating_sub(self.sealed_end)).ok()?;
-        out.try_reserve(n).ok()?;
-        for i in 0..n {
+    ) -> Option<(u64, bool)> {
+        use crate::storage::line_api::LineText;
+        let start = first.clamp(self.sealed_end, self.next_line);
+        let from = usize::try_from(start.saturating_sub(self.sealed_end)).ok()?;
+        let to = usize::try_from(self.next_line.saturating_sub(self.sealed_end)).ok()?;
+        let by_budget = max_bytes
+            .checked_div(std::mem::size_of::<LineText>())
+            .unwrap_or(0);
+        out.try_reserve(to.saturating_sub(from).min(by_budget.saturating_add(1)))
+            .ok()?;
+        let mut spent = 0_usize;
+        for i in from..to {
             let w = self.tail.closed_line(i)?;
-            out.push(crate::storage::line_api::LineText {
+            spent = spent
+                .saturating_add(w.text.len())
+                .saturating_add(std::mem::size_of::<LineText>());
+            if spent > max_bytes && i > from {
+                return Some((start, false));
+            }
+            out.try_reserve(1).ok()?;
+            out.push(LineText {
                 text: String::from_utf8_lossy(w.text).into_owned(),
                 cells: w.cells,
                 flags: w.flags,
             });
         }
-        Some(())
+        Some((start, true))
     }
 
     /// The unfinished line as plain text.

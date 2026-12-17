@@ -436,7 +436,12 @@ impl Transfers {
         let Some((width, height)) = png_header(&bytes) else {
             return self.say(&ctx, KittyMessage::Inval(InvalWhat::InvalidData));
         };
-        if pixel_count(width, height).is_none() {
+        let (side, area) = (self.limits.image_side(), self.limits.image_pixels());
+        if width > side
+            || height > side
+            || u64::from(width).saturating_mul(u64::from(height)) > area
+            || pixel_count(width, height).is_none()
+        {
             return self.say(&ctx, KittyMessage::Inval(InvalWhat::DimensionsTooLarge));
         }
         let issued = pixel_charge(width, height);

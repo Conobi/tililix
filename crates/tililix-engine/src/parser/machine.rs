@@ -146,6 +146,13 @@ impl<const P: usize> ParserN<P> {
         }
     }
 
+    /// Drops a half-received sequence, string or cut scalar and returns to ground; the counters stay.
+    pub fn reset_stream(&mut self) {
+        self.start(State::Ground);
+        self.resume = State::Ground;
+        self.tail_len = 0;
+    }
+
     /// The counters since construction.
     pub fn stats(&self) -> &ParserStats {
         &self.stats
@@ -218,6 +225,20 @@ impl<const P: usize> ParserN<P> {
     /// Their stop leaves that byte unconsumed, and the return value can then be smaller than the bytes that
     /// completed the event, even `0`.
     pub fn feed<S: Sink + ?Sized>(
+        &mut self,
+        input: &[u8],
+        limits: &ValidatedLimits,
+        sink: &mut S,
+    ) -> usize {
+        let consumed = self.feed_bytes(input, limits, sink);
+        // Test and harness builds only (`consistent` is not compiled otherwise), and only in debug.
+        #[cfg(any(test, feature = "harness"))]
+        debug_assert!(self.consistent(), "parser invariant broken by a feed");
+        consumed
+    }
+
+    /// The loop behind [`feed`](Self::feed).
+    pub(super) fn feed_bytes<S: Sink + ?Sized>(
         &mut self,
         input: &[u8],
         limits: &ValidatedLimits,

@@ -346,3 +346,38 @@ fn zero_screen_bytes_is_valid_and_means_graphics_off() {
         .validated()
         .is_ok());
 }
+
+#[test]
+fn limits_past_what_the_decoder_and_a_file_read_can_serve_are_refused() {
+    let default = GraphicsLimits::default();
+    let bad = |limits: GraphicsLimits| limits.validated();
+    assert_eq!(
+        bad(default.clone().with_image_side(10_001)),
+        Err(LimitsError::Invalid("image_side"))
+    );
+    assert_eq!(
+        bad(default.clone().with_image_pixels(64_000_001)),
+        Err(LimitsError::Invalid("image_pixels"))
+    );
+    assert_eq!(
+        bad(default.clone().with_png_bytes(u64::from(u32::MAX) + 1)),
+        Err(LimitsError::Invalid("png_bytes"))
+    );
+    assert!(default
+        .with_png_bytes(u64::from(u32::MAX))
+        .validated()
+        .is_ok());
+}
+
+#[test]
+fn a_config_is_only_built_from_valid_limits() {
+    use tililix_engine::graphics::budget::GraphicsPool;
+    use tililix_engine::graphics::store::GraphicsConfig;
+    let bad_limits = GraphicsLimits::default().with_image_side(20_000);
+    let pool = GraphicsPool::new(1_000_000);
+    assert!(matches!(
+        GraphicsConfig::try_new(pool.clone(), bad_limits),
+        Err(LimitsError::Invalid("image_side"))
+    ));
+    assert!(GraphicsConfig::try_new(pool, GraphicsLimits::default()).is_ok());
+}

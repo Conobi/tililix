@@ -5,7 +5,7 @@ use super::Fx;
 use crate::engine::modes::Mode;
 use crate::engine::print::{print_one, print_text, repeat, RepBudget};
 use crate::parser::{CharsetId, CharsetOp, GSlot};
-use crate::storage::{ScreenKey, Size, Wide};
+use crate::storage::{ScreenKey, Wide};
 
 pub(super) fn p(fx: &mut Fx, text: &str) {
     fx.run(|cx| print_text(cx, text));
@@ -445,7 +445,7 @@ fn a_mark_while_a_wrap_is_pending_joins_the_last_cell() {
 fn repeat_prints_the_previous_scalar_again() {
     let mut fx = Fx::new(2, 8);
     p(&mut fx, "ab");
-    let mut budget = RepBudget::per_feed(Size { rows: 2, cols: 8 }, 8);
+    let mut budget = RepBudget::new(528);
     fx.run(|cx| repeat(cx, &mut budget, 3));
     assert_eq!(fx.text(0), "abbbb");
     fx.run(|cx| repeat(cx, &mut budget, 0));
@@ -455,7 +455,7 @@ fn repeat_prints_the_previous_scalar_again() {
 #[test]
 fn repeat_without_a_previous_scalar_does_nothing() {
     let mut fx = Fx::new(2, 8);
-    let mut budget = RepBudget::per_feed(Size { rows: 2, cols: 8 }, 8);
+    let mut budget = RepBudget::new(528);
     fx.run(|cx| repeat(cx, &mut budget, 5));
     assert_eq!(fx.text(0), "");
 }
@@ -469,6 +469,44 @@ fn repeat_count_capped_at_one_screen() {
     fx.run(|cx| repeat(cx, &mut budget, u16::MAX));
     let spent = 1_000_000 - budget.remaining();
     assert!((12..=12 + 4 + 2 + 3).contains(&spent), "spent {spent}");
+}
+
+#[test]
+fn repeat_under_insert_mode_charges_a_row_width_only_for_what_cannot_go_by_rows() {
+    // Key mutation: a scalar outside the row-batched path costs one unit, so a REP flood of it does O(cols)
+    // work per unit. ASCII costs one cell per copy even under IRM.
+    let mut fx = Fx::new(2, 8);
+    fx.run(|cx| {
+        cx.term.modes.set(Mode::Insert, true);
+    });
+    p(&mut fx, "ab");
+    let mut budget = RepBudget::new(1000);
+    fx.run(|cx| repeat(cx, &mut budget, 3));
+    assert_eq!(fx.text(0), "abbbb");
+    assert_eq!(
+        1000 - budget.remaining(),
+        3,
+        "ASCII under IRM: one cell per copy"
+    );
+    let mut fx = Fx::new(2, 8);
+    fx.run(|cx| {
+        cx.term.modes.set(Mode::Insert, true);
+    });
+    p(&mut fx, "世");
+    let mut budget = RepBudget::new(1000);
+    fx.run(|cx| repeat(cx, &mut budget, 3));
+    assert_eq!(
+        1000 - budget.remaining(),
+        3 * 8,
+        "a wide scalar: a row's width per copy"
+    );
+    let mut tight = RepBudget::new(2 * 8 + 7);
+    fx.run(|cx| repeat(cx, &mut tight, 100));
+    assert_eq!(
+        tight.remaining(),
+        7,
+        "two more prints fit; the third does not"
+    );
 }
 
 #[test]
@@ -505,7 +543,7 @@ fn rep_flood_stays_bounded_by_bytes_fed() {
     // Key mutation: the budget is not decremented.
     let mut fx = Fx::new(2, 4);
     p(&mut fx, "x");
-    let mut budget = RepBudget::per_feed(Size { rows: 2, cols: 4 }, 0);
+    let mut budget = RepBudget::new(8);
     assert_eq!(budget.remaining(), 8);
     for _ in 0..1000 {
         fx.run(|cx| repeat(cx, &mut budget, u16::MAX));

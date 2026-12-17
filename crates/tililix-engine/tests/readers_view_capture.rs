@@ -411,3 +411,157 @@ fn a_width_change_refills() {
     resize(&mut v, 4, 12);
     assert!(v.capture_at(a, 6).full);
 }
+
+/// Catches: the plan of a dropped scrolled `Pending` surviving into the next capture, which then
+/// drew the old window over the live rows.
+#[test]
+fn a_dropped_scrolled_capture_leaves_no_plan_for_the_next_live_one() {
+    let mut v = scrolled(4, 20, 60);
+    let a = v.anchor_on_line(10);
+    v.capture_at(a, 6);
+    let b = v.anchor_on_line(20);
+    let mut frame = std::mem::take(&mut v.frame);
+    drop(
+        frame
+            .begin(v.inputs(), ViewRequest::at(b, 6))
+            .expect("begin"),
+    );
+    v.frame = frame;
+    v.capture();
+    assert_eq!(v.frame.size(), (4, 20));
+    let live = v.all_text();
+    let mut fresh = VRig::new(4, 20);
+    fresh.lines(60, "row ");
+    fresh.settle();
+    fresh.capture();
+    assert_eq!(live, fresh.all_text());
+    assert!(v.kinds().iter().all(|k| *k != RowKind::Frozen));
+}
+
+/// Catches: the same stale plan when the next capture is a scrolled one with another key.
+#[test]
+fn a_dropped_scrolled_capture_leaves_no_plan_for_the_next_scrolled_one() {
+    let mut v = scrolled(4, 20, 60);
+    let a = v.anchor_on_line(10);
+    v.capture_at(a, 6);
+    let b = v.anchor_on_line(20);
+    let c = v.anchor_on_line(30);
+    let mut frame = std::mem::take(&mut v.frame);
+    drop(
+        frame
+            .begin(v.inputs(), ViewRequest::at(b, 6))
+            .expect("begin"),
+    );
+    v.frame = frame;
+    v.capture_at(c, 6);
+    let text: Vec<_> = (0..6).map(|r| v.text(r)).collect();
+    assert_eq!(
+        text,
+        ["row 30", "row 31", "row 32", "row 33", "row 34", "row 35"]
+    );
+}
+
+/// Catches: a link flood pinning hundreds of MB in one frozen window (only the count was capped).
+#[test]
+fn frozen_rows_degrade_links_not_text_under_a_link_flood() {
+    use tililix_engine::readers::view::LOCAL_LINK_BYTES_MAX;
+    let (rows, cols) = (4_u16, 40_usize);
+    let mut v = VRig::new(rows, cols as u16);
+    let uri = format!("https://flood.test/{}", "x".repeat(2_000));
+    let mut sizes = Vec::new();
+    let lines = 60;
+    for line in 0..lines {
+        let styles: Vec<_> = (0..cols)
+            .map(|c| {
+                let id = format!("id{line}-{c}");
+                sizes.push(uri.len() + id.len());
+                v.link_style(Some(&id), &uri, false)
+            })
+            .collect();
+        let runs: Vec<(&str, _)> = styles.iter().map(|s| ("x", *s)).collect();
+        v.line_with(&runs);
+    }
+    v.lines(10, "tail ");
+    v.settle();
+    let a = v.anchor_on_line(0);
+    let report = v.capture_at(a, lines as u16);
+    let mut kept = 0;
+    let mut bytes = 0;
+    for size in &sizes {
+        if bytes + size > LOCAL_LINK_BYTES_MAX {
+            break;
+        }
+        bytes += size;
+        kept += 1;
+    }
+    let linked: usize = (0..lines)
+        .map(|r| {
+            (0..cols)
+                .filter(|&c| v.frame.link_at(r, c).is_some())
+                .count()
+        })
+        .sum();
+    assert_eq!(linked, kept, "the links up to the byte cap, no more");
+    assert_eq!(
+        usize::try_from(report.frozen_links_degraded).unwrap(),
+        lines * cols - kept
+    );
+    for r in 0..lines {
+        assert_eq!(v.text(r), "x".repeat(cols), "the text is intact");
+    }
+    assert!(
+        v.frame.memory_bytes() < 2 * LOCAL_LINK_BYTES_MAX + (1 << 20),
+        "each link is held once: {}",
+        v.frame.memory_bytes()
+    );
+}
+
+/// Catches: a read error that a retry would repeat asking for retries forever, or a failure
+/// that is not counted, or one that leaves the frame trusting its rows.
+#[test]
+fn a_read_error_a_retry_would_repeat_is_counted_and_asks_for_no_retry() {
+    use tililix_engine::storage::ReadError;
+    for error in [
+        ReadError::BudgetTooLarge,
+        ReadError::LineTooLong,
+        ReadError::BadResume,
+    ] {
+        let mut v = scrolled(4, 20, 60);
+        let a = v.anchor_on_line(10);
+        v.frame.debug_fail_next_fill(error);
+        let report = v.capture_at(a, 6);
+        assert_eq!(report.fill_failures, 1, "{error:?}");
+        assert!(!report.needs_retry, "{error:?}");
+        assert_eq!(v.frame.size(), (6, 20), "the window stays whole");
+        let again = v.capture_at(a, 6);
+        assert_eq!(
+            again.fill_failures, 0,
+            "the next capture refills: {error:?}"
+        );
+        assert_eq!(v.text(0), "row 10");
+    }
+}
+
+/// Catches: a not-ready or not-sealed read counted as a failure instead of a retry.
+#[test]
+fn a_read_that_is_not_ready_or_not_sealed_asks_for_a_retry_and_is_no_failure() {
+    use tililix_engine::storage::{LineId, ReadError};
+    let (first_line, end_line) = (LineId::ORIGIN, LineId::ORIGIN.saturating_add(1));
+    for error in [
+        ReadError::NotReady,
+        ReadError::NotSealed {
+            first_line,
+            end_line,
+        },
+    ] {
+        let mut v = scrolled(4, 20, 60);
+        let a = v.anchor_on_line(10);
+        v.frame.debug_fail_next_fill(error);
+        let report = v.capture_at(a, 6);
+        assert!(report.needs_retry, "{error:?}");
+        assert_eq!(report.fill_failures, 0, "{error:?}");
+        let again = v.capture_at(a, 6);
+        assert!(!again.needs_retry && again.fill_failures == 0, "{error:?}");
+        assert_eq!(v.text(0), "row 10");
+    }
+}

@@ -19,6 +19,7 @@ mod print;
 mod print_runs;
 mod properties;
 mod region;
+mod rep_insert;
 mod reports;
 mod reset;
 mod resize;

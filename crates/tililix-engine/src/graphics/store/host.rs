@@ -45,6 +45,17 @@ impl TransmitStore for StoreView<'_> {
         self.store.anims.frame_reply.take()
     }
 
+    fn pin(&mut self, image_id: u32, image_number: u32) {
+        let target = ImageId::new(image_id)
+            .filter(|id| self.store.contains(*id))
+            .or_else(|| self.store.newest_with_number(image_number));
+        self.store.pins = [target, None];
+    }
+
+    fn unpin(&mut self) {
+        self.store.pins = [None, None];
+    }
+
     fn id_in_use(&self, id: u32) -> bool {
         ImageId::new(id).is_some_and(|id| self.store.contains(id))
     }

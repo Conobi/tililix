@@ -49,11 +49,15 @@ fn a_restore_goes_through_the_same_rule() {
 }
 
 #[test]
-fn ris_and_decstr_clear_the_mouse_value() {
-    for reset in [&b"\x1bc"[..], b"\x1b[!p"] {
-        let m = mouse(&[b"\x1b[?1000h\x1b[?1006h".as_slice(), reset].concat());
-        assert_eq!((m.tracking, m.format), (NoTrack, FX), "{reset:?}");
-    }
+fn ris_clears_the_mouse_value() {
+    let m = mouse(b"\x1b[?1000h\x1b[?1006h\x1bc");
+    assert_eq!((m.tracking, m.format), (NoTrack, FX));
+}
+
+#[test]
+fn decstr_keeps_the_mouse_value_and_the_mode_bits() {
+    let m = mouse(b"\x1b[?1000h\x1b[?1006h\x1b[!p");
+    assert_eq!((m.tracking, m.format), (Normal, Sgr));
 }
 
 proptest! {

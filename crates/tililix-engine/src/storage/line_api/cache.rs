@@ -31,6 +31,10 @@ pub struct BlockCache {
     hits: u64,
     transient: u64,
     evictions: u64,
+    /// The last cut a `read_lines` made inside a line, `(line, byte)`: a resume at exactly that
+    /// point is known to be a cluster boundary without rescanning the line.
+    last_cut: Option<(u64, usize)>,
+    resume_scans: u64,
 }
 
 impl BlockCache {
@@ -46,7 +50,28 @@ impl BlockCache {
             hits: 0,
             transient: 0,
             evictions: 0,
+            last_cut: None,
+            resume_scans: 0,
         }
+    }
+
+    /// Records that a read stopped inside `line` at the cluster boundary `byte`.
+    pub(crate) fn note_cut(&mut self, line: u64, byte: usize) {
+        self.last_cut = Some((line, byte));
+    }
+
+    /// Whether `byte` of `line` is the cut this cache's last read made; otherwise counts a scan.
+    pub(crate) fn is_known_cut(&mut self, line: u64, byte: usize) -> bool {
+        if self.last_cut == Some((line, byte)) {
+            return true;
+        }
+        self.resume_scans = self.resume_scans.saturating_add(1);
+        false
+    }
+
+    /// Resumes whose cluster boundary had to be found by scanning the line from its start.
+    pub fn resume_scans(&self) -> u64 {
+        self.resume_scans
     }
 
     fn key(block: &Arc<Block>) -> usize {

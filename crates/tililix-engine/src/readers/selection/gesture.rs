@@ -37,6 +37,9 @@ pub(super) fn track_pair(screen: &mut Screen, a: Pos, b: Pos) -> Result<Ends, Se
 
 /// The position a click names on the screen as it is now (Choice 2), or `Gone`.
 pub(super) fn resolve(screen: &Screen, hit: &Hit) -> Result<Pos, SelectionError> {
+    if hit.screen.is_some_and(|key| key != screen.key()) {
+        return Err(SelectionError::Gone);
+    }
     if screen.live_epoch() == hit.frame_live_epoch {
         return Ok(hit.pos);
     }
@@ -137,8 +140,8 @@ impl Selection {
                 o0.at.max(o1.at).max(unit.last),
             )
         };
-        self.granularity = g;
         let moved = self.write_shown(set.get_mut(key), first, last)?;
+        self.granularity = g;
         Ok(match (pre, moved) {
             (Synced::Clamped, _) => Synced::Clamped,
             (_, true) => Synced::Moved,
@@ -186,6 +189,7 @@ impl Selection {
     }
 
     /// Sets the highlighted range, moving only the ends that differ; `true` when one moved.
+    /// Both targets are checked before either end moves, so a refusal leaves the range as it was.
     fn write_shown(
         &mut self,
         screen: &mut Screen,
@@ -193,6 +197,11 @@ impl Selection {
         last: Pos,
     ) -> Result<bool, SelectionError> {
         if let Some(ends) = self.shown.as_mut() {
+            for (end, want) in ends.iter().zip([first, last]) {
+                if end.at != want {
+                    screen.place_of_pos(want).map_err(refusal)?;
+                }
+            }
             let mut moved = false;
             for (end, want) in ends.iter_mut().zip([first, last]) {
                 if end.at == want {

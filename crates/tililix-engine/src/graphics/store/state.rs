@@ -1,7 +1,7 @@
 //! One screen's graphics state: the loader, the image store and the limits.
 
 use crate::graphics::budget::{Evictor, GraphicsPool, PaneShare};
-use crate::graphics::limits::GraphicsLimits;
+use crate::graphics::limits::{GraphicsLimits, LimitsError};
 use crate::graphics::request::FileMediums;
 use crate::graphics::response::KittyResponse;
 use crate::graphics::store::host::{ScreenHost, StoreView};
@@ -23,7 +23,16 @@ pub struct GraphicsConfig {
 }
 
 impl GraphicsConfig {
-    /// A config for one pane on `pool`, with fresh pane counters.
+    /// A config for one pane on `pool`, with fresh pane counters, after checking `limits`.
+    pub fn try_new(
+        pool: Arc<GraphicsPool>,
+        limits: GraphicsLimits,
+    ) -> Result<GraphicsConfig, LimitsError> {
+        Ok(GraphicsConfig::new(pool, limits.validated()?))
+    }
+
+    /// A config for one pane on `pool`, with fresh pane counters. `limits` must come from
+    /// [`GraphicsLimits::validated`]; a host builds its config with [`GraphicsConfig::try_new`].
     pub fn new(pool: Arc<GraphicsPool>, limits: GraphicsLimits) -> GraphicsConfig {
         let pane = PaneShare::new(&limits);
         GraphicsConfig { pool, pane, limits }
@@ -118,9 +127,14 @@ impl GraphicsState {
         &mut self.transfers
     }
 
-    /// Earns work credit for `n` APC bytes.
-    pub fn on_apc_bytes(&mut self, n: u64) {
-        self.transfers.on_apc_bytes(n);
+    /// Ages a loading transfer by `n` bytes of input (the facade's whole feed).
+    pub fn note_input(&mut self, n: u64) {
+        self.transfers.note_input(n);
+    }
+
+    /// Takes back input a suspended feed did not consume.
+    pub fn forget_input(&mut self, n: u64) {
+        self.transfers.forget_input(n);
     }
 
     /// Drops an unfinished chunked transfer (screen switch, foreground change).

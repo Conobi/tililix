@@ -54,6 +54,9 @@ pub(crate) trait GraphicsHook {
     fn display_erased(&mut self, _screen: &mut Screen, _erase: DisplayErase) {}
     /// The alternate screen was left: its graphics are freed (cells stay). Default: nothing to free.
     fn alternate_released(&mut self, _screen: &mut Screen) {}
+    /// A screen stopped being the active one: its unfinished chunked transfer is abandoned, since a
+    /// continuation can only arrive on the screen that is active. Default: nothing to abandon.
+    fn screen_left(&mut self, _key: ScreenKey) {}
     /// The facade's graphics owner, when this hook is one: the APC stream arm reaches it through here.
     fn graphics(&mut self) -> Option<&mut crate::engine::facade::Graphics> {
         None

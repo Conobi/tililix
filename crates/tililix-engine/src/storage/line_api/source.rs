@@ -267,6 +267,7 @@ impl HistorySnapshot {
             list: &view.list,
             first: view.first_line,
             sealed_end: view.sealed_end,
+            mem_first: view.sealed_end,
             mem: &[],
             codec: &*self.0.codec,
             index: &view.index,

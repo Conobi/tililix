@@ -29,7 +29,9 @@ use crate::sync::Arc;
 /// Most cells (rows times columns) a frame may hold: 64 MiB of cells.
 pub const FRAME_MAX_CELLS: usize = 8 << 20;
 
-/// Most anchor lookups one capture spends placing Kitty images; a placement past it is not drawn.
+/// Most wrapped lines one capture walks to place Kitty images in history. Placements on the
+/// grid, and those too far to reach the window, cost no walk; a placement refused for want of
+/// walks is counted in `CaptureReport::locate_refused`.
 pub const KITTY_LOCATE_MAX: usize = 4_096;
 
 /// What `get`s past the end of a frame return.
@@ -170,12 +172,18 @@ pub struct CaptureReport {
     pub corrupt_rows: u32,
     /// Frozen cells that lost their style to the id cap (viewport reads).
     pub frozen_styles_degraded: u32,
+    /// Frozen cells that lost their cluster text to the byte cap (viewport reads).
+    pub frozen_clusters_degraded: u32,
+    /// Frozen cells that lost their link to the count or byte cap (viewport reads).
+    pub frozen_links_degraded: u32,
     /// Reads that failed for a reason a retry would repeat (viewport reads).
     pub fill_failures: u32,
     /// The scrollbar numbers differ from the last capture's.
     pub viewport_changed: bool,
     /// Anchor lookups spent placing Kitty images.
     pub locates: u32,
+    /// Placements that needed a line walk past [`KITTY_LOCATE_MAX`] and were not placed.
+    pub locate_refused: u32,
     /// Wrapped lines walked placing Kitty images: one per line, not per image.
     pub locate_walks: u32,
     /// Placeholder images wait for the rows of a scrolled view (retry).
@@ -222,6 +230,8 @@ pub struct Frame {
     pub(in crate::readers) cell_px: (u32, u32),
     pub(in crate::readers) report: CaptureReport,
     pub(in crate::readers) kitty: Arc<KittyFrame>,
+    /// `(store mutations, cell size, rows)` of the last `reach_rows` answer.
+    pub(in crate::readers) reach: Option<(u64, (u32, u32), u64)>,
     pub(in crate::readers) view: crate::readers::view::ViewState,
 }
 
@@ -266,6 +276,7 @@ impl Frame {
             cell_px: (0, 0),
             report: CaptureReport::default(),
             kitty: Arc::new(KittyFrame::empty(ScreenKey::Primary)),
+            reach: None,
             view: crate::readers::view::ViewState::default(),
         }
     }
@@ -423,6 +434,12 @@ impl Frame {
     #[doc(hidden)]
     pub fn debug_local_style_cap(&mut self, cap: usize) {
         self.view.locals.set_style_cap(cap);
+    }
+
+    /// Makes the next viewport fill report `error` after it ran, to test how each read error shows.
+    #[doc(hidden)]
+    pub fn debug_fail_next_fill(&mut self, error: crate::storage::ReadError) {
+        self.view.fault = Some(error);
     }
 
     /// Bytes the frame holds: row cells and structs, shells, scratch vectors, the viewport ids

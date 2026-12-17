@@ -115,6 +115,55 @@ fn a_dropped_snapshot_frees_its_registry_slot_on_the_next_trim() {
     );
 }
 
+/// Catches: dead entries counting toward the cap, so one snapshot the host keeps is revoked
+/// by a few thousand per-frame snapshots it dropped at once (`history()` runs every frame).
+#[test]
+fn dropped_snapshots_never_revoke_an_older_live_one() {
+    let mut rig = rig_with_blocks();
+    let kept = rig.s.history();
+    for _ in 0..(MAX_LIVE_SNAPSHOTS + 10) {
+        let _ = rig.s.history();
+    }
+    assert!(!kept.is_stale(), "nothing live was over the cap");
+    assert_eq!(rig.s.snapshots_revoked(), 0);
+    assert!(kept.line(kept.first_line()).unwrap().is_some());
+}
+
+/// Catches: blocks that leave while only dead snapshots trail the registry being counted as
+/// held by nobody, or by the dead: the older live snapshot still holds them.
+#[test]
+fn blocks_leaving_behind_dead_snapshots_stay_held_for_the_live_older_one() {
+    let mut rig = rig_with_blocks();
+    let kept = rig.s.history();
+    for _ in 0..50 {
+        let _ = rig.s.history();
+    }
+    let stored = rig.s.frozen().stored_bytes();
+    rig.s.set_history_budget(budget(40));
+    let dropped = stored - rig.s.frozen().stored_bytes();
+    assert!(dropped > 0);
+    assert_eq!(rig.s.snapshot_held_bytes(), dropped);
+    assert!(kept.line(kept.first_line()).unwrap().is_some());
+}
+
+/// A snapshot's decode cache is lazy and capped: holding many snapshots costs nothing until one
+/// reads, and one that reads everything keeps at most its budget.
+#[test]
+fn a_snapshot_cache_is_empty_until_it_reads_and_never_passes_its_budget() {
+    use tililix_engine::storage::MIN_CACHE_BYTES;
+    let mut rig = rig_with_blocks();
+    let snaps: Vec<_> = (0..64).map(|_| rig.s.history()).collect();
+    assert!(snaps.iter().all(|s| s.cache_stats().bytes == 0));
+    let s = &snaps[0];
+    for raw in s.first_line().get()..s.sealed_end().get() {
+        let _ = s.line(history_support::id_at(raw)).unwrap();
+    }
+    let st = s.cache_stats();
+    assert!(st.decodes > 0 && st.bytes > 0);
+    assert!(st.bytes <= MIN_CACHE_BYTES, "{} bytes", st.bytes);
+    assert!(snaps[1..].iter().all(|s| s.cache_stats().bytes == 0));
+}
+
 /// Catches: a block born after a snapshot counted as held by it when the tail is cut back: the
 /// snapshot never saw that block, so nothing is kept alive for it.
 #[test]

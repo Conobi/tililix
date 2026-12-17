@@ -28,8 +28,6 @@ impl ReplyOut for ReplyQueue {
 
 /// Most capability entries a host table holds.
 pub(crate) const MAX_TCAP_ENTRIES: usize = 512;
-/// Most names one XTGETTCAP request is answered for; the rest are dropped.
-pub(crate) const MAX_TCAP_NAMES_PER_REQUEST: usize = 64;
 
 /// The capabilities XTGETTCAP can answer: names and values the host chose, never request bytes.
 #[derive(Clone, Debug, Default)]
@@ -83,6 +81,8 @@ pub(crate) struct HostFacts {
     pub(crate) tcap: TcapTable,
     pub(crate) scheme: Scheme,
     pub(crate) visible: bool,
+    /// Whether the pane has the keyboard, for the report DECSET 1004 answers with.
+    pub(crate) focused: bool,
     pub(crate) cell_px: (u32, u32),
 }
 
@@ -98,6 +98,7 @@ impl HostFacts {
             tcap: TcapTable::new(terminfo_name),
             scheme: Scheme::Dark,
             visible: true,
+            focused: false,
             cell_px: (0, 0),
         }
     }
@@ -215,10 +216,11 @@ fn decrqss(term: &Term, kind: DecrqssKind) -> DecrqssReply {
     }
 }
 
-/// XTGETTCAP: one reply per requested name, at most [`MAX_TCAP_NAMES_PER_REQUEST`]. A hit carries the
+/// XTGETTCAP: one reply per requested name, as many as the request carries (the string budget bounds that,
+/// the reply queue's cap bounds the answers). A hit carries the
 /// table's own name and value; a miss or a malformed name carries nothing of the request.
 fn xtgettcap(facts: &HostFacts, out: &mut dyn ReplyOut, names: TcapNames<'_>) {
-    for request in names.iter().take(MAX_TCAP_NAMES_PER_REQUEST) {
+    for request in names.iter() {
         match request.name().and_then(|name| facts.tcap.lookup(name)) {
             Some((name, value)) => out.reply(Reply::TcapFound { name, value }),
             None => out.reply(Reply::TcapMissing),

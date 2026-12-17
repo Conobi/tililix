@@ -32,7 +32,7 @@ pub type SelectionSpan = ((usize, usize), (usize, usize));
 /// Same shape as [`SelectionSpan`], for a span of any origin.
 pub type CellSpan = SelectionSpan;
 
-pub use locals::{FrameLocals, LOCAL_CLUSTER_BYTES_MAX, LOCAL_LINKS_MAX};
+pub use locals::{FrameLocals, LOCAL_CLUSTER_BYTES_MAX, LOCAL_LINKS_MAX, LOCAL_LINK_BYTES_MAX};
 pub(crate) use numbers::live_row_of;
 pub use numbers::Viewport;
 pub use rows::{Built, Counts, FrameRows};
@@ -100,6 +100,8 @@ pub(crate) struct ViewState {
     pub(crate) keyed_all: bool,
     /// Scratch: one key per live row, for placing Kitty images in a scrolled view.
     pub(crate) live_keys: Vec<RowKey>,
+    /// A read error the next fill reports after it ran (tests of the failure rows).
+    pub(crate) fault: Option<crate::storage::ReadError>,
 }
 
 impl Default for ViewState {
@@ -124,6 +126,7 @@ impl Default for ViewState {
             keyed_generation: None,
             keyed_all: false,
             live_keys: Vec::new(),
+            fault: None,
         }
     }
 }

@@ -88,6 +88,7 @@ fn switch(
     term.state_mut(to).charsets = charsets;
     term.active = to;
     screens.switch_to(to);
+    hook.screen_left(from);
     if from == ScreenKey::Alternate {
         hook.alternate_released(screens.get_mut(ScreenKey::Alternate));
     }
@@ -174,6 +175,9 @@ impl ModeHost for ModeFollower<'_> {
                 mode: Mode::ReportVisibility,
                 on: true,
             } => self.out.reply(Reply::Visibility(self.facts.visible)),
+            FollowUp::FocusEnabled => self.out.reply(Reply::Focus {
+                gained: self.facts.focused,
+            }),
             FollowUp::SizeReports(false) | FollowUp::Notifications { .. } => {}
         }
     }

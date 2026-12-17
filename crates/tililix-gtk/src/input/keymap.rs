@@ -288,6 +288,21 @@ mod tests {
     use super::*;
     use tililix_vt::ffi;
 
+    /// The host reports Caps Lock but never Num Lock: GDK has no portable Num Lock mask (Mod2 (bit 4) is
+    /// only conventionally it), and the libghostty path never sent bit 128 either.
+    /// Catches: Mod2 silently becoming a modifier the reference never reported.
+    #[test]
+    fn caps_lock_is_reported_and_num_lock_is_not() {
+        assert_eq!(
+            mods_from_gdk(gdk::ModifierType::LOCK_MASK, 0),
+            Mods::CAPS_LOCK
+        );
+        assert_eq!(
+            mods_from_gdk(gdk::ModifierType::from_bits_retain(1 << 4), 0),
+            Mods::default()
+        );
+    }
+
     /// Hardware keycodes the old mapping refines: the numpad, the right-hand modifiers, and
     /// ones it ignores.
     const KEYCODES: [u32; 12] = [0, 38, 62, 63, 79, 87, 104, 105, 106, 108, 125, 134];

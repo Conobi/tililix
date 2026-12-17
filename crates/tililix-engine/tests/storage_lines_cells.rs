@@ -48,6 +48,48 @@ fn read_cells_returns_the_text_between_two_positions_with_newlines_between_lines
     );
 }
 
+/// Catches: the trailing-space trim running on each piece of an over-long line, so the spaces
+/// exactly at a cut (interior spaces of the line) are lost from copied text.
+#[test]
+fn read_cells_keeps_the_spaces_at_the_cut_of_an_over_long_line() {
+    use tililix_engine::storage::FreezeLimits;
+    let mut rig = Rig::new(4, 40).small_blocks(8);
+    let limits = FreezeLimits {
+        max_line_bytes: 520,
+        ..*rig.s.frozen().limits()
+    };
+    rig.s.frozen_mut().set_limits(limits);
+    rig.line(&format!("{}{}tail", "a".repeat(515), " ".repeat(10)));
+    rig.lines(10, "z");
+    rig.s.settle(&rig.t);
+    let snap = rig.s.history();
+    let f = snap.first_line();
+    let last = Pos {
+        line: f.saturating_add(1),
+        off: 100,
+    };
+    let mut out = String::new();
+    snap.read_cells(
+        Pos { line: f, off: 0 },
+        last,
+        &lim(),
+        LineResume::default(),
+        &mut BlockCache::new(DEFAULT_CACHE_BYTES),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        out,
+        format!(
+            "{}{}\n{}tail",
+            "a".repeat(515),
+            " ".repeat(5),
+            " ".repeat(5)
+        ),
+        "five spaces end the first piece and five start the second"
+    );
+}
+
 /// Catches: a copy that starts or ends inside a wide cluster and returns half of it.
 #[test]
 fn read_cells_widens_to_whole_clusters() {

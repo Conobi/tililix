@@ -5,16 +5,37 @@
 //! of anchor rows crosses the crate boundary, in a live view and in a scrolled one.
 
 use super::{Frame, FrameRow, RowKind, KITTY_LOCATE_MAX};
+use crate::graphics::display::geometry::grid_size;
 use crate::graphics::placement::Anchored;
 use crate::graphics::resolve::ViewLocator;
 use crate::graphics::scanner::{placeholder_cell, PlaceholderCell};
 use crate::graphics::store::port::Anchor;
-use crate::graphics::store::GraphicsState;
+use crate::graphics::store::{GraphicsState, ImageStore};
 use crate::readers::view::FrameLocals;
 use crate::storage::wrap::row_col_of;
 use crate::storage::{
-    AboveScan, AnchorState, RowKey, Screen, TableSnapshot, ViewTop, ROWS_ABOVE_CAP,
+    AboveScan, AnchorState, LineId, Pos, RowKey, Screen, TableSnapshot, ViewTop, ROWS_ABOVE_CAP,
 };
+
+/// Links of a relative-placement chain a root can be away from the placement shown (spec depth).
+const CHAIN_DEPTH_MAX: u64 = 8;
+
+/// How far above a window a placement can still reach into it, in rows: the tallest placement
+/// plus the vertical offsets of a whole relative chain. Anything farther is not a candidate.
+fn reach_rows(store: &ImageStore, cell: (u32, u32)) -> u64 {
+    let (mut tallest, mut offset) = (0_u64, 0_u64);
+    for (key, p) in store.index.iter() {
+        if let Some(image) = store.image(key.image) {
+            let data = image.data();
+            let rows = grid_size(&p.geometry, data.width, data.height, cell).1;
+            tallest = tallest.max(u64::from(rows));
+        }
+        if let Anchored::Relative { dv, .. } = p.anchored {
+            offset = offset.max(u64::from(dv.unsigned_abs()));
+        }
+    }
+    tallest.saturating_add(offset.saturating_mul(CHAIN_DEPTH_MAX))
+}
 
 /// The frame's own rows as a view: placeholders come from the cells, fixed placements are
 /// located from the screen's anchors.
@@ -34,10 +55,20 @@ struct FrameLocator<'a> {
     live: &'a [RowKey],
     /// The rows hold the view this capture shows (a viewport frame fills its rows later).
     rows_current: bool,
+    /// Lines walked above the grid that this capture may still pay for.
     budget: usize,
     /// Shared by every lookup of this capture: each wrapped line is walked once.
     scan: AboveScan,
     locates: u32,
+    /// Walks refused for want of budget: placements a bigger budget would have placed.
+    refused: u32,
+    /// The oldest line an anchor can have and still reach the window (see [`reach_rows`]).
+    lowest_line: u64,
+    /// The first line that can hold an anchor at all.
+    first_line: LineId,
+    /// Anchors that can reach the window, with their positions, sorted by anchor; built on the
+    /// first lookup from the storage anchor queries, so hidden placements cost no lookup.
+    candidates: Option<Vec<(Anchor, Pos)>>,
 }
 
 fn mix(acc: u64, v: u64) -> u64 {
@@ -45,6 +76,30 @@ fn mix(acc: u64, v: u64) -> u64 {
 }
 
 impl FrameLocator<'_> {
+    /// The position of `anchor` when it can reach the window; `None` when it is dropped or far
+    /// beyond any placement's reach.
+    fn candidate(&mut self, anchor: Anchor) -> Option<Pos> {
+        if self.candidates.is_none() {
+            let mut found = Vec::new();
+            let end = Pos {
+                line: LineId::ORIGIN.saturating_add(u64::MAX),
+                off: u32::MAX,
+            };
+            let start = Pos {
+                line: self.first_line,
+                off: 0,
+            };
+            self.screen.anchors_in_lines(start..end, &mut found);
+            let lowest = self.lowest_line;
+            found.retain(|(_, pos)| pos.line.get() >= lowest);
+            found.sort_unstable_by_key(|(a, _)| *a);
+            self.candidates = Some(found);
+        }
+        let found = self.candidates.as_deref()?;
+        let at = found.binary_search_by_key(&anchor, |(a, _)| *a).ok()?;
+        found.get(at).map(|(_, pos)| *pos)
+    }
+
     /// The live row holding `pos`, with the column in it.
     fn live_cell(&self, line: u64, off: u32) -> Option<(usize, u32)> {
         let at = self
@@ -70,21 +125,19 @@ impl ViewLocator for FrameLocator<'_> {
         self.epoch
     }
     fn locate(&mut self, anchor: Anchor) -> Option<(i32, u16)> {
-        if self.budget == 0 {
-            return None;
-        }
-        self.budget = self.budget.saturating_sub(1);
-        self.locates = self.locates.saturating_add(1);
         let origin = self.origin?;
-        let pos = match self.screen.anchor_pos(anchor) {
-            AnchorState::At(p) | AnchorState::Clamped(p) => p,
-            AnchorState::Dropped(_) => return None,
-        };
+        let pos = self.candidate(anchor)?;
+        self.locates = self.locates.saturating_add(1);
         let clamp = |v: i64| i32::try_from(v).ok();
         if let Some((row, col)) = self.live_cell(pos.line.get(), pos.off) {
             let row = origin.checked_add(i64::try_from(row).ok()?)?;
             return Some((clamp(row)?, u16::try_from(col).unwrap_or(u16::MAX)));
         }
+        if self.budget == 0 {
+            self.refused = self.refused.saturating_add(1);
+            return None;
+        }
+        self.budget = self.budget.saturating_sub(1);
         let up = self.screen.rows_above_live_with(&mut self.scan, anchor)?;
         if up == 0 || up >= ROWS_ABOVE_CAP {
             return None;
@@ -204,6 +257,19 @@ impl Frame {
         };
         let rows_current = !scrolled || self.view.rows_match;
         let hs = screen.history_state();
+        let cell = self.cell_px;
+        let reach = match self.reach {
+            Some((mutations, at, rows))
+                if mutations == graphics.images.mutations() && at == cell =>
+            {
+                rows
+            }
+            _ => {
+                let rows = reach_rows(&graphics.images, cell);
+                self.reach = Some((graphics.images.mutations(), cell, rows));
+                rows
+            }
+        };
         let Frame {
             rows,
             keys,
@@ -262,9 +328,18 @@ impl Frame {
                     budget: KITTY_LOCATE_MAX,
                     scan: AboveScan::default(),
                     locates: 0,
+                    refused: 0,
+                    lowest_line: live.first().map_or(0, |k| k.line.get()).saturating_sub(
+                        u64::try_from(origin.unwrap_or(0).max(0))
+                            .unwrap_or(0)
+                            .saturating_add(reach),
+                    ),
+                    first_line: hs.first_line,
+                    candidates: None,
                 };
                 let rebuilt = graphics.resolve(&mut own, kitty).unwrap_or(false);
                 report.locate_walks = report.locate_walks.max(own.scan.walks());
+                report.locate_refused = report.locate_refused.max(own.refused);
                 (rebuilt, own.locates)
             }
         };

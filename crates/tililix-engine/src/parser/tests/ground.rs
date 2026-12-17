@@ -208,3 +208,121 @@ fn a_stop_inside_a_run_returns_the_end_of_the_piece() {
     );
     assert_eq!(rest.events, [text("cd")]);
 }
+
+/// Deterministic xorshift generator, so a failure names its seed.
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+/// Valid scalars, truncated and overlong forms, surrogates, out-of-range leads, stray continuations, `FF`.
+const FRAGMENTS: [&[u8]; 20] = [
+    b"a",
+    b"hello ",
+    "é".as_bytes(),
+    "€".as_bytes(),
+    "😀".as_bytes(),
+    "世".as_bytes(),
+    b"\xC3",
+    b"\xE2\x82",
+    b"\xF0\x9F\x98",
+    b"\xC0\x80",
+    b"\xE0\x80\x80",
+    b"\xF0\x80\x80\x80",
+    b"\xED\xA0\x80",
+    b"\xF4\x90\x80\x80",
+    b"\xFF",
+    b"\xFF",
+    b"\x80",
+    b"\xBF",
+    b"\xC2\x85",
+    b"\xF8\x88\x80\x80\x80",
+];
+
+fn random_bytes(rng: &mut Rng) -> Vec<u8> {
+    let target = 16 + rng.below(180);
+    let mut out = Vec::new();
+    while out.len() < target {
+        out.extend_from_slice(FRAGMENTS[rng.below(FRAGMENTS.len())]);
+    }
+    out
+}
+
+/// Text after feeding `bytes` plus a flushing LF in the given chunks.
+fn ours_chunked(chunks: &[&[u8]]) -> String {
+    let (events, _) = run_chunks::<32>(chunks, &ValidatedLimits::DEFAULT);
+    let mut out = String::new();
+    for event in normalise(events) {
+        match event {
+            Ev::Text(t) => out.push_str(&t),
+            Ev::Control(10) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    out
+}
+
+#[test]
+fn long_random_utf8_matches_the_lossy_oracle() {
+    let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+    for case in 0..20_000 {
+        let bytes = random_bytes(&mut rng);
+        assert_eq!(ours(&bytes), oracle(&bytes), "case {case}: {bytes:02x?}");
+    }
+}
+
+#[test]
+fn long_random_utf8_is_the_same_split_at_every_offset() {
+    for seed in 1..=6u64 {
+        let mut rng = Rng(seed.wrapping_mul(0xD1B5_4A32_D192_ED03) | 1);
+        let mut bytes = random_bytes(&mut rng);
+        bytes.push(b'\n');
+        let expected = oracle(&bytes[..bytes.len() - 1]);
+        for cut in 0..=bytes.len() {
+            let got = ours_chunked(&[&bytes[..cut], &bytes[cut..]]);
+            assert_eq!(got, expected, "seed {seed} cut {cut}: {bytes:02x?}");
+        }
+    }
+}
+
+/// Bytes the validators examined while one feed of `bytes` ran.
+fn validated_bytes(bytes: &[u8]) -> u64 {
+    crate::parser::text::VALIDATED_BYTES.with(|c| c.set(0));
+    let mut sink = Rec::default();
+    let mut parser = crate::parser::Parser::new();
+    parser.feed(bytes, &ValidatedLimits::DEFAULT, &mut sink);
+    crate::parser::text::VALIDATED_BYTES.with(|c| c.get())
+}
+
+/// At most this many validator bytes per input byte: one `simdutf8` pass plus one `std` pass, plus the
+/// re-validated valid head, with slack.
+const VALIDATED_PER_INPUT_BYTE: u64 = 4;
+
+#[test]
+fn validation_work_is_linear_on_invalid_utf8() {
+    for n in [4 << 10, 64 << 10] {
+        let floods: [(&str, Vec<u8>); 2] = [
+            ("FF", vec![0xFF; n]),
+            ("FF a", [0xFFu8, b'a'].repeat(n / 2)),
+        ];
+        for (name, bytes) in floods {
+            let work = validated_bytes(&bytes);
+            println!("{name} x {n}: {work} validator bytes");
+            assert!(
+                work <= VALIDATED_PER_INPUT_BYTE * bytes.len() as u64,
+                "{name} x {n}: {work} validator bytes for {} input bytes",
+                bytes.len()
+            );
+        }
+    }
+}

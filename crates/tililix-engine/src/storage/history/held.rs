@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 use super::view::SnapshotShared;
 use crate::sync::{Arc, Weak};
 
-/// Live snapshots tracked at most; registering one more revokes the oldest.
+/// Live snapshots tracked at most; registering one more revokes the oldest. Dropped and
+/// revoked snapshots do not count.
 pub const MAX_LIVE_SNAPSHOTS: usize = 4096;
 /// Default cap on bytes only snapshots hold, per pane.
 pub const DEFAULT_MAX_HELD_BYTES: u64 = 64 << 20;
@@ -51,14 +52,15 @@ impl Held {
         self.settle();
     }
 
-    /// Tracks a new snapshot; past the count cap the oldest live one is revoked, never `s`.
+    /// Tracks a new snapshot; past the count cap the dead entries go first, and only if that is
+    /// not enough is the oldest live one revoked, never `s`.
     pub(crate) fn register(&mut self, s: &Arc<SnapshotShared>) {
         self.live.push_back(Arc::downgrade(s));
+        if self.live.len() > MAX_LIVE_SNAPSHOTS {
+            self.live
+                .retain(|w| w.upgrade().is_some_and(|s| !s.is_revoked()));
+        }
         while self.live.len() > MAX_LIVE_SNAPSHOTS {
-            self.drop_dead_front();
-            if self.live.len() <= MAX_LIVE_SNAPSHOTS {
-                break;
-            }
             if let Some(victim) = self.live.pop_front().and_then(|w| w.upgrade()) {
                 victim.revoke();
                 self.revoked = self.revoked.saturating_add(1);
@@ -77,12 +79,18 @@ impl Held {
         }
     }
 
-    fn newest_taken_at(&self) -> Option<u64> {
-        self.live
-            .iter()
-            .rev()
-            .find_map(|w| w.upgrade().filter(|s| !s.is_revoked()))
-            .map(|s| s.taken_at)
+    /// Taken-at of the newest live snapshot. Dead entries at the back are popped on the way, so
+    /// the scan is amortised O(1) per snapshot, not O(4096) per block that leaves.
+    fn newest_taken_at(&mut self) -> Option<u64> {
+        while let Some(back) = self.live.back() {
+            match back.upgrade() {
+                Some(s) if !s.is_revoked() => return Some(s.taken_at),
+                _ => {
+                    self.live.pop_back();
+                }
+            }
+        }
+        None
     }
 
     /// A block born in view `born` left the list; the next publish (`left_at`) no longer holds

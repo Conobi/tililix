@@ -10,7 +10,9 @@ use crate::graphics::store::port::AnchorEvent;
 use crate::input::MouseTracking;
 use crate::readers::frame::{FrameInputs, FrameModes, SideState};
 use crate::storage::batch::{MaintainBudget, MaintainReport, WorkRemaining};
-use crate::storage::{ClearEpoch, EventFlags, HistorySnapshot, Notice, ScreenKey, ViewTop};
+use crate::storage::{
+    AnchorState, ClearEpoch, EventFlags, HistorySnapshot, Notice, ScreenKey, ViewTop,
+};
 
 /// An anchor event with the screen it came from; an `Anchor` itself carries no screen id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,9 +116,19 @@ impl Engine {
         m.graphics.set_limit(bytes, &mut m.screens);
     }
 
-    /// Where the view starts.
+    /// Where the view starts; `Follow` as soon as its anchor is dropped, before the host drains the events.
     pub fn view_top(&self) -> ViewTop {
-        self.m.view
+        match self.m.view {
+            ViewTop::At(a)
+                if matches!(
+                    self.m.screens.get(ScreenKey::Primary).anchor_pos(a),
+                    AnchorState::Dropped(_)
+                ) =>
+            {
+                ViewTop::Follow
+            }
+            view => view,
+        }
     }
 
     /// Everything one frame capture reads, borrowed from the active screen.

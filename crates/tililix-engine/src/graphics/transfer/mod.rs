@@ -62,6 +62,14 @@ pub trait TransmitStore: Evictor {
     /// `meter` is the loader's work meter, for the store's own bounded work.
     fn store(&mut self, t: Transmitted, meter: &mut WorkMeter) -> KittyMessage;
 
+    /// Keeps the image an `a=f` edits (by id, else by number) out of the evictions of its own
+    /// staging charge until [`TransmitStore::unpin`]: room is refused (`ENOSPC`), never made by
+    /// removing the image the frame belongs to. Default: nothing is pinned.
+    fn pin(&mut self, _image_id: u32, _image_number: u32) {}
+
+    /// Ends [`TransmitStore::pin`].
+    fn unpin(&mut self) {}
+
     /// The image and frame number the last `a=f` produced, once; `None` for anything else.
     fn take_frame_reply(&mut self) -> Option<crate::graphics::animation::FrameReply> {
         None
@@ -240,15 +248,31 @@ impl Transfers {
         self.pending.as_ref().map(|p| p.id)
     }
 
-    /// Counts `n` bytes of APC input: earns work credit and ages a loading transfer.
+    /// Bytes of input counted for aging a loading transfer.
+    pub fn input_seen(&self) -> u64 {
+        self.input_seen
+    }
+
+    /// Counts `n` bytes of APC input fed straight to the loader: earns work credit and ages a
+    /// loading transfer. A facade that counts its whole feed uses [`Transfers::earn`] instead.
     pub fn on_apc_bytes(&mut self, n: u64) {
+        self.earn(n);
+        self.note_input(n);
+    }
+
+    /// Earns work credit for `n` APC bytes, once, as they are consumed.
+    pub fn earn(&mut self, n: u64) {
         self.meter.on_apc_bytes(n);
+    }
+
+    /// Ages a loading transfer by `n` bytes of input, whatever they are.
+    pub fn note_input(&mut self, n: u64) {
         self.input_seen = self.input_seen.saturating_add(n);
     }
 
-    /// Counts `n` bytes of input that was not APC (the facade's exact count).
-    pub fn note_other_input(&mut self, n: u64) {
-        self.input_seen = self.input_seen.saturating_add(n);
+    /// Takes back `n` bytes counted by [`Transfers::note_input`] that a suspended feed did not consume.
+    pub fn forget_input(&mut self, n: u64) {
+        self.input_seen = self.input_seen.saturating_sub(n);
     }
 
     /// At the `Begin` of an APC: drops a loading transfer older than [`LOAD_STALE_BYTES`] of input.
@@ -423,11 +447,19 @@ impl Transfers {
         bytes: &[u8],
         cx: &mut LoadCx<'_>,
     ) -> Result<(), Fail> {
+        let frame = matches!(stage.plan.purpose, Purpose::Frame(_));
+        if frame {
+            cx.store
+                .pin(stage.plan.ids.image_id, stage.plan.ids.image_number);
+        }
         let mut charger = cx.charger();
         let result = stage
             .staged
             .feed(bytes, &stage.plan, &mut charger, self.params);
         self.stats.evictions = self.stats.evictions.saturating_add(charger.evictions());
+        if frame {
+            cx.store.unpin();
+        }
         result
     }
 

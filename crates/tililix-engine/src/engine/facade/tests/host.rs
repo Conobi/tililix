@@ -35,3 +35,26 @@ fn the_product_texts_are_valid_host_text() {
     assert_eq!(c.xtversion.as_str(), "tililix 1");
     assert!(c.answerback.is_empty());
 }
+
+#[test]
+fn a_zero_side_becomes_one_in_both_constructors() {
+    for (rows, cols) in [(0u16, 0u16), (0, 5), (3, 0)] {
+        let size = Size { rows, cols };
+        let want = Size {
+            rows: rows.max(1),
+            cols: cols.max(1),
+        };
+        let mut cfg = HostConfig::product(size);
+        cfg.size = size;
+        let info = HostInfo::new(cfg).expect("host");
+        assert_eq!(info.size(), want, "HostInfo {rows}x{cols}");
+        let mut e = Engine::new(info, ValidatedLimits::DEFAULT);
+        assert_eq!(e.m.term.size, want, "Engine::new {rows}x{cols}");
+        assert_eq!(e.m.screens.get(ScreenKey::Primary).grid().size(), want);
+        let e2 = Engine::with_config(EngineConfig::new(size)).expect("engine");
+        assert_eq!(e2.m.term.size, want, "with_config {rows}x{cols}");
+        let mut fx = Effects::new(DrainBudget::DEFAULT);
+        e.feed(b"ab\r\ncd\x1b[2J\x1b[?1049h\x1b[5;5Hx", &mut fx);
+        assert_eq!(e.m.term.invariants(&e.m.screens), Ok(()));
+    }
+}

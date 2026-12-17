@@ -209,6 +209,15 @@ pub enum ChargeKind {
 }
 
 impl ChargeKind {
+    /// Whether the charge is a whole transfer's bytes, which one transfer may not hold above its cap
+    /// whichever medium they came by.
+    const fn is_transfer(self) -> bool {
+        matches!(
+            self,
+            ChargeKind::Upload | ChargeKind::DecodeInput | ChargeKind::FileRead
+        )
+    }
+
     const fn is_in_flight(self) -> bool {
         matches!(
             self,
@@ -536,7 +545,7 @@ impl<'a> Charger<'a> {
         total > self.pool.limit
             || total > self.pane.screen_limit(self.screen)
             || (lease.in_flight && total > self.pane.in_flight_limit)
-            || (lease.kind == ChargeKind::Upload && total > self.pane.transfer_limit)
+            || (lease.kind.is_transfer() && total > self.pane.transfer_limit)
     }
 
     fn evict_one(&mut self) -> bool {

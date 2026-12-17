@@ -3,11 +3,15 @@
 mod apply;
 mod calls;
 mod cold;
+mod credit;
 mod getters;
 mod history;
 mod hook;
 mod host;
+mod loading;
 mod port;
+mod properties;
+mod refusals;
 mod streams;
 
 use crate::clipboard::ClipboardPolicy;
@@ -49,7 +53,7 @@ pub(crate) fn graphics_engine_with_pool(rows: u16, cols: u16, pool_bytes: u64) -
     graphics_engine_with_limits(rows, cols, limits)
 }
 
-fn graphics_engine_with_limits(rows: u16, cols: u16, limits: GraphicsLimits) -> Engine {
+pub(crate) fn graphics_engine_with_limits(rows: u16, cols: u16, limits: GraphicsLimits) -> Engine {
     let limits = limits.validated().expect("valid limits");
     let mut cfg = HostConfig::product(Size { rows, cols });
     cfg.graphics = Some(GraphicsConfig::new(

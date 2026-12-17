@@ -177,7 +177,8 @@ mod tests {
     fn unicode_tables_fit_in_budget() {
         let bytes = std::mem::size_of_val(&STAGE1)
             + std::mem::size_of_val(&STAGE2)
-            + std::mem::size_of_val(&STAGE3);
+            + std::mem::size_of_val(&STAGE3)
+            + super::super::grapheme_break::TABLE_BYTES;
         assert!(bytes <= 64 * 1024, "{bytes} bytes");
     }
 
