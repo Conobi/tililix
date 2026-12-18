@@ -3,6 +3,7 @@
 use crate::storage::cell::{Cell, Wide};
 use crate::storage::grid::RowFlags;
 use crate::storage::resize::place::{place_cells, PlacedRow};
+use crate::storage::tables::Tables;
 
 /// One old live row, copied out of the grid.
 #[derive(Clone, Debug)]
@@ -38,9 +39,9 @@ pub(crate) struct Logical {
 }
 
 /// Groups rows into logical lines by the `wrap` flag. A spacer head ending a wrapped row is
-/// padding and is dropped; the last row of a line loses its trailing empty cells. A `no_reflow`
-/// row is a line of its own whatever its flags say.
-pub(crate) fn collect_lines(rows: &[SrcRow]) -> Vec<Logical> {
+/// padding and is dropped; the last row of a line loses its trailing empty cells
+/// ([`Cell::is_empty`]). A `no_reflow` row is a line of its own whatever its flags say.
+pub(crate) fn collect_lines(rows: &[SrcRow], tables: &Tables) -> Vec<Logical> {
     let mut out: Vec<Logical> = Vec::new();
     let mut open = false;
     for r in rows {
@@ -65,7 +66,7 @@ pub(crate) fn collect_lines(rows: &[SrcRow]) -> Vec<Logical> {
             while take > 0
                 && r.cells
                     .get(take.saturating_sub(1))
-                    .is_some_and(|c| *c == Cell::EMPTY)
+                    .is_some_and(|c| c.is_empty(tables))
             {
                 take = take.saturating_sub(1);
             }
@@ -167,6 +168,9 @@ mod tests {
             flags: RowFlags::EMPTY,
         }
     }
+    fn tables() -> Tables {
+        Tables::new(crate::storage::budget::TableBudgets::default(), 1)
+    }
     fn text(rows: &[crate::storage::resize::PlacedRow]) -> Vec<String> {
         rows.iter()
             .map(|r| {
@@ -187,7 +191,7 @@ mod tests {
             row("de", 3, false, true),
             row("x", 3, false, false),
         ];
-        let lines = collect_lines(&rows);
+        let lines = collect_lines(&rows, &tables());
         assert_eq!(lines.len(), 2);
         assert_eq!(
             lines[0].cells.len(),
@@ -218,7 +222,7 @@ mod tests {
             no_reflow: false,
             flags: RowFlags::EMPTY,
         };
-        let lines = collect_lines(&[first, wide]);
+        let lines = collect_lines(&[first, wide], &tables());
         assert_eq!(lines[0].cells.len(), 4, "a b wide tail");
         assert_eq!(lines[0].row_starts, [0, 2]);
     }
@@ -228,7 +232,7 @@ mod tests {
         let mut a = row("abc", 3, true, false);
         a.no_reflow = true;
         let b = row("de", 3, false, true);
-        let lines = collect_lines(&[a, b]);
+        let lines = collect_lines(&[a, b], &tables());
         assert_eq!(lines.len(), 2);
         assert!(lines[0].no_reflow && !lines[1].no_reflow);
     }
@@ -236,10 +240,13 @@ mod tests {
     #[test]
     fn narrowing_and_widening_round_trip_the_text() {
         let rows = vec![row("hello wo", 8, true, false), row("rld", 8, false, true)];
-        let lines = collect_lines(&rows);
+        let lines = collect_lines(&rows, &tables());
         let narrow = place_line(&lines[0], 5);
         assert_eq!(text(&narrow), ["hello", " worl", "d"]);
-        let back = collect_lines(&narrow.iter().map(SrcRow::from_placed).collect::<Vec<_>>());
+        let back = collect_lines(
+            &narrow.iter().map(SrcRow::from_placed).collect::<Vec<_>>(),
+            &tables(),
+        );
         assert_eq!(back[0].cells, lines[0].cells);
     }
 
@@ -247,7 +254,7 @@ mod tests {
     fn a_no_reflow_line_is_cut_or_padded_never_wrapped() {
         let mut r = row("abcdefgh", 8, false, false);
         r.no_reflow = true;
-        let lines = collect_lines(&[r]);
+        let lines = collect_lines(&[r], &tables());
         let rows = place_line(&lines[0], 4);
         assert_eq!(text(&rows), ["abcd"]);
         assert!(!rows[0].wrap);

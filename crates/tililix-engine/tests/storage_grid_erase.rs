@@ -52,7 +52,7 @@ fn erase_cells_blanks_the_range_with_the_fill_style() {
         (c.scalar(), c.style(), c.wide(), c.protected()),
         (None, s, Wide::Narrow, false)
     );
-    assert!(g.row_flags(0).styled());
+    assert!(g.hint_flags(0).styled());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -108,13 +108,13 @@ fn erase_through_the_last_column_clears_wrap_and_from_column_zero_clears_continu
     let epoch = g.live_epoch();
     g.erase_cells(0, 2..5, Fill::BLANK);
     assert!(
-        g.row_flags(0).wrap() && g.row_flags(0).wrap_continuation(),
+        g.hint_flags(0).wrap() && g.hint_flags(0).wrap_continuation(),
         "a middle erase keeps both"
     );
     g.erase_cells(0, 0..2, Fill::BLANK);
-    assert!(g.row_flags(0).wrap() && !g.row_flags(0).wrap_continuation());
+    assert!(g.hint_flags(0).wrap() && !g.hint_flags(0).wrap_continuation());
     g.erase_cells(0, 5..99, Fill::BLANK);
-    assert!(!g.row_flags(0).wrap());
+    assert!(!g.hint_flags(0).wrap());
     assert_eq!(
         g.live_epoch(),
         epoch + 2,
@@ -127,16 +127,16 @@ fn erase_inside_a_simple_row_clears_the_flag() {
     let mut g = grid(2, 8);
     let t = tables();
     filled(&mut g, 0, "abcdefgh");
-    assert!(g.row_flags(0).simple());
+    assert!(g.hint_flags(0).simple());
     g.erase_cells(0, 3..4, Fill::BLANK);
     assert!(
-        !g.row_flags(0).simple(),
+        !g.hint_flags(0).simple(),
         "even an erase to the default style"
     );
     assert_eq!(g.validate(&t), Ok(()));
     filled(&mut g, 1, "abc");
     g.erase_cells(1, 5..8, Fill::BLANK);
-    assert!(!g.row_flags(1).simple(), "even beyond the written text");
+    assert!(!g.hint_flags(1).simple(), "even beyond the written text");
 }
 
 #[test]
@@ -160,12 +160,12 @@ fn erase_rows_with_the_default_fill_makes_a_blank_simple_row_and_keeps_the_uid()
             && !row.flags.grapheme(),
         "wrap, no-reflow and the hints are gone"
     );
-    assert_eq!((row.uid, g.row_extent(0), g.row_text_style(0)), (uid, 0, D));
+    assert_eq!((row.uid, g.row_extent(0)), (uid, 0));
     assert_eq!(g.live_epoch(), epoch + 1, "the wrap flag went");
     assert_eq!(g.validate(&t), Ok(()));
     let _ = g.put_ascii(0, 0, b"zz", D, NONE);
     assert!(
-        g.row_flags(0).simple(),
+        g.hint_flags(0).simple(),
         "the next ASCII write keeps the blank SIMPLE row simple"
     );
 }
@@ -181,7 +181,7 @@ fn erase_rows_with_a_background_fill_is_a_styled_row_that_is_not_simple() {
             .row_cells(r)
             .iter()
             .all(|c| c.scalar().is_none() && c.style() == s));
-        assert!(!g.row_flags(r).simple() && g.row_flags(r).styled());
+        assert!(!g.hint_flags(r).simple() && g.hint_flags(r).styled());
         assert_eq!(g.row_extent(r), 6);
     }
     assert_eq!(g.stats().cells_copied, 12);
@@ -192,16 +192,16 @@ fn erase_rows_with_a_background_fill_is_a_styled_row_that_is_not_simple() {
 fn a_cleared_simple_flag_comes_back_only_through_erase_rows() {
     let mut g = grid(1, 6);
     let _ = g.put(0, 0, WIDE, 2, D, NONE);
-    assert!(!g.row_flags(0).simple());
+    assert!(!g.hint_flags(0).simple());
     let _ = g.put_ascii(0, 3, b"ab", D, NONE);
     assert!(
-        !g.row_flags(0).simple(),
+        !g.hint_flags(0).simple(),
         "put_ascii only keeps the flag, it never sets it"
     );
     g.erase_cells(0, 0..6, Fill::BLANK);
-    assert!(!g.row_flags(0).simple());
+    assert!(!g.hint_flags(0).simple());
     g.erase_rows(0..1, Fill::BLANK);
-    assert!(g.row_flags(0).simple());
+    assert!(g.hint_flags(0).simple());
 }
 
 #[test]
@@ -224,7 +224,7 @@ fn selective_erase_rows_acts_like_erase_cells_on_each_row() {
     );
     assert_eq!(text(&g, 0), "ab    ");
     assert!(
-        g.row_flags(0).no_reflow() && !g.row_flags(0).wrap(),
+        g.hint_flags(0).no_reflow() && !g.hint_flags(0).wrap(),
         "only the wrap flags go"
     );
     assert_eq!(g.validate(&t), Ok(()));
@@ -272,7 +272,7 @@ fn inserted_and_deleted_blanks_carry_the_fill_style() {
     assert_eq!(g.cell(0, 1).style(), s);
     g.delete_cells(0, 0, 1, 5, Fill::background(s));
     assert_eq!(g.cell(0, 5).style(), s);
-    assert!(g.row_flags(0).styled());
+    assert!(g.hint_flags(0).styled());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -340,7 +340,7 @@ fn insert_and_delete_clear_simple_set_the_extent_and_count_moves() {
     g.insert_cells(0, 0, 1, 7, Fill::BLANK);
     g.delete_cells(1, 0, 1, 7, Fill::BLANK);
     for r in 0..2 {
-        assert!(!g.row_flags(r).simple());
+        assert!(!g.hint_flags(r).simple());
         assert_eq!(g.row_extent(r), 8);
     }
     assert_eq!(g.stats().cells_moved, 14, "7 cells of each band");
@@ -355,7 +355,7 @@ fn a_spacer_head_never_travels_inside_a_row() {
     g.delete_cells(0, 0, 2, 5, Fill::BLANK);
     assert!(g.row_cells(0).iter().all(|c| c.wide() != Wide::SpacerHead));
     assert!(
-        g.row_flags(0).wrap(),
+        g.hint_flags(0).wrap(),
         "the wrap flag is the row's, not the cell's"
     );
     assert_eq!(g.validate(&t), Ok(()));

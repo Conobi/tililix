@@ -218,3 +218,13 @@ fn decstr_clears_a_stale_pending_wrap_on_the_inactive_screen_too() {
         "mutation: only the active screen is revalidated"
     );
 }
+
+#[test]
+fn decaln_fills_rows_wider_than_a_chunk_and_homes_the_cursor() {
+    let mut rig = crate::engine::rig::Rig::new(3, 300);
+    rig.feed(b"\x1b[31mabc\x1b[2;3H\x1b#8");
+    let full = "E".repeat(300);
+    assert_eq!(rig.rows_text(), [full.clone(), full.clone(), full]);
+    assert_eq!(rig.cursor(), (0, 0, false));
+    assert_eq!(rig.invariants(), Ok(()));
+}

@@ -79,7 +79,7 @@ impl Mirror {
             if stale {
                 self.rows.insert(
                     row.uid.get(),
-                    (row.changed_at, row.cells.to_vec(), row.flags),
+                    (row.changed_at, row.cells.to_vec(), row.flags.host_view()),
                 );
             }
         }
@@ -204,6 +204,18 @@ fn every_writer_that_changes_a_cell_stamps_its_row() {
             );
         }
     }
+}
+
+#[test]
+fn a_narrow_run_that_writes_nothing_stamps_no_row() {
+    let mut s = screen();
+    let seen = s.begin_capture();
+    let g = s.grid_mut();
+    // No narrow scalar to open with, an empty text, and a last column left of the start.
+    for (col, last, text) in [(0, 7, "世"), (0, 7, ""), (3, 2, "a")] {
+        assert_eq!(g.put_narrow_run(2, col, last, text, D, NONE).cells, 0);
+    }
+    assert!(!changed_since(g.live_row(2).unwrap().changed_at, seen));
 }
 
 #[test]

@@ -135,6 +135,11 @@ impl EngineSubject {
         &self.engine
     }
 
+    /// The engine under test, mutably: the digest recordings settle history before reading it.
+    pub fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.engine
+    }
+
     fn clipboard_answer(&self) -> Option<Option<ClipboardContents>> {
         match &self.policy {
             AnswerPolicy::Deny | AnswerPolicy::CancelAll => Some(None),

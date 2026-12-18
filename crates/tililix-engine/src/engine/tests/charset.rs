@@ -88,3 +88,33 @@ fn locking_gr_does_not_change_gl() {
         t
     });
 }
+
+#[test]
+fn prints_ascii_exactly_when_resolving_gives_ascii_and_changes_nothing() {
+    use CharsetId::{Ascii, British, DecSpecial};
+    let slots = [GSlot::G0, GSlot::G1, GSlot::G2, GSlot::G3];
+    let singles = [None].into_iter().chain(slots.map(Some));
+    let mut seen = [0u32; 2];
+    for single in singles {
+        for gl in slots {
+            for combo in 0..81_usize {
+                let mut st = CharsetState::default();
+                let mut rest = combo;
+                for slot in slots {
+                    let set = [Ascii, British, DecSpecial][rest % 3];
+                    rest /= 3;
+                    st.apply(CharsetOp::Designate { slot, set });
+                }
+                st.apply(CharsetOp::Lock { gl: true, slot: gl });
+                if let Some(slot) = single {
+                    st.apply(CharsetOp::Single(slot));
+                }
+                let mut probe = st;
+                let want = probe.resolve_for_print() == Ascii && probe == st;
+                assert_eq!(st.prints_ascii(), want, "{st:?}");
+                seen[usize::from(want)] += 1;
+            }
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0);
+}

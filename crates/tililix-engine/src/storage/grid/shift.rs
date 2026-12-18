@@ -82,11 +82,8 @@ impl Grid {
         if !flags.wrap() && !flags.wrap_continuation() {
             return;
         }
-        let last = self.size.cols.saturating_sub(1);
         if let Some(mut row) = self.row_mut(screen_row) {
-            if row.cell(last).wide() == Wide::SpacerHead {
-                row.set(last, Cell::EMPTY);
-            }
+            row.blank_head();
             row.update_flags(|f| f.with_wrap(false).with_wrap_continuation(false));
         }
     }
@@ -292,7 +289,7 @@ mod tests {
             .row_cells(2)
             .iter()
             .all(|c| c.style() == style && c.scalar().is_none()));
-        assert!((g.row_flags(2).styled(), g.row_flags(2).simple()) == (true, false));
+        assert!((g.raw_row_flags(2).styled(), g.raw_row_flags(2).simple()) == (true, false));
         assert_eq!((g.row_extent(2), g.stats().cells_copied), (4, 4));
     }
 
@@ -387,7 +384,7 @@ mod tests {
         assert_eq!(letter(&g, 3, 2), Some('d'), "below the region");
         assert_eq!(g.stats().cells_copied, 6, "two rows of three cells");
         assert_eq!(g.stats().rows_stamped, 3, "two copied rows and one blanked");
-        assert!(!g.row_flags(0).simple() && g.row_extent(0) == 6);
+        assert!(!g.raw_row_flags(0).simple() && g.row_extent(0) == 6);
     }
 
     #[test]

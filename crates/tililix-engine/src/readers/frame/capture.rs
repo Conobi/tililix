@@ -62,7 +62,7 @@ impl FrameRow {
         self.cells.extend_from_slice(source);
         self.cells.resize(cols, Cell::EMPTY);
         self.uid = Some(live.uid);
-        self.flags = live.flags;
+        self.flags = live.flags.host_view();
         self.kind = RowKind::Live;
         source.len()
     }

@@ -197,7 +197,7 @@ const fn slot_attr(code: u16, colour: SgrColour) -> SgrAttr {
 }
 
 /// The attribute of a code that takes no sub-parameter, if it is one.
-const fn simple(code: u16) -> Option<SgrAttr> {
+pub(crate) const fn simple(code: u16) -> Option<SgrAttr> {
     Some(match code {
         0 => SgrAttr::Reset,
         1 => SgrAttr::Bold(true),

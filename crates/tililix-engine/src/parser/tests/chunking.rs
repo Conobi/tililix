@@ -210,6 +210,15 @@ fn stop_exactness_on_realistic_input() {
     }
 }
 
+/// An intermediate between the last `;` and the final `u` leaves the parameter empty, so the Kitty keyboard forms
+/// still drop it, whole or byte by byte (libghostty's accumulator is untouched by intermediates).
+#[test]
+fn an_intermediate_after_an_empty_tail_still_drops_it_whole_or_cut() {
+    for bytes in [&b"\x1b[<; u"[..], b"\x1b[=5; u", b"\x1b[>;  u"] {
+        check_whole::<32>(bytes, &[vec![3], vec![4, 5]], &ValidatedLimits::DEFAULT);
+    }
+}
+
 // proptest's `prop_oneof!` expands to `std::sync::Arc`, which the engine lint list bans.
 #[allow(clippy::disallowed_types)]
 fn byte_strategy() -> impl Strategy<Value = u8> {

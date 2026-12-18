@@ -372,6 +372,52 @@ impl<'a> Printable<'a> {
     }
 }
 
+/// The first scalar of valid UTF-8 `bytes` and its length, when it is one column wide and can neither join the
+/// scalar before it nor be joined by another of this set: printable ASCII, U+00A0 to U+017F, the general
+/// punctuation U+2010 to U+2027, arrows, box drawing, blocks and geometric shapes up to U+25FC.
+// Inlined: the whole per-scalar cost of the narrow row writer.
+#[inline(always)]
+#[must_use]
+pub fn narrow_lone(bytes: &[u8]) -> Option<(char, usize)> {
+    match *bytes {
+        [b @ 0x20..=0x7E, ..] => Some((char::from(b), 1)),
+        [0xC2, b @ 0xA0..=0xBF, ..] => Some((char::from(b), 2)),
+        [lead @ 0xC3..=0xC5, b @ 0x80..=0xBF, ..] => {
+            let cp = (u32::from(lead & 0x1F) << 6) | u32::from(b & 0x3F);
+            char::from_u32(cp).map(|c| (c, 2))
+        }
+        [0xE2, m @ 0x80..=0xBF, l @ 0x80..=0xBF, ..] => {
+            let cp = 0x2000 | (u32::from(m & 0x3F) << 6) | u32::from(l & 0x3F);
+            matches!(cp, 0x2500..=0x25FC | 0x2010..=0x2027 | 0x2190..=0x21FF)
+                .then(|| char::from_u32(cp).map(|c| (c, 3)))
+                .flatten()
+        }
+        _ => None,
+    }
+}
+
+/// The seven lowest lanes of a word.
+const SEVEN: u64 = 0x00FF_FFFF_FFFF_FFFF;
+
+/// Whether the first seven bytes of `bytes` are all printable ASCII; false when fewer remain.
+// Inlined: one load and a few ALU ops where a span of printable ASCII may start inside a mixed run.
+#[inline(always)]
+#[must_use]
+pub fn starts_with_seven_printable(bytes: &[u8]) -> bool {
+    let w = match bytes.first_chunk::<8>() {
+        Some(b) => u64::from_le_bytes(*b),
+        None => {
+            // Short tail of the text: fewer than seven bytes cannot pass, whatever the padding.
+            let mut b = [0u8; 8];
+            for (d, s) in b.iter_mut().zip(bytes) {
+                *d = *s;
+            }
+            u64::from_le_bytes(b)
+        }
+    };
+    not_printable(w) & SEVEN == 0 && bytes.len() >= 7
+}
+
 /// Lane masks over eight bytes, little-endian. No lane of `m` exceeds 0x7F, so neither add below carries.
 const HIGH: u64 = 0x8080_8080_8080_8080;
 const LOW7: u64 = 0x7F7F_7F7F_7F7F_7F7F;

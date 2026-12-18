@@ -117,6 +117,12 @@ impl RowFlags {
         RowFlags((self.0 & !PROMPT_MASK) | value.wrapping_shl(PROMPT_SHIFT))
     }
 
+    /// What a reader may see: every engine-owned hint cleared, every host bit as stored.
+    #[must_use]
+    pub const fn host_view(self) -> RowFlags {
+        RowFlags(self.0 & !ENGINE_OWNED)
+    }
+
     /// `self`'s engine-owned bits with the host-settable bits of `other`.
     #[must_use]
     pub(crate) const fn with_settable_from(self, other: RowFlags) -> RowFlags {
@@ -181,6 +187,24 @@ mod tests {
             assert_eq!(RowFlags::from_bits(1 << bit), None, "bit {bit}");
         }
         assert!(RowFlags::from_bits(0x1FFF).is_some());
+    }
+
+    #[test]
+    fn host_view_clears_every_engine_owned_bit_and_keeps_every_host_bit() {
+        // Key mutation: a new engine bit is left out of ENGINE_OWNED (and so out of the mask).
+        assert_eq!(ENGINE_OWNED, 0x1D0C, "the six hints");
+        let all = RowFlags::from_bits(KNOWN).expect("every known bit is valid");
+        let view = all.host_view();
+        assert_eq!(view.bits() & ENGINE_OWNED, 0);
+        assert_eq!(view.bits(), KNOWN & !ENGINE_OWNED);
+        let host = WRAP
+            | WRAP_CONTINUATION
+            | (1 << PROMPT_SHIFT)
+            | KITTY_PLACEHOLDER
+            | NO_REFLOW
+            | LEGACY_WIDTH;
+        let marked = RowFlags::from_bits(host).expect("host bits are valid");
+        assert_eq!(marked.host_view(), marked, "host bits pass through");
     }
 
     #[test]

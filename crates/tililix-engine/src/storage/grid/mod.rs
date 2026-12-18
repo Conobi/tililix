@@ -1,9 +1,12 @@
 //! The live grid: rows of 8-byte cells behind a slot table, and the writers behaviour calls.
 
 mod check;
+mod effect;
 mod erase;
 mod flags;
 mod geometry;
+#[cfg(test)]
+mod hints_tests;
 mod order;
 mod rebuild;
 mod row;
@@ -14,15 +17,18 @@ mod types;
 mod write;
 
 pub use check::GridFault;
+pub use effect::{Flag, FlagEffect, HeadFill, Op, Stale};
 pub use flags::{RowFlags, RowPrompt};
 pub use geometry::{Region, Size, SizeError, MAX_GRID_CELLS};
 pub use stats::Stats;
-pub use types::{CellAttrs, ExtendResult, Fill, FillKind, LiveRow, MixedRun, NoRoom, PutOutcome};
+pub use types::{
+    CellAttrs, ExtendResult, Fill, FillKind, LiveRow, MixedRun, NarrowRun, NoRoom, PutOutcome,
+    Width,
+};
 
 use crate::storage::cell::Cell;
 use crate::storage::ids::{Gen, RowUid};
 use crate::storage::stamp::Clock;
-use crate::storage::style::StyleId;
 use crate::storage::tables::{Marks, Tables};
 use order::Order;
 use row::RowMut;
@@ -123,19 +129,34 @@ impl Grid {
         self.row_at(row).map_or(empty, Row::cells)
     }
 
-    /// The row's flags; none outside the grid.
+    /// The row's flags as a reader sees them: engine-owned hints hidden; none outside the grid.
     pub fn row_flags(&self, row: u16) -> RowFlags {
+        self.raw_row_flags(row).host_view()
+    }
+
+    /// The row's flags with the engine-owned hints, for the engine's own rules; never for a reader.
+    pub(crate) fn raw_row_flags(&self, row: u16) -> RowFlags {
         self.row_at(row).map_or(RowFlags::EMPTY, Row::flags)
+    }
+
+    /// The raw flags, for tests that assert the hints.
+    #[cfg(any(test, feature = "harness"))]
+    #[doc(hidden)]
+    pub fn hint_flags(&self, row: u16) -> RowFlags {
+        self.raw_row_flags(row)
+    }
+
+    /// The style of a `PLAIN_TEXT` row's text: grid bookkeeping hidden from readers, for tests and trace digests.
+    #[cfg(any(test, feature = "harness"))]
+    #[doc(hidden)]
+    pub fn hint_text_style(&self, row: u16) -> crate::storage::style::StyleId {
+        self.row_at(row)
+            .map_or(crate::storage::style::StyleId::DEFAULT, Row::text_style)
     }
 
     /// One past the rightmost cell written since the row was blank; every later cell is empty.
     pub fn row_extent(&self, row: u16) -> u16 {
         self.row_at(row).map_or(0, Row::extent)
-    }
-
-    /// The style of a `SIMPLE` row's text.
-    pub fn row_text_style(&self, row: u16) -> StyleId {
-        self.row_at(row).map_or(StyleId::DEFAULT, Row::text_style)
     }
 
     /// A row with its stamp and identity, for readers.

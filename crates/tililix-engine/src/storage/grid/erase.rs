@@ -185,6 +185,8 @@ impl Grid {
         self.shift_in_row(row, col, n, right_margin, fill, false);
     }
 
+    // Out of line, once: ICH and DCH through it then stay small enough to inline into their flag-keeping caller.
+    #[inline(never)]
     fn shift_in_row(&mut self, row: u16, col: u16, n: u16, right: u16, fill: Fill, insert: bool) {
         if n == 0 || col >= self.size.cols || col > right {
             return;

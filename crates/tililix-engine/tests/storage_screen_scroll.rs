@@ -206,7 +206,7 @@ fn a_margin_scroll_copies_cells_and_never_touches_history() {
     );
     assert_eq!(s.grid().cell(2, 2).scalar(), None);
     assert!(
-        s.grid().row_flags(1).wrap(),
+        s.grid().hint_flags(1).wrap(),
         "a band scroll keeps every row's flags"
     );
     assert_eq!(s.grid().stats().cells_copied, 6);
@@ -349,7 +349,7 @@ fn insert_lines_clears_the_chain_flags_of_moved_rows() {
         "the region reported starts at the cursor row"
     );
     for r in 0..6 {
-        let f = s.grid().row_flags(r);
+        let f = s.grid().hint_flags(r);
         assert!(!f.wrap() && !f.wrap_continuation(), "row {r}");
     }
     assert_eq!(s.pending_len(), 0);
@@ -365,7 +365,7 @@ fn delete_lines_never_goes_to_history_even_at_row_zero() {
     assert_eq!((text(&s, 0), text(&s, 3)), ("r1".into(), String::new()));
     assert_eq!(s.pending_len(), 0);
     assert!(
-        !s.grid().row_flags(1).wrap(),
+        !s.grid().hint_flags(1).wrap(),
         "the moved row lost its wrap flag"
     );
 }
@@ -376,9 +376,9 @@ fn su_and_sd_keep_the_flags_of_the_rows_they_move() {
     label(&mut s);
     chain(&mut s);
     let _ = s.scroll_down(full(&s), 1, Fill::BLANK);
-    assert!(s.grid().row_flags(3).wrap() && s.grid().row_flags(4).wrap_continuation());
+    assert!(s.grid().hint_flags(3).wrap() && s.grid().hint_flags(4).wrap_continuation());
     let _ = s.scroll_up(&tables(), Region { top: 1, ..full(&s) }, 1, Fill::BLANK);
-    assert!(s.grid().row_flags(2).wrap() && s.grid().row_flags(3).wrap_continuation());
+    assert!(s.grid().hint_flags(2).wrap() && s.grid().hint_flags(3).wrap_continuation());
 }
 
 #[test]
@@ -425,7 +425,7 @@ fn margin_insert_and_delete_copy_cells_and_keep_the_flags() {
         right: 6,
     };
     let _ = s.insert_lines(1, 1, region, Fill::BLANK);
-    assert!(s.grid().row_flags(2).wrap() && s.grid().row_flags(3).wrap_continuation());
+    assert!(s.grid().hint_flags(2).wrap() && s.grid().hint_flags(3).wrap_continuation());
     assert_eq!(s.grid().cell(0, 0).scalar(), Some('r'));
     assert_eq!(s.pending_len(), 0);
 }
@@ -438,7 +438,7 @@ fn clear_screen_into_history_moves_every_live_row_and_leaves_blank_simple_rows()
     let report = s.clear_screen_into_history(&tables());
     assert_eq!((report.into_history, report.delta), (4, -4));
     assert_eq!(s.pending_len(), 4);
-    assert!((0..4).all(|r| text(&s, r).is_empty() && s.grid().row_flags(r).simple()));
+    assert!((0..4).all(|r| text(&s, r).is_empty() && s.grid().hint_flags(r).simple()));
     assert_eq!(s.first_live_line(), line0.saturating_add(4));
 }
 

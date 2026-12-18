@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tililix_conformance::engine::EngineSubject;
 use tililix_conformance::esctest::{parse_log, stable};
 use tililix_conformance::fetch::{ensure, parse_pins, Curl};
 use tililix_conformance::intercept::{ChecksumSource, Interceptor, RawRect};
@@ -44,9 +45,29 @@ fn the_pump_feeds_the_subject_and_writes_its_replies_back() {
     assert_eq!(s.read_state(Level::L0).screen[0].text, "ab");
 }
 
+#[test]
+fn a_size_query_in_the_same_read_as_a_resize_sees_the_new_size() {
+    // Key mutation: the resize is applied once the whole read is fed, so the query answers 80.
+    let dir = scratch("resize");
+    let out = dir.join("got");
+    // One write: allow DECCOLM, enter 132 columns, ask for the size; keep the eleven reply bytes.
+    let script = "stty raw -echo; printf '\\033[?40h\\033[?3h\\033[18t'; dd bs=1 count=11 2>/dev/null > \"$0\"";
+    let mut s = EngineSubject::new(Size::new(25, 80), &SubjectConfig::default());
+    let code = pump::<EngineSubject, NoSource>(
+        &mut s,
+        None,
+        &sh(script, &out),
+        Size::new(25, 80),
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert_eq!(code, 0);
+    assert_eq!(std::fs::read(&out).unwrap(), b"\x1b[8;25;132t");
+}
+
 struct NoSource;
-impl ChecksumSource<OracleSubject> for NoSource {
-    fn checksum(&mut self, _: &mut OracleSubject, _: RawRect, _: u8) -> u16 {
+impl<S: Subject> ChecksumSource<S> for NoSource {
+    fn checksum(&mut self, _: &mut S, _: RawRect, _: u8) -> u16 {
         unreachable!("not used without an interceptor")
     }
 }

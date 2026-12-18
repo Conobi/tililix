@@ -93,17 +93,16 @@ fn ignored_writes_do_not_stamp() {
 fn plain_ascii_keeps_a_blank_row_simple_and_adopts_the_style() {
     let mut g = grid(2, 8);
     let mut t = tables();
-    assert!(g.row_flags(0).simple());
+    assert!(g.hint_flags(0).simple());
     let s = style(&mut t, 2);
     assert_eq!(g.put_ascii(0, 0, b"abc", s, NONE), 3);
-    assert!(g.row_flags(0).simple());
-    assert_eq!(g.row_text_style(0), s);
-    assert!(g.row_flags(0).styled());
+    assert!(g.hint_flags(0).simple());
+    assert!(g.hint_flags(0).styled());
     assert_eq!(g.put_ascii(0, 3, b"de", s, NONE), 2);
-    assert!(g.row_flags(0).simple(), "same style, no gap");
+    assert!(g.hint_flags(0).simple(), "same style, no gap");
     assert_eq!(g.put_ascii(0, 1, b"X", s, NONE), 1);
     assert!(
-        g.row_flags(0).simple(),
+        g.hint_flags(0).simple(),
         "overwriting inside the extent is gap-free"
     );
     assert_eq!(g.validate(&t), Ok(()));
@@ -117,7 +116,7 @@ fn another_style_other_attributes_or_a_gap_clear_the_flag() {
     // a second style
     let _ = g.put_ascii(0, 0, b"ab", a, NONE);
     let _ = g.put_ascii(0, 2, b"cd", b, NONE);
-    assert!(!g.row_flags(0).simple());
+    assert!(!g.hint_flags(0).simple());
     // protected attributes
     let _ = g.put_ascii(1, 0, b"ab", StyleId::DEFAULT, NONE);
     let _ = g.put_ascii(
@@ -130,7 +129,7 @@ fn another_style_other_attributes_or_a_gap_clear_the_flag() {
             semantic: Semantic::None,
         },
     );
-    assert!(!g.row_flags(1).simple());
+    assert!(!g.hint_flags(1).simple());
     // a semantic mark on a blank row
     let _ = g.put_ascii(
         2,
@@ -142,11 +141,11 @@ fn another_style_other_attributes_or_a_gap_clear_the_flag() {
             semantic: Semantic::Output,
         },
     );
-    assert!(!g.row_flags(2).simple());
+    assert!(!g.hint_flags(2).simple());
     // a gap in a row whose text style is not the default
     let _ = g.put_ascii(3, 0, b"ab", a, NONE);
     let _ = g.put_ascii(3, 5, b"cd", a, NONE);
-    assert!(!g.row_flags(3).simple());
+    assert!(!g.hint_flags(3).simple());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -155,12 +154,12 @@ fn a_gap_in_a_default_style_row_is_allowed_and_a_gap_on_a_styled_blank_row_is_no
     let mut g = grid(2, 8);
     let mut t = tables();
     let _ = g.put_ascii(0, 5, b"ab", StyleId::DEFAULT, NONE);
-    assert!(g.row_flags(0).simple());
+    assert!(g.hint_flags(0).simple());
     assert_eq!(g.row_extent(0), 7);
     let a = style(&mut t, 1);
     let _ = g.put_ascii(1, 3, b"ab", a, NONE);
     assert!(
-        !g.row_flags(1).simple(),
+        !g.hint_flags(1).simple(),
         "cells 0..3 are default but the text style would be A"
     );
     assert_eq!(g.validate(&t), Ok(()));
@@ -170,7 +169,7 @@ fn a_gap_in_a_default_style_row_is_allowed_and_a_gap_on_a_styled_blank_row_is_no
 fn a_default_write_leaves_the_styled_hint_clear() {
     let mut g = grid(1, 4);
     let _ = g.put_ascii(0, 0, b"ab", StyleId::DEFAULT, NONE);
-    assert!(!g.row_flags(0).styled() && !g.row_flags(0).grapheme());
+    assert!(!g.hint_flags(0).styled() && !g.hint_flags(0).grapheme());
 }
 
 const WIDE: char = '日';
@@ -196,7 +195,7 @@ fn put_writes_one_wide_cell_with_a_spacer_tail() {
     );
     assert_eq!(text(&g, &t, 0), " 日   ");
     assert_eq!(g.row_extent(0), 3);
-    assert!(!g.row_flags(0).simple() && g.row_flags(0).styled());
+    assert!(!g.hint_flags(0).simple() && g.hint_flags(0).styled());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -330,7 +329,7 @@ fn put_cluster_stores_a_pool_cluster_and_a_lone_scalar_stays_a_scalar() {
     let cell = g.cell(0, 0);
     assert!(cell.cluster_index().is_some() && cell.scalar().is_none());
     assert_eq!(Grid::cluster(&t, &cell), "e\u{301}");
-    assert!(g.row_flags(0).grapheme());
+    assert!(g.hint_flags(0).grapheme());
     assert_eq!(
         g.put_cluster(&mut t, 0, 2, "x", 1, d, NONE),
         PutOutcome::Written
@@ -413,7 +412,7 @@ fn extend_cell_grows_a_cluster_and_refuses_at_the_ghostty_cap() {
     let text = Grid::cluster(&t, &g.cell(0, 1)).to_string();
     assert_eq!(text.chars().count(), 65, "the base plus 64 marks");
     assert!(text.len() <= 260);
-    assert!(g.row_flags(0).grapheme() && !g.row_flags(0).simple());
+    assert!(g.hint_flags(0).grapheme() && !g.hint_flags(0).simple());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -506,7 +505,7 @@ fn set_spacer_head_marks_the_last_cell_and_sets_wrap() {
     let before = g.live_epoch();
     g.set_spacer_head(0);
     assert_eq!(g.cell(0, 3).wide(), Wide::SpacerHead);
-    assert!(g.row_flags(0).wrap());
+    assert!(g.hint_flags(0).wrap());
     assert_eq!(
         g.live_epoch(),
         before + 1,
@@ -543,14 +542,14 @@ fn set_row_flags_takes_host_bits_only_and_a_no_op_is_free() {
     let stamped = g.stats().rows_stamped;
     let hostile = RowFlags::EMPTY.with_no_reflow(true).with_wrap(true);
     g.set_row_flags(0, hostile);
-    assert!(g.row_flags(0).wrap() && g.row_flags(0).no_reflow());
+    assert!(g.hint_flags(0).wrap() && g.hint_flags(0).no_reflow());
     assert!(
-        g.row_flags(0).simple(),
+        g.hint_flags(0).simple(),
         "SIMPLE is the engine's: a host write leaves it alone"
     );
     assert_eq!(g.live_epoch(), 1);
     assert_eq!(g.stats().rows_stamped, stamped + 1);
-    g.set_row_flags(0, g.row_flags(0));
+    g.set_row_flags(0, g.hint_flags(0));
     assert_eq!(
         g.stats().rows_stamped,
         stamped + 1,
@@ -558,7 +557,7 @@ fn set_row_flags_takes_host_bits_only_and_a_no_op_is_free() {
     );
     assert_eq!(g.live_epoch(), 1);
     g.set_row_flags(0, RowFlags::EMPTY.with_wrap(false));
-    assert!(!g.row_flags(0).wrap() && !g.row_flags(0).no_reflow());
+    assert!(!g.hint_flags(0).wrap() && !g.hint_flags(0).no_reflow());
     assert_eq!(g.live_epoch(), 2);
     g.set_row_flags(9, hostile);
 }
@@ -569,7 +568,7 @@ fn clearing_wrap_blanks_the_spacer_head_the_row_could_no_longer_hold() {
     let t = tables();
     g.set_spacer_head(0);
     g.set_row_flags(0, RowFlags::EMPTY);
-    assert!(!g.row_flags(0).wrap());
+    assert!(!g.hint_flags(0).wrap());
     assert_eq!(g.cell(0, 3), Cell::EMPTY);
     assert_eq!(g.validate(&t), Ok(()));
 }

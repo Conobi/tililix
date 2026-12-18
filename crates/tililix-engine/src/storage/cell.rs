@@ -1,6 +1,7 @@
 //! The 8-byte cell and its flag bits.
 
-use super::style::StyleId;
+use crate::storage::style::{Color, StyleId};
+use crate::storage::tables::Tables;
 
 const CLUSTER_TAG: u32 = 0x8000_0000;
 
@@ -185,6 +186,15 @@ impl Cell {
             style,
             flags,
         }
+    }
+
+    /// Whether the cell is empty to clearing, reflow and trimming: narrow, no text and no background. Pen
+    /// attributes, a link or a mark do not fill it, as for libghostty, whose blank printed with a background is
+    /// empty too: here that cell equals an erased one, which is not.
+    pub(crate) fn is_empty(&self, tables: &Tables) -> bool {
+        self.content == Content::EMPTY
+            && self.wide() == Wide::Narrow
+            && (self.style == StyleId::DEFAULT || tables.style(self.style).bg == Color::Default)
     }
 
     /// The right half of a wide cluster: shows nothing, keeps the cluster's style.

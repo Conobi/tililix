@@ -20,6 +20,10 @@ path = "src/main.rs"
 name = "speed-engine-child"
 path = "src/speed_engine_child.rs"
 
+# As in the product's workspace, so release measurements run the engine that ships.
+[profile.release.package.tililix-engine]
+overflow-checks = true
+
 [dependencies]
 tililix-engine = { path = "../crates/tililix-engine", features = ["harness"] }
 # `oracle-checksum` is the harness-only DECRQCRA switch; no product crate enables it.

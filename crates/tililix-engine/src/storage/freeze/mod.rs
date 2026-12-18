@@ -2,6 +2,8 @@
 //! into immutable blocks.
 
 #[cfg(test)]
+mod accounting_tests;
+#[cfg(test)]
 mod palette_tests;
 mod raw;
 mod retreat;

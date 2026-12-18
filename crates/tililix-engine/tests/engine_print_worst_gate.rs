@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use tililix_engine::engine::rig::Rig;
 
+#[path = "support/hostile.rs"]
+mod hostile;
 #[path = "support/perf.rs"]
 mod perf;
 
@@ -25,9 +27,9 @@ const SELF_SLACK: f64 = 1.02;
 /// The factor allowed for `mode`: `FLOOD_FACTOR`, raised only where the control got cheaper than the row did.
 fn factor(mode: &str) -> f64 {
     match mode {
-        // The one-pass wide run made its control (`wide_ok`) 23% cheaper while `disq` itself rose 2%; the
-        // work counter below bounds `disq` at two qualifier calls per scalar.
-        "disq" => 2.5,
+        // Its control `wide_ok` got cheaper by more than `disq` did (the one-pass wide run, then the flag table);
+        // `disq`'s own recorded figure below still bounds it, and the work counter bounds its qualifier calls.
+        "disq" => 2.65,
         _ => FLOOD_FACTOR,
     }
 }
@@ -44,21 +46,7 @@ fn baseline(key: &str) -> Option<f64> {
 }
 
 fn workload(mode: &str) -> Vec<u8> {
-    let ascii = [vec![b'x'; 78], b"\r\n".to_vec()].concat();
-    let unit: Vec<u8> = match mode {
-        "ascii" => ascii,
-        // Every row ends with a spacer head and the wide scalar opens the next row.
-        "head" => ["世".as_bytes(), &[b'a'; 77]].concat(),
-        // A narrow run overwrites the pair at columns 0 and 1 of every row.
-        "pair01" => ["世\r".as_bytes(), &[b'a'; 80]].concat(),
-        // A scalar that never joins a run after every run member.
-        "disq" => "世\u{10EEEE}".as_bytes().to_vec(),
-        "wide_ok" => "世世a".as_bytes().to_vec(),
-        "sgr_between" => b"\x1b[31mab\x1b[32mab".to_vec(),
-        "mode_flip" => b"ab\x1b[?7l\x1b[?7h".to_vec(),
-        _ => return Vec::new(),
-    };
-    unit.iter().copied().cycle().take(BYTES).collect()
+    hostile::workload(mode, BYTES)
 }
 
 #[test]

@@ -399,7 +399,8 @@ impl<const P: usize> ParserN<P> {
     }
 
     /// Handles a whole plain CSI sequence in the current input in one pass; `None` when it is not entirely here
-    /// or holds anything the byte-wise machine must judge (a colon, a refusal, a byte outside the CSI classes).
+    /// or holds anything the byte-wise machine must judge (a colon, a refusal, intermediates after a leader, a byte
+    /// outside the CSI classes).
     ///
     /// A `None` leaves the machine untouched, so it restarts the sequence byte by byte and the result is the
     /// same as never trying. The pass touches no collector field but parameter slots, so it needs no reset.
@@ -448,7 +449,9 @@ impl<const P: usize> ParserN<P> {
                     count = count.saturating_add(1);
                     value = 0;
                 }
-                0x20..=0x2F => {
+                // Only without a leader: a `u` form drops a parameter left empty before its intermediates, which the
+                // final byte would have to look past, so a led sequence with intermediates is the byte-wise machine's.
+                0x20..=0x2F if leader.is_none() => {
                     *inter.get_mut(inter_len)? = b;
                     inter_len = inter_len.saturating_add(1);
                 }

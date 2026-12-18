@@ -32,6 +32,19 @@ impl Default for CellAttrs {
     }
 }
 
+/// What [`Grid::put_narrow_run`] wrote: whole scalars, one cell each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NarrowRun {
+    /// Bytes of text consumed.
+    pub bytes: usize,
+    /// Cells written, one per scalar.
+    pub cells: u16,
+    /// The last scalar written; NUL when nothing was.
+    pub last: char,
+    /// The first scalar above U+00FF, which the legacy-width row mark needs.
+    pub high: Option<char>,
+}
+
 /// What [`Grid::put_mixed_run`] wrote: whole scalars, never half of one.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct MixedRun {
@@ -105,6 +118,42 @@ pub enum ExtendResult {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct NoRoom;
 
+/// Columns one scalar takes in a row: the only two widths a cell writer accepts.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Width {
+    /// A narrow cell.
+    One,
+    /// A wide cell and its spacer tail.
+    Two,
+}
+
+impl Width {
+    /// `One` for 1, `Two` for 2; `None` for any other count, so no writer is handed 0 or 3 and more.
+    pub const fn new(cells: u8) -> Option<Width> {
+        match cells {
+            1 => Some(Width::One),
+            2 => Some(Width::Two),
+            _ => None,
+        }
+    }
+
+    /// Columns taken.
+    pub const fn cells(self) -> u16 {
+        match self {
+            Width::One => 1,
+            Width::Two => 2,
+        }
+    }
+
+    /// The kind of the first cell.
+    pub const fn kind(self) -> crate::storage::cell::Wide {
+        match self {
+            Width::One => crate::storage::cell::Wide::Narrow,
+            Width::Two => crate::storage::cell::Wide::Wide,
+        }
+    }
+}
+
 /// A live row as a reader sees it.
 #[derive(Clone, Copy, Debug)]
 pub struct LiveRow<'a> {
@@ -116,4 +165,21 @@ pub struct LiveRow<'a> {
     pub changed_at: u64,
     /// The row's identity.
     pub uid: RowUid,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::cell::Wide;
+
+    #[test]
+    fn only_one_and_two_columns_are_widths() {
+        for n in 0..=u8::MAX {
+            assert_eq!(Width::new(n).is_some(), n == 1 || n == 2, "{n}");
+        }
+        assert_eq!(Width::new(1).map(Width::cells), Some(1));
+        assert_eq!(Width::new(2).map(Width::cells), Some(2));
+        assert_eq!(Width::One.kind(), Wide::Narrow);
+        assert_eq!(Width::Two.kind(), Wide::Wide);
+    }
 }

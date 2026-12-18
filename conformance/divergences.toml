@@ -516,3 +516,20 @@ theirs = "a cursor parked past the end of a reflowed line keeps its column in th
 ours = "the cursor stays on the line's last row, clamped to the last column of the grid"
 authority = "VTE keeps the cells a cursor sits beyond the end of the text and re-adds them at the text's new end, on the same row (ring.cc lines 1228, 1281, 1311 and 1368), so the row is not stretched to hold the cursor"
 decided = "2026-12-18"
+
+[[divergence]]
+id = "resize-margin-blank-keeps-its-background"
+class = "intended"
+trigger = { seq = "CSI 41 m", after_seq = ["CSI Pn ; Pn s"], resize = true }
+fields = ["cells.wrap"]
+after = "stop"
+theirs = "the blank a wide scalar leaves at a right margin holds no text, so reflow drops it even when it was printed with a background: narrowed below the margin column, its line takes no extra row"
+ours = "after narrowing the window below the margin column, the user sees one extra row holding only a coloured blank cell, and what follows sits one row lower"
+authority = "with a background alone the printed blank is the same cell as an erased one, which both engines keep; telling them apart needs a new cell flag and history format; VTE/Tilix was not compared"
+decided = "2026-12-22"
+
+[divergence.theirs_is]
+"cells.wrap" = "false"
+
+[divergence.ours_is]
+"cells.wrap" = "true"

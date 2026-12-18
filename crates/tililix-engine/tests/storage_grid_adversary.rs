@@ -99,18 +99,18 @@ fn hostile_row_flags_cannot_set_the_engine_owned_bits() {
     );
     let mut g = Grid::new(Size { rows: 2, cols: 6 }).unwrap();
     let _ = g.put(0, 0, '日', 2, D, NONE);
-    assert!(!g.row_flags(0).simple());
+    assert!(!g.hint_flags(0).simple());
     let everything = RowFlags::from_bits(0x1FFF).expect("all defined bits");
     g.set_row_flags(0, everything);
-    assert!(!g.row_flags(0).simple(), "SIMPLE stays off");
-    assert!(!g.row_flags(0).grapheme(), "GRAPHEME stays off");
+    assert!(!g.hint_flags(0).simple(), "SIMPLE stays off");
+    assert!(!g.hint_flags(0).grapheme(), "GRAPHEME stays off");
     assert!(
-        !g.row_flags(0).has_spacer_head(),
+        !g.hint_flags(0).has_spacer_head(),
         "HAS_SPACER_HEAD stays off"
     );
     g.set_row_flags(1, RowFlags::EMPTY);
     assert!(
-        g.row_flags(1).simple(),
+        g.hint_flags(1).simple(),
         "and an engine bit that is on stays on"
     );
     assert_eq!(g.validate(&t), Ok(()));
@@ -141,8 +141,8 @@ fn protected_and_semantic_cells_clear_simple() {
         },
     );
     let _ = g.put_ascii(2, 0, b"ab", D, NONE);
-    assert!(!g.row_flags(0).simple() && !g.row_flags(1).simple());
-    assert!(g.row_flags(2).simple());
+    assert!(!g.hint_flags(0).simple() && !g.hint_flags(1).simple());
+    assert!(g.hint_flags(2).simple());
     assert_eq!(g.validate(&tables()), Ok(()));
 }
 

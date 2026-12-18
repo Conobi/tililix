@@ -3,12 +3,12 @@
 use super::flags::RowFlags;
 use super::row::{Row, RowMut};
 use super::simple::keeps_simple;
-use super::types::{CellAttrs, ExtendResult, MixedRun, NoRoom, PutOutcome};
+use super::types::{CellAttrs, ExtendResult, MixedRun, NarrowRun, NoRoom, PutOutcome};
 use super::Grid;
 use crate::storage::cell::{Cell, CellFlags, Content, Wide};
 use crate::storage::style::StyleId;
 use crate::storage::tables::{ParentKey, Tables};
-use crate::unicode::Printable;
+use crate::unicode::{narrow_lone, Printable};
 
 impl RowMut<'_> {
     /// Blanks the other half of a wide pair that overwriting `col` would leave behind.
@@ -164,6 +164,66 @@ impl RowMut<'_> {
         if any_wide {
             self.note_wide();
         }
+        self.grow_extent(end);
+        self.note_style(style);
+        run
+    }
+
+    /// Writes the leading [`narrow_lone`] scalars of `text` from `col`, one cell each, no cell past column
+    /// `last`. The caller ([`Grid::put_narrow_run`]) has checked that at least one scalar fits. Pair checks and
+    /// row hints as in [`RowMut::put_mixed_run`], except that a segment of ASCII alone keeps `SIMPLE`.
+    pub(super) fn put_narrow_run(
+        &mut self,
+        col: u16,
+        last: u16,
+        text: &str,
+        style: StyleId,
+        attrs: CellAttrs,
+    ) -> NarrowRun {
+        let mut run = NarrowRun::default();
+        let mut rest = text.as_bytes();
+        let stop = self.cols().min(last.saturating_add(1));
+        let had_wide = self.flags.has_wide();
+        if had_wide {
+            self.break_pair_at(col);
+        }
+        let kept = keeps_simple(
+            self.flags.plain_text(),
+            self.extent,
+            self.text_style,
+            col,
+            style,
+            attrs,
+        );
+        let flags = CellFlags::new(Wide::Narrow, attrs.semantic, attrs.protected);
+        let mut ascii = true;
+        if let Some(span) = self.cells.get_mut(usize::from(col)..usize::from(stop)) {
+            for cell in span {
+                let Some((ch, len)) = narrow_lone(rest) else {
+                    break;
+                };
+                *cell = Cell::new(Content::scalar(ch), style, flags);
+                rest = rest.get(len..).unwrap_or_default();
+                ascii &= ch.is_ascii();
+                if run.high.is_none() && ch > '\u{FF}' {
+                    run.high = Some(ch);
+                }
+                run.last = ch;
+                // At most one scalar per cell, so the count cannot pass the row.
+                run.cells = run.cells.wrapping_add(1);
+            }
+        }
+        run.bytes = text.len().saturating_sub(rest.len());
+        let end = col.saturating_add(run.cells);
+        // The cell after the run lost its head if the run overwrote it.
+        if had_wide && self.cell(end).wide() == Wide::SpacerTail {
+            self.set(end, Cell::EMPTY);
+            self.note_blank();
+        }
+        if !ascii {
+            self.clear_simple();
+        }
+        self.settle_plain(kept);
         self.grow_extent(end);
         self.note_style(style);
         run
@@ -352,6 +412,28 @@ impl Grid {
         }
     }
 
+    /// [`RowMut::put_narrow_run`] on `row`. A run that writes nothing changes nothing.
+    pub fn put_narrow_run(
+        &mut self,
+        row: u16,
+        col: u16,
+        last: u16,
+        text: &str,
+        style: StyleId,
+        attrs: CellAttrs,
+    ) -> NarrowRun {
+        // A run that writes nothing must change nothing, and `row_mut` stamps the row.
+        if col >= self.size.cols.min(last.saturating_add(1))
+            || narrow_lone(text.as_bytes()).is_none()
+        {
+            return NarrowRun::default();
+        }
+        match self.row_mut(row) {
+            Some(mut r) => r.put_narrow_run(col, last, text, style, attrs),
+            None => NarrowRun::default(),
+        }
+    }
+
     /// [`Grid::put_printable`] for arbitrary bytes: writes the leading printable-ASCII run, stopping at the
     /// first other byte, the row end or the end of `bytes`.
     #[inline]
@@ -535,9 +617,8 @@ impl Grid {
             return;
         }
         if let Some(mut r) = self.row_mut(row) {
-            let last = r.cols().saturating_sub(1);
-            if current.wrap() && !merged.wrap() && r.cell(last).wide() == Wide::SpacerHead {
-                r.set(last, Cell::EMPTY);
+            if current.wrap() && !merged.wrap() {
+                r.blank_head();
             }
             r.set_flags(merged);
         }

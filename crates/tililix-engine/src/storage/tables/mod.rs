@@ -374,6 +374,11 @@ impl Tables {
         self.clusters_refused
     }
 
+    /// Live links, the most link entries a run of cells can add.
+    pub(crate) fn live_links(&self) -> usize {
+        usize::try_from(self.links.live_count().saturating_sub(1)).unwrap_or(usize::MAX)
+    }
+
     /// Bumps when a sweep or a reset may have reused ids: a cached id is only valid for its epoch.
     pub fn epoch(&self) -> u64 {
         self.epoch

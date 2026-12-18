@@ -1,7 +1,7 @@
 # instructions:u per input byte of hostile printer input, recorded locally
-head=47.812
-pair01=47.872
-disq=198.317
-wide_ok=89.070
-sgr_between=227.719
+head=47.800
+pair01=47.848
+disq=198.168
+wide_ok=79.769
+sgr_between=191.291
 mode_flip=146.381

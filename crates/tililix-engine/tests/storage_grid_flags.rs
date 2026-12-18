@@ -337,10 +337,10 @@ fn a_cluster_clears_plain_text_and_a_wide_write_sets_has_wide_and_keeps_it() {
     let mut t = Tables::new(TableBudgets::default(), 1);
     let mut g = Grid::new(Size { rows: 2, cols: 8 }).unwrap();
     let _ = g.put(0, 0, '世', 2, ST, CellAttrs::NONE);
-    let f = g.row_flags(0);
+    let f = g.hint_flags(0);
     assert!(f.has_wide() && f.plain_text() && !f.simple() && !f.has_spacer_head());
     let _ = g.put_cluster(&mut t, 0, 4, "e\u{301}", 1, ST, CellAttrs::NONE);
-    assert!(!g.row_flags(0).plain_text() && g.row_flags(0).has_wide());
+    assert!(!g.hint_flags(0).plain_text() && g.hint_flags(0).has_wide());
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn a_spacer_head_is_kept_by_the_overwrite_of_another_cell() {
     let mut g = Grid::new(Size { rows: 2, cols: 4 }).unwrap();
     g.set_spacer_head(0);
     let _ = g.put(0, 1, 'x', 1, ST, CellAttrs::NONE);
-    assert!(g.row_flags(0).has_spacer_head());
+    assert!(g.hint_flags(0).has_spacer_head());
 }
 
 #[test]
@@ -358,13 +358,13 @@ fn a_style_change_ends_plain_text_and_a_blanked_row_has_no_wide_hints() {
     let (mut g, t, styles) = setup();
     let _ = g.put(0, 0, 'a', 1, ST, CellAttrs::NONE);
     let _ = g.put(0, 1, 'b', 1, styles[1], CellAttrs::NONE);
-    assert!(!g.row_flags(0).plain_text());
+    assert!(!g.hint_flags(0).plain_text());
     let _ = g.put(1, 0, '世', 2, styles[1], CellAttrs::NONE);
-    assert!(g.row_flags(1).plain_text() && g.row_flags(1).has_wide());
+    assert!(g.hint_flags(1).plain_text() && g.hint_flags(1).has_wide());
     g.set_spacer_head(2);
     g.erase_rows(0..4, Fill::BLANK);
     for r in 0..4 {
-        let f = g.row_flags(r);
+        let f = g.hint_flags(r);
         assert!(
             f.simple() && f.plain_text() && !f.has_wide() && !f.has_spacer_head(),
             "row {r}"
@@ -379,8 +379,7 @@ fn a_styled_wide_row_keeps_plain_text_and_exposes_its_one_style() {
     let (mut g, t, styles) = setup();
     let _ = g.put(0, 0, '世', 2, styles[1], CellAttrs::NONE);
     let _ = g.put(0, 2, 'x', 1, styles[1], CellAttrs::NONE);
-    assert!(g.row_flags(0).plain_text() && !g.row_flags(0).simple());
-    assert_eq!(g.row_text_style(0), styles[1]);
+    assert!(g.hint_flags(0).plain_text() && !g.hint_flags(0).simple());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -391,7 +390,7 @@ fn breaking_a_pair_in_a_styled_row_leaves_a_blank_and_ends_plain_text() {
     let _ = g.put(0, 0, '世', 2, styles[1], CellAttrs::NONE);
     let _ = g.put(0, 2, 'x', 1, styles[1], CellAttrs::NONE);
     let _ = g.put(0, 1, 'y', 1, styles[1], CellAttrs::NONE);
-    assert!(!g.row_flags(0).plain_text());
+    assert!(!g.hint_flags(0).plain_text());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -399,11 +398,11 @@ fn breaking_a_pair_in_a_styled_row_leaves_a_blank_and_ends_plain_text() {
 fn the_host_cannot_set_or_clear_the_row_hints() {
     let (mut g, t, _) = setup();
     let _ = g.put(0, 0, '世', 2, ST, CellAttrs::NONE);
-    let before = g.row_flags(0);
+    let before = g.hint_flags(0);
     g.set_row_flags(0, RowFlags::from_bits(0x1C00).unwrap());
-    assert_eq!(g.row_flags(0), before);
+    assert_eq!(g.hint_flags(0), before);
     g.set_row_flags(0, RowFlags::from_bits(0).unwrap());
-    assert_eq!(g.row_flags(0), before);
+    assert_eq!(g.hint_flags(0), before);
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -419,12 +418,12 @@ fn a_spacer_head_in_a_styled_row_is_not_plain_and_a_blanked_one_in_a_default_row
         CellAttrs::NONE,
     );
     g.set_spacer_head_with(0, styles[1], CellAttrs::NONE);
-    assert!(!g.row_flags(0).plain_text());
+    assert!(!g.hint_flags(0).plain_text());
     let _ = g.put_printable(1, 0, Printable::prefix_of(b"abcdefg"), ST, CellAttrs::NONE);
     g.set_spacer_head(1);
-    assert!(g.row_flags(1).plain_text() && g.row_flags(1).has_spacer_head());
+    assert!(g.hint_flags(1).plain_text() && g.hint_flags(1).has_spacer_head());
     g.set_row_flags(1, RowFlags::from_bits(0).unwrap());
-    assert!(!g.row_flags(1).wrap() && g.row_flags(1).plain_text());
+    assert!(!g.hint_flags(1).wrap() && g.hint_flags(1).plain_text());
     assert_eq!(g.validate(&t), Ok(()));
 }
 
@@ -433,7 +432,7 @@ fn a_band_copy_carries_a_wide_pair_and_its_hint_to_the_row_below() {
     // Key mutation: `finish_copy` drops the source's HAS_WIDE.
     let (mut s, t, styles) = screen_setup();
     let _ = s.grid_mut().put(0, 2, '世', 2, ST, CellAttrs::NONE);
-    assert!(!s.grid().row_flags(1).has_wide());
+    assert!(!s.grid().hint_flags(1).has_wide());
     let band = Region {
         top: 0,
         bottom: 1,
@@ -441,7 +440,7 @@ fn a_band_copy_carries_a_wide_pair_and_its_hint_to_the_row_below() {
         right: 4,
     };
     let _ = s.scroll_down(band, 1, Fill::background(styles[0]));
-    assert!(s.grid().row_flags(1).has_wide());
+    assert!(s.grid().hint_flags(1).has_wide());
     assert_eq!(s.grid().validate(&t), Ok(()));
 }
 
@@ -468,9 +467,9 @@ fn insert_and_delete_lines_move_a_wide_row_with_its_hint() {
     let _ = s.grid_mut().put(1, 0, '世', 2, ST, CellAttrs::NONE);
     let full = Region::full(s.grid().size());
     let _ = s.insert_lines(0, 1, full, Fill::BLANK);
-    assert!(s.grid().row_flags(2).has_wide() && !s.grid().row_flags(1).has_wide());
+    assert!(s.grid().hint_flags(2).has_wide() && !s.grid().hint_flags(1).has_wide());
     let _ = s.delete_lines(0, 2, full, Fill::BLANK);
-    assert!(s.grid().row_flags(0).has_wide());
+    assert!(s.grid().hint_flags(0).has_wide());
     assert_eq!(s.grid().validate(&t), Ok(()));
 }
 
@@ -484,7 +483,7 @@ fn a_recycled_row_comes_back_with_no_hints_and_a_resize_derives_them() {
     let _ = s.scroll_up(&t, full, 1, Fill::BLANK);
     let _ = s.scroll_up(&t, full, 3, Fill::BLANK);
     for r in 0..4 {
-        let f = s.grid().row_flags(r);
+        let f = s.grid().hint_flags(r);
         assert!(!f.has_wide() && f.simple(), "row {r}");
     }
     let _ = s.grid_mut().put(0, 2, '世', 2, ST, CellAttrs::NONE);
@@ -496,7 +495,7 @@ fn a_recycled_row_comes_back_with_no_hints_and_a_resize_derives_them() {
     let to = Size { rows: 4, cols: 6 };
     s.resize(&mut t, to, opts, &mut [] as &mut [CursorTrack])
         .unwrap();
-    assert!(s.grid().row_flags(0).has_wide());
+    assert!(s.grid().hint_flags(0).has_wide());
     assert_eq!(s.grid().validate(&t), Ok(()));
 }
 

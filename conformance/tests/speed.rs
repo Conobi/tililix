@@ -1,7 +1,9 @@
 //! The speed gate's arithmetic and its refusal to pass without counters.
 
 use tililix_conformance::shapes::SHAPES;
-use tililix_conformance::speed::{judge, parse_perf_csv, parse_task_clock_csv, GateReport, GateVerdict, SpeedResult};
+use tililix_conformance::speed::{
+    judge, parse_perf_csv, parse_task_clock_csv, GateReport, GateVerdict, SpeedResult,
+};
 
 #[test]
 fn perf_csv_lines_are_parsed_and_unsupported_counters_are_errors() {
@@ -17,7 +19,9 @@ fn task_clock_is_read_in_nanoseconds_from_the_run_time_field() {
     let ok = "12.34,msec,task-clock,12345678,100.00,1.000,CPUs utilized\n";
     assert_eq!(parse_task_clock_csv(ok).unwrap(), 12_345_678);
     assert!(parse_task_clock_csv("<not supported>,,task-clock,0,0,,\n").is_err());
-    assert!(parse_task_clock_csv("").unwrap_err().contains("no task-clock"));
+    assert!(parse_task_clock_csv("")
+        .unwrap_err()
+        .contains("no task-clock"));
 }
 
 #[test]

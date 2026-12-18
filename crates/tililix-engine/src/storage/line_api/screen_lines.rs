@@ -6,7 +6,6 @@ use super::space::{Got, LineSpace, LineText};
 use super::types::{WidthProgress, WidthStep};
 use super::BlockCache;
 use crate::storage::block::LineFlags;
-use crate::storage::cell::Cell;
 use crate::storage::codec::BlockCodec;
 use crate::storage::freeze::id_of;
 use crate::storage::freeze::{emit_cell, keep_end};
@@ -123,7 +122,7 @@ impl Joiner<'_> {
         let upto = if row.flags.wrap() {
             row.cells.len()
         } else {
-            keep_end(row.cells, row.extent)
+            keep_end(row.cells, row.extent, self.tables)
         };
         let span = row.cells.get(..upto)?;
         let (bytes, cells, _) = self.cur.as_mut()?;
@@ -140,9 +139,9 @@ impl Joiner<'_> {
 }
 
 /// Whether a live row holds nothing and links to no other.
-fn is_blank(row: &RowView<'_>) -> bool {
+fn is_blank(row: &RowView<'_>, tables: &Tables) -> bool {
     !(row.flags.wrap() || row.flags.wrap_continuation())
-        && row.cells.iter().all(|c| *c == Cell::EMPTY)
+        && row.cells.iter().all(|c| c.is_empty(tables))
 }
 
 impl Screen {
@@ -191,11 +190,12 @@ impl Screen {
             j.feed(row.view()).ok_or(ReadError::NotReady)?;
         }
         let last = (0..self.grid.rows()).rev().find(|&r| {
-            !is_blank(&RowView {
+            let row = RowView {
                 cells: self.grid.row_cells(r),
                 flags: self.grid.row_flags(r),
                 extent: self.grid.row_extent(r),
-            })
+            };
+            !is_blank(&row, tables)
         });
         if let Some(last) = last {
             for r in 0..=last {

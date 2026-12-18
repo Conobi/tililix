@@ -1,0 +1,128 @@
+# A cluster that becomes wide on the last column wraps behind a spacer head, and where the cell it lands on
+# held half of an older wide pair at column 1, libghostty releases that head again.
+
+[[case]]
+name = "hand-cluster-wide-over-tail-releases-head"
+rows = 4
+cols = 10
+input = "\u001b[?2027h\u001b[?69h\u001b[2;1H\u4e16\u001b[2;10s\u001b[1;10H\u2764\ufe0f"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-cluster-wide-over-head-keeps-head"
+rows = 4
+cols = 10
+input = "\u001b[?2027h\u001b[2;1H\u4e16\u001b[1;10H\u2764\ufe0f"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-cluster-wide-in-place-over-wide-releases-head"
+rows = 4
+cols = 10
+input = "\u001b[?2027h\u001b[?69h\u001b[2;1H\u2764\u4e16\u001b[2;10s\u001b[1;10H\u4e16\u001b[?69l\u001b[2;2H\ufe0f"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-wide-at-edge-over-tail-releases-head"
+rows = 3
+cols = 2
+input = "\u001b[?2027h\u00e9\u4e16\u001b[2;2H\U0001F600"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-wide-at-margin-over-wide-releases-head"
+rows = 4
+cols = 10
+input = "\u001b[?69h\u001b[2;2H\u4e16\u001b[2;10s\u001b[1;10H\u4e16\u001b[1;2s\u001b[2;2H\U0001F600"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+# The blank a wide scalar leaves at a right margin or on a one-column screen is a cell write with the whole pen:
+# attributes stay, and the row it ends keeps its wrap.
+
+[[case]]
+name = "hand-wide-at-margin-blank-keeps-pen-attributes"
+rows = 4
+cols = 10
+input = "\u001b[7m\u001b[?69h\u001b[1;5s\u001b[1;5H\u4e16"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-wide-on-one-column-keeps-wrap"
+rows = 2
+cols = 1
+input = "Ba\u001b[H\U0001F468"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-clear-at-prompt-over-pen-blanks"
+rows = 2
+cols = 1
+input = "\u001b]133;A\u0007\u001b[7m\U0001F600\U0001F1EB\u001b[2J"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+# That blank is empty to reflow and clearing while no background fills it: scrolled into history under a soft
+# line, or cleared at a prompt, it is not content.
+
+[[case]]
+name = "hand-wide-at-margin-reverse-blank-into-history"
+rows = 4
+cols = 10
+input = "q\r\n\u001b[?69h\u001b[1;5s\u001b[2;5H\u001b[7m\u4e16\u001b[0m\u001b[?69l\u001b[4;1H\n\n\n\nz"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-wide-at-margin-underline-blank-into-history"
+rows = 4
+cols = 10
+input = "q\r\n\u001b[?69h\u001b[1;5s\u001b[2;5H\u001b[4m\u4e16\u001b[0m\u001b[?69l\u001b[4;1H\n\n\n\nz"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-clear-over-a-margin-blank-with-attributes"
+rows = 4
+cols = 10
+input = "\u001b[?69h\u001b[1;5s\u001b[1;5H\u001b[7;4m\u4e16\u001b[0m\u001b[?69l\u001b[2;1H\u001b[2K\u001b[22J"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"
+
+[[case]]
+name = "hand-clear-at-prompt-over-a-margin-blank"
+rows = 4
+cols = 10
+input = "\u001b]133;A\u0007\u001b[?69h\u001b[1;5s\u001b[1;5H\u001b[4m\u4e16\u001b[0m\u001b[?69l\u001b[2;1H\u001b[2K\u001b[2J"
+source = "hand-written"
+licence = "MIT"
+authority = "ghostty"
+oracle = "same"

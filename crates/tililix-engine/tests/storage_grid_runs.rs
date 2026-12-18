@@ -169,11 +169,11 @@ mod mixed {
             }
         }
         let mut g = grid(12);
-        let flags = g.row_flags(0);
+        let flags = g.hint_flags(0);
         let run = g.put_mixed_run(0, 2, u16::MAX, "abc", ST, CellAttrs::NONE, |_, _| None);
         assert_eq!(run, MixedRun::default());
         assert_eq!(
-            g.row_flags(0),
+            g.hint_flags(0),
             flags,
             "a run that writes nothing changes no flag"
         );
@@ -262,7 +262,7 @@ mod mixed {
             for c in 0..cols {
                 prop_assert_eq!(run.cell(0, c), each.cell(0, c), "col {}", c);
             }
-            prop_assert_eq!(run.row_flags(0), each.row_flags(0));
+            prop_assert_eq!(run.hint_flags(0), each.hint_flags(0));
         }
     }
 }
@@ -274,7 +274,7 @@ fn a_run_over_a_row_without_wide_cells_skips_the_pair_checks_and_one_with_a_pair
     for start in [2_u16, 4] {
         let mut g = grid(10);
         wide_at(&mut g, 0, 3, '世');
-        assert!(g.row_flags(0).has_wide());
+        assert!(g.hint_flags(0).has_wide());
         assert_eq!(
             g.put_printable(
                 0,
@@ -297,7 +297,7 @@ fn a_run_over_a_row_without_wide_cells_skips_the_pair_checks_and_one_with_a_pair
     let _ = g.put_printable(1, 0, Printable::prefix_of(b"abcdef"), ST, CellAttrs::NONE);
     let _ = g.put_printable(1, 2, Printable::prefix_of(b"xyz"), ST, CellAttrs::NONE);
     assert!(
-        !g.row_flags(1).has_wide(),
+        !g.hint_flags(1).has_wide(),
         "an ASCII-only row never gains the hint"
     );
     assert_eq!(g.validate(&t), Ok(()));

@@ -89,6 +89,30 @@ pub fn runs() -> Vec<Run> {
     out
 }
 
+/// The blank a wide scalar leaves at a right margin, narrowed past it: with pen attributes, a link or a prompt
+/// mark it is empty, and with a background it is the reviewed difference (that run erases the wide scalar's row,
+/// so only the blank's own row differs).
+fn margin_blank_runs() -> Vec<Run> {
+    let pens = [
+        ("reverse", "\x1b[7m", ""),
+        ("underline", "\x1b[4m", ""),
+        ("link", "\x1b]8;;http://a/\x07", ""),
+        ("prompt", "\x1b]133;A;redraw=0\x07", ""),
+        ("background", "\x1b[41m", "\x1b[2K"),
+    ];
+    pens.iter()
+        .map(|(name, pen, then)| Run {
+            name: format!("resize:margin-blank:{name}"),
+            setup: format!(
+                "\x1b[?69h\x1b[1;5s\x1b[5G{pen}\u{4e16}\x1b[0m\x1b]8;;\x07\x1b[?69l{then}\x1b[1d\x1b[1G"
+            )
+            .into_bytes(),
+            to: Size { rows: 6, cols: 4 },
+            pull: true,
+        })
+        .collect()
+}
+
 /// A redraw: home, then every row rewritten from its first column.
 fn redraw(size: Size) -> Vec<u8> {
     let mut s = String::from("\x1b[H\x1b[0m");
@@ -136,7 +160,7 @@ fn live_diffs(a: &mut OracleSubject, b: &mut EngineSubject) -> Vec<crate::diff::
 /// matrix fail: it proves the comparison can see the policy.
 pub fn run_matrix(div: &mut DivergenceFile, invert_pull: bool) -> Tally {
     let mut t = Tally::default();
-    for run in runs() {
+    for run in runs().into_iter().chain(margin_blank_runs()) {
         t.runs += 1;
         let cfg = SubjectConfig::default();
         let engine_cfg = SubjectConfig {

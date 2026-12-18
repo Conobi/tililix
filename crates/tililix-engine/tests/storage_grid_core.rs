@@ -1,8 +1,6 @@
 //! Construction, reads and the invariant check of a fresh grid.
 
-use tililix_engine::storage::{
-    Cell, Grid, RowFlags, Size, SizeError, StyleId, TableBudgets, Tables,
-};
+use tililix_engine::storage::{Cell, Grid, RowFlags, Size, SizeError, TableBudgets, Tables};
 
 fn grid(rows: u16, cols: u16) -> Grid {
     Grid::new(Size { rows, cols }).expect("small grid")
@@ -23,7 +21,6 @@ fn a_new_grid_is_blank_and_valid() {
         assert!(!row.flags.wrap() && !row.flags.styled() && !row.flags.grapheme());
         assert_eq!(row.changed_at, 1, "created rows carry the first stamp");
         assert_eq!(g.row_extent(r), 0);
-        assert_eq!(g.row_text_style(r), StyleId::DEFAULT);
         uids.push(row.uid.get());
     }
     assert_eq!(
@@ -53,7 +50,7 @@ fn reads_outside_the_grid_are_empty_and_never_panic() {
     assert_eq!(g.cell(9, 0), Cell::EMPTY);
     assert_eq!(g.cell(0, 9), Cell::EMPTY);
     assert!(g.row_cells(2).is_empty());
-    assert_eq!(g.row_flags(2), RowFlags::EMPTY);
+    assert_eq!(g.hint_flags(2), RowFlags::EMPTY);
     assert!(g.live_row(2).is_none());
     assert_eq!(g.row_extent(2), 0);
     assert_eq!(g.slot_of_row(2), None);

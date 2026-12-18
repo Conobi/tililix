@@ -39,18 +39,23 @@ fn scalar_len(lead: u8) -> usize {
     }
 }
 
-/// Offset of the first C1 scalar (`C2 80..=C2 9F`) in valid UTF-8, if any.
+/// Offset of the first C1 scalar (`C2 80..=C2 9F`) in valid UTF-8, if any. A `C2` alone is not one: NBSP and
+/// the Latin-1 signs share the lead byte, so whole blocks are tested for the pair.
 fn next_c1(bytes: &[u8]) -> Option<usize> {
-    let mut from = 0usize;
-    loop {
-        let rest = bytes.get(from..)?;
-        let found = rest.iter().position(|&b| b == 0xC2)?;
-        let at = from.saturating_add(found);
-        if matches!(bytes.get(at.saturating_add(1)), Some(0x80..=0x9F)) {
-            return Some(at);
-        }
-        from = at.saturating_add(1);
-    }
+    let c1 = |(&lead, &next): (&u8, &u8)| (lead == 0xC2) & (next & 0xE0 == 0x80);
+    let after = bytes.get(1..)?;
+    let clean = bytes
+        .chunks_exact(16)
+        .zip(after.chunks_exact(16))
+        .take_while(|(a, b)| !a.iter().zip(*b).fold(false, |hit, pair| hit | c1(pair)))
+        .count()
+        .saturating_mul(16);
+    let found = bytes
+        .get(clean..)?
+        .iter()
+        .zip(after.get(clean..)?)
+        .position(c1)?;
+    Some(clean.saturating_add(found))
 }
 
 /// Below this many bytes the non-ASCII remainder of a piece is validated by `std`, above it by `simdutf8`

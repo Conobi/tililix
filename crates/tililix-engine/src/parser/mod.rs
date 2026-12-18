@@ -20,7 +20,9 @@ mod tests;
 mod text;
 
 pub use action::*;
+pub(crate) use decode::count;
 pub use decode::dcs::{TcapIter, TcapName, TcapRequest, TCAP_NAME_MAX};
+pub(crate) use decode::sgr::simple as sgr_simple;
 pub use decode::sgr::{SgrAttr, SgrColour, SgrIter, UnderlineStyle};
 pub use decode::{DecodeStats, Decoder};
 pub use event::{

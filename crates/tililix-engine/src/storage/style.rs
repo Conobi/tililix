@@ -279,6 +279,26 @@ pub struct StylePen {
     link_epoch: u64,
     /// The interned id, its epoch, and whether it names exactly `style` (not a degrade).
     cache: Option<(StyleId, u64, bool)>,
+    /// The last few exact ids this pen issued, valid while `memo_epoch` is the tables' epoch: a pen going back to
+    /// a style it just had (SGR 0 after each word) skips the interning.
+    memo: [Option<(Style, StyleId)>; MEMO_SLOTS],
+    memo_epoch: u64,
+}
+
+/// How many styles a pen remembers ids for: a direct-mapped table, one compare per lookup, a power of two.
+const MEMO_SLOTS: usize = 8;
+
+/// The memo slot of a style: a multiplicative mix of its colours and attributes. Collisions only evict.
+// Inlined: it runs once per style change, and a call costs as much as its few instructions.
+#[inline(always)]
+fn memo_slot(style: &Style) -> usize {
+    let mix = style.fg.packed()
+        ^ style.bg.packed().rotate_left(13)
+        ^ u32::from(style.attrs.bits()).rotate_left(5);
+    // The top bits of the product are the well-mixed ones; `MEMO_SLOTS` is a power of two.
+    mix.wrapping_mul(0x9E37_79B1)
+        .wrapping_shr(32u32.saturating_sub(MEMO_SLOTS.trailing_zeros())) as usize
+        % MEMO_SLOTS
 }
 
 impl StylePen {
@@ -290,6 +310,8 @@ impl StylePen {
             link: None,
             link_epoch: 0,
             cache: None,
+            memo: [None; MEMO_SLOTS],
+            memo_epoch: 0,
         }
     }
 
@@ -363,9 +385,37 @@ impl StylePen {
                 self.link = None;
             }
         }
+        if self.style == Style::default() {
+            self.cache = Some((StyleId::DEFAULT, epoch, true));
+            return StyleId::DEFAULT;
+        }
+        let slot = memo_slot(&self.style);
+        if self.memo_epoch == epoch {
+            if let Some(Some((style, id))) = self.memo.get(slot) {
+                if *style == self.style {
+                    self.cache = Some((*id, epoch, true));
+                    return *id;
+                }
+            }
+        }
         let id = tables.intern_style(self.style);
-        self.cache = Some((id, tables.epoch(), tables.style(id) == self.style));
+        let exact = tables.style(id) == self.style;
+        self.cache = Some((id, tables.epoch(), exact));
+        if exact {
+            self.remember(epoch, slot, id);
+        }
         id
+    }
+
+    /// Records an exact id in the memo, forgetting every entry of an older epoch first.
+    fn remember(&mut self, epoch: u64, slot: usize, id: StyleId) {
+        if self.memo_epoch != epoch {
+            self.memo = [None; MEMO_SLOTS];
+            self.memo_epoch = epoch;
+        }
+        if let Some(entry) = self.memo.get_mut(slot) {
+            *entry = Some((self.style, id));
+        }
     }
 }
 
@@ -452,5 +502,91 @@ mod tests {
         pen.set(|s| s.attrs = s.attrs.with_italic(true));
         let exact = pen.id(&mut tables);
         assert_eq!(tables.style(exact), wanted);
+    }
+
+    fn with_fg(pen: &mut StylePen, n: u8) {
+        pen.set(|s| s.fg = Color::Palette(n));
+    }
+
+    #[test]
+    fn going_back_to_a_recent_style_interns_nothing() {
+        // Key mutation: the memo is never read, or is read for a style that is not equal.
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let mut pen = StylePen::new(Style::default());
+        let mut ids = Vec::new();
+        for n in 1..=3u8 {
+            with_fg(&mut pen, n);
+            ids.push(pen.id(&mut tables));
+            pen.set(|s| *s = Style::default());
+            assert_eq!(pen.id(&mut tables), StyleId::DEFAULT);
+        }
+        let before = built();
+        for (n, want) in (1..=3u8).zip(&ids) {
+            with_fg(&mut pen, n);
+            assert_eq!(pen.id(&mut tables), *want);
+            assert_eq!(tables.style(*want), pen.style());
+        }
+        assert_eq!(built() - before, 0, "three revisits, no interning");
+    }
+
+    #[test]
+    fn a_style_pushed_out_of_the_memo_is_interned_again_to_the_same_id() {
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let mut pen = StylePen::new(Style::default());
+        let mut ids = Vec::new();
+        for n in 1..=(MEMO_SLOTS as u8 * 3) {
+            with_fg(&mut pen, n);
+            let id = pen.id(&mut tables);
+            assert_eq!(tables.style(id), pen.style(), "colour {n}");
+            ids.push(id);
+        }
+        for (n, want) in (1..).zip(&ids) {
+            with_fg(&mut pen, n);
+            assert_eq!(pen.id(&mut tables), *want);
+        }
+    }
+
+    #[test]
+    fn a_memoised_id_does_not_survive_an_epoch_move() {
+        // Key mutation: the memo is kept across `reset`, naming an id of the old tables.
+        let mut tables = Tables::new(TableBudgets::default(), 3);
+        let mut pen = StylePen::new(Style::default());
+        with_fg(&mut pen, 7);
+        let _ = pen.id(&mut tables);
+        with_fg(&mut pen, 8);
+        let _ = pen.id(&mut tables);
+        tables.reset();
+        // Take another style first, so the old id of colour 7 would now name something else.
+        let mut other = StylePen::new(Style::default());
+        with_fg(&mut other, 9);
+        let reused = other.id(&mut tables);
+        with_fg(&mut pen, 7);
+        let id = pen.id(&mut tables);
+        assert_eq!(tables.style(id), pen.style());
+        assert_ne!(id, reused);
+    }
+
+    #[test]
+    fn a_degraded_id_is_never_memoised() {
+        let budgets = TableBudgets {
+            max_pinned_bytes: 0,
+            ..TableBudgets::default()
+        };
+        let mut tables = Tables::new(budgets, 3);
+        let mut pen = StylePen::new(Style::default());
+        with_fg(&mut pen, 1);
+        let _ = pen.id(&mut tables);
+        let snapshot = tables.snapshot();
+        with_fg(&mut pen, 2);
+        let wanted = pen.style();
+        let degraded = pen.id(&mut tables);
+        assert_ne!(tables.style(degraded), wanted);
+        with_fg(&mut pen, 3);
+        let _ = pen.id(&mut tables);
+        drop(snapshot);
+        tables.prune_pinned();
+        with_fg(&mut pen, 2);
+        let id = pen.id(&mut tables);
+        assert_eq!(tables.style(id), wanted);
     }
 }

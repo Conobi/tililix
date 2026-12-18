@@ -258,11 +258,11 @@ fn reflow_rows(
 }
 
 /// A row that holds nothing and links to no other row.
-fn is_blank(row: &NewRow) -> bool {
+fn is_blank(row: &NewRow, tables: &Tables) -> bool {
     let f = row.flags;
     f.semantic_prompt() == RowPrompt::None
         && !(f.wrap() || f.wrap_continuation() || f.no_reflow() || f.kitty_placeholder())
-        && row.cells.iter().all(|c| *c == Cell::EMPTY)
+        && row.cells.iter().all(|c| c.is_empty(tables))
 }
 
 /// Rows of the wrapped paragraph that holds row `cursor`, under that row.
@@ -275,8 +275,8 @@ fn paragraph_tail(rows: &[NewRow], cursor: usize) -> usize {
 }
 
 /// Drops blank rows from the bottom but keeps rows `0..=floor` (the lowest tracked row).
-fn trim_blank_tail(rows: &mut Vec<NewRow>, floor: usize) {
-    while rows.len() > floor.saturating_add(1) && rows.last().is_some_and(is_blank) {
+fn trim_blank_tail(rows: &mut Vec<NewRow>, floor: usize, tables: &Tables) {
+    while rows.len() > floor.saturating_add(1) && rows.last().is_some_and(|r| is_blank(r, tables)) {
         rows.pop();
     }
 }
@@ -339,7 +339,14 @@ impl Screen {
         head_offs.extend(probes.heads.iter().map(|&(_, o)| o));
         let built = if (opts.reflow && wider) || rejoined {
             copy_rows(&self.grid).and_then(|src| {
-                reflow_rows(collect_lines(&src), thawed, old, size, &all, &head_offs)
+                reflow_rows(
+                    collect_lines(&src, tables),
+                    thawed,
+                    old,
+                    size,
+                    &all,
+                    &head_offs,
+                )
             })
         } else {
             cut_rows(&self.grid, size).zip(clamp_tracks(&all, old, size))
@@ -356,7 +363,7 @@ impl Screen {
         }
         let floor = mapped.iter().map(|m| m.row).max().unwrap_or(0);
         let full = rows.len();
-        trim_blank_tail(&mut rows, floor);
+        trim_blank_tail(&mut rows, floor, tables);
         let rows_len = rows.len();
         let last = rows.len().saturating_sub(1);
         let cursor = mapped.first().map_or(last, |m| m.row.min(last));

@@ -9,7 +9,7 @@ use crate::parser::Redraw;
 use crate::storage::{
     CursorTrack, PromptRedraw, ResizeError, ResizeOpts, ResizeReport, ScreenKey, ScreenSet, Size,
 };
-use crate::storage::{Fill, LineId, Region, RowPrompt, Semantic};
+use crate::storage::{Fill, LineId, Op, Region, RowPrompt, Semantic};
 
 /// What the host allows a resize to do beyond the reference rules.
 #[derive(Clone, Copy, Debug)]
@@ -107,9 +107,7 @@ fn apply_wipe(term: &Term, screens: &mut ScreenSet, wipe: Wipe) {
     };
     let grid = screen.grid_mut();
     for row in first..end.min(rows) {
-        let flags = grid.row_flags(row);
-        grid.erase_cells(row, 0..cols, Fill::BLANK);
-        grid.set_row_flags(row, flags);
+        grid.erase_cells_op(Op::ResizeWipe, row, 0..cols, Fill::BLANK);
     }
 }
 

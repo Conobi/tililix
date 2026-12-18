@@ -120,3 +120,11 @@ fn the_alternate_screen_discards_instead_of_pushing() {
         .iter()
         .all(|c| *c == Cell::EMPTY));
 }
+
+#[test]
+fn a_blank_that_only_carries_pen_attributes_is_not_content() {
+    // A wide scalar on a one-column screen leaves such a blank; a background is what makes one count.
+    let mut rig = crate::engine::rig::Rig::new(2, 1);
+    rig.feed("\x1b]133;A\x07\x1b[7m\u{1F600}\u{1F1EB}\x1b[2J".as_bytes());
+    assert_eq!(rig.cursor().0, 1);
+}

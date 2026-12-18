@@ -3,19 +3,19 @@
 use crate::engine::charset::map_scalar;
 use crate::engine::coord::{advance, limit_of, sat_add, sat_sub};
 use crate::engine::cursor::{self, IndexKind};
-use crate::engine::edit::{self, keep_flags};
+use crate::engine::edit;
 use crate::engine::modes::Mode;
 use crate::engine::pen::{cell_attrs, fill_of};
 use crate::engine::scroll::{self, Ctx};
 use crate::engine::state::ClusterMemo;
 use crate::parser::{CharsetId, StatusDisplay};
 use crate::storage::{
-    Cell, Content, ExtendResult, Fill, PutOutcome, Semantic, Tables, Wide, MAX_CLUSTER_BYTES,
+    Cell, Content, ExtendResult, Op, PutOutcome, Semantic, Tables, Wide, MAX_CLUSTER_BYTES,
     MAX_CLUSTER_SCALARS,
 };
 use crate::unicode::{
-    breaks_after_scalar, legacy_attaches, props, ClusterLimits, ClusterScan, Printable, Props,
-    ScanStep, Text, WidthEffect,
+    breaks_after_scalar, legacy_attaches, narrow_lone, props, starts_with_seven_printable,
+    ClusterLimits, ClusterScan, Printable, Props, ScanStep, Text, WidthEffect,
 };
 
 const LIMITS: ClusterLimits = ClusterLimits {
@@ -48,13 +48,9 @@ fn discarded(cx: &Ctx<'_>) -> bool {
 }
 
 /// Whether a run of printable ASCII can skip the per-scalar path: ASCII charset with no pending single
-/// shift (a shift changes the probe copy), no IRM.
+/// shift, no IRM.
 fn fast_eligible(cx: &Ctx<'_>) -> bool {
-    let st = cx.term.screen_state();
-    let mut probe = st.charsets;
-    probe.resolve_for_print() == CharsetId::Ascii
-        && probe == st.charsets
-        && !cx.term.modes.get(Mode::Insert)
+    cx.term.screen_state().charsets.prints_ascii() && !cx.term.modes.get(Mode::Insert)
 }
 
 /// What the printer knows about the cell before the cursor when it prints a scalar.
@@ -92,7 +88,7 @@ pub(crate) fn print_event(cx: &mut Ctx<'_>, text: Text<'_>) {
         return;
     }
     let pred = if text.printable().is_empty() {
-        Pred::Unknown
+        opening_pred(cx, text.tail())
     } else {
         run_ascii(cx, text.printable())
     };
@@ -126,7 +122,11 @@ fn print_rest<const CLUSTERS: bool>(cx: &mut Ctx<'_>, mut rest: &str, mut pred: 
         let p = (cp > 0xFF).then(|| props(cp));
         if wrap_on {
             if let Some(first) = member::<CLUSTERS>(p, pred.props()) {
-                let used = mixed_run::<CLUSTERS>(cx, rest, first, &mut pred);
+                let used = if narrow_lone(rest.as_bytes()).is_some() {
+                    narrow_run::<CLUSTERS>(cx, rest, first, &mut pred)
+                } else {
+                    mixed_run::<CLUSTERS>(cx, rest, first, &mut pred)
+                };
                 if used > 0 {
                     rest = rest.get(used..).unwrap_or_default();
                     continue;
@@ -137,9 +137,6 @@ fn print_rest<const CLUSTERS: bool>(cx: &mut Ctx<'_>, mut rest: &str, mut pred: 
         rest = chars.as_str();
     }
 }
-
-/// A printable-ASCII span this long inside a mixed run is left to the ASCII writer.
-const ASCII_SPAN_STOP: usize = 8;
 
 #[cfg(any(test, feature = "work-counters"))]
 thread_local! {
@@ -228,11 +225,7 @@ impl<const CLUSTERS: bool> Qualifier<CLUSTERS> {
             }
             if !self.in_span {
                 // A long printable-ASCII span is the ASCII writer's.
-                if Printable::prefix_of(after.as_bytes())
-                    .len()
-                    .saturating_add(1)
-                    >= ASCII_SPAN_STOP
-                {
+                if starts_with_seven_printable(after.as_bytes()) {
                     return None;
                 }
                 self.in_span = true;
@@ -262,6 +255,96 @@ impl<const CLUSTERS: bool> Qualifier<CLUSTERS> {
         self.scalars = self.scalars.wrapping_add(1);
         Some(m.width)
     }
+}
+
+/// What the cell before the cursor holds, for a piece that opens with a narrow run: read from the grid, the run
+/// needs no trip through the scalar path to learn it cannot join. `Unknown` when no such run can follow, and
+/// for a piece of one scalar, which the scalar path prints more cheaply than a run.
+// Out of line: once per piece, and inlined it changes the code of the per-scalar loop for the worse.
+#[inline(never)]
+fn opening_pred(cx: &Ctx<'_>, text: &str) -> Pred {
+    let narrow = text.len() > 4
+        && narrow_lone(text.as_bytes()).is_some_and(|(c, _)| c > '\u{FF}')
+        && cx.term.modes.get(Mode::GraphemeCluster)
+        && cx.term.modes.get(Mode::Wraparound);
+    if !narrow {
+        return Pred::Unknown;
+    }
+    let Some((.., cell)) = previous_cell(cx) else {
+        return Pred::Low(b' ');
+    };
+    cell.scalar().map_or(Pred::Unknown, |c| {
+        u8::try_from(u32::from(c)).map_or_else(|_| Pred::Lone(props(u32::from(c))), Pred::Low)
+    })
+}
+
+/// Writes the leading [`narrow_lone`] scalars of `rest`, wrapping as needed; returns the bytes consumed. The
+/// caller has established `fast_eligible`, autowrap on and, with clusters on, that the first scalar starts a
+/// cluster; unlike [`mixed_run`] any band width will do. The set's scalars never join each other, so no later
+/// one is asked. A lone one, with another kind of scalar behind it, goes on in the [`mixed_run`] that follows.
+// Out of line: its frame must not weigh on scalars that decline it.
+#[inline(never)]
+fn narrow_run<const CLUSTERS: bool>(
+    cx: &mut Ctx<'_>,
+    rest: &str,
+    first: Member,
+    pred: &mut Pred,
+) -> usize {
+    // Asked here, not by the caller, whose per-scalar loop keeps its code.
+    let lone = narrow_lone(rest.as_bytes()).is_some_and(|(_, len)| {
+        let after = rest.as_bytes().get(len..).unwrap_or_default();
+        !after.is_empty() && narrow_lone(after).is_none()
+    });
+    if lone {
+        return mixed_run::<CLUSTERS>(cx, rest, first, pred);
+    }
+    let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
+    let attrs = cell_attrs(&cx.term.screen_state().pen);
+    let mut used = 0usize;
+    let mut last = '\0';
+    loop {
+        let text = rest.get(used..).unwrap_or_default();
+        let Some((_, len)) = narrow_lone(text.as_bytes()) else {
+            break;
+        };
+        settle_pending(cx, true);
+        let at = place(cx);
+        cx.screen
+            .grid_mut()
+            .release_print_edge(at.row, at.col, Wide::Narrow);
+        let second = text.as_bytes().get(len..).unwrap_or_default();
+        if at.col < at.limit && narrow_lone(second).is_some() {
+            cx.screen
+                .grid_mut()
+                .release_print_edge(at.row, sat_add(at.col, 1), Wide::Narrow);
+        }
+        let run = cx
+            .screen
+            .grid_mut()
+            .put_narrow_run(at.row, at.col, at.limit, text, style, attrs);
+        if run.cells == 0 {
+            break;
+        }
+        if let (false, Some(c)) = (CLUSTERS, run.high) {
+            flag_row(cx, at.row, c);
+        }
+        let (col, pending) = advance(at.col, run.cells, at.limit);
+        let cursor = &mut cx.term.screen_state_mut().cursor;
+        cursor.col = col;
+        cursor.pending_wrap = pending;
+        used = used.saturating_add(run.bytes);
+        last = run.last;
+    }
+    if used == 0 {
+        return 0;
+    }
+    cx.term.previous_char = Some(last);
+    *pred = match u8::try_from(u32::from(last)) {
+        _ if !CLUSTERS => Pred::Unknown,
+        Ok(b) => Pred::Low(b),
+        Err(_) => Pred::Lone(props(u32::from(last))),
+    };
+    used
 }
 
 /// Writes the leading scalars of `rest` that qualify as one row segment of the cursor's row; returns the bytes
@@ -304,7 +387,7 @@ fn mixed_run<const CLUSTERS: bool>(
     settle_pending(cx, true);
     let at = place(cx);
     debug_assert!(at.col == start && at.limit == limit);
-    if has_head_above(cx, at.row, at.col) {
+    if cx.screen.grid().head_may_be_above(at.row, at.col) {
         release_run_heads::<CLUSTERS>(cx, at, rest, &first, prev);
     }
     let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
@@ -343,20 +426,7 @@ fn mixed_run<const CLUSTERS: bool>(
     used
 }
 
-/// Whether the cells a write at `col` of `row` may land on at the left edge can have a stale spacer head above.
-// One flag read on every run start: inlined so the common no-head case costs no call.
-#[inline]
-fn has_head_above(cx: &Ctx<'_>, row: u16, col: u16) -> bool {
-    row != 0
-        && col <= 1
-        && cx
-            .screen
-            .grid()
-            .row_flags(row.saturating_sub(1))
-            .has_spacer_head()
-}
-
-/// [`release_stale_head`] for the first two cells of a run, with the kinds the scalar loop would pass: the
+/// `Grid::release_print_edge` for the first two cells of a run, with the kinds the scalar loop would pass: the
 /// second scalar's width is only asked here, on the rare row whose line above held a spacer head.
 // Rare path (a spacer head sits above): kept out of line so it does not bloat the run writers' hot code.
 #[inline(never)]
@@ -368,8 +438,7 @@ fn release_run_heads<const CLUSTERS: bool>(
     prev: Option<Props>,
 ) {
     let wide = first.width > 1;
-    release_stale_head_at_edge(
-        cx,
+    cx.screen.grid_mut().release_print_edge(
         at.row,
         at.col,
         if wide { Wide::Wide } else { Wide::Narrow },
@@ -405,7 +474,7 @@ fn release_run_heads<const CLUSTERS: bool>(
         }
     };
     if let Some(kind) = second {
-        release_stale_head_at_edge(cx, at.row, 1, kind);
+        cx.screen.grid_mut().release_print_edge(at.row, 1, kind);
     }
 }
 
@@ -422,47 +491,6 @@ fn settle_pending(cx: &mut Ctx<'_>, wrap_on: bool) {
     }
 }
 
-/// Before a write over the left-edge cells of `row`: only columns 0 and 1 of a row below the first can hold a
-/// stale spacer head's pair, so the call costs two compares everywhere else.
-#[inline]
-fn release_stale_head(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
-    // The flag of the row above is a superset hint: a line that never held a head costs one word, not two cells.
-    if row != 0
-        && col <= 1
-        && cx
-            .screen
-            .grid()
-            .row_flags(row.saturating_sub(1))
-            .has_spacer_head()
-    {
-        release_stale_head_at_edge(cx, row, col, new);
-    }
-}
-
-/// The body of [`release_stale_head`]: when the write breaks a wide pair at the left edge, a spacer head ending
-/// the row above is stale, so it becomes a narrow blank (the row above keeps its `wrap`), as in libghostty.
-/// `new` is the kind of the cell being written: writing the same kind over a cell leaves its pair alone.
-// Out of line: the edge case is rare, so keeping its body out of the caller keeps the per-cell path small.
-#[inline(never)]
-fn release_stale_head_at_edge(cx: &mut Ctx<'_>, row: u16, col: u16, new: Wide) {
-    let cols = cx.term.size.cols;
-    if row == 0 || col > 1 || cols < 2 {
-        return;
-    }
-    let breaks = match cx.screen.grid().cell(row, col).wide() {
-        Wide::Wide => new != Wide::Wide && sat_add(col, 1) < cols,
-        Wide::SpacerTail => new != Wide::SpacerTail,
-        _ => false,
-    };
-    let above = row.saturating_sub(1);
-    let last = cols.saturating_sub(1);
-    if breaks && cx.screen.grid().cell(above, last).wide() == Wide::SpacerHead {
-        keep_flags(cx.screen.grid_mut(), above, false, |g| {
-            g.erase_cells(above, last..cols, Fill::BLANK);
-        });
-    }
-}
-
 /// Writes a printable-ASCII run from the cursor, wrapping as needed. One `put_printable` per row segment.
 /// Returns the run's last scalar as the cell before the cursor when the whole run was stored.
 fn run_ascii(cx: &mut Ctx<'_>, run: Printable<'_>) -> Pred {
@@ -475,9 +503,13 @@ fn run_ascii(cx: &mut Ctx<'_>, run: Printable<'_>) -> Pred {
         let at = place(cx);
         let room = usize::from(sat_add(sat_sub(at.limit, at.col), 1));
         let (chunk, _) = rest.split_at(room);
-        release_stale_head(cx, at.row, at.col, Wide::Narrow);
+        cx.screen
+            .grid_mut()
+            .release_print_edge(at.row, at.col, Wide::Narrow);
         if chunk.len() > 1 {
-            release_stale_head(cx, at.row, sat_add(at.col, 1), Wide::Narrow);
+            cx.screen
+                .grid_mut()
+                .release_print_edge(at.row, sat_add(at.col, 1), Wide::Narrow);
         }
         let wrote = cx
             .screen
@@ -506,9 +538,7 @@ fn wrap_line(cx: &mut Ctx<'_>) {
     let at = place(cx);
     let at_edge = at.col == cx.term.size.cols.saturating_sub(1);
     if at_edge {
-        let g = cx.screen.grid_mut();
-        let flags = g.row_flags(at.row).with_wrap(true);
-        g.set_row_flags(at.row, flags);
+        cx.screen.grid_mut().wrap_edge(at.row);
     }
     let (semantic, clear_eol) = {
         let pen = &mut cx.term.screen_state_mut().pen;
@@ -527,9 +557,7 @@ fn wrap_line(cx: &mut Ctx<'_>) {
     if at_edge {
         // libghostty marks the cursor's row even when the index left the cursor on it (a scroll at the bottom
         // margin, or a cursor outside the column band).
-        let g = cx.screen.grid_mut();
-        let flags = g.row_flags(row).with_wrap_continuation(true);
-        g.set_row_flags(row, flags);
+        cx.screen.grid_mut().continue_row(row);
     }
     // libghostty's index epilogue marks the new row for a prompt pen, and for an input pen unless the mark
     // is about to end at the line end (`semantic_clear_eol`).
@@ -547,20 +575,41 @@ fn wrap_line(cx: &mut Ctx<'_>) {
 
 /// The cell a wide scalar cannot use: a spacer head at the screen edge (which also sets `wrap`), a blank at a margin.
 fn blank_for_wide(cx: &mut Ctx<'_>, at: Place) {
-    let fill = fill_of(&cx.term.screen_state().pen, cx.tables, false);
     let cols = cx.term.size.cols;
-    if at.col == cols.saturating_sub(1) {
-        cx.screen.grid_mut().erase_cells(at.row, at.col..cols, fill);
+    let edge = at.col == cols.saturating_sub(1);
+    // As any other write: the blank may cut a wide pair whose spacer head ends the row above.
+    let kind = if edge { Wide::SpacerHead } else { Wide::Narrow };
+    cx.screen
+        .grid_mut()
+        .release_print_edge(at.row, at.col, kind);
+    if edge {
+        let fill = fill_of(&cx.term.screen_state().pen, cx.tables, false);
+        cx.screen
+            .grid_mut()
+            .erase_cells_op(Op::PrintBlank, at.row, at.col..cols, fill);
         let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
         let attrs = cell_attrs(&cx.term.screen_state().pen);
         cx.screen
             .grid_mut()
             .set_spacer_head_with(at.row, style, attrs);
     } else {
-        cx.screen
-            .grid_mut()
-            .erase_cells(at.row, at.col..sat_add(at.col, 1), fill);
+        put_blank(cx, at);
     }
+}
+
+/// The blank left by a wide scalar that cannot go here, written as a print writes a cell: with the whole pen
+/// (attributes and link, not the background alone), and without moving the row's wrap flags as an erase would.
+// Rare path, out of line so the scalar writer does not carry it.
+#[cold]
+#[inline(never)]
+fn put_blank(cx: &mut Ctx<'_>, at: Place) {
+    let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
+    let attrs = cell_attrs(&cx.term.screen_state().pen);
+    // The cursor cell exists, so a narrow put cannot be refused.
+    let _ = cx
+        .screen
+        .grid_mut()
+        .put(at.row, at.col, '\0', 1, style, attrs);
 }
 
 /// Row flags a scalar implies: the width mode it was measured in, and Kitty placeholders.
@@ -583,6 +632,8 @@ fn flag_row(cx: &mut Ctx<'_>, row: u16, c: char) {
 
 /// The cell a mark or joiner extends: before the cursor, or under it while a wrap is pending (autowrap on),
 /// or under it at the last column with autowrap off; a spacer tail points at its head.
+// Inlined: every mark of a flood asks it, and a second caller would otherwise put it out of line.
+#[inline(always)]
 fn previous_cell(cx: &Ctx<'_>) -> Option<(u16, u16, Cell)> {
     let at = place(cx);
     let pending = cx.term.screen_state().cursor.pending_wrap;
@@ -722,7 +773,10 @@ fn apply_join(cx: &mut Ctx<'_>, row: u16, col: u16, c: char, effect: WidthEffect
         WidthEffect::Wide if base == Wide::Wide => extend(cx, row, col, c),
         WidthEffect::Wide => {
             if sat_add(col, 1) <= limit {
-                if cx.screen.grid_mut().widen_to_wide(row, col).is_ok() {
+                // The new tail lands on the next cell, which may cut a wide pair there.
+                let grid = cx.screen.grid_mut();
+                grid.release_print_edge(row, sat_add(col, 1), Wide::SpacerTail);
+                if grid.widen_to_wide(row, col).is_ok() {
                     extend(cx, row, col, c);
                     let (next, pending) = advance(col, 2, limit);
                     let st = &mut cx.term.screen_state_mut().cursor;
@@ -771,6 +825,10 @@ fn rewrap_wide(cx: &mut Ctx<'_>, row: u16, col: u16, c: char) {
     let Some(text) = buf.get(..len).and_then(|b| core::str::from_utf8(b).ok()) else {
         return;
     };
+    // The pair rule of a print, as `write_cell` applies it: the cluster may land on half of an older wide cell.
+    let grid = cx.screen.grid_mut();
+    grid.release_print_edge(at.row, at.col, Wide::Wide);
+    grid.release_print_edge(at.row, sat_add(at.col, 1), Wide::SpacerTail);
     let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
     let attrs = cell_attrs(&cx.term.screen_state().pen);
     let outcome =
@@ -876,10 +934,7 @@ fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) -> bool {
     if width > 1 && at.limit <= cx.term.region.left {
         // A one-column band has no room for a wide cell and never wraps for one: libghostty writes a
         // pen blank and advances by one.
-        let fill = fill_of(&cx.term.screen_state().pen, cx.tables, false);
-        cx.screen
-            .grid_mut()
-            .erase_cells(at.row, at.col..sat_add(at.col, 1), fill);
+        put_blank(cx, at);
         let (col, pending) = advance(at.col, 1, at.limit);
         let c = &mut cx.term.screen_state_mut().cursor;
         c.col = col;
@@ -899,9 +954,13 @@ fn write_cell(cx: &mut Ctx<'_>, scalar: char, glyph: char, width: u8) -> bool {
     }
     width = width.min(2);
     let kind = if width > 1 { Wide::Wide } else { Wide::Narrow };
-    release_stale_head(cx, at.row, at.col, kind);
+    cx.screen
+        .grid_mut()
+        .release_print_edge(at.row, at.col, kind);
     if width > 1 {
-        release_stale_head(cx, at.row, sat_add(at.col, 1), Wide::SpacerTail);
+        cx.screen
+            .grid_mut()
+            .release_print_edge(at.row, sat_add(at.col, 1), Wide::SpacerTail);
     }
     let style = cx.term.screen_state_mut().pen.style.id(&mut *cx.tables);
     let attrs = cell_attrs(&cx.term.screen_state().pen);

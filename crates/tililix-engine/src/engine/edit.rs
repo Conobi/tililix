@@ -2,25 +2,9 @@
 
 use crate::engine::coord::{sat_add, sat_sub};
 use crate::engine::cursor;
-use crate::engine::erase::{blank_spacer_head, release_head_above};
 use crate::engine::pen;
 use crate::engine::scroll::{end_soft_wraps, run_region, Ctx, ScrollCause};
-use crate::storage::Grid;
-
-/// Runs a grid operation on `row`, then restores the row's flags as libghostty leaves them: every flag
-/// as before, except `wrap` cleared (and the next row's `wrap_continuation` with it) when `reset_wrap`.
-pub(crate) fn keep_flags(grid: &mut Grid, row: u16, reset_wrap: bool, op: impl FnOnce(&mut Grid)) {
-    let before = grid.row_flags(row);
-    op(grid);
-    grid.set_row_flags(row, before.with_wrap(before.wrap() && !reset_wrap));
-    if reset_wrap && before.wrap() {
-        let next = row.saturating_add(1);
-        if next < grid.rows() {
-            let flags = grid.row_flags(next);
-            grid.set_row_flags(next, flags.with_wrap_continuation(false));
-        }
-    }
-}
+use crate::storage::Op;
 
 /// Cells from `col` to the right margin, inclusive: the most an insert or delete can move.
 fn room_to_margin(col: u16, right: u16) -> u16 {
@@ -46,9 +30,9 @@ pub(crate) fn insert_at(cx: &mut Ctx<'_>, row: u16, col: u16, n: u16) {
     }
     let n = n.max(1).min(room_to_margin(col, r.right));
     let fill = pen::fill_of(&cx.term.screen_state().pen, cx.tables, false);
-    keep_flags(cx.screen.grid_mut(), row, false, |g| {
-        g.insert_cells(row, col, n, r.right, fill);
-    });
+    cx.screen
+        .grid_mut()
+        .shift_cells_op(Op::Ich, row, col, n, r.right, fill);
 }
 
 /// DCH: outside the margins nothing happens and pending wrap stays; inside, it is cleared.
@@ -63,14 +47,9 @@ pub(crate) fn delete_chars(cx: &mut Ctx<'_>, n: u16) {
     }
     let n = n.max(1).min(room_to_margin(col, r.right));
     let fill = pen::fill_of(&cx.term.screen_state().pen, cx.tables, false);
-    release_head_above(cx, row, col);
-    release_head_above(cx, row, sat_add(col, n));
-    if sat_add(r.right, 1) == cx.screen.grid().cols() {
-        blank_spacer_head(cx, row, fill);
-    }
-    keep_flags(cx.screen.grid_mut(), row, true, |g| {
-        g.delete_cells(row, col, n, r.right, fill);
-    });
+    cx.screen
+        .grid_mut()
+        .shift_cells_op(Op::Dch, row, col, n, r.right, fill);
     cx.term.screen_state_mut().cursor.pending_wrap = false;
 }
 
@@ -101,7 +80,7 @@ fn lines(cx: &mut Ctx<'_>, n: u16, insert: bool) {
             screen.delete_lines(row, n, r, fill)
         }
     });
-    end_soft_wraps(cx, r, row);
+    end_soft_wraps(cx, if insert { Op::Il } else { Op::Dl }, r, row);
     cursor::set(cx.term, row, r.left);
 }
 
@@ -134,13 +113,13 @@ pub(crate) fn columns(cx: &mut Ctx<'_>, n: u16, insert: bool, at: u16) {
     let n = n.max(1).min(room_to_margin(at, r.right));
     let fill = pen::fill_of(&cx.term.screen_state().pen, cx.tables, false);
     for y in r.top..=r.bottom {
-        keep_flags(cx.screen.grid_mut(), y, !insert, |g| {
-            if insert {
-                g.insert_cells(y, at, n, r.right, fill);
-            } else {
-                g.delete_cells(y, at, n, r.right, fill);
-            }
-        });
+        let grid = cx.screen.grid_mut();
+        // One call per operation: each folds its table entry out of the per-row path.
+        if insert {
+            grid.shift_cells_op(Op::Decic, y, at, n, r.right, fill);
+        } else {
+            grid.shift_cells_op(Op::Decdc, y, at, n, r.right, fill);
+        }
     }
     cx.term.screen_state_mut().cursor.pending_wrap = false;
 }

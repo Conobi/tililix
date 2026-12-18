@@ -5,7 +5,7 @@ use super::Fx;
 use crate::engine::modes::Mode;
 use crate::engine::print::{print_one, print_text, repeat, RepBudget};
 use crate::parser::{CharsetId, CharsetOp, GSlot};
-use crate::storage::{ScreenKey, Wide};
+use crate::storage::{Content, ScreenKey, Wide};
 
 pub(super) fn p(fx: &mut Fx, text: &str) {
     fx.run(|cx| print_text(cx, text));
@@ -677,4 +677,93 @@ fn an_untrusted_piece_prints_like_a_scanned_one() {
     a.run(|cx| crate::engine::print::print_event(cx, Text::new("abcdefgh")));
     b.run(|cx| crate::engine::print::print_event(cx, Text::untrusted("abcdefgh")));
     assert_eq!((a.rows(), a.cursor()), (b.rows(), b.cursor()));
+}
+
+/// Feeds `text` to a 4 by 10 engine and returns the kind of cell 9 of the first row.
+fn head_cell_after(text: &str) -> Wide {
+    let mut rig = crate::engine::rig::Rig::new(4, 10);
+    rig.feed(text.as_bytes());
+    rig.screens()
+        .get(ScreenKey::Primary)
+        .grid()
+        .cell(0, 9)
+        .wide()
+}
+
+#[test]
+fn a_cluster_widened_on_the_last_column_releases_its_head_when_it_lands_over_half_a_pair() {
+    // The cluster rewraps to column 1 (the left margin), where the tail of an older wide cell stood: that pair
+    // is cut, so the head above no longer stands in for it, as libghostty does.
+    let stream = "\u{1b}[?2027h\u{1b}[?69h\u{1b}[2;1H世\u{1b}[2;10s\u{1b}[1;10H\u{2764}\u{fe0f}";
+    assert_eq!(head_cell_after(stream), Wide::Narrow);
+}
+
+#[test]
+fn a_cluster_widened_on_the_last_column_keeps_its_head_when_it_lands_over_a_whole_wide_cell() {
+    let stream = "\u{1b}[?2027h\u{1b}[2;1H世\u{1b}[1;10H\u{2764}\u{fe0f}";
+    assert_eq!(head_cell_after(stream), Wide::SpacerHead);
+}
+
+#[test]
+fn a_cluster_widened_in_place_over_a_wide_cell_releases_the_head_above() {
+    // The base is at column 0, so its new tail cuts the wide cell that started at column 1.
+    let stream = "\u{1b}[?2027h\u{1b}[?69h\u{1b}[2;1H\u{2764}世\u{1b}[2;10s\u{1b}[1;10H世\
+                  \u{1b}[?69l\u{1b}[2;2H\u{fe0f}";
+    assert_eq!(head_cell_after(stream), Wide::Narrow);
+}
+
+#[test]
+fn a_wide_scalar_that_does_not_fit_at_the_edge_releases_the_head_above_the_pair_it_cuts() {
+    // The limit is the screen edge: the spacer head written there lands on the tail of the pair at column 0.
+    let mut rig = crate::engine::rig::Rig::new(3, 2);
+    rig.feed("\u{1b}[?2027h\u{e9}世\u{1b}[2;2H\u{1f600}".as_bytes());
+    let grid = rig.screens().get(ScreenKey::Primary).grid();
+    assert_eq!(grid.cell(0, 1).wide(), Wide::Narrow);
+}
+
+#[test]
+fn a_wide_scalar_that_does_not_fit_at_a_margin_releases_the_head_above_the_pair_it_cuts() {
+    // The limit is a right margin at column 1: the blank left there lands on a wide cell.
+    let stream =
+        "\u{1b}[?69h\u{1b}[2;2H世\u{1b}[2;10s\u{1b}[1;10H世\u{1b}[1;2s\u{1b}[2;2H\u{1f600}";
+    assert_eq!(head_cell_after(stream), Wide::Narrow);
+}
+
+#[test]
+fn a_print_that_leaves_a_blank_instead_of_a_wide_cell_writes_it_with_the_whole_pen() {
+    // As a cell write and not an erase: every pen attribute stays, and so does the wrap of a row it ends.
+    for (cols, col, setup) in [(8, 4, "\u{1b}[?69h\u{1b}[1;5s"), (1, 0, "")] {
+        let mut rig = crate::engine::rig::Rig::new(3, cols);
+        let fill = "a".repeat(usize::from(cols) + 1);
+        let at = format!("\u{1b}[1;{}H", col + 1);
+        rig.feed(format!("{fill}\u{1b}[7m{setup}{at}世").as_bytes());
+        let grid = rig.screens().get(ScreenKey::Primary).grid();
+        let cell = grid.cell(0, col);
+        assert_eq!(cell.content(), Content::EMPTY, "{cols} columns");
+        assert_ne!(
+            cell.style(),
+            crate::storage::StyleId::DEFAULT,
+            "{cols} columns"
+        );
+        assert!(grid.row_flags(0).wrap(), "{cols} columns");
+    }
+}
+
+#[test]
+fn a_print_that_leaves_a_blank_instead_of_a_wide_cell_gives_it_the_pen_background() {
+    // At a right margin, and on a one-column screen, an X under the cursor must become a blank in the pen's
+    // background: not stay, and not take the default style.
+    for (cols, col, setup) in [(8, 4, "\u{1b}[?69h\u{1b}[1;5s"), (1, 0, "")] {
+        let mut rig = crate::engine::rig::Rig::new(3, cols);
+        let at = format!("\u{1b}[1;{}H", col + 1);
+        rig.feed(format!("{at}X\u{1b}[43m{setup}{at}世").as_bytes());
+        let cell = rig.screens().get(ScreenKey::Primary).grid().cell(0, col);
+        assert_eq!(cell.content(), Content::EMPTY, "{cols} columns");
+        assert_ne!(
+            cell.style(),
+            crate::storage::StyleId::DEFAULT,
+            "{cols} columns"
+        );
+        assert_eq!(rig.invariants(), Ok(()));
+    }
 }

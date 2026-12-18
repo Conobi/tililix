@@ -1,12 +1,11 @@
 //! Erase: ED, EL and ECH.
 
 use crate::engine::clear;
-use crate::engine::edit::keep_flags;
 use crate::engine::pen;
 use crate::engine::scroll::{Ctx, DisplayErase};
 use crate::engine::state::ProtectedMode;
 use crate::parser::{EraseDisplay, EraseLine, EraseOp};
-use crate::storage::{Content, Fill, RowPrompt, ScreenKey, Wide};
+use crate::storage::{Content, Fill, Op, RowPrompt, ScreenKey};
 use core::ops::Range;
 
 /// The blank fill, unprotected-only when protection applies: ISO mode always, DEC mode when `selective`.
@@ -24,65 +23,17 @@ fn respects_protection(cx: &Ctx<'_>, selective: bool) -> bool {
 fn erase_whole_rows(cx: &mut Ctx<'_>, rows: Range<u16>, selective: bool) {
     let protect = respects_protection(cx, selective);
     let fill = fill(cx, selective);
-    let grid = cx.screen.grid_mut();
-    let saved: Vec<_> = if protect {
-        rows.clone().map(|y| grid.row_flags(y)).collect()
+    let op = if protect {
+        Op::EdRowsProtected
     } else {
-        Vec::new()
+        Op::EdRows
     };
-    grid.erase_rows(rows.clone(), fill);
-    for (y, flags) in rows.zip(saved) {
-        grid.set_row_flags(y, flags);
-    }
+    cx.screen.grid_mut().erase_rows_op(op, rows, fill);
 }
 
-/// Erases `cols` of `row`; the wrap flags end as libghostty leaves them (see `keep_flags`).
-///
-/// Ending a soft wrap also blanks the spacer head at the row's last column, protected or not, because
-/// nothing is left to stand in for. A selective erase would otherwise leave it behind.
-fn erase_span(cx: &mut Ctx<'_>, row: u16, cols: Range<u16>, fill: Fill, reset_wrap: bool) {
-    if reset_wrap {
-        blank_spacer_head(cx, row, fill);
-    }
-    keep_flags(cx.screen.grid_mut(), row, reset_wrap, |g| {
-        g.erase_cells(row, cols, fill);
-    });
-}
-
-/// A cell boundary at column `x` of `row`, as libghostty splits it before ECH and DCH: when `x` is 0 or 1 of a
-/// row that continues the one above and starts with a wide cell, the spacer head ending the row above no longer
-/// stands in for anything, so it becomes a narrow blank (the row above keeps its `wrap`).
-pub(crate) fn release_head_above(cx: &mut Ctx<'_>, row: u16, x: u16) {
-    let grid = cx.screen.grid_mut();
-    let last = grid.cols().saturating_sub(1);
-    if row == 0 || x > 1 || !grid.row_flags(row).wrap_continuation() {
-        return;
-    }
-    let above = row.saturating_sub(1);
-    let head =
-        grid.cell(row, 0).wide() == Wide::Wide && grid.cell(above, last).wide() == Wide::SpacerHead;
-    if head {
-        keep_flags(grid, above, false, |g| {
-            g.erase_cells(above, last..last.saturating_add(1), Fill::BLANK)
-        });
-    }
-}
-
-/// Blanks the spacer head ending a soft-wrapped `row`, whatever its protection.
-pub(crate) fn blank_spacer_head(cx: &mut Ctx<'_>, row: u16, fill: Fill) {
-    let grid = cx.screen.grid_mut();
-    let last = grid.cols().saturating_sub(1);
-    let head = grid.row_flags(row).wrap()
-        && grid
-            .row_cells(row)
-            .get(usize::from(last))
-            .is_some_and(|c| c.wide() == Wide::SpacerHead);
-    if head {
-        let blank = Fill::background(fill.style);
-        keep_flags(grid, row, false, |g| {
-            g.erase_cells(row, last..last.saturating_add(1), blank)
-        });
-    }
+/// Erases `cols` of `row`; the chain flags and the stale heads follow the table entry of `op`.
+fn erase_span(cx: &mut Ctx<'_>, row: u16, cols: Range<u16>, fill: Fill, op: Op) {
+    cx.screen.grid_mut().erase_cells_op(op, row, cols, fill);
 }
 
 fn erase_line(cx: &mut Ctx<'_>, mode: EraseLine, selective: bool) {
@@ -93,13 +44,19 @@ fn erase_line(cx: &mut Ctx<'_>, mode: EraseLine, selective: bool) {
     let cols = cx.term.size.cols;
     let fill = fill(cx, selective);
     match mode {
-        EraseLine::Right => erase_span(cx, row, col..cols, fill, true),
+        EraseLine::Right => erase_span(cx, row, col..cols, fill, Op::ElRight),
         EraseLine::RightUnlessPendingWrap if !pending => {
-            erase_span(cx, row, col..cols, fill, true);
+            erase_span(cx, row, col..cols, fill, Op::ElRight);
         }
         EraseLine::RightUnlessPendingWrap => {}
-        EraseLine::Left => erase_span(cx, row, 0..col.saturating_add(1).min(cols), fill, false),
-        EraseLine::All => erase_span(cx, row, 0..cols, fill, true),
+        EraseLine::Left => erase_span(
+            cx,
+            row,
+            0..col.saturating_add(1).min(cols),
+            fill,
+            Op::ElLeft,
+        ),
+        EraseLine::All => erase_span(cx, row, 0..cols, fill, Op::ElAll),
     }
     cx.term.screen_state_mut().cursor.pending_wrap = false;
 }
@@ -112,9 +69,7 @@ fn erase_chars(cx: &mut Ctx<'_>, n: u16) {
     };
     let end = col.saturating_add(n.max(1)).min(cx.term.size.cols);
     let fill = fill(cx, false);
-    release_head_above(cx, row, col);
-    release_head_above(cx, row, end);
-    erase_span(cx, row, col..end, fill, true);
+    erase_span(cx, row, col..end, fill, Op::Ech);
     cx.term.screen_state_mut().cursor.pending_wrap = false;
 }
 

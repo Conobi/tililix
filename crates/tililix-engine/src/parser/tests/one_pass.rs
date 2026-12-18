@@ -60,6 +60,63 @@ fn every_body_over_the_reduced_alphabet_matches_the_machine_and_the_reference() 
     });
 }
 
+/// A digit run of `len` digits cycling through `fill`, so no two neighbours agree and a lane mix-up shows.
+fn digits(len: usize, fill: &[u8]) -> Vec<u8> {
+    (0..len).map(|i| fill[i % fill.len()]).collect()
+}
+
+#[test]
+fn digit_runs_of_every_length_match_the_reference_at_every_split() {
+    // Key mutations: a run read one digit short or long; a lane of a long run mis-weighted; a saturation
+    // missed at the 65535 edge; the input ending inside the window the run is read from.
+    let full = ValidatedLimits::DEFAULT;
+    let fills: [&[u8]; 4] = [b"0", b"9", b"1234567", b"0987"];
+    for a in 0..=11 {
+        for b in 0..=10 {
+            for fill in fills {
+                for tail in [&b""[..], b"x", b"abcdefghij"] {
+                    let mut input = b"\x1b[".to_vec();
+                    input.extend(digits(a, fill));
+                    input.push(b';');
+                    input.extend(digits(b, fill));
+                    input.push(b'H');
+                    input.extend_from_slice(tail);
+                    check::<32>(&input, &full);
+                    for cut in 0..=input.len() {
+                        let (head, rest) = input.split_at(cut);
+                        let (events, parser) = run_chunks::<32>(&[head, rest], &full);
+                        assert!(parser.consistent(), "{input:02x?} at {cut}");
+                        assert_eq!(normalise(events), events32(&input), "{input:02x?} at {cut}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn values_at_the_saturation_edge_are_exact() {
+    for (text, want) in [
+        (&b"65534"[..], 65534u16),
+        (b"65535", 65535),
+        (b"65536", 65535),
+        (b"99999", 65535),
+        (b"099999", 65535),
+        (b"00065535", 65535),
+        (b"0000000065535", 65535),
+        (b"4294967296", 65535),
+        (b"18446744073709551616", 65535),
+        (b"007", 7),
+        (b"00000000", 0),
+    ] {
+        let mut input = b"\x1b[".to_vec();
+        input.extend_from_slice(text);
+        input.extend_from_slice(b";1Habcdefgh");
+        assert_eq!(csi_params(&input[..input.len() - 8]), [want, 1], "{text:?}");
+        check::<32>(&input, &ValidatedLimits::DEFAULT);
+    }
+}
+
 fn csi_params(bytes: &[u8]) -> Vec<u16> {
     match events32(bytes).as_slice() {
         [crate::parser::reference::Ev::Csi { params, .. }] => params.clone(),

@@ -16,6 +16,6 @@ pub use cluster::{
 pub use grapheme_break::{grapheme_break, width_effect, BreakState, WidthEffect};
 pub use props::{print_width, props, Gb, Props};
 pub use text::{
-    clusters, is_simple_width, legacy_attaches, printable_ascii_prefix, scan, str_width, Clusters,
-    Printable, Scanned, Text, WidthMode,
+    clusters, is_simple_width, legacy_attaches, narrow_lone, printable_ascii_prefix, scan,
+    starts_with_seven_printable, str_width, Clusters, Printable, Scanned, Text, WidthMode,
 };

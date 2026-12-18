@@ -109,22 +109,25 @@ pub fn pump_capped<S: Subject, C: ChecksumSource<S>>(
                             let _ = child.kill(libc_sigkill());
                             return Err(format!("the child passed its {cap}-byte output cap"));
                         }
-                        let replies = match hook.as_mut() {
-                            Some((ic, src)) => ic.process(subject, &buf[..n], &mut **src),
-                            None => {
-                                subject.feed(&buf[..n]);
-                                subject.replies()
+                        // Only `h`, `l` and `t` end a sequence that can ask for a size; a query after it must see it.
+                        for piece in buf[..n].split_inclusive(|b| matches!(b, b'h' | b'l' | b't')) {
+                            let replies = match hook.as_mut() {
+                                Some((ic, src)) => ic.process(subject, piece, &mut **src),
+                                None => {
+                                    subject.feed(piece);
+                                    subject.replies()
+                                }
+                            };
+                            for r in replies {
+                                writer.write_input(&r).map_err(err("write"))?;
                             }
-                        };
-                        for r in replies {
-                            writer.write_input(&r).map_err(err("write"))?;
-                        }
-                        // A program-requested size is applied to the subject and the pty alike.
-                        if let Some(to) = subject.take_resize_request() {
-                            if subject.resize(to).is_ok() {
-                                child
-                                    .resize(to.cols, to.rows, 0, 0)
-                                    .map_err(err("resize"))?;
+                            // A program-requested size is applied to the subject and the pty alike.
+                            if let Some(to) = subject.take_resize_request() {
+                                if subject.resize(to).is_ok() {
+                                    child
+                                        .resize(to.cols, to.rows, 0, 0)
+                                        .map_err(err("resize"))?;
+                                }
                             }
                         }
                     }

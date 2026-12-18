@@ -182,8 +182,9 @@ fn same(setup: &Setup, text: &str) {
 }
 
 /// ASCII, Latin-1, CJK, emoji, Hangul L/V/T/LV, marks, Prepend, regional indicators, ZWJ, selectors, the Kitty
-/// placeholder, the replacement character and a full-width letter.
-const ALPHABET: [char; 24] = [
+/// placeholder, the replacement character, a full-width letter, and the narrow set the row writer takes (box
+/// drawing, NBSP, Latin Extended-A, punctuation, an arrow) with a soft hyphen.
+const ALPHABET: [char; 31] = [
     'a',
     'Z',
     ' ',
@@ -208,6 +209,13 @@ const ALPHABET: [char; 24] = [
     '\u{FF21}',
     '\u{AC01}',
     '\u{FE0E}',
+    '\u{2500}',
+    '\u{2502}',
+    '\u{a0}',
+    '\u{ad}',
+    '\u{153}',
+    '\u{2022}',
+    '\u{2192}',
 ];
 
 fn setup() -> impl Strategy<Value = Setup> {
@@ -269,7 +277,68 @@ fn text() -> impl Strategy<Value = String> {
         .prop_map(|v| v.into_iter().collect())
 }
 
+/// [`same`] for text arriving in two pieces, the second with no predecessor but the grid.
+fn same_in_pieces(setup: &Setup, first: &str, second: &str) {
+    let (mut run, mut each) = (build(setup), build(setup));
+    for piece in [first, second] {
+        run.run(|cx| print_text(cx, piece));
+        for c in piece.chars() {
+            each.run(|cx| print_one(cx, c));
+        }
+    }
+    assert_eq!(dump(&run), dump(&each), "{setup:?} {first:?} {second:?}");
+    run.ok();
+}
+
+#[test]
+fn a_piece_that_starts_with_a_narrow_run_reads_its_predecessor_from_the_grid() {
+    // Key mutation: the cell behind the cursor is taken as joinless when it is a Prepend or ends a cluster.
+    let g = Setup {
+        rows: 3,
+        cols: 6,
+        ..base_setup()
+    };
+    for first in [
+        "",
+        "a",
+        "\u{600}",
+        "\u{2502}",
+        "e\u{301}",
+        "\u{4E16}",
+        "\u{4E16}\u{4E16}\u{4E16}",
+        "abcdef",
+        "abcde\u{600}",
+        "\u{1F468}\u{200D}",
+    ] {
+        for second in [
+            "\u{2502}\u{2502}\u{2502}",
+            "\u{2192}\u{e9}",
+            "\u{2502}\u{301}",
+            // Joins after a ZWJ only: the cluster's first scalar as predecessor would break before it.
+            "\u{25B6}\u{25B6}",
+        ] {
+            for wrap in [true, false] {
+                let g = Setup { wrap, ..g.clone() };
+                same_in_pieces(&g, first, second);
+                same_in_pieces(
+                    &Setup {
+                        cursor: (1, 3),
+                        ..g
+                    },
+                    first,
+                    second,
+                );
+            }
+        }
+    }
+}
+
 proptest! {
+    #[test]
+    fn two_pieces_equal_the_print_one_loop(s in setup(), first in text(), second in text()) {
+        same_in_pieces(&s, &first, &second);
+    }
+
     #[test]
     fn print_text_equals_the_print_one_loop_on_random_text_modes_margins_and_cursors(
         s in setup(),
@@ -316,6 +385,42 @@ fn insert_mode_and_a_dec_charset_take_the_scalar_path_and_still_agree() {
         },
         "jklm\u{4E16}",
     );
+}
+
+#[test]
+fn a_narrow_run_stops_wraps_and_breaks_wide_pairs_as_the_scalar_loop_does() {
+    // Key mutations: the run joins past a Prepend; a wrapped segment keeps the first row's cursor; the pair
+    // left of the run or right of it survives; a mark after the run finds no predecessor.
+    for text in [
+        "\u{2502}\u{a0}\u{a0} \u{251c}\u{2500}\u{2500} name",
+        "\u{256d}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{256e}",
+        "gar\u{e7}on \u{e0} c\u{153}ur, d\u{e9}j\u{e0} vu",
+        "\u{2502}\u{301}\u{2502}",
+        "\u{600}\u{2502}\u{2502}",
+        "\u{2502}\u{2502}\u{4E16}\u{2502}\u{1F600}\u{2502}",
+        "\u{2022} one \u{2192} two\u{2026}",
+        // A lone narrow scalar before one outside the set: the mixed run takes both.
+        "\u{e9}\u{20AC} \u{e9}\u{4E16}\u{e9}\u{301}\u{20AC}",
+    ] {
+        for grapheme in [true, false] {
+            for wrap in [true, false] {
+                for cursor in [(0, 0), (1, 5), (1, 6), (2, 6)] {
+                    for margins in [None, Some((2, 4))] {
+                        let g = Setup {
+                            grapheme,
+                            wrap,
+                            cursor,
+                            margins,
+                            prefill: vec![(0, 1, '\u{4E16}', 2), (1, 5, '\u{4E16}', 2), (2, 0, '\u{4E16}', 2)],
+                            ..base_setup()
+                        };
+                        same(&g, text);
+                        same(&Setup { pending: true, ..g }, text);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -386,6 +491,11 @@ fn a_mixed_run_stops_where_the_scalar_loop_would_take_another_path() {
         "\u{4E16}abcdefg\u{754C}",
         "\u{4E16}abcdefgh\u{754C}",
         "\u{4E16}abcdefghi\u{754C}",
+        "\u{4E16}abcdef",
+        "\u{4E16}abcdefg",
+        "\u{4E16}abcdefgh",
+        "\u{4E16}a\u{754C}bcdefghi",
+        "\u{4E16}\u{4E16}\u{4E16}\u{4E16}\u{4E16}\u{4E16}abcdefg",
         "\u{e9}\u{b0}\u{4E16}\u{e9}",
         "\u{1F600}\u{1F600}\u{1F600}\u{1F600}",
         "\u{1100}\u{1161}\u{11A8}\u{AC00}\u{AC01}",
@@ -648,7 +758,7 @@ fn a_narrow_ascii_write_at_column_zero_releases_the_head_above_and_a_row_without
             .screens
             .get(ScreenKey::Primary)
             .grid()
-            .row_flags(0)
+            .raw_row_flags(0)
             .has_spacer_head());
         run.at(1, 0);
         each.at(1, 0);

@@ -1,7 +1,7 @@
 //! ED 22: scroll the screen's content into the history, as libghostty's `scrollClear` does.
 
 use super::state::Term;
-use crate::storage::{Cell, Fill, Region, Screen, ScrollReport, Tables};
+use crate::storage::{Fill, Region, Screen, ScrollReport, Tables};
 
 /// What `scroll_clear` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,17 +12,14 @@ pub(crate) struct ScrollClear {
     pub(crate) into_history: u16,
 }
 
-/// Rows up to and including the last one holding any non-empty cell (a styled blank counts).
-fn content_rows(screen: &Screen) -> u16 {
+/// Rows up to and including the last one holding any non-empty cell.
+fn content_rows(screen: &Screen, tables: &Tables) -> u16 {
     let rows = screen.size().rows;
     (0..rows)
         .rev()
         .find(|row| {
-            screen
-                .grid()
-                .row_cells(*row)
-                .iter()
-                .any(|c| *c != Cell::EMPTY)
+            let cells = screen.grid().row_cells(*row);
+            cells.iter().any(|c| !c.is_empty(tables))
         })
         .map_or(0, |last| last.saturating_add(1))
 }
@@ -39,7 +36,7 @@ fn push_rows(screen: &mut Screen, tables: &Tables, rows: u16) -> ScrollReport {
 /// are discarded, which is what libghostty's alternate screen does. Cost: one scan of at most
 /// `rows x cols` cells and one scroll.
 pub(crate) fn scroll_clear(term: &mut Term, screen: &mut Screen, tables: &Tables) -> ScrollClear {
-    let pushed = content_rows(screen);
+    let pushed = content_rows(screen, tables);
     let into_history = if pushed > 0 {
         push_rows(screen, tables, pushed).into_history
     } else {

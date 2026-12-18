@@ -4,6 +4,9 @@
 //! Coverage-guided: `cargo bolero test fuzz_engine_feed::<name> --engine libfuzzer` (clang).
 //! AFL++: the same targets with `--engine afl` (needs `cargo install cargo-afl`).
 
+mod fuzz_support;
+
+use fuzz_support::{bytes_of, Token};
 use tililix_engine::clipboard::{ClipboardPolicy, ReadPolicy};
 use tililix_engine::effects::{
     Answer, ClipboardContents, DrainBudget, Effects, RequestId, REPLY_QUEUE_CAP,
@@ -14,9 +17,6 @@ use tililix_engine::storage::Size;
 /// The fixed table hash seed of this file's engines.
 const SEED: std::num::NonZeroU64 = std::num::NonZeroU64::MIN;
 
-/// One token: a kind byte and a payload that shapes it.
-type Token = (u8, Vec<u8>);
-
 fn engine() -> Engine {
     let mut cfg = EngineConfig::new(Size { rows: 8, cols: 20 }, SEED);
     cfg.clipboard = ClipboardPolicy {
@@ -24,67 +24,6 @@ fn engine() -> Engine {
         read: ReadPolicy::Ask,
     };
     Engine::with_config(cfg).expect("engine")
-}
-
-/// Tokens to bytes: text, CSI (final from a small set), OSC with the interesting numbers, OSC 52
-/// reads and writes, DCS, APC, mode 2026, RIS, interrupts (CAN, SUB, ESC, a C1 scalar) and raw bytes.
-fn bytes_of(tokens: &[Token]) -> Vec<u8> {
-    const FINALS: &[u8] = b"mHJKcnhltqrsu@ABCDLMPSTX";
-    const OSCS: &[&str] = &[
-        "0", "2", "4", "7", "8", "9", "10", "11", "12", "52", "104", "133", "777", "1337", "5522",
-    ];
-    let mut out = Vec::new();
-    for (kind, p) in tokens {
-        let tail = |n: usize| {
-            p.iter()
-                .skip(n)
-                .copied()
-                .filter(|b| *b != 0x1b)
-                .collect::<Vec<u8>>()
-        };
-        let first = usize::from(p.first().copied().unwrap_or(0));
-        match kind % 12 {
-            0 => out.extend(tail(0).into_iter().filter(|b| (0x20..0x7f).contains(b))),
-            1 => {
-                out.extend_from_slice(b"\x1b[");
-                for b in tail(1).iter().take(24) {
-                    out.push(b"0123456789;:?>"[usize::from(*b) % 14]);
-                }
-                out.push(FINALS[first % FINALS.len()]);
-            }
-            2 => {
-                out.extend_from_slice(b"\x1b]");
-                out.extend_from_slice(OSCS[first % OSCS.len()].as_bytes());
-                out.push(b';');
-                out.extend(tail(1).into_iter().take(64));
-                out.extend_from_slice(if p.len() % 2 == 0 { b"\x07" } else { b"\x1b\\" });
-            }
-            3 => out.extend_from_slice(b"\x1b]52;c;?\x07"),
-            4 => out.extend_from_slice(b"\x1b]52;c;aGk=\x07"),
-            5 => {
-                out.extend_from_slice(b"\x1bP$q");
-                out.extend(tail(0).into_iter().take(8));
-                out.extend_from_slice(b"\x1b\\");
-            }
-            6 => {
-                out.extend_from_slice(b"\x1b_Ga=q,i=1;");
-                out.extend(tail(0).into_iter().take(64));
-                out.extend_from_slice(b"\x1b\\");
-            }
-            7 => out.extend_from_slice(if first % 2 == 0 {
-                b"\x1b[?2026h"
-            } else {
-                b"\x1b[?2026l"
-            }),
-            8 => out.extend_from_slice(b"\x1bc"),
-            9 => out.extend_from_slice(
-                [&b"\x18"[..], b"\x1a", b"\x1b", b"\xC2\x9B", b"\x9B"][first % 5],
-            ),
-            10 => out.extend_from_slice(b"\x1b[c"),
-            _ => out.extend(&tail(0)),
-        }
-    }
-    out
 }
 
 /// What a host sees, in a form two runs can be compared in.

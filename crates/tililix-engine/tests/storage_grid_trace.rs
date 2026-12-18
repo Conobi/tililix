@@ -226,9 +226,9 @@ fn grid(w: &mut World) {
             );
         }
         // The row hints added after the digests were recorded are masked out: the digests pin the older bits.
-        w.h.word(u64::from(g.row_flags(r).bits() & 0x03FF));
+        w.h.word(u64::from(g.hint_flags(r).bits() & 0x03FF));
         w.h.word(u64::from(g.row_extent(r)));
-        w.h.word(u64::from(g.row_text_style(r).get()));
+        w.h.word(u64::from(g.hint_text_style(r).get()));
         w.h.word(u64::from(g.slot_of_row(r).unwrap_or(u16::MAX)));
         if let Some(live) = g.live_row(r) {
             w.h.word(live.uid.get());

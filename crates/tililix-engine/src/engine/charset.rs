@@ -72,6 +72,14 @@ impl CharsetState {
         self.gl = GSlot::G0;
     }
 
+    /// Whether the next print maps through ASCII and resolving it would change nothing: no pending single shift,
+    /// ASCII in GL. Reads two fields in place: copying the state to resolve the copy stalled every text piece.
+    // Inlined: asked once per text event, a few instructions.
+    #[inline(always)]
+    pub(crate) fn prints_ascii(&self) -> bool {
+        self.single.is_none() && self.set_of(self.gl) == CharsetId::Ascii
+    }
+
     /// The set the next printed character uses; consumes a pending single shift.
     pub(crate) fn resolve_for_print(&mut self) -> CharsetId {
         match self.single.take() {

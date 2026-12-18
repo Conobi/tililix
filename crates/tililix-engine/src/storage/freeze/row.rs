@@ -5,23 +5,31 @@ use crate::storage::style::StyleId;
 use crate::storage::tables::Tables;
 
 /// Whether the cell may be dropped from the end of a hard line: a default-style, unmarked
-/// blank (empty or a space). A spacer head is a blank; a spacer tail belongs to its wide cell.
-pub(crate) fn trimmable(cell: &Cell) -> bool {
-    cell.style() == StyleId::DEFAULT
-        && cell.semantic() == Semantic::None
-        && match cell.wide() {
-            Wide::Narrow => {
-                cell.cluster_index().is_none() && cell.scalar().is_none_or(|c| c == ' ')
-            }
-            Wide::SpacerHead => true,
-            Wide::Wide | Wide::SpacerTail => false,
-        }
+/// blank (empty or a space), or any empty cell ([`Cell::is_empty`]), so that a blank with only
+/// attributes does not make the line one cell longer when it is reflowed. A spacer head is a
+/// blank; a spacer tail belongs to its wide cell.
+pub(crate) fn trimmable(cell: &Cell, tables: &Tables) -> bool {
+    // Visible text first (neither empty nor a space): where most scans stop, before any style or table read.
+    if !matches!(cell.content().bits(), 0 | 0x20) && cell.wide() != Wide::SpacerHead {
+        return false;
+    }
+    if cell.style() != StyleId::DEFAULT || cell.semantic() != Semantic::None {
+        return cell.is_empty(tables);
+    }
+    match cell.wide() {
+        Wide::Narrow | Wide::SpacerHead => true,
+        Wide::Wide | Wide::SpacerTail => false,
+    }
 }
 
 /// Index after the last cell that must be kept; cells from `extent` on are known blank.
-pub(crate) fn keep_end(cells: &[Cell], extent: u16) -> usize {
+pub(crate) fn keep_end(cells: &[Cell], extent: u16, tables: &Tables) -> usize {
     let mut end = cells.len().min(usize::from(extent));
-    while end > 0 && cells.get(end.saturating_sub(1)).is_some_and(trimmable) {
+    while end > 0
+        && cells
+            .get(end.saturating_sub(1))
+            .is_some_and(|c| trimmable(c, tables))
+    {
         end = end.saturating_sub(1);
     }
     end
@@ -132,7 +140,60 @@ pub(super) fn narrow_simple(span: &[Cell], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::budget::TableBudgets;
     use crate::storage::cell::{CellFlags, Content};
+    use crate::storage::style::{Color, Style};
+
+    #[test]
+    fn trimming_answers_as_the_style_first_rule_for_every_kind_of_cell() {
+        let mut tables = Tables::new(TableBudgets::default(), 1);
+        let mut styles = vec![StyleId::DEFAULT];
+        for (fg, bg) in [
+            (Color::Palette(1), Color::Default),
+            (Color::Default, Color::Palette(4)),
+        ] {
+            styles.push(tables.intern_style(Style {
+                fg,
+                bg,
+                ..Style::default()
+            }));
+        }
+        let contents = [
+            Content::EMPTY,
+            Content::scalar(' '),
+            Content::scalar('a'),
+            Content::scalar('世'),
+            Content::cluster(0).expect("index"),
+            Content::cluster(0x20).expect("index"),
+        ];
+        let style_first = |c: &Cell| {
+            if c.style() != StyleId::DEFAULT || c.semantic() != Semantic::None {
+                return c.is_empty(&tables);
+            }
+            match c.wide() {
+                Wide::Narrow => c.cluster_index().is_none() && c.scalar().is_none_or(|x| x == ' '),
+                Wide::SpacerHead => true,
+                Wide::Wide | Wide::SpacerTail => false,
+            }
+        };
+        let marks = [
+            Semantic::None,
+            Semantic::Prompt,
+            Semantic::Input,
+            Semantic::Output,
+        ];
+        let wides = [Wide::Narrow, Wide::Wide, Wide::SpacerTail, Wide::SpacerHead];
+        for content in contents {
+            for style in &styles {
+                for wide in wides {
+                    for mark in marks {
+                        let cell = Cell::new(content, *style, CellFlags::new(wide, mark, false));
+                        assert_eq!(trimmable(&cell, &tables), style_first(&cell), "{cell:?}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn narrowing_maps_every_simple_cell() {

@@ -6,7 +6,7 @@
 )]
 
 use tililix_engine::unicode::{
-    breaks_after_scalar, props, ClusterLimits, ClusterScan, Gb, ScanStep,
+    breaks_after_scalar, narrow_lone, print_width, props, ClusterLimits, ClusterScan, Gb, ScanStep,
 };
 
 fn scalars_above_latin_one() -> impl Iterator<Item = u32> {
@@ -79,4 +79,54 @@ fn only_a_prepend_lets_an_ordinary_scalar_join_and_the_known_joiners_exist() {
         breaks_after_scalar(props(0x200D), props(0x1F469)),
         "a lone ZWJ starts no emoji sequence"
     );
+}
+
+/// Every scalar [`narrow_lone`] takes, checked to be decoded as itself with its whole length.
+fn narrow_set() -> Vec<u32> {
+    (0..=0x10_FFFFu32)
+        .filter_map(char::from_u32)
+        .filter(|&c| {
+            let mut buf = [0u8; 4];
+            let bytes = c.encode_utf8(&mut buf).as_bytes();
+            narrow_lone(bytes)
+                .map(|got| assert_eq!(got, (c, bytes.len()), "{c:?}"))
+                .is_some()
+        })
+        .map(u32::from)
+        .collect()
+}
+
+#[test]
+fn every_narrow_lone_scalar_is_one_cell_and_breaks_after_every_other_one() {
+    // Key mutation: a range widened over a wide or joining scalar.
+    let set = narrow_set();
+    assert!(set.len() > 700);
+    assert!([0x20, 0xA0, 0x17F, 0x2500, 0x25FC]
+        .iter()
+        .all(|c| set.contains(c)));
+    assert!([0x1F, 0x7F, 0x80, 0x180, 0x200D, 0x25FD]
+        .iter()
+        .all(|c| !set.contains(c)));
+    for &b in &set {
+        assert_eq!(print_width(b), 1, "{b:#x}");
+        for &a in &set {
+            assert!(
+                b <= 0xFF || breaks_after_scalar(props(a), props(b)),
+                "{a:#x} {b:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cut_or_empty_scalar_is_not_narrow_lone() {
+    for bytes in [
+        &[][..],
+        &[0xC3],
+        &[0xE2, 0x94],
+        &[0xC2, 0x9F],
+        &[0x94, 0x80],
+    ] {
+        assert_eq!(narrow_lone(bytes), None, "{bytes:x?}");
+    }
 }

@@ -19,6 +19,9 @@ pub mod block;
 pub mod budget;
 pub mod cell;
 pub mod codec;
+#[cfg(any(test, feature = "harness"))]
+#[doc(hidden)]
+pub mod digest;
 pub mod freeze;
 pub mod grid;
 mod hash;
@@ -51,8 +54,9 @@ pub use cell::{Cell, CellFlags, Content, Semantic, Wide};
 pub use codec::{BlockCodec, CodecError, Lz4Safe};
 pub use freeze::{FreezeLimits, FreezeReport, Frozen, FrozenLine};
 pub use grid::{
-    CellAttrs, ExtendResult, Fill, FillKind, Grid, GridFault, LiveRow, MixedRun, NoRoom,
-    PutOutcome, Region, RowFlags, RowPrompt, Size, SizeError, Stats, MAX_GRID_CELLS,
+    CellAttrs, ExtendResult, Fill, FillKind, Flag, FlagEffect, Grid, GridFault, HeadFill, LiveRow,
+    MixedRun, NarrowRun, NoRoom, Op, PutOutcome, Region, RowFlags, RowPrompt, Size, SizeError,
+    Stale, Stats, Width, MAX_GRID_CELLS,
 };
 pub use history::{
     BudgetError, ClearEpoch, HistoryBudget, HistoryMode, HistorySnapshot, HistoryState,

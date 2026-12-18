@@ -6,7 +6,9 @@ use crate::engine::modes::Mode;
 use crate::engine::pen;
 use crate::engine::state::Term;
 use crate::parser::ScrollOp;
-use crate::storage::{Region, RowPrompt, Screen, ScreenKey, ScrollReport, Semantic, Size, Tables};
+use crate::storage::{
+    Op, Region, RowPrompt, Screen, ScreenKey, ScrollReport, Semantic, Size, Tables,
+};
 
 /// Everything one action handler needs; built once per action by the caller.
 pub(crate) struct Ctx<'a> {
@@ -109,15 +111,13 @@ pub(super) fn run_region(
 
 /// Ends the soft wraps of `from..=region.bottom` after a full-width in-place row shift, as libghostty does:
 /// every row that took part loses `wrap` and `wrap_continuation`. Partial-width regions keep their flags.
-pub(super) fn end_soft_wraps(cx: &mut Ctx<'_>, region: Region, from: u16) {
+pub(super) fn end_soft_wraps(cx: &mut Ctx<'_>, op: Op, region: Region, from: u16) {
     if !region.is_full_width(cx.screen.size()) {
         return;
     }
     let grid = cx.screen.grid_mut();
-    for y in from..=region.bottom.min(grid.rows().saturating_sub(1)) {
-        let flags = grid.row_flags(y);
-        grid.set_row_flags(y, flags.with_wrap(false).with_wrap_continuation(false));
-    }
+    let last = region.bottom.min(grid.rows().saturating_sub(1));
+    grid.end_chains(op, from..=last);
 }
 
 /// Moves the scroll region by `n` rows (clamped to its height); new rows take the pen background.
@@ -140,9 +140,12 @@ fn scroll_region(cx: &mut Ctx<'_>, n: u16, up: bool, cause: ScrollCause) {
     // of every other in-place shift; a scroll up that feeds history (a full-width region at row 0 of the
     // primary screen, or of the whole alternate screen) rotates its rows with their flags as well.
     let rotated = cause == ScrollCause::Index || (up && rotates_into_history(cx, region));
-    if !rotated {
-        end_soft_wraps(cx, region, region.top);
-    }
+    let op = if rotated {
+        Op::IndexAtBottom
+    } else {
+        Op::ScrollInMargins
+    };
+    end_soft_wraps(cx, op, region, region.top);
 }
 
 /// SU and SD: the cursor and the pending wrap stay where they are.

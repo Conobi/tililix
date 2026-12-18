@@ -143,7 +143,7 @@ impl Rig {
                 let live = screen.grid().live_row(r).unwrap();
                 RowSnap {
                     cells: live.cells.to_vec(),
-                    flags: live.flags,
+                    flags: live.flags.host_view(),
                     key: keys.get(usize::from(r)).copied(),
                     uid: Some(live.uid),
                 }

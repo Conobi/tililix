@@ -62,7 +62,7 @@ impl Row {
     pub(crate) fn view(&self) -> RowView<'_> {
         RowView {
             cells: &self.cells,
-            flags: self.flags,
+            flags: self.flags.host_view(),
             extent: self.extent,
         }
     }

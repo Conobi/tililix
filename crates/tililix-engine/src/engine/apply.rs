@@ -18,9 +18,10 @@ use crate::engine::scroll::{self, Ctx};
 use crate::engine::state::Term;
 use crate::engine::{colours, cursor, edit, erase, meta, pen, region, reset, tabs};
 use crate::graphics::streams::ApcCx;
+use crate::parser::count;
 use crate::parser::{
-    Action, CursorOp, Decoder, EditOp, Event, Flow, ModeOp, ModeVerb, ResetKind, Sink, StreamEvent,
-    StreamKind, TabMove, WindowOp, MAX_PARAMS,
+    Action, Csi, CursorOp, Decoder, EditOp, Event, Flow, ModeOp, ModeVerb, ResetKind, SgrParams,
+    Sink, StreamEvent, StreamKind, TabMove, WindowOp, MAX_PARAMS,
 };
 use crate::storage::{Screen, MAX_GRID_CELLS};
 
@@ -135,6 +136,12 @@ pub(crate) struct Rest<'a> {
     pub(crate) route: &'a mut Option<StreamKind>,
 }
 
+// Tests set it to run the same bytes through the decoder, which is the reference for `hot_csi`.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static HOT_CSI_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Joins the parser's events to the handlers; lives for one loop turn.
 pub(crate) struct ApplySink<'a> {
     pub(crate) cx: Ctx<'a>,
@@ -153,6 +160,11 @@ impl Sink for ApplySink<'_> {
             print_event(&mut self.cx, text);
             return Flow::Continue;
         }
+        if let Event::Csi(csi) = &event {
+            if self.hot_csi(csi) {
+                return Flow::Continue;
+            }
+        }
         let Some(action) = self.decoded(event) else {
             return Flow::Continue;
         };
@@ -161,11 +173,50 @@ impl Sink for ApplySink<'_> {
 }
 
 impl ApplySink<'_> {
+    /// The two sequences of a cursor-addressed or coloured screen, CUP and SGR, applied straight from the
+    /// parser's event: what the registry rows and `apply` would do, without the action in between.
+    ///
+    /// Only the plain shape (no private marker, no intermediate, and for CUP at most two parameters) is taken;
+    /// every other shape, including a malformed one the decoder counts, returns `false` untouched.
+    #[inline]
+    fn hot_csi(&mut self, csi: &Csi<'_>) -> bool {
+        #[cfg(test)]
+        if HOT_CSI_OFF.with(std::cell::Cell::get) {
+            return false;
+        }
+        if csi.leader.is_some() || !csi.intermediates.is_empty() {
+            return false;
+        }
+        match csi.final_byte {
+            b'H' if csi.params.len() <= 2 => {
+                self.count_decoded();
+                let (row, col) = (count(csi.params, 0), count(csi.params, 1));
+                cursor::apply_move(
+                    self.cx.term,
+                    &*self.cx.screen,
+                    CursorOp::Position { row, col },
+                );
+                true
+            }
+            b'm' => {
+                self.count_decoded();
+                pen::apply_sgr(self.cx.term, SgrParams::new(csi.params, csi.colons));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
+    fn count_decoded(&mut self) {
+        let stats = &mut *self.rest.stats;
+        stats.decoded = stats.decoded.saturating_add(1);
+    }
+
     /// The one function that changes when the decoder returns `Action::Dropped`.
     #[inline]
     fn decoded<'e>(&mut self, event: Event<'e>) -> Option<Action<'e>> {
-        let stats = &mut *self.rest.stats;
-        stats.decoded = stats.decoded.saturating_add(1);
+        self.count_decoded();
         self.decoder.decode(event)
     }
 

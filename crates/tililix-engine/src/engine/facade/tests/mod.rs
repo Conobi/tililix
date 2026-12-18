@@ -8,6 +8,7 @@ mod getters;
 mod history;
 mod hook;
 mod host;
+mod hot_csi;
 mod loading;
 mod port;
 mod properties;

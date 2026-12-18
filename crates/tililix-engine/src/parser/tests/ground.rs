@@ -137,6 +137,24 @@ fn c1_scalars_are_removed_from_text_and_run_boundaries_do_not_matter() {
 }
 
 #[test]
+fn a_c1_scalar_is_found_at_every_offset_among_other_c2_scalars() {
+    // Key mutation: a pair across two tested blocks, or in the tail, is missed.
+    for before in 0..40 {
+        for after in [0, 1, 15, 16, 17, 33] {
+            for filler in ["a", "\u{a0}"] {
+                let c = format!(
+                    "{}\u{80}{}\u{9f}{}",
+                    filler.repeat(before),
+                    filler.repeat(after),
+                    filler
+                );
+                assert_eq!(ours(c.as_bytes()), oracle(c.as_bytes()), "{before} {after}");
+            }
+        }
+    }
+}
+
+#[test]
 fn c2_9b_5b_41_prints_bracket_a_and_starts_no_csi() {
     assert_eq!(events32(b"\xC2\x9B\x5B\x41"), [text("[A")]);
 }

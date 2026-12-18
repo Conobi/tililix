@@ -271,7 +271,8 @@ fn every_new_line() -> Vec<String> {
         instructions_line("ascii-flood", 9.0e8, 2.0e9),
         instructions_line("sgr-heavy-long", 9.0e8, 2.0e9),
         "ascii-flood-worst-head (not gated): 9.1/B".to_owned(),
-        "sgr-heavy-no-maintenance (not gated): oracle 1, engine 2, ratio 2.00, engine 0.0/B".to_owned(),
+        "sgr-heavy-no-maintenance (not gated): oracle 1, engine 2, ratio 2.00, engine 0.0/B"
+            .to_owned(),
     ]
 }
 
@@ -568,7 +569,13 @@ fn idle_floor(dir: &std::path::Path) -> Option<(u64, u64)> {
 }
 
 /// Prints the gated verdict line and its ungated spread line for one row; returns the verdict line.
-fn print_timed(name: &str, len: usize, idle: (u64, u64), mut o: Vec<u64>, mut e: Vec<u64>) -> String {
+fn print_timed(
+    name: &str,
+    len: usize,
+    idle: (u64, u64),
+    mut o: Vec<u64>,
+    mut e: Vec<u64>,
+) -> String {
     for t in &mut o {
         *t = t.saturating_sub(idle.0);
     }
@@ -634,12 +641,28 @@ fn engine_against_libghostty_per_shape() {
         let (o_runs, e_runs) = required(shape, "the timed children", interleaved(shape, &input));
         printed.push(print_timed(shape, LEN, idle, o_runs, e_runs));
         // What each child spends starting up and reading the file, taken off its own count.
-        let base_o = required(shape, "the oracle baseline child", counted_oracle("generate", shape, &input));
-        let base_e = required(shape, "the engine baseline child", counted_engine("none", &input));
-        let o = required(shape, "the oracle child", counted_oracle("oracle", shape, &input));
+        let base_o = required(
+            shape,
+            "the oracle baseline child",
+            counted_oracle("generate", shape, &input),
+        );
+        let base_e = required(
+            shape,
+            "the engine baseline child",
+            counted_engine("none", &input),
+        );
+        let o = required(
+            shape,
+            "the oracle child",
+            counted_oracle("oracle", shape, &input),
+        );
         let rig = required(shape, "the rig child", counted_engine("feed", &input));
         let facade = required(shape, "the facade child", counted_engine("facade", &input));
-        let o1000 = required(shape, "the oracle-1000 child", counted_oracle("oracle-1000", shape, &input));
+        let o1000 = required(
+            shape,
+            "the oracle-1000 child",
+            counted_oracle("oracle-1000", shape, &input),
+        );
         let (o, rig, facade, o1000) = (
             o.saturating_sub(base_o) as f64,
             rig.saturating_sub(base_e) as f64,
@@ -652,7 +675,11 @@ fn engine_against_libghostty_per_shape() {
         println!("{}", oracle_1000_line(shape, o1000));
         // Printed only: the degrade path and the idle compression drain are not gated.
         if shape == "sgr-heavy" {
-            let bare = required(shape, "the degrade-path child", counted_engine("no-maintenance", &input));
+            let bare = required(
+                shape,
+                "the degrade-path child",
+                counted_engine("no-maintenance", &input),
+            );
             let bare = bare.saturating_sub(base_e) as f64;
             println!(
                 "sgr-heavy-no-maintenance (not gated): oracle {o:.0}, engine {bare:.0}, ratio {:.2}, engine {:.1}/B",
@@ -660,8 +687,16 @@ fn engine_against_libghostty_per_shape() {
                 bare / LEN as f64
             );
         }
-        let od = required(shape, "the oracle drain child", counted_oracle("oracle-drain", shape, &input));
-        let ed = required(shape, "the engine drain child", counted_engine("drain", &input));
+        let od = required(
+            shape,
+            "the oracle drain child",
+            counted_oracle("oracle-drain", shape, &input),
+        );
+        let ed = required(
+            shape,
+            "the engine drain child",
+            counted_engine("drain", &input),
+        );
         // The drain is what a drained child costs over the busy one: the feed is identical.
         let (od, ed) = (
             od.saturating_sub(base_o) as f64 - o,
@@ -682,9 +717,21 @@ fn engine_against_libghostty_per_shape() {
             let input = required(name, "recording the input", record(shape, len, &dir));
             let (o_runs, e_runs) = required(name, "the timed children", interleaved(shape, &input));
             printed.push(print_timed(name, len, idle, o_runs, e_runs));
-            let base_o = required(name, "the oracle baseline child", counted_oracle("generate", shape, &input));
-            let base_e = required(name, "the engine baseline child", counted_engine("none", &input));
-            let o = required(name, "the oracle child", counted_oracle("oracle", shape, &input));
+            let base_o = required(
+                name,
+                "the oracle baseline child",
+                counted_oracle("generate", shape, &input),
+            );
+            let base_e = required(
+                name,
+                "the engine baseline child",
+                counted_engine("none", &input),
+            );
+            let o = required(
+                name,
+                "the oracle child",
+                counted_oracle("oracle", shape, &input),
+            );
             let e = required(name, "the facade child", counted_engine("facade", &input));
             println!(
                 "{}",
@@ -699,6 +746,9 @@ fn engine_against_libghostty_per_shape() {
     drop(scratch);
     // Only a missing row is an error: a FAIL verdict is a result the switch gate reads from the lines.
     let missing = missing_gated(&printed, &expected);
-    assert!(missing.is_empty(), "gated rows without a verdict: {missing:?}");
+    assert!(
+        missing.is_empty(),
+        "gated rows without a verdict: {missing:?}"
+    );
     println!("skipped (OSC or alternate screen, not run by the test dispatcher): alt-screen-app, prompt-redraw, status-line");
 }
