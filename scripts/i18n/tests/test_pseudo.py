@@ -1,5 +1,6 @@
 """Pseudo-locale transform: altered text, identical structure."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -92,6 +93,6 @@ def test_catalogue_passes_msgfmt_check(tmp_path):
     pseudo_catalogue(_pot()).save(str(path))
     proc = subprocess.run(
         ["msgfmt", "-c", "--check-accelerators=_", "-o", str(tmp_path / "x.mo"), str(path)],
-        capture_output=True, text=True, env={"LC_ALL": "C", "PATH": "/usr/bin:/bin"},
+        capture_output=True, text=True, env={**os.environ, "LC_ALL": "C"},
     )
     assert proc.returncode == 0, proc.stderr

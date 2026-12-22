@@ -17,6 +17,11 @@ on:
         required: false
         type: boolean
         default: false
+      skip_translations:
+        description: 'Release without pending translations (an urgent fix): report them, do not refuse'
+        required: false
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -31,8 +36,40 @@ env:
   PSR_EXCLUDE_NEWER: 2026-09-23T00:00:00Z
 
 jobs:
+  # Runs before the tag exists, so a refusal leaves nothing to clean up. A tag
+  # pushed by hand is already there: then, like a dry run, it only warns.
+  translations:
+    name: Translations ready?
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      WARN_ONLY: ${{ github.event_name == 'push' || inputs.skip_translations || inputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-runner
+        with:
+          free-disk: 'false'
+          containers: 'false'
+      - name: Release gate
+        continue-on-error: ${{ env.WARN_ONLY == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$WARN_ONLY" = true ]; then args=(--warn); fi
+          nix develop --command uv run --script scripts/i18n/release-gate.py "${args[@]}"
+
   next:
     name: Next version
+    needs: translations
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:

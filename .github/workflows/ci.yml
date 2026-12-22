@@ -25,6 +25,8 @@ env:
 jobs:
   workflows:
     name: Lint
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -66,9 +68,13 @@ jobs:
         run: packaging/tests/aur.sh
       - name: Cachix scripts
         run: bash scripts/tests/test_cachix_scripts.sh
+      - name: Change filter
+        run: bash scripts/tests/test_changed_code.sh
 
   clippy:
     name: Clippy
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -97,6 +103,8 @@ jobs:
 
   tests:
     name: Tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
@@ -129,19 +137,54 @@ jobs:
       - name: Tests
         run: nix develop --command cargo test --workspace --no-fail-fast
 
+  translations:
+    name: Translations
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      # Ubuntu's gettext is too old to read Rust; the dev shell has 1.0.
+      - uses: ./.github/actions/prepare-runner
+        with:
+          free-disk: 'false'
+          containers: 'false'
+      - name: Catalogues and sources
+        run: nix develop --command uv run --script scripts/i18n/check.py all
+      - name: Translation scripts
+        run: nix develop --command scripts/i18n/test.sh -q
+
   changes:
-    name: Packaging changed?
+    name: What changed?
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
       packaging: ${{ steps.diff.outputs.packaging }}
+      code: ${{ steps.code.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Only a pull request that edits nothing but po/<language>.po (Weblate's) skips the
+      # builds. The base commit's copy of the filter decides, not the pull request's.
+      - id: code
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          code=true
+          if [ "$EVENT" = pull_request ] && git show "$BASE_SHA:.github/scripts/changed-code.sh" > "$RUNNER_TEMP/changed-code.sh"; then
+            code="$(bash "$RUNNER_TEMP/changed-code.sh" "$BASE_SHA")"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
       - id: diff
         env:
           EVENT: ${{ github.event_name }}
