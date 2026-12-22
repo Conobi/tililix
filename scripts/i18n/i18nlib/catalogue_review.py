@@ -59,7 +59,7 @@ def reviewable(entry, include_human: bool = False) -> bool:
     """
     if not include_human and not is_machine(entry):
         return False
-    return (not entry.obsolete and entry.msgid not in ("", CREDITS) and has_content(entry)
+    return (not entry.obsolete and "fuzzy" not in entry.flags and entry.msgid not in ("", CREDITS) and has_content(entry)
             and not needs_translation(entry) and all(forms_of(entry)))
 
 

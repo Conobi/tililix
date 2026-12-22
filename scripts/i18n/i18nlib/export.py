@@ -64,15 +64,24 @@ def is_machine(entry) -> bool:
             and tag.get("out") == out_hash(forms_of(entry)))
 
 
-def needs_translation(entry) -> bool:
-    """Empty, fuzzy, or machine-translated from a different source or note.
+def is_partial(entry) -> bool:
+    """A plural with some forms translated and some empty: a person's unfinished work, the pipeline fills all or none."""
+    forms = forms_of(entry)
+    return any(forms) and not all(forms)
 
-    A non-empty human translation is never selected, whatever its tag says.
+
+def needs_translation(entry) -> bool:
+    """Untranslated or partly translated, or machine-translated from a different source or note.
+
+    A complete human translation is never selected, whatever its tag says. Nor is a fuzzy entry
+    holding any text: only a person marks one ("Needs editing" in Weblate), so it is theirs to finish.
     """
     if entry.obsolete or entry.msgid in ("", CREDITS) or not has_content(entry):
         return False
     forms = forms_of(entry)
-    if not forms or any(not form for form in forms) or "fuzzy" in entry.flags:
+    if "fuzzy" in entry.flags and any(forms):
+        return False
+    if not all(forms) or not forms:
         return True
     if not is_machine(entry):
         return False
@@ -89,14 +98,14 @@ def plural_forms_for(po, lang: Language) -> PluralForms:
 
 
 def _previous(entry) -> dict | None:
-    """The request's `previous`: `#|` lines and, for fuzzy entries, the old msgstr."""
-    fuzzy = "fuzzy" in entry.flags
-    if not entry.previous_msgid and not fuzzy:
+    """The request's `previous`: `#|` lines and, for a partly translated plural, the forms it has."""
+    forms = forms_of(entry) if is_partial(entry) else []
+    if not entry.previous_msgid and not forms:
         return None
     return {
         "msgid": entry.previous_msgid or entry.msgid,
         "msgid_plural": entry.previous_msgid_plural or plural_of(entry),
-        "msgstr": forms_of(entry) if fuzzy else [],
+        "msgstr": forms,
     }
 
 

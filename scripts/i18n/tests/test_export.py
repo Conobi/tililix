@@ -24,6 +24,8 @@ def test_selection_rules():
     po = catalog(
         entry("Empty"),
         entry("Fuzzy", msgstr="Flou", flags=["fuzzy"], previous="Fuzz"),
+        entry("Fuzzy empty", flags=["fuzzy"]),
+        entry("{n} tab", plural="{n} tabs", forms=["{n} onglet", ""], flags=["fuzzy"]),
         entry("Done", msgstr="Fait"),
         entry("Machine ok", msgstr="M", tcomment=_tag("Machine ok")),
         entry("Machine stale note", msgstr="M", tcomment=_tag("Machine stale note", note="old")),
@@ -38,7 +40,7 @@ def test_selection_rules():
               forms=["{n} fichier", ""], flags=["rust-format"]),
     )
     chosen = [e.msgid for e in po if needs_translation(e)]
-    assert chosen == ["Empty", "Fuzzy", "Machine stale note", "Machine stale src", "Reviewed empty", "{n}", "{n} file"]
+    assert chosen == ["Empty", "Fuzzy empty", "Machine stale note", "Machine stale src", "Reviewed empty", "{n}", "{n} file"]
 
 
 def test_a_hand_edited_tagged_entry_is_never_retranslated():
@@ -53,10 +55,17 @@ def test_a_hand_edited_tagged_entry_is_never_retranslated():
     assert [needs_translation(e) for e in (edited, plural, legacy, untouched)] == [False, False, False, True]
 
 
+def test_a_flagged_machine_translation_is_left_to_people_even_when_stale():
+    """Weblate's "Needs editing" on an unchanged text keeps the matching machine tag."""
+    stale = {"tcomment": _tag("Close", note="old")}
+    assert needs_translation(entry("Close", msgstr="M", **stale))
+    assert not needs_translation(entry("Close", msgstr="M", flags=["fuzzy"], **stale))
+
+
 def test_export_builds_schema_valid_requests_with_targets():
     po = catalog(
         entry("Close the tab", ctxt="tab-menu"),
-        entry("Fuzzy", msgstr="Flou", flags=["fuzzy"], previous="Fuzz"),
+        entry("Fuzzy", flags=["fuzzy"], previous="Fuzz"),
         entry("{n} file", "Translators: [label] L. Counts. {n}: files.", plural="{n} files", flags=["rust-format"]),
     )
     refs = ReferenceIndex([Ref("gtk40", "Tab", "Onglet")], ["tab"])
@@ -64,7 +73,7 @@ def test_export_builds_schema_valid_requests_with_targets():
     first, fuzzy, plural = result.entries
     assert first["msgctxt"] == "tab-menu" and first["references"] == [{"domain": "gtk40", "msgid": "Tab", "msgstr": "Onglet"}]
     assert first["notes"][0]["kind"] == "button" and first["locations"] == ["a.rs:1"]
-    assert fuzzy["previous"] == {"msgid": "Fuzz", "msgid_plural": None, "msgstr": ["Flou"]}
+    assert fuzzy["previous"] == {"msgid": "Fuzz", "msgid_plural": None, "msgstr": []}
     assert plural["plural_slots"] == [{"index": 0, "sample_n": [0, 1]}, {"index": 1, "sample_n": [2, 3, 4]}]
     assert plural["placeholders"] == ["n"]
     assert result.targets[first["key"]] == Target(first["key"], "tab-menu", "Close the tab", None, note_hash([NOTE]))

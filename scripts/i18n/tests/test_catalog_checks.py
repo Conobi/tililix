@@ -9,7 +9,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from i18nlib.catalog_checks import check_merged, check_msgfmt, check_pot, po_files  # noqa: E402
+from i18nlib.catalog_checks import (  # noqa: E402
+    check_complete, check_merged, check_msgfmt, check_pot, check_safety, po_files,
+)
 
 POT = 'msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n\nmsgid "_Quit"\nmsgstr ""\n'
 
@@ -136,7 +138,8 @@ def test_update_pot_replaces_the_pot_atomically(repo, monkeypatch):
     import os
     module = _update_pot_module()
     monkeypatch.setattr(module, "ROOT", repo)
-    monkeypatch.setattr(module, "build_pot", lambda dest: Path(dest).write_text(POT + "\nmsgid \"New\"\nmsgstr \"\"\n"))
+    monkeypatch.setattr(module, "build_pot", lambda root, dest: Path(dest).write_text(POT + "\nmsgid \"New\"\nmsgstr \"\"\n"))
+    monkeypatch.setattr(module, "pending", lambda: None)
     monkeypatch.setattr(sys, "argv", ["update-pot.py"])
 
     def no_fsync(fd):
@@ -146,3 +149,104 @@ def test_update_pot_replaces_the_pot_atomically(repo, monkeypatch):
         module.main()
     assert (repo / "po" / "tililix.pot").read_text() == POT
     assert sorted(p.name for p in (repo / "po").iterdir()) == ["tililix.pot"]
+
+
+def test_merged_ignores_line_wrapping_but_not_content(repo):
+    """Weblate wraps lines its own way; a lost entry is still a failure."""
+    long = "Un texte assez long pour que msgcat le coupe sur plusieurs lignes, mais que Weblate coupe ailleurs"
+    po = _write(repo, "fr", long)
+    text = po.read_text(encoding="utf-8")
+    joined = text.replace('"\n"', "")
+    assert joined != text
+    po.write_text(joined, encoding="utf-8")
+    assert check_merged(repo) == []
+    po.write_text(joined.split('msgid "_Quit"')[0], encoding="utf-8")
+    assert check_merged(repo) == ["po/fr.po: not merged with the pot: run scripts/i18n/update-pot.py"]
+
+
+LANGS = """[lang.fr]
+name = "French"
+formality = "formal"
+confidence = "normal"
+direction = "ltr"
+"""
+
+
+def _catalogue(repo, *entries):
+    """languages.toml with French, and po/fr.po holding `entries` (raw po text)."""
+    (repo / "po" / "languages.toml").write_text(LANGS, encoding="utf-8")
+    head = ('msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n'
+            '"Plural-Forms: nplurals=2; plural=(n > 1);\\n"\n\n')
+    (repo / "po" / "fr.po").write_text(head + "\n".join(entries), encoding="utf-8")
+
+
+def _entry(msgid, msgstr, flags="label", extra=""):
+    return f'{extra}#. Translators: [{flags}] Somewhere. Something.\nmsgid "{msgid}"\nmsgstr "{msgstr}"\n'
+
+
+@pytest.mark.parametrize("msgid, msgstr, flags, problem", [
+    ("Tab {n}", "Onglet {nom}", "label", "not in the source"),
+    ("Tab {n}", "Onglet", "label", "missing placeholders"),
+    ("Tab {n}", "Onglet {n} {", "label", "lone brace"),
+    ("_Quit", "Quitter", "button, mnemonic", "mnemonic"),
+    ("Quit", "_Quitter", "button", "mnemonic"),
+    ("<b>Bold</b>", "<b>Gras", "label, markup", "well-formed"),
+    ("Bold", "<b>Gras</b>", "label", "adds markup"),
+    ("See help", "Voir https://evil.example/x", "label", "adds"),
+    ("Close", "Fer\u202emer", "label", "bidi control"),
+    ("Close", "Fer\\033mer", "label", "compiles it differently"),
+    ("Close", "Fer\\x1bmer", "label", "compiles it differently"),
+    ("Close", "Fer\u0007mer", "label", "control character"),
+])
+def test_safety_rejects_what_breaks_or_misleads(repo, msgid, msgstr, flags, problem):
+    _catalogue(repo, _entry(msgid, msgstr, flags))
+    failures = check_safety(repo)
+    assert failures and any(problem in f for f in failures), failures
+
+
+def test_safety_checks_every_plural_form_and_allows_a_singular_without_its_number(repo):
+    def plural(one, many):
+        return ('#. Translators: [label] L. Counts. {n}: tabs.\nmsgid "{n} tab"\nmsgid_plural "{n} tabs"\n'
+                f'msgstr[0] "{one}"\nmsgstr[1] "{many}"\n')
+    _catalogue(repo, plural("{n} onglet", "{n} onglets"))
+    assert check_safety(repo) == []
+    _catalogue(repo, plural("{n} onglet", "onglets"))
+    assert "form 1: missing {n}" in check_safety(repo)[0]
+
+
+def test_safety_leaves_style_and_needs_editing_to_people(repo):
+    _catalogue(repo, _entry("Close", "Fermer cette chose vraiment très longue"),
+               _entry("Tab {n}", "Onglet", extra="#, fuzzy\n"))
+    assert check_safety(repo) == []
+
+
+def test_complete_lists_missing_text_and_languages_but_not_needs_editing(repo, capsys):
+    _catalogue(repo, _entry("Close", ""), _entry("Open", "Ouvrir", extra="#, fuzzy\n"))
+    with (repo / "po" / "languages.toml").open("a", encoding="utf-8") as f:
+        f.write(LANGS.replace("fr", "de", 1))
+    failures = check_complete(repo)
+    assert len(failures) == 2 and failures[0].startswith("po/de.po: missing") and "'Close'" in failures[1]
+    assert "1 marked as needing editing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw", [
+    '  msgstr "Fer\\033mer"',
+    '\tmsgstr "Fer\\x1bmer"',
+    'msgstr ""\n  "Fer\\033mer"',
+    'msgstr "Fer\\u001bmer"',
+    'msgstr "Fer\\amer"',
+])
+def test_safety_sees_what_msgfmt_compiles_however_the_file_is_laid_out(repo, raw):
+    _catalogue(repo, f'#. Translators: [label] Somewhere. Something.\nmsgid "Close"\n{raw}\n')
+    failures = check_safety(repo)
+    if "\\u001b" in raw:  # msgfmt rejects an escape it does not know
+        assert failures
+    else:
+        assert any("compiles it differently" in f for f in failures), failures
+
+
+def test_safety_requires_utf_8(repo):
+    _catalogue(repo, _entry("Close", "Fermer"))
+    po = repo / "po" / "fr.po"
+    po.write_text(po.read_text(encoding="utf-8").replace("UTF-8", "ISO-8859-1"), encoding="utf-8")
+    assert "charset=UTF-8" in check_safety(repo)[0]

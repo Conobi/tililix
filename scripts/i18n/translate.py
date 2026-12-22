@@ -27,6 +27,11 @@ its po drops the stale tag. `migrate-tags` gives the tags written before
 `out` existed their hash, trusting the current text; it needs no backend, is
 idempotent, and should run before the first write after an upgrade.
 
+A partly translated plural keeps the forms a person wrote and gets only the
+missing ones. An entry marked fuzzy ("Needs editing" in Weblate) that holds
+any text is left alone. Every command that writes po files refuses while
+Weblate's pull request is open, unless --ignore-weblate.
+
 Exit: 0 all done, 1 some entries left untranslated, 2 usage or configuration,
 3 backend unavailable, or every request of the run failed on the backend (the
 cause is printed on stderr). `review` exits 0 once every language is reviewed
@@ -71,6 +76,7 @@ from i18nlib.references import ReferenceIndex, load_references
 from i18nlib.schema import RESPONSE, RESPONSE_ID
 from i18nlib.tags import fill_missing_out
 from i18nlib.validate import Policy
+from i18nlib.weblate import pending  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCALE_ROOT = Path("/usr/share/locale")
@@ -91,6 +97,7 @@ class Context:
     now: datetime
     locale_root: Path
     sleep: Callable[[float], None]
+    pending: Callable[[], str | None] = pending
 
     @property
     def po_dir(self) -> Path:
@@ -168,6 +175,19 @@ def glossary_parser() -> argparse.ArgumentParser:
     parser.add_argument("--lang", type=_code, required=True)
     parser.add_argument("--config")
     return parser
+
+
+def add_guard_flag(parser: argparse.ArgumentParser) -> argparse.ArgumentParser:
+    """`--ignore-weblate`, for every command that writes po files."""
+    parser.add_argument("--ignore-weblate", action="store_true",
+                        help="write even while Weblate's pull request is open (expect conflicts)")
+    return parser
+
+
+def refuse_pending(ctx: Context, args) -> None:
+    """Usage error while Weblate's pull request is open, before any request is sent or po written."""
+    if not args.ignore_weblate and (reason := ctx.pending()):
+        raise Usage(reason)
 
 
 def load_languages(ctx: Context) -> Languages:
@@ -436,7 +456,9 @@ def translate(ctx: Context, args, langs: Languages, selected: list[Language]) ->
 
 def review_command(ctx: Context, argv: list[str]) -> int:
     """`translate.py review`: review the existing po of each selected language."""
-    args = review_parser().parse_args(argv)
+    args = add_guard_flag(review_parser()).parse_args(argv)
+    if not args.dry_run:
+        refuse_pending(ctx, args)
     langs = load_languages(ctx)
     check_notes(ctx, args.allow_bad_notes)
     selected = selected_languages(args, langs)
@@ -528,7 +550,8 @@ def migrate_tags(ctx: Context, argv: list[str]) -> int:
 
     Offline and idempotent; rewrites a po only when a tag changed, and leaves PO-Revision-Date alone.
     """
-    args = migrate_parser().parse_args(argv)
+    args = add_guard_flag(migrate_parser()).parse_args(argv)
+    refuse_pending(ctx, args)
     selected = selected_languages(args, load_languages(ctx))
     for lang in selected:
         with language_lock(ctx.root, lang.code):
@@ -550,10 +573,11 @@ def _glossary_export(entries: list[dict]) -> Export:
 
 def main(argv: list[str] | None = None, *, root: Path = ROOT, env: Mapping[str, str] | None = None,
          now: datetime | None = None, locale_root: Path = LOCALE_ROOT,
-         sleep: Callable[[float], None] = time.sleep) -> int:
+         sleep: Callable[[float], None] = time.sleep,
+         pending: Callable[[], str | None] = pending) -> int:
     """Entry point; returns the exit code. Keyword arguments exist for tests."""
     argv = sys.argv[1:] if argv is None else argv
-    ctx = Context(root, os.environ if env is None else env, now or datetime.now(timezone.utc), locale_root, sleep)
+    ctx = Context(root, os.environ if env is None else env, now or datetime.now(timezone.utc), locale_root, sleep, pending)
     try:
         if argv[:1] == ["glossary"]:
             return fill_glossary(ctx, argv[1:])
@@ -561,7 +585,9 @@ def main(argv: list[str] | None = None, *, root: Path = ROOT, env: Mapping[str, 
             return migrate_tags(ctx, argv[1:])
         if argv[:1] == ["review"]:
             return review_command(ctx, argv[1:])
-        args = translate_parser().parse_args(argv)
+        args = add_guard_flag(translate_parser()).parse_args(argv)
+        if not args.dry_run:
+            refuse_pending(ctx, args)
         langs = load_languages(ctx)
         check_notes(ctx, args.allow_bad_notes)
         if args.import_file:

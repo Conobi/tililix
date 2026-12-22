@@ -8,10 +8,12 @@ whether a braced msgid reached a non-`_f` keyword is looked up in the source.
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import polib
 
+from .extract import build_pot
 from .notes import check_entry as lint_entry
 from .placeholders import names_of
 from .rustlex import lex_file, walk
@@ -70,14 +72,18 @@ def check_entry(
 
 
 def run(root: Path, only: list[Path] | None = None) -> list[Finding]:
-    """Checks `po/tililix.pot`; `only` keeps entries referenced from those files."""
-    pot = root / "po/tililix.pot"
-    if not pot.exists():
-        return [
-            Finding(
-                "po/tililix.pot", 0, "notes", "missing; run scripts/i18n/update-pot.py"
-            )
-        ]
+    """Checks the strings of the source tree as it is now; `only` keeps entries referenced from those files.
+
+    The committed template has no line numbers and may be older than the sources, so a fresh one is extracted.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        pot = Path(tmp, "tililix.pot")
+        build_pot(root, pot, lines=True)
+        return check_template(root, pot, only)
+
+
+def check_template(root: Path, pot: Path, only: list[Path] | None = None) -> list[Finding]:
+    """The findings for one template whose references carry line numbers."""
     wanted = (
         {p.resolve().relative_to(root.resolve()).as_posix() for p in only}
         if only is not None

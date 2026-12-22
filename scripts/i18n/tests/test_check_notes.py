@@ -7,7 +7,7 @@ def run(repo, entries: str, src: str = ""):
     root = repo(
         {"po/tililix.pot": HEADER + entries, "crates/tililix-gtk/src/a.rs": src}
     )
-    return [f.message.split(": ", 1)[1] for f in check_notes.run(root)]
+    return [f.message.split(": ", 1)[1] for f in check_notes.check_template(root, root / "po/tililix.pot")]
 
 
 def entry(

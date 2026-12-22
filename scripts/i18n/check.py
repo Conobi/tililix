@@ -7,7 +7,8 @@
 
 Usage: check.py [CHECK] [FILE…]
 
-CHECK is one of the registered checks or `all` (default). FILE… limits the
+CHECK is one of the registered checks or `all` (default: every one but
+`pot` and `complete`, which release-gate.py runs). FILE… limits the
 source checks to those files and `notes` to entries referenced from them.
 """
 
@@ -19,7 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from i18nlib import check_env, check_errors, check_markup, check_notes, check_unmarked
-from i18nlib.catalog_checks import check_merged, check_msgfmt, check_pot
+from i18nlib.catalog_checks import check_complete, check_merged, check_msgfmt, check_pot, check_safety
 
 ROOT = Path(__file__).resolve().parents[2]
 # name → fn(root, only) returning printable findings (one per line); `all`
@@ -29,11 +30,16 @@ CHECKS = {
     "merged": check_merged,
     "notes": check_notes.run,
     "msgfmt": check_msgfmt,
+    "safety": check_safety,
     "unmarked": check_unmarked.run,
     "markup": check_markup.run,
     "env": check_env.run,
     "errors": check_errors.run,
+    "complete": check_complete,
 }
+# Run only by name and by release-gate.py: a branch that adds English strings
+# fails both until update-pot.py and translate.py run on main.
+RELEASE_ONLY = {"pot", "complete"}
 
 
 def main(argv: list[str], root: Path = ROOT) -> int:
@@ -53,7 +59,7 @@ def main(argv: list[str], root: Path = ROOT) -> int:
         if missing:
             print(f"check.py: no such file: {', '.join(missing)}", file=sys.stderr)
             return 2
-    selected = list(CHECKS) if name == "all" else [name]
+    selected = [c for c in CHECKS if c not in RELEASE_ONLY] if name == "all" else [name]
     total = 0
     for check in selected:
         try:

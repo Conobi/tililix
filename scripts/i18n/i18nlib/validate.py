@@ -91,24 +91,22 @@ def keyword_problems(form: str) -> list[str]:
     return [f"duplicate keywords {list(dict.fromkeys(duplicates))}"] if duplicates else []
 
 
-def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str], list[str]]:
-    """(errors, warnings) for one entry's proposed msgstr forms."""
+def structure_errors(entry: dict, forms: list[str], policy: Policy) -> list[str]:
+    """What would break the interface or mislead the user, whoever wrote the text: placeholders, mnemonics,
+    markup, added links or commands, keyword-list syntax and invisible characters. Empty forms are skipped."""
     msgid, plural = entry["msgid"], entry["msgid_plural"]
     expected = 1 if plural is None else policy.nplurals
     if len(forms) != expected:
-        return [f"expected {expected} form(s), got {len(forms)}"], []
+        return [f"expected {expected} form(s), got {len(forms)}"]
     flags = entry_flags(entry)
     allowed = names_of(msgid, plural)
     sources = msgid + ("\n" + plural if plural else "")
-    limits = [n["max_chars"] for n in entry["notes"] if n["max_chars"] is not None]
     slots = entry["plural_slots"] or []
     errors: list[str] = []
-    warnings: list[str] = []
     for index, form in enumerate(forms):
         source = msgid if index == 0 or plural is None else plural
         err = errors.append
         if not form.strip():
-            err(f"form {index}: empty")
             continue
         found = scan(form)
         if found.stray:
@@ -140,14 +138,33 @@ def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str
             err(f"form {index}: adds markup {sorted(extra)}")
         if extra := unsafe_tokens(form) - unsafe_tokens(sources):
             err(f"form {index}: adds {', '.join(sorted(extra))}")
-        if runs := other_script_runs(policy.code, strip_placeholders(form)):
-            err(f"form {index}: letters from another script: {runs}")
         if "semicolon-list" in flags:
             errors.extend(f"form {index}: {p}" for p in keyword_problems(form))
-        else:
+        errors.extend(f"form {index}: {p}" for p in control_problems(form, source, policy.direction == "rtl"))
+    return errors
+
+
+def check_forms(entry: dict, forms: list[str], policy: Policy) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for one entry's proposed msgstr forms: `structure_errors` plus the pipeline's style rules."""
+    msgid, plural = entry["msgid"], entry["msgid_plural"]
+    errors = structure_errors(entry, forms, policy)
+    if len(forms) != (1 if plural is None else policy.nplurals):
+        return errors, []
+    flags = entry_flags(entry)
+    sources = msgid + ("\n" + plural if plural else "")
+    limits = [n["max_chars"] for n in entry["notes"] if n["max_chars"] is not None]
+    warnings: list[str] = []
+    for index, form in enumerate(forms):
+        source = msgid if index == 0 or plural is None else plural
+        err = errors.append
+        if not form.strip():
+            err(f"form {index}: empty")
+            continue
+        if runs := other_script_runs(policy.code, strip_placeholders(form)):
+            err(f"form {index}: letters from another script: {runs}")
+        if "semicolon-list" not in flags:
             problems = script_problems(policy.code, form, sources, policy.do_not_translate + policy.may_keep)
             errors.extend(f"form {index}: {p}" for p in problems)
-        errors.extend(f"form {index}: {p}" for p in control_problems(form, source, policy.direction == "rtl"))
         if policy.glossary_targets:
             errors.extend(f"form {index}: {p}" for p in term_target_problems(form))
         if limits and (length := grapheme_len(form)) > (limit := min(limits)):

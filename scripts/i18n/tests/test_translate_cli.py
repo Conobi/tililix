@@ -110,6 +110,7 @@ class Repo:
         for code in langs:
             commit_po(new_po(self.po / "tililix.pot", code, ""), self.po / f"{code}.po")
         self.configure("--mode", "ok")
+        self.pending = lambda: None  # no test asks GitHub
 
     def configure(self, *fake_args, pointer=None, text=None):
         """Write translate.toml for fake_backend.py with `fake_args`, or the raw `text`."""
@@ -129,7 +130,7 @@ class Repo:
             environment["HOME"] = str(self.root)
         flags = ["--config", str(config)] if config is not None else []
         return translate.main([*args, *flags], root=self.root,
-                              env=environment, now=NOW, locale_root=self.locale_root, sleep=lambda s: None)
+                              env=environment, now=NOW, locale_root=self.locale_root, sleep=lambda s: None, pending=self.pending)
 
     def calls(self) -> int:
         """How many requests the fake backend has recorded."""
@@ -171,16 +172,32 @@ def test_full_run_tags_every_translation_and_keeps_gettext_layout(repo):
     assert report["languages"][0]["untranslated"] == {}
 
 
-def test_fuzzy_entries_are_retranslated_and_never_left_fuzzy(repo):
+def test_an_entry_marked_needs_editing_is_left_to_people(repo):
     path = repo.po / "fr.po"
     po = load_po(path)
     tab = po.find("New Tab")
     tab.msgstr, tab.flags, tab.previous_msgid = "Nouveau onglet", ["fuzzy"], "New tab"
     commit_po(po, path)
     assert repo.run("--lang", "fr") == 0
-    text = path.read_text(encoding="utf-8")
-    assert "#, fuzzy" not in text and "#|" not in text
-    assert entries_by_msgid(path)["New Tab"].msgstr == "≈ New Tab"
+    tab = entries_by_msgid(path)["New Tab"]
+    assert tab.msgstr == "Nouveau onglet" and tab.flags == ["fuzzy"]
+
+
+@pytest.mark.parametrize("args", [("--lang", "fr"), ("--import", "r.json"), ("review", "--lang", "fr"),
+                                  ("migrate-tags", "--lang", "fr")])
+def test_every_writing_command_refuses_while_weblates_pull_request_is_open(repo, capsys, args):
+    before = (repo.po / "fr.po").read_bytes()
+    repo.pending = lambda: "merge Weblate's pull request first: URL"
+    config = None if args[0] == "migrate-tags" else ...
+    assert repo.run(*args, config=config) == 2
+    assert "URL" in capsys.readouterr().err
+    assert repo.calls() == 0 and (repo.po / "fr.po").read_bytes() == before
+
+
+def test_a_dry_run_and_ignore_weblate_go_on(repo):
+    repo.pending = lambda: "merge Weblate's pull request first: URL"
+    assert repo.run("--lang", "fr", "--dry-run") == 0
+    assert repo.run("--lang", "fr", "--ignore-weblate") == 0
 
 
 def test_second_run_has_nothing_to_export(repo, capsys):

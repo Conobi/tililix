@@ -13,9 +13,9 @@ NOW = datetime(2026, 10, 19, 12, 30, tzinfo=timezone.utc)
 FR_PLURAL = parse_plural_forms("nplurals=2; plural=(n > 1);")
 
 
-def test_merge_sets_forms_drops_fuzzy_and_previous_and_tags():
+def test_merge_sets_forms_drops_previous_and_tags():
     po = catalog(
-        entry("Fuzzy", msgstr="Flou", flags=["fuzzy", "rust-format"], previous="Fuzz", tcomment="keep"),
+        entry("Fuzzy", flags=["fuzzy", "rust-format"], previous="Fuzz", tcomment="keep"),
         entry("{n} file", "Translators: [label] L. Counts. {n}: files.", plural="{n} files", flags=["rust-format"]),
     )
     result = export(po, FR_PLURAL, None)
@@ -32,6 +32,18 @@ def test_merge_sets_forms_drops_fuzzy_and_previous_and_tags():
     assert parse_tag(plural.tcomment)["out"] == out_hash(["{n} fichier", "{n} fichiers"])
     assert forms_of(plural) == ["{n} fichier", "{n} fichiers"]
     assert po.metadata["PO-Revision-Date"] == "2026-10-19 12:30+0000"
+
+
+def test_a_partly_translated_plural_keeps_the_persons_forms_and_stays_human():
+    half = machine_entry("{n} file", "{n} a", "{n} b", plural="{n} files",
+                         note="Translators: [label] L. Counts. {n}: files.")
+    half.msgstr_plural = {0: "{n} fiche", 1: ""}
+    po = catalog(half)
+    result = export(po, FR_PLURAL, None)
+    assert result.entries[0]["previous"]["msgstr"] == ["{n} fiche", ""]
+    apply_translations(po, {result.entries[0]["key"]: ["{n} fichier", "{n} fichiers"]}, result.targets, "x/y", NOW)
+    assert forms_of(half) == ["{n} fiche", "{n} fichiers"]
+    assert parse_tag(half.tcomment) is None and export(po, FR_PLURAL, None).entries == []
 
 
 def test_entries_gone_since_export_are_stale():
