@@ -1,25 +1,33 @@
-//! OSC 7 / OSC 9;9 bytes → libghostty-vt `PwdReported` events → `osc7::parse`.
+//! OSC 7 / OSC 9;9 bytes → the engine's `Effect::Pwd` → `osc7::parse`.
 
 use proptest::prelude::*;
+use std::num::NonZeroU64;
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use tililix_core::osc7::{parse, PwdReport, MAX_PAYLOAD};
-use tililix_vt::{Terminal, TerminalEvent};
+use tililix_engine::effects::{DrainBudget, Effect, Effects};
+use tililix_engine::engine::{Engine, HostConfig, HostInfo};
+use tililix_engine::parser::ValidatedLimits;
+use tililix_engine::storage::Size;
 
 const BEL: u8 = 0x07;
 const ESC: u8 = 0x1b;
 const CAN: u8 = 0x18;
 
-/// Raw payloads reported while feeding `chunks`, in order, to one terminal.
+/// Raw payloads reported while feeding `chunks`, in order, to one engine (one drain per chunk, so a
+/// chunk reports at most its last payload).
 fn reports(chunks: &[&[u8]]) -> Vec<Vec<u8>> {
-    let mut term = Terminal::new(24, 80, 100).expect("terminal creation");
+    let host = HostConfig::product_seeded(Size { rows: 24, cols: 80 }, NonZeroU64::MIN);
+    let mut engine = Engine::new(
+        HostInfo::new(host).expect("host values"),
+        ValidatedLimits::DEFAULT,
+    );
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
     let mut out = Vec::new();
-    let mut events = Vec::new();
     for chunk in chunks {
-        term.feed(chunk);
-        term.drain_events_into(&mut events);
-        out.extend(events.drain(..).filter_map(|e| match e {
-            TerminalEvent::PwdReported(raw) => Some(raw),
+        engine.feed(chunk, &mut fx);
+        out.extend(fx.drain().filter_map(|e| match e {
+            Effect::Pwd(raw) => Some(raw),
             _ => None,
         }));
     }
@@ -84,7 +92,7 @@ fn overlong_and_aborted_reports_are_dropped() {
     let mut long = b"\x1b]7;file:///".to_vec();
     long.extend(std::iter::repeat_n(b'a', MAX_PAYLOAD));
     long.push(BEL);
-    // libghostty-vt truncates instead of dropping; parse refuses the result.
+    // Whatever the engine reports of an overlong payload, parse refuses it.
     assert_eq!(last_report(&[&long], ""), None);
     // The next report still works.
     assert_eq!(

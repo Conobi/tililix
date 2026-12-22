@@ -4,7 +4,9 @@
 
 use std::time::Duration;
 
-use tililix_vt::snapshot::{CursorShape, Rgb, SnapshotColors};
+use crate::compat::CursorShape;
+use tililix_engine::engine::Colours;
+use tililix_engine::parser::Rgb;
 
 use crate::types::SrgbAlpha;
 
@@ -209,7 +211,7 @@ pub struct UniformInputs<'a> {
     /// The snapshot moved since the previous shader frame.
     pub snapshot_changed: bool,
     pub focused: bool,
-    pub colors: &'a SnapshotColors,
+    pub colors: &'a Colours,
     pub selection: SrgbAlpha,
     /// Shadertoy `iMouse` (pane px, y up, Shadertoy signs).
     pub mouse: [f32; 4],
@@ -304,8 +306,8 @@ impl UniformState {
             time_focus: self.time_focus,
             focus: i32::from(inputs.focused),
             palette: colors.palette.map(rgb),
-            background_color: rgb(colors.background),
-            foreground_color: rgb(colors.foreground),
+            background_color: rgb(colors.bg),
+            foreground_color: rgb(colors.fg),
             cursor_color: self.cursor_color,
             cursor_text: [0.0; 3],
             selection_foreground_color: [0.0; 3],
@@ -333,8 +335,10 @@ fn rgb(colour: Rgb) -> [f32; 3] {
 mod tests {
     use std::time::Duration;
 
+    use crate::compat::CursorShape;
     use proptest::prelude::*;
-    use tililix_vt::snapshot::{CursorShape, Rgb, SnapshotColors};
+    use tililix_engine::engine::Colours;
+    use tililix_engine::parser::Rgb;
 
     use super::{
         cursor_uniform, CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_MEMBERS,
@@ -541,21 +545,14 @@ mod tests {
         }
     }
 
-    fn colors() -> SnapshotColors {
+    fn colors() -> Colours {
         let grey = |v| Rgb { r: v, g: v, b: v };
-        SnapshotColors {
-            foreground: Rgb {
-                r: 255,
-                g: 128,
-                b: 0,
-            },
-            background: grey(0),
-            cursor: None,
-            palette: std::array::from_fn(|i| grey(i as u8)),
-        }
+        let mut colours = crate::compat::testing::colours([255, 128, 0], [0, 0, 0], None);
+        colours.palette = std::array::from_fn(|i| grey(i as u8));
+        colours
     }
 
-    fn inputs(colors: &SnapshotColors, ms: u64) -> UniformInputs<'_> {
+    fn inputs(colors: &Colours, ms: u64) -> UniformInputs<'_> {
         UniformInputs {
             frame_time: Duration::from_millis(ms),
             pane_px: (800, 400),

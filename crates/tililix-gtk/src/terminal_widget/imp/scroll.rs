@@ -4,38 +4,28 @@ use std::cell::Cell;
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
-use tililix_core::bench::LockSite;
+use tililix_engine::engine::ViewScroll;
 
 impl super::TerminalWidget {
-    /// Snaps the viewport to the bottom and drops the selection and its anchor, as any key
-    /// that reaches the shell does; one lock section. A user scroll: bumps the search's
-    /// user-scroll epoch.
+    /// Snaps the viewport to the bottom and drops the selection and its anchors, as any key
+    /// that reaches the shell does. A user scroll: bumps the search's user-scroll epoch.
     pub(crate) fn on_typing(&self) {
-        let typed = self.with_terminal(LockSite::Key, |t| {
-            let moved = super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_bottom());
-            (moved, super::selection::clear_in(t))
-        });
-        if let Some((moved, cleared)) = typed {
-            self.note_viewport_move(moved);
-            if cleared {
-                self.queue_draw();
-            }
+        self.scroll_viewport(ViewScroll::Bottom);
+        if self.release_selection() {
+            self.queue_draw();
         }
         self.sync_adjustment_from_terminal();
         self.note_user_scroll();
     }
 
-    /// Syncs the scroll adjustment from the terminal's scrollbar state (takes
-    /// the terminal lock); skipped while the user drags the thumb.
+    /// Syncs the scroll adjustment from the displayed frame's scrollbar numbers; skipped while
+    /// the user drags the thumb.
     pub(in crate::terminal_widget) fn sync_adjustment_from_terminal(&self) {
         if self.is_user_dragging.get() {
             return;
         }
-        if let Some((total, offset, len)) =
-            self.with_terminal(LockSite::Other, |t| t.scrollbar_state())
-        {
-            self.apply_scrollbar(total, offset, len);
-        }
+        let v = self.snapshot().frame().viewport();
+        self.apply_scrollbar(v.total, v.offset, v.len);
     }
 
     /// After a draw copied the terminal, syncs the scrollbar, the pointer
@@ -65,13 +55,12 @@ impl super::TerminalWidget {
     fn sync_from_snapshot(&self) {
         let (viewport, tracking, stale) = {
             let snap = self.frame.snapshot.borrow();
-            let stale = self.sel.hover_pending.get()
-                || self
-                    .sel
-                    .hovered_url
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|h| !h.is_fresh(&snap));
+            let stale = self
+                .sel
+                .hovered_url
+                .borrow()
+                .as_ref()
+                .is_some_and(|h| !h.is_fresh(snap.frame()));
             (snap.viewport(), snap.modes().mouse_tracking, stale)
         };
         if !self.is_user_dragging.get() {
@@ -85,19 +74,13 @@ impl super::TerminalWidget {
         }
     }
 
-    /// Whether the pane's scrollbar is visible (history exists).
-    pub(in crate::terminal_widget) fn scrollbar_is_shown(&self) -> bool {
-        self.scrollbar_widget
-            .borrow()
-            .as_ref()
-            .and_then(|weak| weak.upgrade())
-            .is_some_and(|scrollbar| scrollbar.get_visible())
-    }
-
     /// Configures the adjustment with `is_programmatic_scroll` set, so its
     /// `value-changed` handler does not scroll the terminal back.
     fn apply_scrollbar(&self, total: u64, offset: u64, visible_len: u64) {
         self.is_programmatic_scroll.set(true);
+        self.age
+            .scrollbar_offset
+            .set(i64::try_from(offset).unwrap_or(i64::MAX));
         struct ResetOnDrop<'a>(&'a Cell<bool>);
         impl Drop for ResetOnDrop<'_> {
             fn drop(&mut self) {
@@ -140,22 +123,18 @@ impl super::TerminalWidget {
                 return;
             }
 
-            let new_value = adj.value().round() as isize;
-            // Scrollback offsets fit in isize for any realistic terminal.
-            let moved = imp
-                .with_terminal(LockSite::Other, |t| {
-                    let delta = new_value - t.scrollbar_state().1 as isize;
-                    (delta != 0).then(|| {
-                        super::age_inputs::measured_scroll(t, |t| t.scroll_viewport_delta(delta))
-                    })
-                })
-                .flatten();
-            if let Some(moved) = moved {
-                imp.note_viewport_move(moved);
+            // Relative to where the thumb was last put, not to the displayed frame, which may
+            // be a frame behind a drag's earlier steps.
+            let want = adj.value().round() as i64;
+            let delta = want - imp.age.scrollbar_offset.get();
+            let moved = (delta != 0).then(|| {
+                let by = super::pointer::lines_scroll(isize::try_from(delta).unwrap_or(0));
+                imp.scroll_viewport(by);
+            });
+            if moved.is_some() {
                 // A user scroll, like the wheel: show live content.
                 imp.note_user_scroll();
                 imp.end_hold_for_interaction();
-                imp.sync_adjustment_from_terminal();
                 imp.queue_draw();
                 widget.note_shader_event(crate::shader_inputs::ShaderEvent::Scroll);
             }

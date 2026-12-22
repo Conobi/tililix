@@ -1,4 +1,4 @@
-//! The search maintainer against a real libghostty terminal, with no display:
+//! The search maintainer against a real engine terminal, with no display:
 //! the copy equals what the terminal reads, through output, resizes, the
 //! alternate screen, floods, erasure, panics and corrupt chunks.
 //!
@@ -13,14 +13,16 @@ use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::search::matches::MatchSet;
 use tililix_core::search::progress::{Progress, Why};
+use tililix_engine::storage::batch::{MaintainBudget, WorkRemaining};
+use tililix_engine::storage::{
+    BlockCache, LineCell, LineId, LineResume, LocateLimits, Pos, ReadLimits, ScreenKey,
+    DEFAULT_CACHE_BYTES,
+};
 use tililix_term::maintainer::{
     Command, Config, CopyDump, Event, Hook, Maintainer, MarksUpdate, MatchesUpdate, Permits,
 };
 use tililix_term::shared::TerminalShared;
-use tililix_vt::lines::LineState;
-use tililix_vt::reader::RowText;
-use tililix_vt::snapshot::ScreenKey;
-use tililix_vt::{LineCell, Terminal};
+use tililix_term::term::{Term, TermConfig};
 
 /// The first line id a terminal hands out.
 const BASE: u64 = 1 << 48;
@@ -46,8 +48,46 @@ fn wait_until(what: &str, cond: impl FnMut() -> bool) {
     tililix_term::maintainer::wait_until(what, Duration::from_secs(20), cond);
 }
 
+/// A pane keeping `scrollback` lines of history.
+fn shared_keeping(rows: usize, cols: usize, scrollback: usize) -> Arc<TerminalShared> {
+    let config = TermConfig {
+        scrollback_lines: scrollback,
+        ..TermConfig::test(
+            u16::try_from(rows).expect("rows"),
+            u16::try_from(cols).expect("cols"),
+        )
+    };
+    TerminalShared::new(Term::new(config).expect("term"))
+}
+
+/// A pane that keeps more history than any test prints.
 fn new_shared(rows: usize, cols: usize) -> Arc<TerminalShared> {
-    TerminalShared::new(Terminal::new(rows, cols, 0).expect("terminal"))
+    shared_keeping(rows, cols, 2_000_000)
+}
+
+/// Resizes the pane as a window does.
+fn resize(shared: &TerminalShared, rows: usize, cols: usize) {
+    shared
+        .with_terminal(LockSite::Other, |t| {
+            t.resize(
+                u16::try_from(rows).expect("rows"),
+                u16::try_from(cols).expect("cols"),
+            )
+            .expect("resize");
+        })
+        .expect("lock");
+}
+
+/// Runs the idle maintenance (width scans, compression) until nothing is left.
+fn maintain_all(shared: &TerminalShared) {
+    loop {
+        let left = shared
+            .with_terminal(LockSite::Other, |t| t.maintain(MaintainBudget::IDLE))
+            .expect("lock");
+        if left == WorkRemaining::NONE {
+            break;
+        }
+    }
 }
 
 fn feed(shared: &TerminalShared, text: &str) {
@@ -71,11 +111,10 @@ fn width_steps_with_a_prompt_in_history_never_rebuild_the_copy() {
         resize_and_redraw(&mut pane, 8, cols);
         assert_eq!(pane.m.stats().clears, 0, "a rebuild at {cols} columns");
     }
-    let edits = pane
-        .shared
-        .with_terminal(LockSite::Other, |t| t.line_state().expect("state").edit_seq)
-        .expect("lock");
-    assert!(edits > 0, "the redraws rewrote history lines");
+    assert!(
+        pane.m.stats().cut_backs > 0,
+        "the redraws rewrote history lines"
+    );
     assert_copy_is_fresh(&pane);
     pane.search("needle");
     assert_matches_are_fresh(&pane);
@@ -192,16 +231,6 @@ fn test_config_with(permits: &Arc<Permits>) -> Config {
     }
 }
 
-fn ready(t: &Terminal) -> LineState {
-    for _ in 0..100_000 {
-        let state = t.line_state().expect("line state");
-        if state.index_ready {
-            return state;
-        }
-    }
-    panic!("the index never caught up");
-}
-
 /// The history lines and the tail as the terminal reads them now, lowercase.
 struct Fresh {
     first_line: u64,
@@ -210,33 +239,80 @@ struct Fresh {
     tail: Vec<u8>,
 }
 
+/// Reads lines `from..to` of the pane (sealed ones from the snapshot, the rest from the tail copy).
+fn read_range(t: &mut Term, from: u64, to: u64) -> Vec<u8> {
+    let e = t.engine_mut();
+    let snap = e.history_snapshot();
+    let screen = e.screens().get(ScreenKey::Primary);
+    let mem = screen
+        .lines_from(e.screens().tables(), snap.sealed_end(), usize::MAX)
+        .expect("tail");
+    let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+    let (mut at, mut resume) = (from, LineResume::default());
+    let mut out = Vec::new();
+    let mut deferred = 0;
+    while at < to {
+        let limits = ReadLimits {
+            max_lines: usize::try_from(to - at).unwrap_or(usize::MAX),
+            max_bytes: 1 << 20,
+            max_blocks_decoded: 8,
+        };
+        let mut text = String::new();
+        let pos = Pos {
+            line: LineId::ORIGIN.saturating_add(at - LineId::ORIGIN.get()),
+            off: 0,
+        };
+        let read = if at < snap.sealed_end().get() {
+            snap.read_lines(pos, &limits, resume, &mut cache, &mut text)
+        } else {
+            mem.read_lines(pos, &limits, resume, &mut cache, &mut text)
+        }
+        .expect("read_lines");
+        // The maintainer joins the pieces of a line the engine cut: a piece that continues loses
+        // its newline, and the empty lines that keep the ids consecutive follow the joined line.
+        let mut line = at;
+        let mut rest = text.as_str();
+        while let Some(i) = rest.find('\n') {
+            out.extend_from_slice(&rest.as_bytes()[..i]);
+            let id = LineId::ORIGIN.saturating_add(line - LineId::ORIGIN.get());
+            let continues = if line < snap.sealed_end().get() {
+                snap.continues(id)
+            } else {
+                mem.continues(id)
+            }
+            .expect("continues");
+            if continues {
+                deferred += 1;
+            } else {
+                out.extend(std::iter::repeat_n(
+                    b'\n',
+                    1 + std::mem::take(&mut deferred),
+                ));
+            }
+            rest = &rest[i + 1..];
+            line += 1;
+        }
+        out.extend_from_slice(rest.as_bytes());
+        (at, resume) = (read.next_line.get(), read.next);
+        if text.is_empty() && !read.decode_pending {
+            break;
+        }
+    }
+    out
+}
+
 fn fresh(shared: &TerminalShared) -> Fresh {
     shared
         .with_terminal(LockSite::Other, |t| {
-            let state = ready(t);
-            let mut history = Vec::new();
-            let mut at = state.first_line;
-            let mut resume = None;
-            while at < state.end_line {
-                let read = t
-                    .read_lines(
-                        at,
-                        resume.as_ref(),
-                        (state.end_line - at) as usize,
-                        1 << 20,
-                        &mut history,
-                    )
-                    .expect("read_lines");
-                (at, resume) = (read.next_line, Some(read.next));
-            }
-            let mut tail = Vec::new();
-            t.read_lines(state.end_line, None, usize::MAX, 1 << 24, &mut tail)
-                .expect("tail");
+            let st = t.engine().screens().get(ScreenKey::Primary).history_state();
+            let (first_line, end_line) = (st.first_line.get(), st.frozen_end.get());
+            let mut history = read_range(t, first_line, end_line);
+            let mut tail = read_range(t, end_line, u64::MAX);
             history.make_ascii_lowercase();
             tail.make_ascii_lowercase();
             Fresh {
-                first_line: state.first_line,
-                end_line: state.end_line,
+                first_line,
+                end_line,
                 history,
                 tail,
             }
@@ -322,25 +398,13 @@ fn resize_width_and_height_leave_the_copy_bit_identical() {
     pane.settle();
     let before = pane.dump().text;
     for (rows, cols) in [(24, 50), (10, 50), (30, 120), (24, 80)] {
-        pane.shared
-            .with_terminal(LockSite::Other, |t| t.resize(rows, cols).expect("resize"))
-            .expect("lock");
+        resize(&pane.shared, rows, cols);
         pane.settle();
         assert_copy_is_fresh(&pane);
     }
-    // Let the lazy reflow finish: the lines keep their text throughout.
-    loop {
-        let pending = pane
-            .shared
-            .with_terminal(LockSite::Other, |t| {
-                t.reflow_step(2_000, 6).expect("step").pending
-            })
-            .expect("lock");
-        pane.settle();
-        if !pending {
-            break;
-        }
-    }
+    // Let the idle maintenance finish: the lines keep their text throughout.
+    maintain_all(&pane.shared);
+    pane.settle();
     assert_copy_is_fresh(&pane);
     assert_eq!(pane.dump().text, before, "same text after the round trip");
 }
@@ -385,9 +449,7 @@ fn matches_resolve_to_the_right_rows_after_a_resize() {
     feed_lines(&pane.shared, 0..3_000);
     pane.settle();
     pane.search("needle");
-    pane.shared
-        .with_terminal(LockSite::Other, |t| t.resize(20, 37).expect("resize"))
-        .expect("lock");
+    resize(&pane.shared, 20, 37);
     pane.settle();
     let set = pane.set();
     assert!(set.history_len() > 100);
@@ -408,23 +470,46 @@ fn matches_resolve_to_the_right_rows_after_a_resize() {
         }
         pane.shared
             .with_terminal(LockSite::Other, |t| {
-                let mut cell = [LineCell::Pruned];
-                let located = t
-                    .locate_bytes(key.line, &[u64::from(key.byte)], None, 1_000, &mut cell)
-                    .expect("locate")
-                    .expect("indexed");
+                let e = t.engine_mut();
+                let snap = e.history_snapshot();
+                let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+                while !matches!(snap.total_rows(37, &mut cache), Ok(rc) if rc.exact) {
+                    snap.advance_widths(
+                        37,
+                        tililix_engine::storage::WidthStep {
+                            max_scan_bytes: 1 << 20,
+                        },
+                    );
+                }
+                let line = LineId::ORIGIN.saturating_add(key.line - LineId::ORIGIN.get());
+                let mut cell = Vec::new();
+                let located = snap
+                    .locate(
+                        37,
+                        line,
+                        &[key.byte as usize],
+                        &LocateLimits {
+                            max_scan_bytes: 1 << 20,
+                        },
+                        &mut cache,
+                        &mut cell,
+                    )
+                    .expect("locate");
                 assert!(located.complete);
-                let LineCell::At { row, col } = cell[0] else {
+                let Some(LineCell::At { row, col, .. }) = cell.first().copied() else {
                     panic!("pruned")
                 };
-                let mut rows = RowText::new();
-                t.read_rows(row..row + 1, &mut rows).expect("row");
-                let text = String::from_utf8_lossy(rows.row(0)).to_lowercase();
-                let col = col as usize;
+                // The row is `start` rows into the line: the match is `start` rows of 37 cells
+                // and `col` cells in (the text is ASCII).
+                let (back, start) = snap
+                    .line_of_row(37, row, &mut cache)
+                    .expect("row")
+                    .expect("a row of a line");
+                assert_eq!(back, line, "row {row} belongs to line {}", key.line);
                 assert_eq!(
-                    text.get(col..col + 6),
-                    Some("needle"),
-                    "line {} byte {} resolved to row {row} col {col}: {text:?}",
+                    u64::from(start) * 37 + u64::from(col),
+                    u64::from(key.byte),
+                    "line {} byte {} resolved to row {row} col {col}",
                     key.line,
                     key.byte
                 );
@@ -458,7 +543,7 @@ fn alt_screen_up_keeps_primary_copy_and_probes_primary() {
         ScreenKey::Alternate
     );
     let stats = pane.m.stats();
-    assert_eq!(stats.line_state_calls, stats.turns, "one probe per turn");
+    assert_eq!(stats.probes, stats.turns, "one probe per turn");
     assert_copy_is_fresh(&pane);
     feed(&pane.shared, "\x1b[?1049l");
     feed_lines(&pane.shared, 3_000..3_300);
@@ -545,8 +630,8 @@ fn quiet_cost(history: usize, pokes: usize) -> (u64, u64, u64, u64) {
     let b = pane.m.stats();
     (
         b.turns - a.turns,
-        b.line_state_calls - a.line_state_calls,
-        b.line_edits_calls - a.line_edits_calls,
+        b.probes - a.probes,
+        b.cut_backs - a.cut_backs,
         b.lines_read - a.lines_read,
     )
 }
@@ -556,53 +641,51 @@ fn probe_cost_stays_flat_as_history_grows() {
     let small = quiet_cost(2_000, 20);
     let large = quiet_cost(60_000, 20);
     assert_eq!(small, large, "per-poke work does not depend on the history");
-    let (turns, probes, edits, lines) = large;
+    let (turns, probes, cuts, lines) = large;
     assert_eq!(turns, 20, "one turn per poke");
-    assert_eq!(probes, turns, "one line_state per turn");
-    assert_eq!(edits, 0, "no edit read without an edit");
+    assert_eq!(probes, turns, "one probe per turn");
+    assert_eq!(cuts, 0, "no cut-back without a rewrite");
     assert_eq!(lines, 20, "one new line per poke, nothing else read");
 }
 
-/// Compresses the terminal's cold history, step by step, until none is left.
+/// Compresses the terminal's cold history (and scans its widths) until none is left.
 fn compress_all(shared: &TerminalShared) {
-    loop {
-        let step = shared
-            .with_terminal(LockSite::Other, |t| t.compress_step())
-            .expect("lock");
-        if step != tililix_vt::CompressionStep::Pending {
-            break;
-        }
-    }
+    maintain_all(shared);
 }
 
 #[test]
-fn maintainer_read_restores_no_page() {
+fn maintainer_reads_compressed_history_and_leaves_it_compressed() {
     let shared = new_shared(24, 80);
     feed_lines(&shared, 0..12_000);
-    let compress = compress_all;
-    compress(&shared);
-    let (token, pages) = shared
+    compress_all(&shared);
+    let before = shared
         .with_terminal(LockSite::Other, |t| {
-            (t.compression_token(), t.memory_usage().compressed_pages)
+            t.engine()
+                .screens()
+                .get(ScreenKey::Primary)
+                .history_state()
+                .stored_bytes
         })
         .expect("lock");
-    assert!(pages > 10, "history compressed: {pages} pages");
     let mut pane = Pane::on(shared.clone(), test_config());
     pane.settle();
     assert_copy_is_fresh(&pane);
-    let (token_after, pages_after) = shared
+    let after = shared
         .with_terminal(LockSite::Other, |t| {
-            (t.compression_token(), t.memory_usage().compressed_pages)
+            t.engine()
+                .screens()
+                .get(ScreenKey::Primary)
+                .history_state()
+                .stored_bytes
         })
         .expect("lock");
-    assert_eq!(pages_after, pages, "no page was restored by the reads");
-    assert_eq!(token_after, token, "compression saw no activity");
+    assert_eq!(after, before, "the reads changed no stored block");
 
     // Idle compression racing a catch-up: output, then steps while it reads.
     feed_lines(&shared, 12_000..18_000);
     pane.m.poke();
     while !pane.m.settled() {
-        compress(&shared);
+        compress_all(&shared);
     }
     pane.settle();
     assert_copy_is_fresh(&pane);
@@ -893,6 +976,29 @@ fn ed3_and_ris_drop_history_matches_keep_tail_matches() {
 }
 
 #[test]
+fn ed3_with_no_event_drained_finds_nothing_at_once() {
+    let mut pane = Pane::new(24, 80);
+    feed(&pane.shared, "secret one\r\nsecret two\r\n");
+    feed_lines(&pane.shared, 0..100);
+    pane.settle();
+    pane.search("secret");
+    assert_eq!(
+        pane.set().history_len(),
+        2,
+        "precondition: both lines found"
+    );
+    feed(&pane.shared, "\x1b[3J");
+    // No poke and no drain between the erase and the next answer.
+    pane.search("ecret");
+    let set = pane.set();
+    assert_eq!(
+        set.history_len() + set.tail_len(),
+        0,
+        "deleted history is not searchable"
+    );
+}
+
+#[test]
 fn marks_are_the_rows_of_the_matching_lines() {
     let mut pane = Pane::new(24, 80);
     feed_lines(&pane.shared, 0..2_000);
@@ -909,14 +1015,32 @@ fn marks_are_the_rows_of_the_matching_lines() {
     let rows = pane
         .shared
         .with_terminal(LockSite::Other, |t| {
-            let history = &lines;
-            let mut out = vec![0; history.len()];
-            t.lines_rows(history, &mut out).expect("rows");
-            out.retain(|&r| r != tililix_vt::lines::ROW_PRUNED);
+            let e = t.engine_mut();
+            let snap = e.history_snapshot();
+            let screen = e.screens().get(ScreenKey::Primary);
+            let mem = screen
+                .lines_from(e.screens().tables(), snap.sealed_end(), usize::MAX)
+                .expect("tail");
+            let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+            let mut out = Vec::new();
+            for &raw in &lines {
+                let id = LineId::ORIGIN.saturating_add(raw - LineId::ORIGIN.get());
+                let next = id.saturating_add(1);
+                let span = if id < snap.sealed_end() {
+                    snap.rows_of_lines(80, id..next, &mut cache)
+                } else {
+                    mem.rows_of_lines(80, id..next, &mut cache)
+                }
+                .expect("rows");
+                if span != tililix_engine::storage::RowSpan::PRUNED {
+                    out.push(span.first_row);
+                }
+            }
             out
         })
         .expect("lock");
     assert_eq!(&*marks.rows, rows.as_slice());
+    assert_eq!(marks.layout_generation, 80, "the pane width");
     assert!(marks.rows.windows(2).all(|w| w[0] < w[1]));
 }
 
@@ -1016,7 +1140,7 @@ fn zstd_decode_error_rereads_once_then_gives_up() {
 
 #[test]
 fn pruned_history_drops_old_chunks_and_their_matches() {
-    let shared = TerminalShared::new(Terminal::new(24, 80, 3_000).expect("terminal"));
+    let shared = shared_keeping(24, 80, 3_000);
     feed_lines(&shared, 0..2_000);
     let mut pane = Pane::on(shared, test_config());
     pane.settle();
@@ -1101,37 +1225,34 @@ fn long_line_survives_a_resize_between_turns(eager: bool) {
     let on_thread = shared.clone();
     let cfg = Config {
         after_turn: Some(Arc::new(move |turn| {
-            on_thread
-                .with_terminal(LockSite::Other, |t| {
-                    if turn == 3 {
-                        if eager {
-                            t.set_lazy_reflow(false);
-                        }
-                        t.resize(24, 120).expect("resize");
-                    } else if turn > 3 && !eager {
-                        let _ = t.reflow_step(2_000, 6);
-                    }
-                })
-                .expect("lock");
+            if turn == 3 {
+                resize(&on_thread, 24, 120);
+            } else if turn > 3 && !eager {
+                on_thread
+                    .with_terminal(LockSite::Other, |t| {
+                        let _ = t.maintain(MaintainBudget::IDLE);
+                    })
+                    .expect("lock");
+            }
         })),
         ..test_config()
     };
     let mut pane = Pane::on(shared, cfg);
     pane.settle();
     assert!(pane.m.stats().turns > 6, "the line was read in a few turns");
-    // Lazy reflow may still be pending: finish it, then compare.
-    pane.shared
-        .with_terminal(LockSite::Other, |t| {
-            while t.reflow_step(2_000, 6).expect("step").pending {}
-        })
-        .expect("lock");
+    // Idle maintenance may still be pending: finish it, then compare.
+    maintain_all(&pane.shared);
     pane.settle();
     assert_copy_is_fresh(&pane);
-    let want = format!("short one\n{line}\nafter\n").to_ascii_lowercase();
+    let want = format!("short one\n{line}\n").to_ascii_lowercase();
+    let got = pane.dump().text;
     assert!(
-        pane.dump().text.starts_with(want.as_bytes()),
+        got.starts_with(want.as_bytes()),
         "the long line is intact after the resize"
     );
+    // The engine's pieces of the line follow it as empty lines, so ids stay consecutive.
+    let rest = got[want.len()..].trim_ascii_start();
+    assert!(rest.starts_with(b"after\n"), "the line after it follows");
 }
 
 #[test]
@@ -1525,7 +1646,7 @@ fn a_search_over_a_seq_flood_completes() {
 /// are posted.
 #[test]
 fn marks_arrive_after_a_flood_pruned_unscanned_lines() {
-    let shared = TerminalShared::new(Terminal::new(24, 80, 50_000).expect("terminal"));
+    let shared = shared_keeping(24, 80, 50_000);
     let mut pane = Pane::on(shared, test_config());
     for from in (1..1_000_001u64).step_by(100_000) {
         feed(&pane.shared, &seq_lines(from..from + 100_000));
@@ -1578,20 +1699,17 @@ fn an_edit_over_lines_the_fill_has_buffered_reaches_the_copy() {
         turn_budget: Duration::from_secs(3600),
         after_turn: Some(Arc::new(move |turn| {
             if turn == 3 {
-                on_thread
-                    .with_terminal(LockSite::Other, |t| t.resize(23, 80).expect("resize"))
-                    .expect("lock");
+                resize(&on_thread, 23, 80);
             }
         })),
         ..test_config()
     };
     let mut pane = Pane::on(shared, cfg);
     pane.settle();
-    let edits = pane
-        .shared
-        .with_terminal(LockSite::Other, |t| t.line_state().expect("state").edit_seq)
-        .expect("lock");
-    assert!(edits > 0, "the resize rewrote the prompt's lines");
+    assert!(
+        pane.m.stats().cut_backs > 0,
+        "the resize rewrote the prompt's lines"
+    );
     assert!(
         pane.m.stats().turns > 3,
         "the edit came while the fill was at work"
@@ -1613,9 +1731,7 @@ fn pane_after_a_history_wide_edit(max_edit_bytes: usize) -> Pane {
     let mut pane = Pane::on(shared, cfg);
     pane.settle();
     assert_eq!(pane.m.stats().clears, 0, "the first read is no rebuild");
-    pane.shared
-        .with_terminal(LockSite::Other, |t| t.resize(23, 80).expect("resize"))
-        .expect("lock");
+    resize(&pane.shared, 23, 80);
     pane.search("needle");
     pane
 }
@@ -1628,17 +1744,21 @@ fn assert_matches_are_fresh(pane: &Pane) {
 }
 
 #[test]
-fn an_edit_over_the_byte_cap_rebuilds_the_copy() {
+fn a_thaw_cuts_the_copy_back_and_the_new_text_is_found() {
     let pane = pane_after_a_history_wide_edit(4096);
-    assert_eq!(pane.m.stats().clears, 1, "rebuilt, not spliced");
+    assert!(
+        pane.m.stats().cut_backs > 0,
+        "the rewrite cut the copy back"
+    );
+    assert_eq!(pane.m.stats().clears, 0, "cut back, not rebuilt");
     assert_copy_is_fresh(&pane);
     assert_matches_are_fresh(&pane);
 }
 
 #[test]
-fn an_edit_under_the_byte_cap_is_spliced_in_place() {
+fn a_cut_back_needs_no_byte_cap_on_the_text_it_rereads() {
     let pane = pane_after_a_history_wide_edit(usize::MAX);
-    assert_eq!(pane.m.stats().clears, 0, "spliced, not rebuilt");
+    assert_eq!(pane.m.stats().clears, 0, "cut back, not rebuilt");
     assert_copy_is_fresh(&pane);
     assert_matches_are_fresh(&pane);
 }
@@ -1646,9 +1766,7 @@ fn an_edit_under_the_byte_cap_is_spliced_in_place() {
 /// Resizes, as a window does, then plays the shell: it draws its prompt
 /// again from the top of the active area.
 fn resize_and_redraw(pane: &mut Pane, rows: usize, cols: usize) {
-    pane.shared
-        .with_terminal(LockSite::Other, |t| t.resize(rows, cols).expect("resize"))
-        .expect("lock");
+    resize(&pane.shared, rows, cols);
     feed(
         &pane.shared,
         &format!("\x1b[{}A\r\x1b[J{PROMPT}redrawn", rows - 1),
@@ -1664,25 +1782,414 @@ fn prompt_redraws_after_resizes_leave_the_copy_fresh() {
     feed(&pane.shared, &format!("{PROMPT}{}", "x".repeat(190)));
     pane.settle();
     assert_copy_is_fresh(&pane);
-    let edit_seq = |pane: &Pane| {
-        pane.shared
-            .with_terminal(LockSite::Other, |t| t.line_state().expect("state").edit_seq)
-            .expect("lock")
-    };
-    assert_eq!(edit_seq(&pane), 0, "no edit yet");
+    let cut_backs = |pane: &Pane| pane.m.stats().cut_backs;
+    assert_eq!(cut_backs(&pane), 0, "no rewrite yet");
 
     // Fewer rows: the prompt now starts above the active area, and the
-    // terminal clears it. The logged edit is spliced into the copy.
+    // terminal clears it. The thaw cuts the copy back to the prompt's line.
     resize_and_redraw(&mut pane, 4, 40);
-    assert_eq!(edit_seq(&pane), 1, "the resize rewrote history lines");
+    assert_eq!(cut_backs(&pane), 1, "the resize rewrote history lines");
     assert_eq!(
         pane.m.stats().clears,
         0,
-        "the edit was spliced, not rebuilt"
+        "the copy was cut back, not rebuilt"
     );
     assert_copy_is_fresh(&pane);
 
     // A new width reflows the lines the redrawn prompt sits among.
     resize_and_redraw(&mut pane, 4, 20);
     assert_copy_is_fresh(&pane);
+}
+
+#[test]
+fn a_history_turn_holds_no_pane_lock() {
+    let mut pane = Pane::new(24, 80);
+    feed_lines(&pane.shared, 0..20_000);
+    pane.settle();
+    let shared = pane.shared.clone();
+    let (held_tx, held_rx) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let guard = shared.lock().expect("lock");
+        held_tx.send(()).expect("held");
+        std::thread::sleep(Duration::from_millis(500));
+        guard.release();
+    });
+    held_rx.recv().expect("the lock is held");
+    let generation = pane.m.set_needle(b"row".to_vec());
+    let started = Instant::now();
+    let mut found = 0;
+    // Bounded by its own deadline, not by a condition that may never hold.
+    while started.elapsed() < Duration::from_millis(400) && found < 1_000 {
+        for event in pane.rx.try_iter() {
+            if let Event::Matches(u) = event {
+                if u.generation == generation {
+                    found = u.matches.len();
+                }
+            }
+        }
+        std::thread::yield_now();
+    }
+    holder.join().expect("holder");
+    assert!(
+        found >= 1_000,
+        "sealed lines are scanned while someone else holds the pane lock ({found})"
+    );
+}
+
+#[test]
+fn the_ids_after_a_cut_line_stay_consecutive() {
+    let mut pane = Pane::new(24, 80);
+    feed_lines(&pane.shared, 0..500);
+    feed(
+        &pane.shared,
+        &format!("{} needle\r\n", counting_line(3_000_000)),
+    );
+    feed_lines(&pane.shared, 500..1_500);
+    pane.settle();
+    assert_copy_is_fresh(&pane);
+    pane.search("needle");
+    assert_matches_are_fresh(&pane);
+    let last = {
+        let set = pane.set();
+        set.get(set.len() - 1).expect("a match").line
+    };
+    assert!(
+        last > fresh(&pane.shared).end_line - 1_500,
+        "the newest match sits on its own line after the cut one"
+    );
+}
+
+#[test]
+fn a_line_cut_by_the_size_limit_is_searched_as_one_line() {
+    let mut pane = Pane::new(24, 80);
+    let line = format!(
+        "{} needle {}",
+        counting_line(2_500_000),
+        counting_line(100_000)
+    );
+    feed(&pane.shared, "short\r\n");
+    for piece in line.as_bytes().chunks(64 * 1024) {
+        feed(&pane.shared, std::str::from_utf8(piece).expect("ascii"));
+    }
+    feed(&pane.shared, "\r\n");
+    // The line leaves the live screen, so it is stored history.
+    feed_lines(&pane.shared, 1..60);
+    pane.settle();
+    pane.search("needle");
+    let set = pane.set();
+    let long: Vec<_> = (0..set.len())
+        .filter_map(|i| set.get(i))
+        .filter(|k| k.byte > 1_000)
+        .collect();
+    assert_eq!(long.len(), 1, "once, across the pieces");
+    assert_eq!(long[0].byte, 2_500_001, "at its place in the joined line");
+}
+
+#[test]
+fn a_pruned_head_of_a_long_line_leaves_its_rest_as_one_line() {
+    let shared = shared_keeping(24, 80, 5_000);
+    let mut pane = Pane::on(shared, test_config());
+    feed(&pane.shared, "head\r\n");
+    let line = counting_line(1_500_000);
+    for piece in line.as_bytes().chunks(64 * 1024) {
+        feed(&pane.shared, std::str::from_utf8(piece).expect("ascii"));
+    }
+    feed(&pane.shared, " needle\r\n");
+    feed_lines(&pane.shared, 0..8_000);
+    pane.settle();
+    assert_copy_is_fresh(&pane);
+    pane.search("needle");
+    assert_matches_are_fresh(&pane);
+}
+
+#[test]
+fn output_during_a_fill_is_found_once_not_twice() {
+    let mut pane = Pane::new(24, 80);
+    feed_lines(&pane.shared, 0..30_000);
+    pane.m.poke();
+    pane.m.set_needle(b"needle".to_vec());
+    for from in (30_000..36_000).step_by(1_000) {
+        feed_lines(&pane.shared, from..from + 1_000);
+        pane.m.poke();
+    }
+    pane.settle_quietly();
+    pane.settle();
+    assert_matches_are_fresh(&pane);
+    assert_eq!(pane.seen.progress.map(|p| p.1), Some(Progress::Complete));
+}
+
+#[test]
+fn the_tail_is_read_in_one_bounded_turn() {
+    let mut pane = Pane::new(24, 80);
+    pane.settle();
+    let kib = "k".repeat(1_000);
+    let mut out = String::new();
+    for n in 0..10_000 {
+        out.push_str(&format!("{n} {kib}\r\n"));
+        if out.len() > 512 * 1024 {
+            feed(&pane.shared, &out);
+            out.clear();
+        }
+    }
+    feed(&pane.shared, &out);
+    pane.settle();
+    let budget = tililix_core::search::schedule::WORKER_TURN_BUDGET.as_micros() as u64;
+    let longest = pane.m.stats().longest_turn_cpu_us;
+    assert!(
+        longest <= budget * 4,
+        "a turn used {longest} us of CPU holding the lock, budget {budget}"
+    );
+}
+
+#[test]
+fn ed3_between_a_scan_step_and_its_answer_drops_the_answer() {
+    let shared = new_shared(24, 80);
+    feed(&shared, "secret one\r\nsecret two\r\n");
+    feed_lines(&shared, 0..100);
+    let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (hook_shared, hook_armed) = (shared.clone(), armed.clone());
+    let cfg = Config {
+        after_step: Some(Arc::new(move |_| {
+            if hook_armed.swap(false, Ordering::SeqCst) {
+                feed(&hook_shared, "\x1b[3J");
+            }
+        })),
+        ..test_config()
+    };
+    let mut pane = Pane::on(shared, cfg);
+    pane.settle();
+    pane.search("secret");
+    assert_eq!(pane.set().len(), 2);
+    armed.store(true, Ordering::SeqCst);
+    let generation = pane.m.set_needle(b"ecret".to_vec());
+    pane.settle_quietly();
+    let answers: Vec<usize> = pane
+        .rx
+        .try_iter()
+        .filter_map(|e| match e {
+            Event::Matches(u) if u.generation == generation => Some(u.matches.len()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        answers.iter().all(|&n| n == 0),
+        "erased history is never answered: {answers:?}"
+    );
+    assert_eq!(pane.set().len(), 0);
+}
+
+/// Rows the matching `lines` have at `width`, from the engine's own row counts.
+fn expected_rows(shared: &TerminalShared, lines: &[u64], width: u16) -> Vec<u64> {
+    shared
+        .with_terminal(LockSite::Other, |t| {
+            let e = t.engine_mut();
+            let snap = e.history_snapshot();
+            let screen = e.screens().get(ScreenKey::Primary);
+            let mem = screen
+                .lines_from(e.screens().tables(), snap.sealed_end(), usize::MAX)
+                .expect("tail");
+            let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+            let mut out = Vec::new();
+            for &raw in lines {
+                let id = LineId::ORIGIN.saturating_add(raw - LineId::ORIGIN.get());
+                let next = id.saturating_add(1);
+                let span = if id < snap.sealed_end() {
+                    snap.rows_of_lines(width, id..next, &mut cache)
+                } else {
+                    mem.rows_of_lines(width, id..next, &mut cache)
+                }
+                .expect("rows");
+                if span != tililix_engine::storage::RowSpan::PRUNED {
+                    out.push(span.first_row);
+                }
+            }
+            out
+        })
+        .expect("lock")
+}
+
+#[test]
+fn marks_follow_a_width_change_without_a_stale_row() {
+    let mut pane = Pane::new(24, 80);
+    feed_lines(&pane.shared, 0..3_000);
+    pane.settle();
+    pane.search("needle");
+    resize(&pane.shared, 24, 50);
+    pane.settle();
+    pane.search("needle");
+    wait_until("marks at the new width", || {
+        pane.pump();
+        pane.seen
+            .marks
+            .as_ref()
+            .is_some_and(|m| m.layout_generation == 50)
+    });
+    let marks = pane.seen.marks.clone().expect("marks");
+    let lines = pane.set().marks_input();
+    assert_eq!(
+        &*marks.rows,
+        expected_rows(&pane.shared, &lines, 50).as_slice()
+    );
+}
+
+#[test]
+fn marks_for_unsealed_lines_equal_a_frame_walk() {
+    let mut pane = Pane::new(24, 80);
+    pane.settle();
+    // Fed after the last idle maintenance: the newest lines are unsealed.
+    feed_lines(&pane.shared, 0..300);
+    pane.search("needle");
+    wait_until("marks are posted", || {
+        pane.pump();
+        pane.seen.marks.is_some()
+    });
+    let marks = pane.seen.marks.clone().expect("marks");
+    let lines = pane.set().marks_input();
+    assert_eq!(
+        &*marks.rows,
+        expected_rows(&pane.shared, &lines, 80).as_slice()
+    );
+}
+
+#[test]
+fn marks_from_before_a_prune_are_hidden_until_the_next_update() {
+    let shared = shared_keeping(24, 80, 3_000);
+    feed_lines(&shared, 0..2_000);
+    let mut pane = Pane::on(shared, test_config());
+    pane.settle();
+    pane.search("needle");
+    for from in (2_000..10_000).step_by(2_000) {
+        feed_lines(&pane.shared, from..from + 2_000);
+        pane.settle();
+    }
+    wait_until("marks are posted", || {
+        pane.pump();
+        pane.seen.marks.is_some()
+    });
+    let first = fresh(&pane.shared).first_line;
+    let base = pane.seen.marks.as_ref().expect("marks").base;
+    assert!(
+        base <= first && first - base < 4_000,
+        "base {base} first {first}"
+    );
+}
+
+#[test]
+fn an_alternate_screen_line_wrapped_over_three_rows_is_named_by_its_first_row_and_keeps_its_joined_bytes(
+) {
+    let mut pane = Pane::new(24, 80);
+    pane.settle();
+    let text = format!("{}needle{}", "a".repeat(78), "b".repeat(116));
+    feed(&pane.shared, &format!("\x1b[?1049h\x1b[2J\x1b[1;1H{text}"));
+    pane.search("needle");
+    let seen = pane.seen.matches.clone().expect("m");
+    assert_eq!(seen.screen, ScreenKey::Alternate);
+    let keys: Vec<_> = (0..seen.matches.len())
+        .filter_map(|i| seen.matches.get(i))
+        .map(|k| (k.line, k.byte))
+        .collect();
+    assert_eq!(keys, vec![(0, 78)]);
+}
+
+#[test]
+fn a_line_over_four_mib_inside_a_flood_gap_is_still_searchable() {
+    let shared = new_shared(24, 80);
+    feed_lines(&shared, 0..2_000);
+    let line = format!("{} needle", counting_line(5 * 1024 * 1024));
+    for piece in line.as_bytes().chunks(256 * 1024) {
+        feed(&shared, std::str::from_utf8(piece).expect("ascii"));
+    }
+    feed(&shared, "\r\n");
+    // More output than the first read takes: the older part is filled backward afterwards.
+    feed_lines(&shared, 2_000..60_000);
+    let mut pane = Pane::on(shared, test_config());
+    pane.settle();
+    pane.search("needle");
+    assert_copy_is_fresh(&pane);
+    assert_matches_are_fresh(&pane);
+    assert_eq!(pane.seen.progress.map(|p| p.1), Some(Progress::Complete));
+}
+
+#[test]
+fn an_unterminated_line_over_one_mib_stops_scheduling_turns() {
+    let mut pane = Pane::new(24, 80);
+    pane.settle();
+    let line = counting_line(1_500_000);
+    for piece in line.as_bytes().chunks(64 * 1024) {
+        feed(&pane.shared, std::str::from_utf8(piece).expect("ascii"));
+    }
+    pane.settle();
+    let turns = pane.m.stats().turns;
+    // One pause, not a wait on a condition: a busy loop would add turns meanwhile.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(pane.m.stats().turns, turns, "idle turns on an open line");
+}
+
+#[test]
+fn a_piece_boundary_at_the_flood_start_settles_without_repeated_clears() {
+    let limits = tililix_core::search::sync::Limits::for_cols(80);
+    for j in (0..24).step_by(3) {
+        let shared = new_shared(24, 80);
+        feed_lines(
+            &shared,
+            0..usize::try_from(limits.gap_lines).expect("lines") + 100,
+        );
+        let line = format!("{} needle", counting_line(3 * 1024 * 1024));
+        for piece in line.as_bytes().chunks(256 * 1024) {
+            feed(&shared, std::str::from_utf8(piece).expect("ascii"));
+        }
+        feed(&shared, "\r\n");
+        // The newest part starts `recent` lines before the end: j lines into the pieces' tail.
+        feed_lines(
+            &shared,
+            0..usize::try_from(limits.recent).expect("lines") - j,
+        );
+        let mut pane = Pane::on(shared, test_config());
+        pane.settle();
+        pane.search("needle");
+        assert!(
+            pane.m.stats().clears <= 1,
+            "j={j}: {} clears",
+            pane.m.stats().clears
+        );
+        assert_copy_is_fresh(&pane);
+        assert_matches_are_fresh(&pane);
+    }
+}
+
+#[test]
+fn turns_during_a_flood_come_at_a_low_fixed_rate() {
+    let mut pane = Pane::new(24, 80);
+    pane.settle();
+    let turns = pane.m.stats().turns;
+    let started = Instant::now();
+    // Many small feeds, each poked, as a parse thread under a flood does.
+    let mut n = 0;
+    while started.elapsed() < Duration::from_millis(600) {
+        feed_lines(&pane.shared, n..n + 20);
+        pane.m.poke();
+        n += 20;
+    }
+    let during = pane.m.stats().turns - turns;
+    // 600 ms at one turn per 50 ms, with the turns already due on top.
+    assert!(during <= 40, "{during} turns in a 600 ms flood");
+    pane.settle();
+    assert_copy_is_fresh(&pane);
+}
+
+#[test]
+fn a_long_line_at_the_oldest_end_of_a_flood_gap_is_filled_whole() {
+    let shared = new_shared(24, 80);
+    let line = format!("{} needle", counting_line(5 * 1024 * 1024));
+    for piece in line.as_bytes().chunks(256 * 1024) {
+        feed(&shared, std::str::from_utf8(piece).expect("ascii"));
+    }
+    feed(&shared, "\r\n");
+    feed_lines(&shared, 0..40_000);
+    let mut pane = Pane::on(shared, test_config());
+    pane.settle();
+    pane.search("needle");
+    assert_copy_is_fresh(&pane);
+    assert_matches_are_fresh(&pane);
+    assert_eq!(pane.seen.progress.map(|p| p.1), Some(Progress::Complete));
 }

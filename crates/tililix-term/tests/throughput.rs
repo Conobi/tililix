@@ -1,10 +1,10 @@
 //! Live parse path: `cat` of a 64 MB payload through a real PTY into the pane's
 //! parse thread, with no GTK. Reports each I/O thread's CPU time, faults and
-//! reads, so the cost of the path around libghostty-vt is visible.
+//! reads, so the cost of the path around the engine is visible.
 //!
 //! Run: `cargo test --release -p tililix-term --test throughput -- --ignored --nocapture --test-threads=1`
 
-mod perf_common;
+mod perf_term;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,15 +12,15 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use perf_common::{workloads, Usage};
+use perf_term::{workloads, Usage};
 use tililix_pty::eventfd::EventFd;
 use tililix_pty::writer::{PtyWriter, WriteSignal};
 use tililix_pty::Launch;
 use tililix_term::events::AppliedEvent;
 use tililix_term::parse::{FeedTap, ParseConfig, ParseIo, ParseThread};
 use tililix_term::shared::TerminalShared;
+use tililix_term::term::{Term, TermConfig};
 use tililix_term::wake::WakeSink;
-use tililix_vt::Terminal;
 
 /// How often the test thread samples the I/O threads; a thread's last sample stands once it exits.
 const SAMPLE_EVERY: Duration = Duration::from_millis(20);
@@ -80,7 +80,13 @@ fn one_run(path: &str) -> (Vec<(String, Usage)>, u64, u64) {
     let launch = Launch::command(&argv, std::path::Path::new("/")).expect("cat resolves");
     let env: Vec<_> = std::env::vars_os().collect();
     let process = tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn");
-    let shared = TerminalShared::new(Terminal::new(24, 80, 1_000).expect("terminal"));
+    let shared = TerminalShared::new(
+        Term::new(TermConfig {
+            scrollback_lines: 1_000,
+            ..TermConfig::test(24, 80)
+        })
+        .expect("term"),
+    );
     let wakeup = Arc::new(EventFd::new().expect("eventfd"));
     let signal: Arc<dyn WriteSignal> = wakeup.clone();
     let writer = Arc::new(PtyWriter::new(process.master(), signal));

@@ -265,9 +265,17 @@ impl super::TerminalWidget {
         if self.frame.grid.get() == Some(grid) {
             return;
         }
+        let (cols, rows) = grid.pty_cells();
         let resized = self.resize_terminal_and_copy(|t| {
-            t.set_cell_size(grid.cell_px.0, grid.cell_px.1);
-            t.resize(grid.rows, grid.cols)
+            t.set_cell_px(grid.cell_px)?;
+            t.resize(rows, cols).map(|report| {
+                if report.dropped_rows > 0 {
+                    log::debug!(
+                        "resize dropped {} rows below the cursor",
+                        report.dropped_rows
+                    );
+                }
+            })
         });
         match resized {
             Some(Ok(())) => log::debug!(
@@ -285,7 +293,6 @@ impl super::TerminalWidget {
         }
         // The PTY learns the grid once the terminal is released: resizing it
         // signals the child and needs no terminal access.
-        let (cols, rows) = grid.pty_cells();
         let pty = {
             let pty_ref = self.io.pty_process.borrow();
             pty_ref

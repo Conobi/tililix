@@ -5,31 +5,32 @@ use glib::subclass::types::ObjectSubclassIsExt;
 use tililix_core::bench::LockSite;
 use tililix_render::types::SrgbAlpha;
 
+use tililix_engine::engine::{CursorDefault, DefaultColours};
+use tililix_engine::parser::{CursorShape, Rgb};
+use tililix_term::term::Term;
+
 use crate::font_request::FontRequest;
 
-/// The shape and blink DECSCUSR 0 restores for a profile's cursor; mirrors
-/// `CursorStyle::decscusr_param` (blinking block, bar and underline; hollow is steady).
-pub(crate) fn default_cursor_of(
-    style: tililix_core::CursorStyle,
-) -> (tililix_vt::snapshot::CursorShape, bool) {
+/// The cursor DECSCUSR 0 restores for a profile's style: blinking block, bar and underline;
+/// hollow is a steady block. Mirrors `CursorStyle::decscusr_param`.
+pub(crate) fn profile_cursor(style: tililix_core::CursorStyle) -> CursorDefault {
     use tililix_core::CursorStyle;
-    use tililix_vt::snapshot::CursorShape;
-    match style {
+    let (shape, blink) = match style {
         CursorStyle::Block => (CursorShape::Block, true),
         CursorStyle::Bar => (CursorShape::Bar, true),
         CursorStyle::Underline => (CursorShape::Underline, true),
         CursorStyle::BlockHollow => (CursorShape::Block, false),
+    };
+    CursorDefault {
+        shape,
+        blink: Some(blink),
     }
 }
 
 /// Makes `style` the terminal's cursor now and the one `CSI 0 q` restores.
-pub(crate) fn write_profile_cursor(
-    terminal: &mut tililix_vt::Terminal,
-    style: tililix_core::CursorStyle,
-) {
-    let (shape, blinking) = default_cursor_of(style);
-    terminal.set_default_cursor(shape, blinking);
-    terminal.feed(format!("\x1b[{} q", style.decscusr_param()).as_bytes());
+pub(crate) fn write_profile_cursor(term: &mut Term, style: tililix_core::CursorStyle) {
+    term.set_default_cursor(profile_cursor(style));
+    term.feed(format!("\x1b[{} q", style.decscusr_param()).as_bytes());
 }
 
 impl super::TerminalWidget {
@@ -207,9 +208,9 @@ impl super::TerminalWidget {
         let imp = self.imp();
         let background = imp.with_terminal(LockSite::Other, |t| {
             write_terminal_colors(t, colors);
-            t.reported_colors().background
+            t.engine().colours().bg
         });
-        if let Some(Some((r, g, b))) = background {
+        if let Some(Rgb { r, g, b }) = background {
             imp.terminal_background
                 .set(Some(tililix_core::HexColor { r, g, b }));
         }
@@ -220,7 +221,7 @@ impl super::TerminalWidget {
 
     /// The cursor shape of the last copied snapshot. Test-only.
     #[cfg(test)]
-    pub(crate) fn snapshot_cursor_shape(&self) -> Option<tililix_vt::snapshot::CursorShape> {
+    pub(crate) fn snapshot_cursor_shape(&self) -> Option<tililix_render::compat::CursorShape> {
         self.imp().snapshot().cursor().map(|cursor| cursor.shape)
     }
 
@@ -311,29 +312,38 @@ impl super::TerminalWidget {
     }
 }
 
-/// Makes the scheme's colours libghostty's defaults: what cells draw with and
-/// OSC 10/11/12/4 queries report until a program sets its own. Only the 16
-/// ANSI entries come from the scheme; 16-255 stay the xterm cube and grey
-/// ramp, as in VTE terminals (Tilix, GNOME Terminal), for programs that pick
-/// fixed 256-colour indices. The scheme's own background is reported, not the
+/// The engine's default colours for `colors`: what cells draw with and OSC 10/11/12/4 queries
+/// report until a program sets its own. Only the 16 ANSI entries come from the scheme; 16-255
+/// stay the xterm cube and grey ramp, as in VTE terminals (Tilix, GNOME Terminal), for programs
+/// that pick fixed 256-colour indices. The scheme's own background is reported, not the
 /// context-tinted one the pane paints.
-pub(crate) fn write_terminal_colors(
-    t: &mut tililix_vt::Terminal,
-    colors: &tililix_core::ColorConfig,
-) {
-    let rgb = |c: tililix_core::HexColor| (c.r, c.g, c.b);
-    let (fg, bg, cursor) = (
-        rgb(colors.foreground),
-        rgb(colors.background),
-        rgb(colors.cursor),
-    );
-    t.set_default_colors(fg, bg, Some(cursor), &colors.palette.map(rgb));
+pub(crate) fn default_colours_of(colors: &tililix_core::ColorConfig) -> DefaultColours {
+    let rgb = |c: tililix_core::HexColor| Rgb {
+        r: c.r,
+        g: c.g,
+        b: c.b,
+    };
+    DefaultColours {
+        ansi: colors.palette.map(rgb),
+        foreground: rgb(colors.foreground),
+        background: rgb(colors.background),
+        cursor: Some(rgb(colors.cursor)),
+    }
+}
+
+/// Makes the scheme's colours the terminal's defaults (see [`default_colours_of`]); colours a
+/// program set survive.
+pub(crate) fn write_terminal_colors(t: &mut Term, colors: &tililix_core::ColorConfig) {
+    if let Err(e) = t.set_default_colours(default_colours_of(colors)) {
+        log::warn!("the scheme colours were refused: {e}");
+    }
 }
 
 #[cfg(test)]
 mod scheme_color_tests {
     use super::*;
     use tililix_core::HexColor;
+    use tililix_term::term::TermConfig;
 
     /// A pane's terminal reports its scheme's colours to colour queries.
     #[test]
@@ -347,17 +357,48 @@ mod scheme_color_tests {
             cursor: hex(0xff, 0x88, 0x00),
             palette,
         };
-        let mut t = tililix_vt::Terminal::without_scrollback(4, 20).expect("terminal");
+        let mut t = Term::new(TermConfig::test(4, 20)).expect("terminal");
         write_terminal_colors(&mut t, &colors);
-        let reported = t.reported_colors();
-        assert_eq!(reported.foreground, Some((0xc0, 0xc5, 0xce)));
-        assert_eq!(reported.background, Some((0x2b, 0x30, 0x3b)));
-        assert_eq!(reported.cursor, Some((0xff, 0x88, 0x00)));
-        let palette = reported.palette.expect("palette");
-        assert_eq!(palette[1], (0xbf, 0x61, 0x6a));
+        let reported = t.engine().colours();
         assert_eq!(
-            palette[231],
-            (0xff, 0xff, 0xff),
+            reported.fg,
+            Rgb {
+                r: 0xc0,
+                g: 0xc5,
+                b: 0xce
+            }
+        );
+        assert_eq!(
+            reported.bg,
+            Rgb {
+                r: 0x2b,
+                g: 0x30,
+                b: 0x3b
+            }
+        );
+        assert_eq!(
+            reported.cursor,
+            Some(Rgb {
+                r: 0xff,
+                g: 0x88,
+                b: 0x00
+            })
+        );
+        assert_eq!(
+            reported.palette[1],
+            Rgb {
+                r: 0xbf,
+                g: 0x61,
+                b: 0x6a
+            }
+        );
+        assert_eq!(
+            reported.palette[231],
+            Rgb {
+                r: 0xff,
+                g: 0xff,
+                b: 0xff
+            },
             "xterm cube past the scheme"
         );
     }
@@ -365,33 +406,42 @@ mod scheme_color_tests {
     #[test]
     fn each_profile_cursor_maps_to_the_default_cursor_decscusr_zero_restores() {
         use tililix_core::CursorStyle;
-        use tililix_vt::snapshot::CursorShape;
+        let of = |style| {
+            let cursor = profile_cursor(style);
+            (cursor.shape, cursor.blink)
+        };
+        assert_eq!(of(CursorStyle::Block), (CursorShape::Block, Some(true)));
+        assert_eq!(of(CursorStyle::Bar), (CursorShape::Bar, Some(true)));
         assert_eq!(
-            default_cursor_of(CursorStyle::Block),
-            (CursorShape::Block, true)
+            of(CursorStyle::Underline),
+            (CursorShape::Underline, Some(true))
         );
         assert_eq!(
-            default_cursor_of(CursorStyle::Bar),
-            (CursorShape::Bar, true)
-        );
-        assert_eq!(
-            default_cursor_of(CursorStyle::Underline),
-            (CursorShape::Underline, true)
-        );
-        assert_eq!(
-            default_cursor_of(CursorStyle::BlockHollow),
-            (CursorShape::Block, false)
+            of(CursorStyle::BlockHollow),
+            (CursorShape::Block, Some(false))
         );
     }
 
     #[test]
     fn csi_zero_q_restores_the_profile_cursor() {
         use tililix_core::CursorStyle;
-        let mut t = tililix_vt::Terminal::without_scrollback(4, 20).expect("terminal");
+        let mut t = Term::new(TermConfig::test(4, 20)).expect("terminal");
         write_profile_cursor(&mut t, CursorStyle::Underline);
         t.feed(b"\x1b[5 q\x1b[0 q");
-        let cursor = t.snapshot().cursor().expect("cursor");
-        assert_eq!(cursor.shape, tililix_vt::snapshot::CursorShape::Underline);
+        let cursor = t.engine().cursor();
+        assert_eq!(cursor.shape, CursorShape::Underline);
+        assert!(cursor.blinking);
+    }
+
+    #[test]
+    fn a_profile_switch_changes_what_decscusr_zero_restores() {
+        use tililix_core::CursorStyle;
+        let mut t = Term::new(TermConfig::test(4, 20)).expect("terminal");
+        write_profile_cursor(&mut t, CursorStyle::Underline);
+        write_profile_cursor(&mut t, CursorStyle::Bar);
+        t.feed(b"\x1b[2 q\x1b[0 q");
+        let cursor = t.engine().cursor();
+        assert_eq!(cursor.shape, CursorShape::Bar);
         assert!(cursor.blinking);
     }
 }

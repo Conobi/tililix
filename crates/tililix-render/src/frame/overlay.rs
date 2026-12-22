@@ -1,6 +1,6 @@
 //! Quads drawn over the text: selection, hovered-URL underline, cursor.
 
-use tililix_vt::snapshot::SelectionSpan;
+use tililix_engine::readers::view::SelectionSpan;
 
 use super::rows::{anchored, cell_x, cell_y, solid, RowState, DECORATION};
 use crate::gl::instances::{glyph_flags, GlyphInstance};

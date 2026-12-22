@@ -18,6 +18,7 @@ mod permits;
 mod reading;
 mod run;
 mod search;
+mod source;
 mod trim;
 mod turn;
 
@@ -123,7 +124,7 @@ pub struct MatchesUpdate {
     /// the alternate screen is up, the match set of its rows. Keys of the
     /// alternate screen are `line`: first screen row of the logical line
     /// (soft-wrapped rows joined), `byte`: offset in that joined text.
-    pub screen: tililix_vt::snapshot::ScreenKey,
+    pub screen: tililix_engine::storage::ScreenKey,
 }
 
 /// Absolute rows of the lines holding a match, ascending.
@@ -133,10 +134,12 @@ pub struct MarksUpdate {
     pub rows: Arc<[u64]>,
     /// Matches the rows were computed for.
     pub matches: usize,
-    /// The terminal's reflow generations when computed: a different
-    /// `layout_generation` means the rows may have moved, a prune does not
-    /// (rows are absolute).
+    /// The pane width the rows were counted at: a different width means the rows may have
+    /// moved; a prune does not move them (rows are absolute).
     pub layout_generation: u64,
+    /// The first line of the history snapshot the rows count from: rows of another base
+    /// belong to a history that was pruned since.
+    pub base: u64,
 }
 
 /// What the spinner says.
@@ -153,10 +156,8 @@ pub struct ProgressUpdate {
 pub struct Stats {
     /// Lock turns taken (terminal-lock holds of the maintainer).
     pub turns: u64,
-    /// `line_state` calls, one per turn.
-    pub line_state_calls: u64,
-    /// `line_edits` calls: only when the edit counter moved.
-    pub line_edits_calls: u64,
+    /// History probes, one per turn.
+    pub probes: u64,
     /// Lines read from the terminal for the copy (re-reads included).
     pub lines_read: u64,
     /// Turns that used more than 3x the budget of CPU under the lock. CPU
@@ -175,6 +176,8 @@ pub struct Stats {
     pub scans_started: u64,
     /// Chunks re-read from the terminal after a decode failure.
     pub rereads: u64,
+    /// Cut-backs of the copy that thaw notices asked for.
+    pub cut_backs: u64,
     pub clears: u64,
     /// Bytes the copy counts against its ceiling.
     pub copy_bytes: u64,

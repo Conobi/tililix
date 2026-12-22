@@ -16,7 +16,6 @@ use std::time::{Duration, Instant};
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
-use tililix_core::bench::LockSite;
 use tililix_core::search::matcher::Key;
 use tililix_core::search::matches::{MatchSet, Nav, Want};
 use tililix_core::search::progress::Progress;
@@ -25,34 +24,56 @@ use tililix_core::search::select::{
 };
 use tililix_core::search::{
     card_state, marks_on_screen, normalize_query, scroll_target, Corner, MarkView, Spinner,
+    ViewNumbers,
+};
+use tililix_engine::engine::ViewScroll;
+use tililix_engine::readers::frame::Frame;
+use tililix_engine::readers::search::locate_joined_byte;
+use tililix_engine::storage::{
+    BlockCache, Cell as EngineCell, LineCell, LineId as EngineLine, LocateLimits, LocateResume,
+    ReadError, ScreenKey, DEFAULT_CACHE_BYTES,
 };
 use tililix_term::maintainer::{
     Command, Event, Maintainer, MarksUpdate, MatchesUpdate, ProgressUpdate,
 };
-use tililix_vt::lines::{LineCell, LocateResume};
-use tililix_vt::snapshot::{ScreenKey, Viewport};
 
 use crate::find_card::{counter_description, CardEvent, FindCard};
 
-/// Rows one navigation hold formats before it lets go of the lock.
-const PLACE_ROWS: usize = 512;
+/// Scan work one placement turn spends on a line (the engine's `max_scan_bytes`): a match
+/// deeper into a huge line takes several turns.
+const PLACE_SCAN_BYTES: usize = 256 << 10;
 
-/// How far placing a match got over several lock holds.
+/// Turns a placement may wait for a frame or exact row numbers before it gives up.
+const PLACE_TRIES: u8 = 8;
+
+/// The engine's name for a search line (the search store counts the same lines as raw ids).
+pub(super) fn eid(raw: u64) -> EngineLine {
+    EngineLine::ORIGIN.saturating_add(raw.saturating_sub(EngineLine::ORIGIN.get()))
+}
+
+/// How far placing a match got over several turns.
 #[derive(Clone, Copy, Default)]
 pub(in crate::terminal_widget) struct PlaceProgress {
     resume: Option<LocateResume>,
     /// The match's first byte, once located.
     start: Option<LineCell>,
+    /// Turns spent waiting for a frame or exact numbers.
+    tries: u8,
 }
 
-/// Where the selected match was located: absolute rows and columns of its
-/// first and last byte, valid while the terminal's layout generation holds.
+/// Where the selected match was located: rows (counted from the oldest kept line, `base`) and
+/// columns of its first and last byte, valid while the pane's width and `base` hold.
 #[derive(Clone, Copy)]
 pub(in crate::terminal_widget) struct Placed {
     pub(in crate::terminal_widget) key: Key,
-    pub(in crate::terminal_widget) start: LineCell,
-    pub(in crate::terminal_widget) end: LineCell,
+    /// `(row, col)` of the first byte.
+    pub(in crate::terminal_widget) start: (u64, u16),
+    /// `(row, col)` of the last byte.
+    pub(in crate::terminal_widget) end: (u64, u16),
+    /// The pane width the rows were counted at.
     pub(in crate::terminal_widget) layout: u64,
+    /// The first kept line the rows count from.
+    pub(in crate::terminal_widget) base: u64,
 }
 
 /// The card and the marks strip of one wrapper.
@@ -127,9 +148,9 @@ fn screen_index(screen: ScreenKey) -> usize {
 /// runs).
 #[derive(Default)]
 struct MarksState {
-    /// Absolute rows, with the layout generation they were computed for.
-    posted: Option<(Arc<[u64]>, u64)>,
-    placed_for: Option<MarkView>,
+    /// Absolute rows, the width they were counted at and the first line they count from.
+    posted: Option<(Arc<[u64]>, u64, u64)>,
+    placed_for: Option<(MarkView, u64)>,
 }
 
 /// The pane's search state. Invariant: the maintainer is `Some` from the
@@ -184,6 +205,10 @@ pub(in crate::terminal_widget) struct SearchState {
     pub(in crate::terminal_widget) mark_rows: Rc<RefCell<(Vec<usize>, usize)>>,
     /// What the last frame saw of the terminal.
     pub(super) view_seen: Cell<Option<MarkView>>,
+    /// The first kept line the last frame's rows count from.
+    pub(super) view_base: Cell<u64>,
+    /// The block cache the placement's reads share, made on first use.
+    cache: RefCell<Option<BlockCache>>,
     /// Logical px of header or context rule over the pane's top.
     pub(in crate::terminal_widget) top_inset: Cell<i32>,
     /// The card's colours, from this pane's scheme; one class per pane, kept
@@ -191,7 +216,72 @@ pub(in crate::terminal_widget) struct SearchState {
     pub(in crate::terminal_widget) style: std::cell::OnceCell<crate::scoped_css::ScopedStyle>,
 }
 
+/// What one placement turn ended with.
+enum PlaceStep {
+    Done(Placed, bool),
+    Pruned,
+    More(PlaceProgress),
+}
+
+/// Where a located match starts and ends, as `(row, col)`, or why not yet.
+enum Ends {
+    Cells((u64, u16), (u64, u16)),
+    Pruned,
+    More(PlaceProgress),
+}
+
+/// How a line on the frame's own rows resolved.
+enum Located {
+    At(Ends),
+    /// No row of the frame shows the line.
+    NotShown,
+    /// The line starts above the frame, or a byte is past its text.
+    Unplaceable,
+}
+
+/// The cells of the first and last byte of `bytes` (one or two) of the unsealed line `line`,
+/// from the frame's rows; rows count from the frame's base.
+fn locate_in_frame(frame: &Frame, line: u64, bytes: &[u64]) -> Located {
+    let rows: Vec<usize> = (0..frame.rows())
+        .filter(|&r| frame.row(r).key().is_some_and(|k| k.line.get() == line))
+        .collect();
+    let Some(&top) = rows.first() else {
+        return Located::NotShown;
+    };
+    if frame.row(top).key().is_none_or(|k| k.start != 0) {
+        return Located::Unplaceable;
+    }
+    let pairs: Vec<_> = rows
+        .iter()
+        .map(|&r| (frame.row(r).cells(), frame.row(r).wraps()))
+        .collect();
+    let cluster = |i: usize, cell: &EngineCell| {
+        let r = rows.get(i).copied().unwrap_or(0);
+        u32::try_from(frame.cluster(r, cell).len()).unwrap_or(u32::MAX)
+    };
+    let offset = frame.viewport().offset;
+    let at = |byte: u64| {
+        let (i, col) = locate_joined_byte(&pairs, byte, &cluster)?;
+        let row = offset.checked_add(u64::try_from(*rows.get(i)?).ok()?)?;
+        Some((row, u16::try_from(col).ok()?))
+    };
+    let (Some(a), Some(b)) = (
+        bytes.first().and_then(|&x| at(x)),
+        bytes.last().and_then(|&x| at(x)),
+    ) else {
+        return Located::Unplaceable;
+    };
+    Located::At(Ends::Cells(a, b))
+}
+
 impl SearchState {
+    /// The placement's block cache, made on first use.
+    pub(super) fn cache_mut(&self) -> std::cell::RefMut<'_, BlockCache> {
+        std::cell::RefMut::map(self.cache.borrow_mut(), |c| {
+            c.get_or_insert_with(|| BlockCache::new(DEFAULT_CACHE_BYTES))
+        })
+    }
+
     /// The current match of `screen`.
     pub(in crate::terminal_widget) fn selected(&self, screen: ScreenKey) -> Option<Key> {
         self.selected.get()[screen_index(screen)]
@@ -330,10 +420,7 @@ impl super::TerminalWidget {
         s.inbox.clear();
         self.forget_results();
         // Even a held frame (mode 2026) loses them.
-        self.frame
-            .snapshot
-            .borrow_mut()
-            .set_search_cells(Default::default());
+        self.frame.snapshot.borrow_mut().set_search(None);
         self.update_card();
         self.queue_draw();
         self.refocus_after_card();
@@ -479,29 +566,31 @@ impl super::TerminalWidget {
         true
     }
 
-    /// The lines the view shows, in the numbering of the screen the terminal
-    /// shows, read in one terminal lock hold. `None` while the index does not
-    /// reach the view.
+    /// The lines the view shows, in the numbering of the screen the pane shows, read off the
+    /// displayed frame. `None` while the frame shows no line.
     fn view_lines(&self) -> Option<(ScreenKey, ViewLines)> {
-        self.with_terminal(LockSite::Other, |t| {
-            let (_, offset, len) = t.scrollbar_state();
-            match t.active_screen() {
-                // An alternate screen's lines are named by screen row.
-                screen @ ScreenKey::Alternate => Some((
+        let snap = self.snapshot();
+        let frame = snap.frame();
+        match frame.screen_key() {
+            // An alternate screen's lines are named by screen row.
+            screen @ ScreenKey::Alternate => Some((
+                screen,
+                ViewLines {
+                    first: 0,
+                    last: u64::try_from(frame.rows()).ok()?.checked_sub(1)?,
+                },
+            )),
+            screen @ ScreenKey::Primary => {
+                let (first, last) = frame.view_lines()?;
+                Some((
                     screen,
                     ViewLines {
-                        first: 0,
-                        last: len.checked_sub(1)?,
+                        first: first.get(),
+                        last: last.get(),
                     },
-                )),
-                screen @ ScreenKey::Primary => {
-                    let pruned = t.line_state().ok()?.rows_pruned;
-                    let (first, last) = t.view_lines(pruned, offset, len)?;
-                    Some((screen, ViewLines { first, last }))
-                }
+                ))
             }
-        })
-        .flatten()
+        }
     }
 
     /// The idle source: applies what the maintainer posted. Dropped when the
@@ -594,13 +683,12 @@ impl super::TerminalWidget {
         self.queue_draw();
     }
 
-    /// Finds the cells of the match at `key` and, when `scroll`, scrolls so the
-    /// whole match shows (a third of the way down when it was off screen): one
-    /// lock hold locates its first and last byte. A match deep in a huge line
-    /// takes several holds: each formats a bounded number of rows and the rest
-    /// follows from a timer, until the user scrolls or picks again. A match on
-    /// pruned rows is dropped. The cells are kept (`Placed`) so the frame can
-    /// draw a match too deep for its own per-frame locate.
+    /// Finds the cells of the match at `key` and, when `scroll`, scrolls so the whole match
+    /// shows (a third of the way down when it was off screen). A sealed line is located
+    /// through a history snapshot, off the terminal lock; a match deep in a huge line takes
+    /// several turns, each spending `PLACE_SCAN_BYTES`, and the rest follows from a timer, until
+    /// the user scrolls or picks again. A match on pruned rows is dropped. The cells are kept
+    /// (`Placed`) so the frame can draw a match too deep for its own per-frame locate.
     pub(in crate::terminal_widget) fn place_selected(
         &self,
         key: Key,
@@ -608,11 +696,6 @@ impl super::TerminalWidget {
         scroll: bool,
         progress: PlaceProgress,
     ) {
-        enum Step {
-            Done(Placed, bool),
-            Pruned,
-            More(PlaceProgress),
-        }
         let s = &self.search;
         let on = s.latest.borrow().as_ref().map(|u| u.screen);
         // The alternate screen has no history to scroll through.
@@ -620,71 +703,22 @@ impl super::TerminalWidget {
             return;
         }
         let needle_len = u64::try_from(s.latest_len.get()).unwrap_or(1).max(1);
-        let step = self
-            .with_terminal(LockSite::Other, |t| {
-                let first = u64::from(key.byte);
-                let last = first + needle_len - 1;
-                let all = [first, last];
-                let all = if last == first { &all[..1] } else { &all[..] };
-                let rest = &all[usize::from(progress.start.is_some())..];
-                let mut cells = [LineCell::Pruned; 2];
-                let located = t
-                    .locate_bytes(
-                        key.line,
-                        rest,
-                        progress.resume.as_ref(),
-                        PLACE_ROWS,
-                        &mut cells,
-                    )
-                    .ok()??;
-                let mut found: Vec<LineCell> = progress.start.into_iter().collect();
-                found.extend_from_slice(&cells[..located.located]);
-                if found.contains(&LineCell::Pruned) {
-                    return Some(Step::Pruned);
-                }
-                if found.len() < all.len() {
-                    // Not there yet; or the line ends before the match does.
-                    return (!located.complete).then_some(Step::More(PlaceProgress {
-                        resume: Some(located.next),
-                        start: found.first().copied(),
-                    }));
-                }
-                let (start, end) = (found[0], found[found.len() - 1]);
-                let pruned = t.line_state().ok()?.rows_pruned;
-                let rows = (start.on_screen(pruned)?.0, end.on_screen(pruned)?.0);
-                let (total, offset, len) = t.scrollbar_state();
-                let scrolled = scroll
-                    && match scroll_target(rows, Viewport { total, offset, len }) {
-                        Some(target) => {
-                            t.scroll_viewport_to_row(target);
-                            true
-                        }
-                        None => false,
-                    };
-                let placed = Placed {
-                    key,
-                    start,
-                    end,
-                    layout: t.reflow_state().layout_generation,
-                };
-                Some(Step::Done(placed, scrolled))
-            })
-            .flatten();
-        match step {
-            Some(Step::Done(placed, scrolled)) => {
+        match self.place_step(key, needle_len, scroll, progress) {
+            Some(PlaceStep::Done(placed, scrolled)) => {
                 s.placed.set(Some(placed));
                 if scrolled {
                     self.sync_adjustment_from_terminal();
                 }
                 self.queue_draw();
             }
-            Some(Step::Pruned) => {
+            Some(PlaceStep::Pruned) => {
                 s.set_selected(ScreenKey::Primary, None);
                 self.update_card();
             }
-            Some(Step::More(next)) => {
+            Some(PlaceStep::More(next)) => {
+                let wait = if next.tries > progress.tries { 16 } else { 1 };
                 let weak = self.obj().downgrade();
-                let timer = glib::timeout_add_local_once(Duration::from_millis(1), move || {
+                let timer = glib::timeout_add_local_once(Duration::from_millis(wait), move || {
                     if let Some(widget) = weak.upgrade() {
                         // Fired: its id is spent, not removed.
                         let _spent = widget.imp().search.place_timer.take();
@@ -697,6 +731,139 @@ impl super::TerminalWidget {
         }
     }
 
+    /// One placement turn for the match at `key`; `None` when it cannot be placed (the pane is
+    /// gone, the line starts above the frame, a read failed).
+    fn place_step(
+        &self,
+        key: Key,
+        needle_len: u64,
+        scroll: bool,
+        progress: PlaceProgress,
+    ) -> Option<PlaceStep> {
+        let shared = self.shared.borrow().clone()?;
+        let wait = PlaceProgress {
+            tries: progress.tries + 1,
+            ..progress
+        };
+        let again = |p: PlaceProgress| (p.tries < PLACE_TRIES).then_some(PlaceStep::More(p));
+        let first = u64::from(key.byte);
+        let last = first + needle_len - 1;
+        let all = [first, last];
+        let all = if last == first { &all[..1] } else { &all[..] };
+        let hs = shared.history_snapshot()?;
+        let (vp, ends) = {
+            let snap = self.snapshot();
+            let frame = snap.frame();
+            let vp = frame.viewport();
+            if !vp.exact || vp.width == 0 || vp.base != hs.first_line() {
+                // The frame lags the history (a prune, a resize): a newer one will agree.
+                return again(wait);
+            }
+            let ends = if key.line < hs.sealed_end().get() {
+                self.locate_sealed(&hs, vp.width, key, all, progress)?
+            } else {
+                match locate_in_frame(frame, key.line, all) {
+                    Located::At(ends) => ends,
+                    Located::NotShown => {
+                        self.scroll_viewport(ViewScroll::Bottom);
+                        self.queue_draw();
+                        return again(wait);
+                    }
+                    Located::Unplaceable => return None,
+                }
+            };
+            (vp, ends)
+        };
+        let (start, end) = match ends {
+            Ends::Pruned => return Some(PlaceStep::Pruned),
+            Ends::More(next) => return Some(PlaceStep::More(next)),
+            Ends::Cells(start, end) => (start, end),
+        };
+        let offset = u64::try_from(self.age.scrollbar_offset.get()).unwrap_or(0);
+        let numbers = ViewNumbers {
+            total: vp.total,
+            offset,
+            len: vp.len,
+        };
+        let rows = (
+            usize::try_from(start.0).unwrap_or(usize::MAX),
+            usize::try_from(end.0).unwrap_or(usize::MAX),
+        );
+        let target = scroll.then(|| scroll_target(rows, numbers)).flatten();
+        if let Some(target) = target {
+            let delta =
+                i64::try_from(target).unwrap_or(i64::MAX) - i64::try_from(offset).unwrap_or(0);
+            let delta = isize::try_from(delta).unwrap_or(0);
+            self.scroll_viewport(super::pointer::lines_scroll(delta));
+        }
+        let placed = Placed {
+            key,
+            start,
+            end,
+            layout: u64::from(vp.width),
+            base: vp.base.get(),
+        };
+        Some(PlaceStep::Done(placed, target.is_some()))
+    }
+
+    /// The first and last byte of a sealed match, from the history snapshot.
+    fn locate_sealed(
+        &self,
+        hs: &tililix_engine::storage::HistorySnapshot,
+        width: u16,
+        key: Key,
+        all: &[u64],
+        progress: PlaceProgress,
+    ) -> Option<Ends> {
+        let mut cache = self.search.cache_mut();
+        let rest = &all[usize::from(progress.start.is_some())..];
+        // Offsets count from the piece a resumed locate reached.
+        let skip = progress
+            .resume
+            .map_or(0, |r| u64::try_from(r.byte).unwrap_or(u64::MAX));
+        let offsets: Vec<usize> = rest
+            .iter()
+            .map(|&b| usize::try_from(b.saturating_sub(skip)).unwrap_or(usize::MAX))
+            .collect();
+        let line = progress.resume.map_or(eid(key.line), |r| eid(r.line));
+        let limits = LocateLimits {
+            max_scan_bytes: PLACE_SCAN_BYTES,
+        };
+        let mut out = Vec::new();
+        let located = match hs.locate(width, line, &offsets, &limits, &mut cache, &mut out) {
+            Ok(l) => l,
+            Err(ReadError::Revoked | ReadError::NotReady) => {
+                return (progress.tries < PLACE_TRIES).then_some(Ends::More(PlaceProgress {
+                    tries: progress.tries + 1,
+                    ..progress
+                }));
+            }
+            Err(e) => {
+                log::debug!("placing a match: {e:?}");
+                return None;
+            }
+        };
+        let mut found: Vec<LineCell> = progress.start.into_iter().collect();
+        found.extend(out.iter().take(located.located).copied());
+        if found.contains(&LineCell::Pruned) {
+            return Some(Ends::Pruned);
+        }
+        if found.len() < all.len() {
+            // Not there yet; or the line ends before the match does.
+            return (!located.complete).then_some(Ends::More(PlaceProgress {
+                resume: Some(located.next),
+                start: found.first().copied(),
+                ..progress
+            }));
+        }
+        let at = |c: &LineCell| match c {
+            LineCell::At { row, col, .. } => Some((*row, *col)),
+            _ => None,
+        };
+        let (a, b) = (at(found.first()?)?, at(found.last()?)?);
+        Some(Ends::Cells(a, b))
+    }
+
     /// Stores marks that answer the newest needle and places them for the
     /// view the last frame saw.
     fn apply_marks(&self, update: MarksUpdate) {
@@ -705,7 +872,7 @@ impl super::TerminalWidget {
             return;
         }
         *s.marks_state.borrow_mut() = MarksState {
-            posted: Some((update.rows, update.layout_generation)),
+            posted: Some((update.rows, update.layout_generation, update.base)),
             placed_for: None,
         };
         self.place_marks();
@@ -720,15 +887,21 @@ impl super::TerminalWidget {
         };
         let rows = {
             let mut state = s.marks_state.borrow_mut();
-            let Some((abs, layout)) = state
+            let base_seen = s.view_base.get();
+            let Some((abs, layout, base)) = state
                 .posted
                 .clone()
-                .filter(|_| state.placed_for != Some(view))
+                .filter(|_| state.placed_for != Some((view, base_seen)))
             else {
                 return;
             };
-            state.placed_for = Some(view);
-            marks_on_screen(&abs, layout, view)
+            state.placed_for = Some((view, base_seen));
+            // Rows of another base belong to a history that was pruned since.
+            if base == base_seen {
+                marks_on_screen(&abs, layout, view)
+            } else {
+                Vec::new()
+            }
         };
         let shown = !rows.is_empty() && view.total > view.len;
         *s.mark_rows.borrow_mut() = (rows, usize::try_from(view.total).unwrap_or(usize::MAX));

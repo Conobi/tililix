@@ -51,7 +51,7 @@ pub use state::{
     AttentionKind, BellAlert, Delivery, DesktopNotification, Notifier, PaneContext, PaneStatus,
     TabStatus, Toast, ToastHost, BELL_INTERVAL, PROGRESS_TIMEOUT,
 };
-pub use tililix_vt::ProgressState;
+pub use tililix_engine::effects::ProgressState;
 
 /// `[profiles.<name>.notifications.bell]`. A bell never toasts or posts a
 /// desktop notification, whatever these say.

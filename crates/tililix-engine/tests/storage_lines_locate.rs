@@ -47,8 +47,9 @@ fn locate_agrees_with_row_of_and_pos_at_row() {
 #[test]
 fn row_position_is_not_ready_then_converges_after_maintain() {
     let mut rig = Rig::new(4, 30).small_blocks(4);
+    // Not Latin: plain Latin lines are counted from their cells and never wait for a scan.
     for i in 0..300 {
-        rig.line(&format!("{i:03} {}", "q".repeat(2000)));
+        rig.line(&format!("{i:03} {}", "\u{436}".repeat(2000)));
     }
     rig.s.settle(&rig.t);
     let snap = rig.s.history();

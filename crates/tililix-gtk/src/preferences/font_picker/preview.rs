@@ -7,11 +7,11 @@ use std::rc::Rc;
 
 use gtk4::prelude::*;
 use tililix_i18n::gettext;
+use tililix_render::compat::Snapshot;
 use tililix_render::preview::{FONT_PREVIEW_COLS, FONT_PREVIEW_ROWS, FONT_PREVIEW_SAMPLE};
 use tililix_render::types::{
     CursorStyle, FontRenderOptions, FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects,
 };
-use tililix_vt::snapshot::Snapshot;
 
 use crate::font_request::FontRequest;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
@@ -113,9 +113,11 @@ impl FontPreview {
 /// A terminal of the sample's size in `scheme`'s colours (set as a pane's are), fed the
 /// sample once.
 fn sample_snapshot(scheme: &tililix_core::ColorScheme) -> Snapshot {
-    let mut terminal =
-        tililix_vt::Terminal::without_scrollback(FONT_PREVIEW_ROWS, FONT_PREVIEW_COLS)
-            .expect("a terminal of the preview's fixed size");
+    let mut terminal = tililix_term::term::Term::new(tililix_term::term::TermConfig::test(
+        FONT_PREVIEW_ROWS as u16,
+        FONT_PREVIEW_COLS as u16,
+    ))
+    .expect("a terminal of the preview's fixed size");
     let colors = tililix_core::ColorConfig {
         foreground: scheme.foreground,
         background: scheme.background,
@@ -124,7 +126,17 @@ fn sample_snapshot(scheme: &tililix_core::ColorScheme) -> Snapshot {
     };
     crate::terminal_widget::write_terminal_colors(&mut terminal, &colors);
     terminal.feed(FONT_PREVIEW_SAMPLE);
-    terminal.snapshot()
+    let mut snapshot = Snapshot::new();
+    let report = snapshot
+        .frame_mut()
+        .begin(
+            terminal.engine_mut().frame_inputs(0),
+            tililix_engine::readers::frame::ViewRequest::follow(FONT_PREVIEW_ROWS as u16),
+        )
+        .expect("the preview's fixed size is a valid window")
+        .complete();
+    snapshot.finish(&report);
+    snapshot
 }
 
 /// Stores `request` and queues one idle to apply the newest stored request.

@@ -16,8 +16,8 @@ use std::ops::Range;
 
 pub use cache::{BlockCache, DEFAULT_CACHE_BYTES, MIN_CACHE_BYTES};
 pub(crate) use locate::offset_at_row;
-pub(crate) use rows::mode_of;
 pub use rows::RowIndex;
+pub(crate) use rows::{mode_of, rows_of_line};
 pub use screen_lines::ScreenLines;
 pub(crate) use source::advance_blocks;
 pub(crate) use space::{
@@ -57,6 +57,7 @@ pub trait LineSource {
         out: &mut String,
     ) -> Result<LineRead, ReadError>;
     /// Resolves ascending byte offsets of `line`'s emitted text to rows and columns at `width`.
+    /// Offsets index the joined text of `line` and the stored lines that continue it.
     fn locate(
         &self,
         width: u16,

@@ -48,10 +48,68 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+    /// Catches: counting by cells a line whose clusters are not all one cell wide, or join.
+    #[test]
+    fn rows_of_any_text_equal_a_direct_wrap(
+        lines in prop::collection::vec(
+            prop::collection::vec(
+                prop::sample::select(vec!["a", " ", "~", "\u{a0}", "\u{ad}", "\u{e9}", "\u{ff}", "\u{100}",
+                    "e\u{301}", "\u{436}", "\u{4e2d}", "\u{1f642}", "\u{1f469}\u{200d}\u{1f467}"]),
+                0..120,
+            ),
+            1..12,
+        ),
+        latin in 0usize..200,
+        width in 1u16..50,
+    ) {
+        let mut rig = Rig::new(4, 30).small_blocks(4);
+        rig.line(&"a\u{e9}".repeat(latin));
+        for l in &lines {
+            rig.line(&l.concat());
+        }
+        rig.lines(4, "t");
+        rig.s.settle(&rig.t);
+        let snap = rig.s.history();
+        converge(&snap, width, 4096);
+        let rows = snap.total_rows(width, &mut BlockCache::new(DEFAULT_CACHE_BYTES)).unwrap();
+        prop_assert!(rows.exact);
+        prop_assert_eq!(rows.rows, reference_total(&snap, width));
+    }
+}
+
+/// Catches: walking the text of a line whose cell count tells its rows.
+#[test]
+fn a_long_latin_line_is_counted_without_reading_it() {
+    let mut rig = Rig::new(4, 80).small_blocks(2);
+    rig.line(&"w".repeat(1_000_000));
+    rig.lines(4, "t");
+    rig.s.settle(&rig.t);
+    let snap = rig.s.history();
+    for width in [1, 7, 80, 200] {
+        let p = snap.advance_widths(
+            width,
+            WidthStep {
+                max_scan_bytes: 1024,
+            },
+        );
+        assert_eq!(p.blocks_done, p.blocks_total, "width {width}");
+        assert!(p.scanned_bytes < 100, "width {width}: {}", p.scanned_bytes);
+        assert_eq!(
+            snap.total_rows(width, &mut BlockCache::new(DEFAULT_CACHE_BYTES))
+                .unwrap()
+                .rows,
+            reference_total(&snap, width)
+        );
+    }
+}
+
 #[test]
 fn width_progress_inside_a_one_mib_line_resumes() {
     let mut rig = Rig::new(4, 80).small_blocks(2);
-    rig.line(&"w".repeat(1_000_000));
+    // Not Latin: a line of plain Latin is counted from its cells, without a scan.
+    rig.line(&"\u{436}".repeat(500_000));
     rig.lines(4, "t");
     rig.s.settle(&rig.t);
     let snap = rig.s.history();

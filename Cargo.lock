@@ -2549,6 +2549,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "tililix-engine",
  "tililix-i18n",
  "tililix-vt",
  "toml 0.8.23",
@@ -2667,6 +2668,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "tililix-core",
+ "tililix-engine",
  "tililix-i18n",
  "tililix-vt",
 ]
@@ -2675,12 +2677,15 @@ dependencies = [
 name = "tililix-term"
 version = "0.0.0-dev"
 dependencies = [
+ "libc",
  "log",
  "memchr",
  "parking_lot",
  "png",
  "proptest",
+ "rustix",
  "tililix-core",
+ "tililix-engine",
  "tililix-pty",
  "tililix-term",
  "tililix-vt",

@@ -3,24 +3,27 @@
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
-use std::cell::{Cell, Ref, RefCell};
+use std::cell::{Cell, OnceCell, Ref, RefCell};
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 use tililix_core::preedit::{PreeditInput, PreeditStyle};
 use tililix_core::{PaneBackground, ShaderAnimation};
+use tililix_engine::readers::frame::{Pending, ViewRequest};
+use tililix_engine::readers::selection::Synced;
+use tililix_engine::storage::ViewTop;
+use tililix_render::compat::{CursorShape, Snapshot};
 use tililix_render::types::{
     CauseSet, FeatureSetId, FrameParams, PreeditOverlay, PreeditOverlayCell, SearchColors,
     ShaderFrame, SrgbAlpha, StackEntry, UnfocusedEffects,
 };
-use tililix_term::hold::{self, HoldDecision, HOLD_TIMEOUT};
+use tililix_term::hold::{self, HoldDecision, RefreshPlan, HOLD_TIMEOUT};
 use tililix_term::pacing::Route;
-use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TerminalShared, TryLock};
-use tililix_vt::hold::HoldState;
-use tililix_vt::snapshot::{BeginOutcome, CursorShape, RenderGuard, RenderHandle, Snapshot};
-use tililix_vt::Terminal;
+use tililix_term::shared::{DrawLockPolicy, LockMode, LockOutcome, TryLock};
+use tililix_term::term::Term;
 
 use super::controllers::GridSize;
 use crate::pane_surface::{PaneSurface, SurfaceGeometry};
@@ -33,8 +36,13 @@ use crate::shaders::{AnimationDriver, SettleSpec, WakeAction};
 pub(in crate::terminal_widget) struct FrameState {
     /// Main-thread copy of the terminal frame; drawn and hit-tested with no lock held.
     pub(in crate::terminal_widget) snapshot: RefCell<Snapshot>,
-    /// Fetched once from the terminal; locked after it (order terminal → render).
-    pub(in crate::terminal_widget) render: RefCell<Option<RenderHandle>>,
+    /// A frame was captured at least once since the last `release_snapshot`: a hold may
+    /// keep it.
+    pub(in crate::terminal_widget) drawn: Cell<bool>,
+    /// The grid size `(rows, cols)` of the last capture, for `size_changed`.
+    pub(in crate::terminal_widget) last_size: Cell<(u16, u16)>,
+    /// Origin of the millisecond clock frames are captured with.
+    pub(in crate::terminal_widget) clock: OnceCell<Instant>,
     /// Feed count of the snapshot the last draw painted; the wake callback
     /// queues a draw only when more output was fed since. Only a draw that
     /// copied the terminal updates it: a hidden or held draw leaves it, so
@@ -45,8 +53,6 @@ pub(in crate::terminal_widget) struct FrameState {
     /// cleared once a paint holds a later feed (its echo) or the pane loses
     /// the keyboard.
     pub(in crate::terminal_widget) echo_fed: Cell<Option<u64>>,
-    /// The terminal's synchronized-output flags, fetched once.
-    pub(in crate::terminal_widget) hold: RefCell<Option<Arc<HoldState>>>,
     /// One-shot timer that queues a draw at the active hold's deadline, with the hold start it
     /// was armed for.
     pub(in crate::terminal_widget) hold_deadline: RefCell<Option<(glib::SourceId, Instant)>>,
@@ -177,7 +183,7 @@ pub(in crate::terminal_widget) fn frame_params(
     let focused = keys_here || inputs.card_focused;
     let cursor = snap.cursor();
     let background = inputs.background.unwrap_or_else(|| {
-        let bg = snap.colors().background;
+        let bg = snap.colors().bg;
         tililix_core::pane_background(
             tililix_core::HexColor {
                 r: bg.r,
@@ -298,7 +304,7 @@ fn global_background_opacity() -> f64 {
 pub(in crate::terminal_widget) enum Refresh {
     /// Copied; carries the feed count the copy holds.
     Copied(u64),
-    /// The lock was taken but a mode-2026 hold froze the frame.
+    /// A mode-2026 hold froze the frame: no lock was taken, nothing captured.
     Held,
     /// Try-lock timed out: the kept snapshot is drawn and a redraw re-requested.
     Skipped,
@@ -328,13 +334,13 @@ fn skip_follow_up(held_since: Option<Instant>, now: Instant) -> SkipFollowUp {
 #[cfg(test)]
 fn lock_use_label(mode: Option<LockMode>, refresh: Refresh) -> &'static str {
     match (mode, refresh) {
+        (None, Refresh::Held) => "no-lock:held",
         (_, Refresh::NotRead) | (None, _) => "not-read",
         (Some(LockMode::Try(_)), Refresh::Copied(_)) => "try:copied",
-        (Some(LockMode::Try(_)), Refresh::Held) => "try:held",
         (Some(LockMode::Try(_)), Refresh::Skipped) => "try:skipped",
         (Some(LockMode::Block), Refresh::Copied(_)) => "block:copied",
-        (Some(LockMode::Block), Refresh::Held) => "block:held",
         (Some(LockMode::Block), Refresh::Skipped) => "block:skipped",
+        (Some(_), Refresh::Held) => "not-read",
     }
 }
 
@@ -809,11 +815,21 @@ impl super::TerminalWidget {
         }
     }
 
-    /// Frees the snapshot's grid and image cache (pane hidden); the next
-    /// refresh, on reveal, copies every row, under a blocking lock.
-    pub(super) fn release_snapshot(&self) {
+    /// Frees the snapshot's rows and images (pane hidden); the next refresh, on reveal,
+    /// captures every row under a blocking lock. A held pane keeps its rows: the reveal draws
+    /// the last drawn frame without a capture.
+    pub(in crate::terminal_widget) fn release_snapshot(&self) {
+        let held = self
+            .shared
+            .borrow()
+            .as_ref()
+            .is_some_and(|shared| shared.hold().held());
+        if held {
+            return;
+        }
         self.frame.snapshot.borrow_mut().release_memory();
         self.frame.snapshot_usable.set(false);
+        self.frame.drawn.set(false);
     }
 
     /// Brings the snapshot up to date for a frame: the render mutex is taken inside the
@@ -825,108 +841,155 @@ impl super::TerminalWidget {
     /// snapshot stays (`Skipped`), the hold's deadline timer is left alone and the next frame is
     /// asked for from an idle. A synchronized-output hold older than `HOLD_TIMEOUT` is ended
     /// first; while one stays active the copy is the frame frozen at hold begin (`Held`).
-    pub(super) fn refresh_snapshot(&self) -> Refresh {
+    pub(in crate::terminal_widget) fn refresh_snapshot(&self) -> Refresh {
         let mode = self
             .frame
             .lock_policy
             .get()
             .mode(self.frame.snapshot_usable.get());
-        self.refresh_in(mode, LockSite::Draw)
+        self.refresh_in(mode, LockSite::Draw, false)
     }
 
     /// `refresh_snapshot` with a blocking lock whatever the policy, for tests that need the
     /// live frame.
     #[cfg(test)]
     pub(in crate::terminal_widget) fn refresh_snapshot_blocking(&self) -> Refresh {
-        self.refresh_in(LockMode::Block, LockSite::Selection)
+        self.refresh_in(LockMode::Block, LockSite::Selection, false)
     }
 
-    /// One refresh taking the lock in `mode`; `site` tags its bench wait, and only a
-    /// `LockSite::Draw` refresh counts as a draw's lock attempt. Bench builds also add a draw's
-    /// time under the lock to `draw_hold_ns`.
-    fn refresh_in(&self, mode: LockMode, site: LockSite) -> Refresh {
+    /// One refresh: the hold's plan first (no lock while a young hold stays), then a capture
+    /// under the lock in `mode`. `site` tags its bench wait, and only a `LockSite::Draw`
+    /// refresh counts as a draw's lock attempt; `user` is an action that ends a hold at once.
+    fn refresh_in(&self, mode: LockMode, site: LockSite, user: bool) -> Refresh {
         #[cfg(test)]
         self.frame.refreshes.set(self.frame.refreshes.get() + 1);
-        let (Some(render), Some(shared)) = (self.render_handle(), self.shared.borrow().clone())
-        else {
+        let Some(shared) = self.shared.borrow().clone() else {
             self.record_lock_use(None, Refresh::NotRead, site);
             return Refresh::NotRead;
         };
-        let hold = self.hold_state();
-        let mut snap = self.frame.snapshot.borrow_mut();
-        #[cfg(not(feature = "bench"))]
-        let begin =
-            |t: &mut Terminal| self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
+        let held_since = shared.hold().held_since();
+        let plan = hold::refresh_plan(
+            held_since,
+            Instant::now(),
+            user,
+            self.frame.drawn.get(),
+            self.size_changed(),
+        );
+        if plan == RefreshPlan::ReuseFrame {
+            // No lock, no capture: the frame drawn last stays; overlays are redrawn over it.
+            self.track_hold_deadline(true, held_since);
+            self.record_lock_use(None, Refresh::Held, site);
+            return Refresh::Held;
+        }
         #[cfg(feature = "bench")]
-        let held = Cell::new(None);
+        self.bench.borrow_mut().note_snapshot();
         #[cfg(feature = "bench")]
-        let begin = |t: &mut Terminal| {
-            let locked_at = Instant::now();
-            let copy = self.begin_copy(t, &render, hold.as_deref(), &shared, &mut snap);
-            held.set(Some(locked_at.elapsed()));
-            copy
-        };
-        let attempt = match mode {
-            LockMode::Try(budget) => shared.try_with_terminal_for(site, budget, begin),
-            LockMode::Block => shared
-                .with_terminal(site, begin)
-                .map_or(TryLock::Refused, TryLock::Done),
-        };
+        let started = Instant::now();
+        let end_hold = (plan == RefreshPlan::EndHoldThenCapture)
+            .then_some(held_since)
+            .flatten();
+        let mut view = self.frame.snapshot.borrow_mut();
+        let attempt = shared.capture_frame(
+            site,
+            mode,
+            view.frame_mut(),
+            self.window_rows(),
+            end_hold,
+            self.now_ms(),
+            |t| {
+                // The selection follows moved text, or is dropped, in the same hold.
+                let synced = self.sync_selection(t.engine_mut());
+                matches!(
+                    synced,
+                    Some(Synced::Moved | Synced::Clamped | Synced::Cleared)
+                )
+            },
+        );
+        #[cfg(feature = "bench")]
+        if site == LockSite::Draw {
+            crate::bench::record_draw_hold(started.elapsed());
+        }
         let refresh = match attempt {
-            TryLock::Done((mut guard, fed, outcome)) => {
-                guard.finish_snapshot(&mut snap);
-                match outcome {
-                    BeginOutcome::Updated => {
-                        self.frame.snapshot_usable.set(true);
-                        Refresh::Copied(fed)
-                    }
-                    BeginOutcome::Held => Refresh::Held,
-                }
+            TryLock::Done(Ok(got)) if got.kept => Refresh::NotRead,
+            TryLock::Done(Ok(got)) => {
+                view.finish(&got.report);
+                self.frame.snapshot_usable.set(true);
+                self.frame.drawn.set(true);
+                self.frame.last_size.set((
+                    u16::try_from(view.rows()).unwrap_or(u16::MAX),
+                    u16::try_from(view.cols()).unwrap_or(u16::MAX),
+                ));
+                Refresh::Copied(got.fed)
+            }
+            TryLock::Done(Err(e)) => {
+                log::warn!("pane {:?}: capture refused: {e:?}", self.pane_number.get());
+                Refresh::NotRead
             }
             TryLock::TimedOut => Refresh::Skipped,
             TryLock::Refused => Refresh::NotRead,
         };
-        #[cfg(feature = "bench")]
-        if let (LockSite::Draw, Some(held)) = (site, held.get()) {
-            crate::bench::record_draw_hold(held);
-        }
-        // The primary screen's matches were resolved in the lock hold that
-        // copied the rows; the alternate screen's come off the copied rows. A
-        // held frame (mode 2026) keeps those it was built with.
+        // The matches are placed on the rows just captured; a held frame keeps its own.
         if let Refresh::Copied(fed) = refresh {
-            if let Some(cells) = self.alternate_search_cells(fed, &snap) {
-                snap.set_search_cells(cells);
-            }
+            let cells = self.search_cells_for(view.frame(), fed);
+            view.set_search(cells);
             self.follow_marks();
         }
-        let background =
-            matches!(refresh, Refresh::Copied(_) | Refresh::Held).then(|| snap.colors().background);
-        let kitty_stamp = matches!(refresh, Refresh::Copied(_))
-            .then(|| snap.kitty_stamp())
-            .flatten();
-        let compression_token =
-            matches!(refresh, Refresh::Copied(_)).then(|| snap.compression_token());
-        drop(snap);
+        if self.frame.snapshot_usable.get() {
+            let span = self.selection_span(view.frame());
+            view.set_selection(span);
+        }
+        let copied = matches!(refresh, Refresh::Copied(_));
+        let background = copied.then(|| view.colors().bg);
+        let retry = copied && view.needs_retry();
+        // A held frame keeps its own list; only a fresh capture can start animations.
+        let kitty_stamp = copied.then(|| (view.kitty().screen, view.kitty_generation()));
+        drop(view);
+        // A selection the sync dropped needs one more frame to disappear.
+        if self.sel.cleared_by_sync.replace(false) {
+            self.queue_draw();
+        }
         if let Some(background) = background {
             self.note_terminal_background(background);
         }
         self.consider_animation_kick(kitty_stamp);
-        self.consider_compression_wake(compression_token);
         self.record_lock_use(Some(mode), refresh, site);
-        let since = hold.as_ref().and_then(|h| h.held_since());
         if refresh == Refresh::Skipped {
-            self.drop_stale_hold_deadline(since);
-            self.request_after_skip(skip_follow_up(since, Instant::now()));
+            self.drop_stale_hold_deadline(held_since);
+            self.request_after_skip(skip_follow_up(held_since, Instant::now()));
         } else {
-            self.track_hold_deadline(refresh == Refresh::Held, since);
+            self.track_hold_deadline(false, held_since);
+            if retry {
+                self.request_after_skip(SkipFollowUp::Routed);
+            }
         }
         refresh
+    }
+
+    /// The window's rows in cells: what a frame following the live grid is asked to show.
+    fn window_rows(&self) -> u16 {
+        self.frame.grid.get().map_or(1, |grid| grid.pty_cells().1)
+    }
+
+    /// Milliseconds since this pane first captured: the clock frame capture and the Kitty
+    /// animation share.
+    fn now_ms(&self) -> u64 {
+        let origin = *self.frame.clock.get_or_init(Instant::now);
+        u64::try_from(origin.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+
+    /// The allocation's grid differs from the size of the last capture, so a held frame
+    /// no longer fits.
+    fn size_changed(&self) -> bool {
+        self.frame.grid.get().is_some_and(|grid| {
+            let (cols, rows) = grid.pty_cells();
+            (rows, cols) != self.frame.last_size.get()
+        })
     }
 
     /// A copied snapshot's default background (a program's OSC 11, its reset, a scheme change)
     /// that differs from the last one read has the tab re-push the pane background and the
     /// header gradient, from an idle: this runs inside a draw, where the tab may be borrowed.
-    fn note_terminal_background(&self, rgb: tililix_vt::snapshot::Rgb) {
+    fn note_terminal_background(&self, rgb: tililix_engine::parser::Rgb) {
         let rgb = tililix_core::HexColor {
             r: rgb.r,
             g: rgb.g,
@@ -951,94 +1014,64 @@ impl super::TerminalWidget {
         });
     }
 
-    /// Phase 2 of a snapshot copy, under the terminal lock the caller holds: ends a hold past
-    /// `HOLD_TIMEOUT`, reads the feed count and begins the copy into `snap`. The caller calls
-    /// `finish_snapshot` on the returned guard once the terminal lock is released.
-    fn begin_copy<'r>(
-        &self,
-        t: &mut Terminal,
-        render: &'r RenderHandle,
-        hold: Option<&HoldState>,
-        shared: &TerminalShared,
-        snap: &mut Snapshot,
-    ) -> (RenderGuard<'r>, u64, BeginOutcome) {
-        #[cfg(feature = "bench")]
-        self.bench.borrow_mut().note_snapshot();
-        let fed = shared.fed_count();
-        let mut guard = render.lock();
-        if let Some(hold) = hold {
-            if hold::decide(hold.held_since(), Instant::now(), false) == HoldDecision::End {
-                // OPT_MODE invokes no callback, so holding render here is safe.
-                t.end_render_hold();
-            }
-        }
-        let outcome = t.begin_snapshot(&mut guard, snap);
-        if outcome == BeginOutcome::Updated {
-            // The same hold that copied the rows places the matches on them.
-            let cells = self.primary_search_cells(t, fed, snap).unwrap_or_default();
-            snap.set_search_cells(cells);
-        }
-        (guard, fed, outcome)
-    }
-
-    /// The terminal's render handle, fetched once (one blocking lock) and kept.
-    fn render_handle(&self) -> Option<RenderHandle> {
-        if self.frame.render.borrow().is_none() {
-            let handle = self.with_terminal(LockSite::Draw, |t| t.render_handle());
-            *self.frame.render.borrow_mut() = handle;
-        }
-        self.frame.render.borrow().clone()
-    }
-
-    /// Runs `resize` under the terminal lock and, when it succeeds, copies the snapshot in the
+    /// Runs `resize` under the terminal lock and, when it succeeds, begins a capture in the
     /// same hold, so the next draw has a snapshot of the new size even if its try-lock times
-    /// out. A hidden pane only resizes: its snapshot stays released and unusable, so the reveal
-    /// draw blocks and copies the new grid. `None` when the lock was refused; the kept snapshot
-    /// then no longer counts as usable. Main thread; never from the frame func.
+    /// out. A resize ends a mode-2026 hold. A hidden pane only resizes: its snapshot stays
+    /// released and unusable, so the reveal draw blocks and captures the new grid. `None` when
+    /// the lock was refused; the kept snapshot then no longer counts as usable. Main thread;
+    /// never from the frame func.
     pub(in crate::terminal_widget) fn resize_terminal_and_copy<E>(
         &self,
-        resize: impl FnOnce(&mut Terminal) -> Result<(), E>,
+        resize: impl FnOnce(&mut Term) -> Result<(), E>,
     ) -> Option<Result<(), E>> {
         let visible = self.is_visible();
-        let render = if visible { self.render_handle() } else { None };
-        let hold = self.hold_state();
         let shared = self.shared.borrow().clone()?;
-        let mut snap = self.frame.snapshot.borrow_mut();
-        let Some((resized, copy, token, reflow)) = shared.with_terminal(LockSite::Other, |t| {
+        let window_rows = self.window_rows();
+        let now_ms = self.now_ms();
+        let mut view = self.frame.snapshot.borrow_mut();
+        let Some((resized, pending)) = shared.with_terminal(LockSite::Other, |t| {
             let resized = resize(t);
-            let copy = match (&resized, &render) {
-                (Ok(()), Some(render)) => {
-                    Some(self.begin_copy(t, render, hold.as_deref(), &shared, &mut snap))
+            let pending = match (&resized, visible) {
+                (Ok(()), true) => {
+                    let request = match t.engine().view_top() {
+                        ViewTop::At(anchor) => ViewRequest::at(anchor, window_rows),
+                        ViewTop::Follow => ViewRequest::follow(window_rows),
+                    };
+                    Some(
+                        view.frame_mut()
+                            .begin(t.engine_mut().frame_inputs(now_ms), request),
+                    )
                 }
                 _ => None,
             };
-            (resized, copy, t.compression_token(), t.reflow_state())
+            (resized, pending)
         }) else {
             self.frame.snapshot_usable.set(false);
             #[cfg(test)]
             self.frame.lock_uses.borrow_mut().push("resize-refused");
             return None;
         };
-        // A resize moves the token and may leave old history to reflow later, hidden pane or not.
-        self.consider_compression_wake(Some(token));
-        if resized.is_ok() {
-            self.consider_reflow_wake(reflow);
-        }
-        match copy {
-            Some((mut guard, _, outcome)) => {
-                guard.finish_snapshot(&mut snap);
-                if outcome == BeginOutcome::Updated {
-                    self.frame.snapshot_usable.set(true);
-                    self.consider_animation_kick(snap.kitty_stamp());
-                }
+        let pending = pending.map(|begun| begun.map(Pending::complete));
+        match pending {
+            Some(Ok(report)) => {
+                view.finish(&report);
+                self.frame.snapshot_usable.set(true);
+                self.frame.drawn.set(true);
+                self.frame.last_size.set((
+                    u16::try_from(view.rows()).unwrap_or(u16::MAX),
+                    u16::try_from(view.cols()).unwrap_or(u16::MAX),
+                ));
                 #[cfg(test)]
-                self.frame.lock_uses.borrow_mut().push(match outcome {
-                    BeginOutcome::Updated => "resize-copy",
-                    BeginOutcome::Held => "resize-held",
-                });
+                self.frame.lock_uses.borrow_mut().push("resize-copy");
             }
-            // Resized but hidden or without a render handle: nothing of the new size to fall
-            // back on.
+            Some(Err(e)) => {
+                log::warn!(
+                    "pane {:?}: resize capture refused: {e:?}",
+                    self.pane_number.get()
+                );
+                self.frame.snapshot_usable.set(false);
+            }
+            // Resized but hidden: nothing of the new size to fall back on.
             None if resized.is_ok() => {
                 self.frame.snapshot_usable.set(false);
                 #[cfg(test)]
@@ -1141,33 +1174,24 @@ impl super::TerminalWidget {
         }
     }
 
-    /// The user scrolls the viewport or starts a selection: ends the
-    /// program's hold now, so what they act on is live, and redraws.
+    /// The user scrolls the viewport or starts a selection: ends the program's hold now, so
+    /// what they act on is live, and redraws.
     pub(super) fn end_hold_for_interaction(&self) {
-        let Some(hold) = self.hold_state() else {
-            return;
-        };
-        if hold::decide(hold.held_since(), Instant::now(), true) == HoldDecision::End {
-            self.with_terminal(LockSite::Other, |t| t.end_render_hold());
+        let held = self
+            .shared
+            .borrow()
+            .as_ref()
+            .is_some_and(|shared| shared.hold().held());
+        if held {
+            self.refresh_in(LockMode::Block, LockSite::Other, true);
             self.queue_draw();
         }
     }
 
-    /// The terminal's hold flags, fetched once (one lock) and kept.
-    fn hold_state(&self) -> Option<Arc<HoldState>> {
-        if let Some(hold) = self.frame.hold.borrow().as_ref() {
-            return Some(Arc::clone(hold));
-        }
-        let hold = self.with_terminal(LockSite::Other, |t| t.hold_state())?;
-        *self.frame.hold.borrow_mut() = Some(Arc::clone(&hold));
-        Some(hold)
-    }
-
-    /// When the active hold began, if one is active and younger than
-    /// `HOLD_TIMEOUT`. Reads only the flags a draw already fetched, so it
-    /// never takes the terminal lock; `None` before the pane's first draw.
+    /// When the active hold began, if one is active and younger than `HOLD_TIMEOUT`. Reads
+    /// the hold mirror, so it never takes the terminal lock.
     pub(in crate::terminal_widget) fn young_hold(&self) -> Option<Instant> {
-        let since = self.frame.hold.borrow().as_ref()?.held_since()?;
+        let since = self.shared.borrow().as_ref()?.hold().held_since()?;
         (hold::decide(Some(since), Instant::now(), false) == HoldDecision::Keep).then_some(since)
     }
 
@@ -1342,7 +1366,10 @@ impl super::TerminalWidget {
 
     /// Whether the program's synchronized-output hold is active.
     pub(in crate::terminal_widget) fn hold_active_for_test(&self) -> bool {
-        self.hold_state().is_some_and(|h| h.held())
+        self.shared
+            .borrow()
+            .as_ref()
+            .is_some_and(|shared| shared.hold().held())
     }
 
     /// Queues a draw whatever the visibility (callers normally gate on it).
@@ -1413,12 +1440,8 @@ impl Drop for LockHolder {
 mod frame_params_tests {
     use super::*;
     use tililix_render::types::{CursorStyle, FeatureSetId};
-    use tililix_vt::Terminal;
-
     fn snapshot_after(bytes: &[u8]) -> Snapshot {
-        let mut terminal = Terminal::without_scrollback(4, 10).expect("terminal");
-        terminal.feed(bytes);
-        terminal.snapshot()
+        crate::presenter::test_support::snapshot_of(bytes)
     }
 
     fn inputs() -> FrameInputs {
@@ -1493,7 +1516,7 @@ mod frame_params_tests {
     #[test]
     fn before_the_first_push_the_background_is_the_snapshot_s_at_the_global_opacity() {
         let snap = snapshot_after(b"");
-        let bg = snap.colors().background;
+        let bg = snap.colors().bg;
         assert_eq!(
             frame_params(&snap, &inputs()).background,
             SrgbAlpha {

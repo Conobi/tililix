@@ -159,6 +159,12 @@ macro_rules! source_methods {
             pub fn continues(&self, line: LineId) -> Result<bool, ReadError> {
                 self.run(|s| s.continues(line.get()))
             }
+
+            /// Cells of `line` as stored, read from resident data without decoding a block:
+            /// a cheap size bound before any work on the line. `Ok(None)` outside the source.
+            pub fn line_cells(&self, line: LineId) -> Result<Option<u32>, ReadError> {
+                self.run(|s| Ok(s.resident_cells(line.get())))
+            }
         }
 
         impl LineSource for $t {

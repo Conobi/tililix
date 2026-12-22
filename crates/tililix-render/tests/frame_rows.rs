@@ -7,17 +7,17 @@ mod font_common;
 mod golden_common;
 
 use fixture::{near, opaque, px, refresh, Fixture, BACKGROUND};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{FrameParams, PaneMemory, UnfocusedEffects};
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 /// Four rows of text; the cursor is parked on row 0, column 10.
 const TEXT: &[u8] = b"alpha\r\nbravo\r\ncharlie\r\ndelta\x1b[1;11H";
 
-fn setup(api: GlApi) -> (Fixture, Terminal, Snapshot) {
+fn setup(api: GlApi) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.terminal(4, 20);
     let mut snap = Snapshot::new();
@@ -107,10 +107,10 @@ fn unchanged_snapshot_rebuilds_nothing_and_uploads_no_atlas_bytes() {
     }
 }
 
-/// The written row plus the cursor's row, which libghostty marks whenever the cursor moves
-/// during a frame (here it leaves row 0 and comes back): nothing else.
+/// Only the written row: the cursor leaves row 0 and comes back, and the engine marks rows by
+/// what they hold, so the cursor's own row stays untouched.
 #[test]
-fn one_written_row_rebuilds_it_and_the_cursor_row() {
+fn one_written_row_rebuilds_only_that_row() {
     for api in apis_under_test() {
         let (mut fx, mut term, mut snap) = setup(api);
         let p = fx.params(&snap);
@@ -118,12 +118,8 @@ fn one_written_row_rebuilds_it_and_the_cursor_row() {
         let seen = snap.generation();
         refresh(&mut term, &mut snap, b"\x1b[3;1Hzz\x1b[1;11H");
         let changed: Vec<usize> = snap.rows_changed_since(seen).collect();
-        assert_eq!(
-            changed,
-            [0, 2],
-            "{api:?}: the written row and the cursor row"
-        );
-        assert_eq!(fx.frame(&snap, &p).rows_rebuilt, 2, "{api:?}");
+        assert_eq!(changed, [2], "{api:?}: the written row only");
+        assert_eq!(fx.frame(&snap, &p).rows_rebuilt, 1, "{api:?}");
     }
 }
 
@@ -196,7 +192,7 @@ fn frame_wide_inputs_rebuild_every_row() {
         check(&mut fx, &snap, &p, "surface size");
         refresh(&mut term, &mut snap, b"\x1b[?5h");
         check(&mut fx, &snap, &p, "DECSCNM");
-        term.set_default_colors((255, 0, 0), (0, 0, 0), None, &[]);
+        term.set_default_colors([255, 0, 0], [0, 0, 0], None, &[]);
         refresh(&mut term, &mut snap, b"");
         check(&mut fx, &snap, &p, "default colours");
     }

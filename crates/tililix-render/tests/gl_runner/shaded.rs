@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::{Gl, GlApi, GlCaps};
 use tililix_render::shader::dialect::ShaderExtensions;
 use tililix_render::shader::inputs::PaneInputs;
 use tililix_render::shader::library::{ShaderId, ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::{validate, ShaderSource};
 use tililix_render::types::{AgeInputs, ShaderFrame, SlotId, StackEntry, StackStep};
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 use crate::fixture::{refresh, Fixture, KITTY_LAYERS};
 use crate::golden_common::{self, Image};
@@ -275,7 +275,7 @@ pub fn at(chain: &Chain, seq: u64, ms: u64) -> Option<ShaderFrame> {
 }
 
 /// `SCENE_BYTES` on 3 × 20 cells of Fira Code 12 pt.
-pub fn scene(api: GlApi) -> (Fixture, Terminal, Snapshot) {
+pub fn scene(api: GlApi) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.terminal(3, 20);
     let mut snap = Snapshot::new();
@@ -284,7 +284,7 @@ pub fn scene(api: GlApi) -> (Fixture, Terminal, Snapshot) {
 }
 
 /// `scene` plus Kitty images in all three layers and a selection: everything a pass samples.
-pub fn rich_scene(api: GlApi) -> (Fixture, Terminal, Snapshot) {
+pub fn rich_scene(api: GlApi) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.kitty_terminal(3, 20);
     let mut snap = Snapshot::new();

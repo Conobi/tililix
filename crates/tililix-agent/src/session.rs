@@ -596,8 +596,14 @@ mod tests {
     #[test]
     fn spawn_returns_a_master_and_a_fresh_pane_id_each_time() {
         let mut session = session();
-        let first = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
-        let second = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let first = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
+        let second = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         let ids: Vec<u64> = [&first, &second]
             .iter()
             .map(|o| match &o.reply.message {
@@ -758,10 +764,16 @@ mod tests {
             0,
         );
         for _ in 0..2 {
-            let out = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+            let out = session.handle(
+                Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+                0,
+            );
             assert!(matches!(out.reply.message, Message::SpawnOk(_)));
         }
-        let third = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let third = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         assert_eq!(error_code(&third), ErrorCode::TooMany);
         session.shutdown();
     }
@@ -789,7 +801,10 @@ mod tests {
                 ErrorCode::UnknownPane
             );
         }
-        let out = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let out = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         let Message::SpawnOk(reply) = out.reply.message else {
             panic!()
         };
@@ -803,7 +818,10 @@ mod tests {
             error_code(&session.handle(Message::Close { pane: reply.pane }, 0)),
             ErrorCode::UnknownPane
         );
-        let next = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let next = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         let Message::SpawnOk(next) = next.reply.message else {
             panic!()
         };
@@ -834,11 +852,17 @@ mod tests {
             assert_eq!(out.reply.message, Message::Ack);
         }
         assert!(session.is_empty());
-        let refused = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let refused = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         assert_eq!(error_code(&refused), ErrorCode::TooMany);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
-            let out = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+            let out = session.handle(
+                Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+                0,
+            );
             if matches!(out.reply.message, Message::SpawnOk(_)) {
                 break;
             }
@@ -854,7 +878,10 @@ mod tests {
     #[test]
     fn only_the_listed_signals_can_be_sent() {
         let mut session = session();
-        let out = session.handle(Message::Spawn(command(&["/bin/sleep", "30"], "/", true)), 0);
+        let out = session.handle(
+            Message::Spawn(command(&["/bin/sh", "-c", "exec sleep 30"], "/", true)),
+            0,
+        );
         let Message::SpawnOk(reply) = out.reply.message else {
             panic!()
         };

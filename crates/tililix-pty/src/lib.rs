@@ -66,7 +66,7 @@ pub mod writer;
 pub use agent_process::AgentProcess;
 pub use launch::{command_title, default_shell, Launch, PaneLaunch};
 pub use process::PtyProcess;
-pub use spawn::{ForegroundJob, LocalProcess};
+pub use spawn::{ForegroundJob, ForegroundState, LocalProcess};
 
 /// Errors that can occur during PTY operations.
 #[derive(Debug, thiserror::Error)]
@@ -322,15 +322,12 @@ mod tests {
     /// other children live on.
     #[test]
     fn concurrent_spawns_never_hold_another_pty_open() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         const SPAWNERS: usize = 8;
-        let done = Arc::new(AtomicUsize::new(0));
         let spawners: Vec<_> = (0..SPAWNERS)
             .map(|_| {
-                let done = done.clone();
                 std::thread::spawn(move || {
                     let sleep = Launch::command(
-                        &["/bin/sleep".into(), "60".into()],
+                        &["/bin/sh".into(), "-c".into(), "exec sleep 60".into()],
                         std::path::Path::new("/"),
                     )
                     .expect("sleep resolves");
@@ -338,14 +335,20 @@ mod tests {
                     let kept: Vec<_> = (0..60)
                         .map(|_| spawn_pty(&sleep, &[], 80, 24, 0, 0).expect("spawn"))
                         .collect();
-                    done.fetch_add(1, Ordering::Release);
                     kept
                 })
             })
             .collect();
         let mut late = Vec::new();
         let mut shells = 0;
-        while shells < 20 || done.load(Ordering::Acquire) < SPAWNERS {
+        // A spawner that panics has finished too, so a failing one ends the loop (and the join
+        // below fails the test) instead of leaving it spawning shells for ever.
+        let deadline = std::time::Instant::now() + Duration::from_secs(120);
+        while shells < 20 || !spawners.iter().all(|s| s.is_finished()) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the spawners did not finish within two minutes"
+            );
             shells += 1;
             let process = spawn_test_shell(80, 24).expect("spawn");
             let master = process.master();

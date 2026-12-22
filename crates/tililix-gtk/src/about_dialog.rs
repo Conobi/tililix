@@ -354,8 +354,8 @@ fn licenses_page(nav: &adw::NavigationView, title: &str) -> adw::NavigationPage 
         (
             // i18n-ignore: product name
             "Ghostty",
-            // Translators: [about] Licenses page › Thanks row subtitle. Ghostty provides the terminal emulation library Tililix is built on.
-            gettext("The terminal engine under every pane"),
+            // Translators: [about] Licenses page › Thanks row subtitle. Ghostty is the reference terminal Tililix's engine is checked against.
+            gettext("A reference for Tililix's terminal behaviour"),
             "https://ghostty.org",
         ),
     ] {

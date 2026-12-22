@@ -13,6 +13,7 @@ use tililix_render::shader::library::{ShaderLibrary, ShaderStatus};
 use tililix_render::shader::source::validate;
 use tililix_render::types::{AgeInputs, ShaderFrame, SlotId, StackEntry, StackStep};
 
+use tililix_render::compat::Snapshot;
 use tililix_render::font::registry::GridHandle;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer};
@@ -22,7 +23,6 @@ use tililix_render::types::{
     CellMetrics, CursorStyle, FeatureSetId, FontRenderOptions, FontSpec, FrameParams, FrameStats,
     GlError, HintStyle, SearchColors, SrgbAlpha, UnfocusedEffects,
 };
-use tililix_vt::snapshot::Snapshot;
 
 use crate::font_common;
 use crate::scene_common::{SceneRenderer, MEASURED_FRAMES, SCENE_FONT, WARMUP_FRAMES};

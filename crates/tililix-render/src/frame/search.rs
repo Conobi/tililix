@@ -3,7 +3,7 @@
 //! `Snapshot::visible_search`, which has already dropped stale highlights (basis check),
 //! cells outside the view and concealed cells.
 
-use tililix_vt::snapshot::{SearchRun, Snapshot};
+use crate::compat::{SearchRun, Snapshot};
 
 use super::rows::{sat_u16, DECORATION};
 use crate::gl::instances::{glyph_flags, BgInstance, GlyphInstance};
@@ -253,8 +253,8 @@ pub(super) mod tests {
         assert_eq!(glyphs[4], block, "an unmarked cell");
     }
 
-    use tililix_vt::snapshot::{SearchCells, SelectionSpan};
-    use tililix_vt::Terminal;
+    use crate::compat::testing::Term;
+    use tililix_engine::readers::view::SelectionSpan;
 
     /// Sets the resolved search cells, in screen-row spans, on `snap`.
     pub(in crate::frame) fn highlight(
@@ -262,10 +262,7 @@ pub(super) mod tests {
         matches: &[SelectionSpan],
         selected: Option<SelectionSpan>,
     ) {
-        snap.set_search_cells(SearchCells {
-            spans: matches.to_vec(),
-            selected,
-        });
+        crate::compat::testing::highlight(snap, matches, selected);
     }
 
     /// The boxes a frame of `snap` draws.
@@ -301,7 +298,7 @@ pub(super) mod tests {
     #[test]
     fn overlapping_matches_draw_one_box_per_stretch() {
         let (rows, cols, len) = (60, 200, 128);
-        let mut term = Terminal::without_scrollback(rows, cols).expect("terminal");
+        let mut term = Term::new(rows, cols, (8, 16), [255; 3], [0; 3]);
         term.feed(&vec![b'a'; rows * cols]);
         let mut snap = term.snapshot();
         let at = |i: usize| (i / cols, i % cols);
@@ -334,38 +331,23 @@ pub(super) mod tests {
         );
     }
 
+    /// The engine cuts runs to the frame; a run beyond it still draws nothing here.
     #[test]
     fn drawn_boxes_stay_inside_the_viewport() {
-        let mut term = Terminal::new(3, 10, 100).expect("terminal");
-        term.feed(b"l0\r\nl1\r\nl2\r\nl3\r\nl4");
-        term.scroll_viewport_delta(-1);
+        let mut term = Term::new(3, 10, (8, 16), [255; 3], [0; 3]);
+        term.feed(b"l0\r\nl1\r\nl2");
         let mut snap = term.snapshot();
-        assert_eq!(snap.viewport().offset, 1, "absolute rows 1..=3 in view");
         highlight(
             &mut snap,
-            &[
-                ((0, 0), (0, 1)),
-                ((0, 1), (1, 1)),
-                ((3, 0), (3, 1)),
-                ((4, 0), (4, 1)),
-            ],
+            &[((0, 0), (0, 1)), ((3, 0), (3, 1)), ((4, 0), (4, 1))],
             None,
         );
-        assert_eq!(drawn(&snap), [(0, 0, 2), (2, 0, 2)]);
-    }
-
-    #[test]
-    fn concealed_cells_get_no_box() {
-        let mut term = Terminal::without_scrollback(1, 8).expect("terminal");
-        term.feed(b"ab\x1b[8mcd\x1b[0mef");
-        let mut snap = term.snapshot();
-        highlight(&mut snap, &[((0, 0), (0, 5)), ((0, 2), (0, 3))], None);
-        assert_eq!(drawn(&snap), [(0, 0, 2), (0, 4, 2)], "no box on 'cd'");
+        assert_eq!(drawn(&snap), [(0, 0, 2)]);
     }
 
     #[test]
     fn sorted_runs_put_plain_before_selected_within_a_row() {
-        let mut term = Terminal::without_scrollback(2, 12).expect("terminal");
+        let mut term = Term::new(2, 12, (8, 16), [255; 3], [0; 3]);
         term.feed(b"foo bar foo\r\nfoo");
         let mut snap = term.snapshot();
         highlight(

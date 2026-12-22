@@ -1,6 +1,6 @@
 //! The wheel: moving the view anchor without copying the unsealed tail per tick.
 
-use super::history::ViewScroll;
+use super::history::{ScrolledBy, ViewScroll};
 use super::{Engine, Machine};
 use crate::readers::view::{live_row_of, TAIL_STEP_LINES};
 use crate::storage::freeze::id_of;
@@ -20,7 +20,14 @@ impl Engine {
     /// revoked snapshot, a width scan still running, no free host anchor slot) leaves the view
     /// where it was. The view anchor is a host slot, so full graphics quotas never block it.
     pub fn scroll_view(&mut self, by: ViewScroll) -> ViewTop {
-        self.m.scroll_view(by)
+        self.m.scroll_view_by(by).0
+    }
+
+    /// Like [`scroll_view`](Self::scroll_view), also reporting how far the view moved, which a
+    /// cell-age consumer needs (the rows asked for may clamp).
+    pub fn scroll_view_by(&mut self, by: ViewScroll) -> ScrolledBy {
+        let (top, rows_moved) = self.m.scroll_view_by(by);
+        ScrolledBy { top, rows_moved }
     }
 }
 
@@ -33,16 +40,19 @@ impl Machine {
         self.view = ViewTop::Follow;
     }
 
-    fn scroll_view(&mut self, by: ViewScroll) -> ViewTop {
+    /// The view and the signed rows it moved; the alternate screen and a read that cannot finish
+    /// move nothing.
+    fn scroll_view_by(&mut self, by: ViewScroll) -> (ViewTop, i64) {
         if self.term.active != ScreenKey::Primary {
             self.release_view();
-            return self.view;
+            return (self.view, 0);
         }
-        self.move_view(by).unwrap_or(self.view)
+        self.move_view(by).unwrap_or((self.view, 0))
     }
 
-    /// `None` when a read could not finish: the caller keeps the view.
-    fn move_view(&mut self, by: ViewScroll) -> Option<ViewTop> {
+    /// `None` when a read could not finish: the caller keeps the view. Otherwise the new view
+    /// and `target - current` in rows (negative toward history).
+    fn move_view(&mut self, by: ViewScroll) -> Option<(ViewTop, i64)> {
         let Machine {
             screens,
             tail,
@@ -149,7 +159,8 @@ impl Machine {
             screen.untrack(old);
         }
         *view = new;
-        Some(new)
+        let signed = |row: u64| i64::try_from(row).unwrap_or(i64::MAX);
+        Some((new, signed(target).saturating_sub(signed(current))))
     }
 }
 

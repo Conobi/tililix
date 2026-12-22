@@ -5,7 +5,7 @@
 //! As in Ghostty the canvas reaches a quarter cell below the cell, so a wave or a double line
 //! under a low underline position is not cut off; it overlaps the next row there.
 
-use tililix_vt::Underline;
+use crate::compat::Underline;
 
 use super::canvas::{Canvas, FULL};
 use crate::types::{CellMetrics, GlyphBitmap};

@@ -7,14 +7,16 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use tililix_pty::eventfd::EventFd;
-use tililix_pty::reader::{poll_master, PtyReader, ReadOutcome};
+use tililix_pty::reader::{poll_master_for, PtyReader, ReadOutcome};
 use tililix_pty::writer::PtyWriter;
 use tililix_pty::PtyError;
-use tililix_vt::callbacks::Replies;
-use tililix_vt::{Terminal, TerminalEvent};
 
+use crate::events::TerminalEvent;
 use crate::shared::TerminalShared;
+pub use crate::term::Replies;
+use crate::term::{Term, MAX_PARKED_BYTES};
 use crate::wake::WakeSink;
+use tililix_engine::effects::RequestId;
 
 /// Bytes fed per terminal-lock hold: the main thread's worst wait is one slice's parse. Tunable.
 pub const FEED_SLICE: usize = 16 * 1024;
@@ -32,20 +34,85 @@ pub struct FeedScratch {
     pub events: Vec<TerminalEvent>,
 }
 
-/// One feed step under the lock: feed, apply pwd reports, drain replies and
-/// events into `scratch`. Shared by the parse loop and the GTK test seam
-/// `process_output`.
+/// One feed step under the lock: feed (parked input first), apply pwd reports, drain events and
+/// replies into `scratch`. Shared by the parse loop and the GTK test seam `process_output`.
 ///
-/// `scratch.replies` holds only this slice's replies afterwards; `scratch.events`
-/// is appended to, and the caller empties it with `TerminalShared::merge_events`.
-pub fn feed_locked(term: &mut Terminal, slice: &[u8], hostname: &str, scratch: &mut FeedScratch) {
-    term.feed(slice);
-    term.drain_write_pty_into(&mut scratch.replies);
+/// A Kitty file read or decode suspends the feed. With a request sink installed
+/// ([`Term::set_request_sink`]) the unconsumed rest is parked in the `Term` and fed before anything
+/// newer once the request is answered; without one the request is cancelled and the feed goes on, so
+/// no input is ever stuck. `scratch.replies` holds only this step's replies afterwards;
+/// `scratch.events` is appended to, and the caller empties it with `TerminalShared::merge_events`.
+pub fn feed_locked(term: &mut Term, slice: &[u8], hostname: &str, scratch: &mut FeedScratch) {
+    match term.take_parked() {
+        Some(mut parked) => {
+            // Appended in place: a request that stays unanswered costs one memcpy per slice, never a
+            // re-copy of what waits.
+            parked.bytes.extend_from_slice(slice);
+            let mut from = 0usize;
+            let mut on = parked.on;
+            // Over the cap, the request holding the input is cancelled and the feed goes on; a later
+            // request in the same bytes may hold it again, so repeat until the rest fits.
+            let mut over = parked.bytes.len() > MAX_PARKED_BYTES;
+            loop {
+                if over {
+                    log::warn!(
+                        "cancelled a Kitty request that held over {MAX_PARKED_BYTES} bytes of input unanswered"
+                    );
+                    term.cancel_request(on);
+                }
+                let rest = parked.bytes.get(from..).unwrap_or_default();
+                match feed_all(term, rest) {
+                    None => {
+                        from = parked.bytes.len();
+                        break;
+                    }
+                    Some((at, id)) => {
+                        from = from.saturating_add(at);
+                        on = id;
+                        over = parked.bytes.len().saturating_sub(from) > MAX_PARKED_BYTES;
+                        if !over {
+                            break;
+                        }
+                    }
+                }
+            }
+            if from < parked.bytes.len() {
+                parked.bytes.drain(..from);
+                parked.on = on;
+                term.restore_parked(parked);
+            }
+        }
+        None => {
+            if let Some((from, on)) = feed_all(term, slice) {
+                term.park(slice.get(from..).unwrap_or_default(), on);
+            }
+        }
+    }
     let first_new = scratch.events.len();
     term.drain_events_into(&mut scratch.events);
-    for event in &scratch.events[first_new..] {
+    term.take_replies(&mut scratch.replies);
+    for event in scratch.events.get(first_new..).unwrap_or_default() {
         if let TerminalEvent::PwdReported(raw) = event {
             apply_pwd_report(term, raw, hostname);
+        }
+    }
+}
+
+/// Feeds `bytes` through every suspension that has no one to serve it. At one that has, returns where
+/// the unfed rest starts and the request it waits on.
+fn feed_all(term: &mut Term, bytes: &[u8]) -> Option<(usize, RequestId)> {
+    let mut at = 0usize;
+    loop {
+        let rest = bytes.get(at..).unwrap_or_default();
+        let fed = term.feed(rest);
+        at = at.saturating_add(fed.consumed);
+        let id = fed.suspended?;
+        if term.has_request_sink() {
+            return Some((at, id));
+        }
+        term.cancel_unserved(id);
+        if at >= bytes.len() {
+            return None;
         }
     }
 }
@@ -55,7 +122,7 @@ pub fn feed_locked(term: &mut Terminal, slice: &[u8], hostname: &str, scratch: &
 ///
 /// Runs on the parse thread under the lock, so `current_dir()` is never stale
 /// while a wake is pending. `hostname` is looked up once, at thread start.
-pub fn apply_pwd_report(term: &mut Terminal, raw: &[u8], hostname: &str) {
+pub fn apply_pwd_report(term: &mut Term, raw: &[u8], hostname: &str) {
     use tililix_core::osc7::{parse, PwdReport};
     match parse(raw, hostname) {
         Some(PwdReport::Set(dir)) => term.set_pwd(Some(&dir)),
@@ -184,9 +251,17 @@ fn run(
         config,
         scratch: FeedScratch::default(),
         write_failed: false,
+        parked: false,
     };
     loop {
-        let ready = match poll_master(io.master.as_fd(), io.writer.has_pending(), &io.wakeup) {
+        // While a request holds input, the PTY is left unread so a program that never gets its
+        // answer is stopped by the kernel buffer instead of growing the parked input.
+        let ready = match poll_master_for(
+            io.master.as_fd(),
+            !feeder.parked,
+            io.writer.has_pending(),
+            &io.wakeup,
+        ) {
             Ok(ready) => ready,
             Err(e) => {
                 log::warn!("parse thread {}: {e}", config.pane);
@@ -198,6 +273,14 @@ fn run(
             io.wakeup.reset();
             if shutdown.load(Ordering::Acquire) {
                 return;
+            }
+            // An answer, a cancel or a resize may have freed the parked input.
+            if feeder.parked {
+                match feeder.feed(&[], shutdown) {
+                    Flow::Continue => {}
+                    Flow::Shutdown => return,
+                    Flow::Broken => break,
+                }
             }
         }
         if ready.writable {
@@ -232,10 +315,12 @@ struct Feeder<'a> {
     config: &'a ParseConfig,
     scratch: FeedScratch,
     write_failed: bool,
+    /// Input waits behind a Kitty request; the PTY is not read until it resumes.
+    parked: bool,
 }
 
 impl Feeder<'_> {
-    /// Feeds `data` one `FEED_SLICE` per lock hold, writing replies and
+    /// Feeds `data` (nothing, to resume parked input) per lock hold, writing replies and
     /// merging events after each release.
     fn feed(&mut self, data: &[u8], shutdown: &AtomicBool) -> Flow {
         let Self {
@@ -244,8 +329,15 @@ impl Feeder<'_> {
             config,
             scratch,
             write_failed,
+            parked,
         } = self;
-        for slice in data.chunks(FEED_SLICE) {
+        // An empty `data` still runs one step: the parked input goes first.
+        let mut at = 0usize;
+        loop {
+            let slice = data
+                .get(at..(at + FEED_SLICE).min(data.len()))
+                .unwrap_or_default();
+            at += slice.len();
             if shutdown.load(Ordering::Acquire) {
                 return Flow::Shutdown;
             }
@@ -258,6 +350,7 @@ impl Feeder<'_> {
             };
             feed_locked(&mut term, slice, &config.hostname, scratch);
             term.note_fed(slice.len());
+            *parked = term.is_parked();
             if let Some(tap) = &config.tap {
                 tap.on_fed(slice);
             }
@@ -271,8 +364,10 @@ impl Feeder<'_> {
             if shared.request_wake() {
                 config.wake.wake();
             }
+            if at >= data.len() {
+                return Flow::Continue;
+            }
         }
-        Flow::Continue
     }
 
     /// Writes queued input and replies on POLLOUT.
@@ -293,12 +388,33 @@ fn log_write_error(failed: &mut bool, pane: u32, e: &PtyError) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term::TermConfig;
 
-    fn fed(bytes: &[u8]) -> (Terminal, FeedScratch) {
-        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+    fn term() -> Term {
+        Term::new(TermConfig::test(24, 80)).expect("term")
+    }
+
+    fn fed(bytes: &[u8]) -> (Term, FeedScratch) {
+        let mut term = term();
         let mut scratch = FeedScratch::default();
         feed_locked(&mut term, bytes, "testhost", &mut scratch);
         (term, scratch)
+    }
+
+    #[test]
+    fn a_flood_of_titles_keeps_the_event_buffer_bounded() {
+        use crate::events::{
+            PendingEvents, NOTIFICATION_BODY_CAP, NOTIFICATION_TITLE_CAP, TITLE_CAP,
+        };
+        let flood = "\x1b]2;x\x07".repeat(10_000);
+        let (_, mut scratch) = fed(flood.as_bytes());
+        let mut pending = PendingEvents::default();
+        for event in scratch.events.drain(..) {
+            pending.merge(event);
+        }
+        let bound = TITLE_CAP + 8 * (NOTIFICATION_TITLE_CAP + NOTIFICATION_BODY_CAP);
+        assert!(pending.approx_bytes() < bound, "{}", pending.approx_bytes());
+        assert_eq!(pending.take().title.as_deref(), Some("x"));
     }
 
     #[test]
@@ -338,7 +454,7 @@ mod tests {
 
     #[test]
     fn events_accumulate_until_merged() {
-        let mut term = Terminal::new(24, 80, 100).expect("terminal");
+        let mut term = term();
         let mut scratch = FeedScratch::default();
         feed_locked(&mut term, b"\x07", "h", &mut scratch);
         feed_locked(&mut term, b"\x1b]2;t\x07", "h", &mut scratch);

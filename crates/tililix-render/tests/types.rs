@@ -204,12 +204,12 @@ mod metrics {
 }
 
 mod frame_types {
+    use tililix_render::compat::testing::Term;
+    use tililix_render::compat::{SearchRun, Snapshot};
     use tililix_render::types::{
         AtlasFormat, CellMetrics, CursorStyle, FeatureSetId, FenceHandle, FrameKey, FrameParams,
         FrameStats, GridId, SearchColors, SrgbAlpha, UnfocusedEffects,
     };
-    use tililix_vt::snapshot::{SearchCells, Snapshot};
-    use tililix_vt::Terminal;
 
     fn metrics() -> CellMetrics {
         CellMetrics {
@@ -417,16 +417,9 @@ mod frame_types {
     /// grid and metrics each change the key.
     #[test]
     fn frame_key_tracks_every_input() {
-        let mut term = Terminal::without_scrollback(4, 10).expect("terminal");
-        let render = term.render_handle();
+        let mut term = Term::new(4, 10, (8, 16), [255; 3], [0; 3]);
         let mut snap = Snapshot::new();
-        let refresh = |term: &mut Terminal, snap: &mut Snapshot| {
-            let mut guard = render.lock();
-            term.begin_snapshot(&mut guard, snap);
-            guard.finish_snapshot(snap);
-        };
-        term.feed(b"hello");
-        refresh(&mut term, &mut snap);
+        term.refresh(&mut snap, b"hello");
         let p = params();
         let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
 
@@ -443,8 +436,7 @@ mod frame_types {
         assert_eq!(selected.selection, Some(((0, 0), (0, 2))));
         assert_ne!(selected, first);
 
-        term.feed(b"!");
-        refresh(&mut term, &mut snap);
+        term.refresh(&mut snap, b"!");
         let now = key(&snap);
         assert!(now.generation > first.generation);
 
@@ -463,6 +455,26 @@ mod frame_types {
             FrameKey::new(&snap, &unfocused, 0, GridId(1), metrics()),
             now
         );
+    }
+
+    /// A scroll that changes no row still changes the key: the scrollbar and the shaders read it.
+    #[test]
+    fn a_viewport_only_change_renders_again() {
+        let mut term = Term::new(4, 10, (8, 16), [255; 3], [0; 3]);
+        let mut snap = Snapshot::new();
+        let lines: String = (0..40).map(|i| format!("line {i}\r\n")).collect();
+        term.refresh(&mut snap, lines.as_bytes());
+        let p = params();
+        let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
+        let before = key(&snap);
+        assert_eq!(
+            before.scroll,
+            (snap.viewport().offset, snap.viewport().total)
+        );
+        term.scroll_viewport_delta(-1);
+        term.capture(&mut snap);
+        assert_ne!(key(&snap).scroll, before.scroll);
+        assert_ne!(key(&snap), before);
     }
 
     /// Every search colour moves the params hash.
@@ -514,27 +526,26 @@ mod frame_types {
     /// draws nothing and keys as no highlight.
     #[test]
     fn frame_key_changes_with_highlights() {
-        let mut term = Terminal::without_scrollback(4, 12).expect("terminal");
+        let mut term = Term::new(4, 12, (8, 16), [255; 3], [0; 3]);
         term.feed(b"foo bar foo");
         let mut snap = term.snapshot();
         let p = params();
         let key = |snap: &Snapshot| FrameKey::new(snap, &p, 0, GridId(1), metrics());
         let none = key(&snap);
-        let matches = vec![((0, 0), (0, 2)), ((0, 8), (0, 10))];
-        snap.set_search_cells(SearchCells {
-            spans: matches.clone(),
-            selected: None,
-        });
+        let run = |first, last, selected| SearchRun {
+            row: 0,
+            first,
+            last,
+            selected,
+        };
+        snap.set_search_runs_for_test(vec![run(0, 2, false), run(8, 10, false)]);
         let two = key(&snap);
         assert_eq!(two.generation, none.generation);
         assert_ne!(two.search, none.search);
         assert_ne!(two, none);
-        snap.set_search_cells(SearchCells {
-            spans: matches,
-            selected: Some(((0, 8), (0, 10))),
-        });
+        snap.set_search_runs_for_test(vec![run(0, 2, false), run(8, 10, true)]);
         assert_ne!(key(&snap), two, "selecting a match");
-        snap.set_search_cells(SearchCells::default());
+        snap.set_search_runs_for_test(Vec::new());
         assert_eq!(key(&snap), none, "no cells draw nothing");
     }
 }

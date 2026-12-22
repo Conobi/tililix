@@ -728,6 +728,23 @@ fn parse_shader_animation(
     }
 }
 
+/// Parses the hidden `kitty_file_mediums` switch. A non-boolean warns and
+/// keeps the default (off): a typo must never open file access.
+fn parse_kitty_file_mediums(
+    value: &toml::Value,
+    section: &str,
+    warnings: &mut Vec<ConfigWarning>,
+) -> bool {
+    value.as_bool().unwrap_or_else(|| {
+        warnings.push(ConfigWarning::InvalidValue {
+            section: section.to_string(),
+            key: "kitty_file_mediums".to_string(),
+            message: format!("expected true or false, got {}", toml_type_name(value)),
+        });
+        false
+    })
+}
+
 /// Parses the global `[notifications]` table. A bad value warns and keeps
 /// that key's default; unknown keys are ignored.
 fn parse_global_notifications(
@@ -1269,6 +1286,10 @@ impl Config {
                         .get("custom_shader_animation")
                         .map(|v| parse_shader_animation(v, &section, &mut warnings))
                         .unwrap_or(profile_defaults.custom_shader_animation);
+                    let kitty_file_mediums = profile_table
+                        .get("kitty_file_mediums")
+                        .map(|v| parse_kitty_file_mediums(v, &section, &mut warnings))
+                        .unwrap_or(profile_defaults.kitty_file_mediums);
 
                     map.insert(
                         name.clone(),
@@ -1289,6 +1310,7 @@ impl Config {
                             font_features,
                             custom_shaders,
                             custom_shader_animation,
+                            kitty_file_mediums,
                         },
                     );
                 } else {
@@ -1326,6 +1348,7 @@ impl Config {
                     font_features: profile_defaults.font_features.clone(),
                     custom_shaders: profile_defaults.custom_shaders.clone(),
                     custom_shader_animation: profile_defaults.custom_shader_animation,
+                    kitty_file_mediums: profile_defaults.kitty_file_mediums,
                 },
             );
             map
@@ -2096,6 +2119,12 @@ impl Config {
                 "custom_shader_animation",
                 animation,
                 profile.custom_shader_animation == defaults.custom_shader_animation,
+            );
+            put(
+                item,
+                "kitty_file_mediums",
+                profile.kitty_file_mediums.into(),
+                profile.kitty_file_mediums == defaults.kitty_file_mediums,
             );
 
             let (n, n_defaults) = (&profile.notifications, &defaults.notifications);
@@ -5822,6 +5851,53 @@ context_border = false
                 "{text}: {warnings:?}"
             );
         }
+    }
+
+    #[test]
+    fn setting_default_is_off() {
+        let (cfg, warnings) = Config::from_toml("");
+        assert!(warnings.is_empty());
+        assert!(!cfg.profiles[&cfg.default_profile].kitty_file_mediums);
+    }
+
+    #[test]
+    fn the_setting_round_trips_and_a_bad_value_keeps_the_default() {
+        let (on, _) = Config::from_toml("[profiles.work]\nkitty_file_mediums = true\n");
+        assert!(on.profiles["work"].kitty_file_mediums);
+        for bad in ["\"yes\"", "1", "[true]"] {
+            let (cfg, warnings) =
+                Config::from_toml(&format!("[profiles.work]\nkitty_file_mediums = {bad}\n"));
+            assert!(!cfg.profiles["work"].kitty_file_mediums, "{bad}");
+            assert!(
+                warnings.iter().any(|w| matches!(w,
+                    ConfigWarning::InvalidValue { key, .. } if key == "kitty_file_mediums")),
+                "{bad}: {warnings:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_setting_is_written_only_when_on() {
+        let mut cfg = Config::default();
+        let on = crate::profile::Profile {
+            kitty_file_mediums: true,
+            ..Default::default()
+        };
+        cfg.add_profile("trusted".to_string(), on).unwrap();
+        cfg.add_profile("plain".to_string(), crate::profile::Profile::default())
+            .unwrap();
+        let text = Config::write_profiles_to_toml(
+            "",
+            &cfg.default_profile,
+            &cfg.profile_order,
+            &cfg.profiles,
+        )
+        .unwrap();
+        assert_eq!(text.matches("kitty_file_mediums").count(), 1, "{text}");
+        let (parsed, warnings) = Config::from_toml(&text);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert!(parsed.profiles["trusted"].kitty_file_mediums);
+        assert!(!parsed.profiles["plain"].kitty_file_mediums);
     }
 
     /// Adversary: entries that must never reach the loader. A warning names

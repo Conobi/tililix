@@ -10,6 +10,9 @@ use crate::sync::{Arc, Weak};
 pub(crate) const CHUNK_SHIFT: u32 = 8;
 const CHUNK_MASK: usize = 255;
 const CHUNK_ENTRIES: usize = 256;
+/// Entries the first chunk reserves: a pane that never styles, links or clusters keeps a few
+/// hundred bytes per table instead of a full chunk (growth past it is the ordinary `Vec` one).
+const FIRST_CHUNK_ENTRIES: usize = 8;
 
 /// Splits an id into its chunk number and the offset inside the chunk.
 pub(crate) fn split(id: u32) -> (usize, usize) {
@@ -109,7 +112,7 @@ pub(crate) struct Slab<T> {
 impl<T: Clone + Send + Sync + Payload + 'static> Slab<T> {
     /// A slab whose id 0 holds `first`.
     pub(crate) fn with_reserved(first: T) -> Slab<T> {
-        let mut chunk = Vec::with_capacity(CHUNK_ENTRIES);
+        let mut chunk = Vec::with_capacity(FIRST_CHUNK_ENTRIES);
         chunk.push(first);
         Slab {
             chunks: vec![Arc::new(chunk)],

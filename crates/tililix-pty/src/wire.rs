@@ -885,7 +885,7 @@ mod tests {
         ));
         let process = crate::spawn_pty(
             &crate::Launch::command(
-                &["/bin/sleep".into(), "5".into()],
+                &["/bin/sh".into(), "-c".into(), "exec sleep 5".into()],
                 std::path::Path::new("/"),
             )
             .expect("sleep"),

@@ -14,9 +14,9 @@ use fixture::{near, px, refresh, Fixture, BACKGROUND, KITTY_LAYERS};
 use shaded::{
     assert_tililix_golden, at, inline, library_with, scene, steps, BLUE_POND, PASSTHROUGH,
 };
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::testing::apis_under_test;
-use tililix_vt::snapshot::Snapshot;
 
 /// Opaque red behind the text.
 const RED_POND: &str = "#pragma tililix

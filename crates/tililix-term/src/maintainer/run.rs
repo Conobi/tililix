@@ -6,9 +6,16 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use tililix_core::search::schedule::{FEEDER_BACKOFF, PERMIT_RETRY};
-use tililix_core::search::store::Store;
+
+/// Feeds since the last turn from which output counts as flowing.
+const FLOOD_FEEDS: u64 = 8;
+/// Turns in a row, each soon after the last with output in between, that count as a flow too.
+const FAST_TURNS: u32 = 4;
+/// The spacing of turns while output flows.
+const FLOOD_PERIOD: Duration = Duration::from_millis(50);
+use tililix_core::search::store::{LineId, Store};
 use tililix_core::search::sync::LineEdit;
-use tililix_vt::ReflowState;
+use tililix_engine::storage::{BlockCache, ClearEpoch, MIN_CACHE_BYTES};
 
 use super::reading::{LineJob, Sizer};
 use super::search::{MarksJob, Search};
@@ -26,18 +33,34 @@ pub(super) struct Run<'a> {
     pub(super) ceiling_set: bool,
 
     // What the terminal told us.
-    pub(super) seen_edit_seq: u64,
+    /// Cut-backs queued by thaw notices, oldest first.
     pub(super) edits: Vec<LineEdit>,
-    pub(super) overflow: bool,
+    /// A notice said the copy may hold erased history (or the queue overflowed).
+    pub(super) erased: bool,
     pub(super) force_clear: bool,
     /// An edit's text passed `max_edit_bytes`: the next turn rebuilds.
     pub(super) edit_too_big: bool,
-    pub(super) reflow: ReflowState,
     pub(super) cols: u16,
+    pub(super) rows: u16,
+    /// `cols` and `rows` hold a probe's values.
+    pub(super) sized: bool,
+    /// Times the size changed: with `cols` it keys the tail's and the alternate screen's text.
+    pub(super) resize_count: u64,
     pub(super) alt_screen: bool,
-    /// The alternate screen's rows as last read, while a needle is set.
-    pub(super) alt_rows: tililix_vt::reader::RowText,
+    /// The alternate screen's lines as last read, while a needle is set.
+    pub(super) alt: super::source::AltLines,
     pub(super) alt_key: Option<(u64, usize, usize, u64)>,
+    /// The clear handle and the count the copy matches; a later count means erased history.
+    pub(super) epoch: Option<ClearEpoch>,
+    pub(super) epoch_seen: Option<u64>,
+    /// The last source's unsealed copy stopped at its byte bound: the next turn seals first.
+    pub(super) copy_was_cut: bool,
+    /// Feeds the terminal had taken when the last source was opened.
+    pub(super) fed_open: u64,
+    /// The fill block whose lines did not match its ids, and how many times in a row.
+    pub(super) block_mismatch: Option<(LineId, u32)>,
+    /// Blocks decoded by the maintainer's reads.
+    pub(super) cache: BlockCache,
     pub(super) content: u64,
     pub(super) end_line: u64,
     pub(super) first_line: u64,
@@ -69,8 +92,10 @@ pub(super) struct Run<'a> {
     /// Stored history bytes at the last probe, and at the one before.
     pub(super) stored_now: usize,
     pub(super) stored_probed: usize,
-    backoff_until: Option<Instant>,
+    pub(super) backoff_until: Option<Instant>,
     last_turn: Option<Instant>,
+    /// Turns in a row that came within twice [`FLOOD_PERIOD`] of the one before.
+    fast_turns: u32,
     /// `last_turn` on the test clock, when one is set.
     #[cfg(feature = "test-hooks")]
     last_turn_virtual: Option<u64>,
@@ -83,6 +108,8 @@ pub(super) struct Run<'a> {
     pub(super) scan_blocked: bool,
     pub(super) marks: Option<MarksJob>,
     pub(super) marks_done: Option<(u64, u64)>,
+    /// A marks pass whose row counts were not ready waits until then.
+    pub(super) marks_retry: Option<Instant>,
     pub(super) last_marks: Option<Instant>,
 }
 
@@ -95,16 +122,23 @@ impl<'a> Run<'a> {
             codec: ZstdCodec,
             scratch: Vec::new(),
             ceiling_set: false,
-            seen_edit_seq: 0,
             edits: Vec::new(),
-            overflow: false,
+            erased: false,
             force_clear: false,
             edit_too_big: false,
-            reflow: ReflowState::default(),
             cols: 80,
+            rows: 24,
+            sized: false,
+            resize_count: 0,
             alt_screen: false,
-            alt_rows: tililix_vt::reader::RowText::new(),
+            alt: super::source::AltLines::default(),
             alt_key: None,
+            epoch: None,
+            epoch_seen: None,
+            copy_was_cut: false,
+            fed_open: 0,
+            block_mismatch: None,
+            cache: BlockCache::new(MIN_CACHE_BYTES),
             content: 0,
             end_line: 0,
             first_line: 0,
@@ -129,6 +163,7 @@ impl<'a> Run<'a> {
             stored_probed: 0,
             backoff_until: None,
             last_turn: None,
+            fast_turns: 0,
             #[cfg(feature = "test-hooks")]
             last_turn_virtual: None,
             permit: None,
@@ -137,6 +172,7 @@ impl<'a> Run<'a> {
             scan_blocked: false,
             marks: None,
             marks_done: None,
+            marks_retry: None,
             last_marks: None,
         }
     }
@@ -270,6 +306,16 @@ impl<'a> Run<'a> {
             };
             wait = wait.max(hidden);
         }
+        // Output is flowing: a turn per feed would copy and compress a stream that is gone by the
+        // next one. Turns come at a fixed low rate; the unread lines pile up, open a gap, and
+        // only the newest part is read until the flow stops.
+        let fed_since = self.ctx.shared.fed_count().saturating_sub(self.fed_open);
+        if self.first_turn_done
+            && (fed_since >= FLOOD_FEEDS || (self.fast_turns >= FAST_TURNS && fed_since >= 2))
+        {
+            let real = self.last_turn.map_or(Duration::MAX, |t| t.elapsed());
+            wait = wait.max(FLOOD_PERIOD.saturating_sub(real));
+        }
         Some(wait)
     }
 
@@ -291,7 +337,10 @@ impl<'a> Run<'a> {
             wait = Some(wait.map_or(w, |x| x.min(w)));
         }
         if self.marks.is_some() {
-            wait = Some(Duration::ZERO);
+            let retry = self.marks_retry.map_or(Duration::ZERO, |t| {
+                t.saturating_duration_since(Instant::now())
+            });
+            wait = Some(wait.map_or(retry, |w| w.min(retry)));
         }
         wait
     }
@@ -356,6 +405,14 @@ impl<'a> Run<'a> {
     ) {
         self.first_turn_done = true;
         self.poked = false;
+        self.fast_turns = if self
+            .last_turn
+            .is_some_and(|t| t.elapsed() < FLOOD_PERIOD * 2)
+        {
+            self.fast_turns.saturating_add(1)
+        } else {
+            0
+        };
         self.last_turn = Some(Instant::now());
         #[cfg(feature = "test-hooks")]
         if let Some(clock) = &self.ctx.cfg.clock {
@@ -432,17 +489,17 @@ mod tests {
     use std::sync::{mpsc, Arc};
 
     use parking_lot::Mutex;
-    use tililix_vt::Terminal;
 
     use super::*;
     use crate::maintainer::{Config, Status};
     use crate::shared::TerminalShared;
+    use crate::term::{Term, TermConfig};
 
     /// A context whose command queue the test fills by hand.
     fn context() -> (Ctx, mpsc::Sender<Command>) {
         let (tx, commands) = mpsc::channel();
         let ctx = Ctx {
-            shared: TerminalShared::new(Terminal::new(24, 80, 0).expect("terminal")),
+            shared: TerminalShared::new(Term::new(TermConfig::test(24, 80)).expect("term")),
             post: Box::new(|_| {}),
             commands,
             generation: Arc::new(AtomicU64::new(0)),

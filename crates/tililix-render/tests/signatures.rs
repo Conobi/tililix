@@ -18,6 +18,8 @@ fn types_signatures() {
     use std::time::Duration;
 
     use tililix_render::clock::thread_cpu_time;
+    use tililix_render::compat::CellFlags;
+    use tililix_render::compat::Snapshot;
     use tililix_render::types::{
         AtlasFormat, AtlasRect, AtlasView, CauseSet, CellMetrics, CursorStyle, FaceStyle,
         FeatureInfo, FeatureSetId, FeatureSetting, FenceHandle, FontError, FontId,
@@ -26,8 +28,6 @@ fn types_signatures() {
         PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha, TargetId,
         UnfocusedEffects,
     };
-    use tililix_vt::snapshot::Snapshot;
-    use tililix_vt::CellFlags;
 
     let _: fn() -> Duration = thread_cpu_time;
     let _: fn(bool, bool) -> FontStyle = FontStyle::from_attrs;
@@ -352,7 +352,6 @@ fn gl_signatures() {
     use tililix_render::types::{
         AtlasView, FenceHandle, GlError, GridId, PresentMode, SrgbAlpha, TargetId,
     };
-    use tililix_vt::snapshot::ImagePixels;
 
     fn instance<T: Instance>() {}
     instance::<BgInstance>();
@@ -416,10 +415,11 @@ fn gl_signatures() {
     let _: fn(&InstanceBuffer<BgInstance>) -> u64 = InstanceBuffer::<BgInstance>::bytes;
     let _: fn(InstanceBuffer<BgInstance>, &Gl) = InstanceBuffer::<BgInstance>::delete;
 
-    let _: fn(&Gl, &ImagePixels) -> Result<ImageTexture, GlError> = ImageTexture::upload;
+    let _: fn(&Gl, u32, u32, &[u8]) -> Result<ImageTexture, GlError> = ImageTexture::upload;
     let _: fn(&ImageTexture) -> u64 = ImageTexture::bytes;
     let _: fn(ImageTexture, &Gl) = ImageTexture::delete;
-    let _: fn(&mut ImageTexture, &Gl, &ImagePixels) -> Result<(), GlError> = ImageTexture::update;
+    let _: fn(&mut ImageTexture, &Gl, u32, u32, &[u8]) -> Result<(), GlError> =
+        ImageTexture::update;
 
     let _ = FrameUniforms {
         viewport_px: (1, 1),
@@ -450,6 +450,8 @@ fn gl_signatures() {
 }
 #[test]
 fn frame_signatures() {
+    use tililix_engine::graphics::resolve::ResolvedPlacement as Resolved;
+    use tililix_render::compat::Snapshot;
     use tililix_render::font::registry::GridHandle;
     use tililix_render::font::system::FontSystem;
     use tililix_render::frame::{
@@ -459,8 +461,6 @@ fn frame_signatures() {
     use tililix_render::gl::targets::PresentTexture;
     use tililix_render::gl::Gl;
     use tililix_render::types::{FenceHandle, PaneMemory, PresentMode, TargetId, UnfocusedEffects};
-    use tililix_vt::snapshot::Snapshot;
-    use tililix_vt::ImageEntry;
 
     let _: fn() -> Renderer = Renderer::new;
     let _: fn() -> Renderer = Renderer::default;
@@ -480,7 +480,7 @@ fn frame_signatures() {
     let _: fn(&mut Renderer, PresentMode) = <Renderer as FrameRenderer>::set_present_mode;
     let _: fn([f32; 3], f32, UnfocusedEffects) -> ([f32; 3], f32, bool) =
         frame::apply_unfocused_effects;
-    let _: fn(ImageEntry, (u32, u32), (u32, u32)) -> Option<ImageInstance> =
+    let _: fn(Resolved, (u32, u32), (u32, u32)) -> Option<ImageInstance> =
         frame::placement_geometry;
     let _: Option<FrameStats> = None;
 }
@@ -541,6 +541,8 @@ fn shader_signatures() {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use tililix_engine::engine::Colours;
+    use tililix_render::compat::CursorShape;
     use tililix_render::gl::GlApi;
     use tililix_render::shader::dialect::{self, ShaderDialect, ShaderExtensions};
     use tililix_render::shader::source::{self, ShaderSource, SourceError};
@@ -548,7 +550,6 @@ fn shader_signatures() {
         self, CursorQuad, ShaderUniforms, UniformInputs, UniformState, STD140_MEMBERS, STD140_SIZE,
     };
     use tililix_render::types::SrgbAlpha;
-    use tililix_vt::snapshot::{CursorShape, SnapshotColors};
 
     fn send_sync<T: Send + Sync>() {}
     send_sync::<ShaderSource>();
@@ -598,7 +599,7 @@ fn shader_signatures() {
     let _: fn(CursorQuad, u32) -> [f32; 4] = uniforms::cursor_uniform;
     let _: fn() -> UniformState = UniformState::new;
     let _: fn(&mut UniformState, &UniformInputs<'_>) -> ShaderUniforms = UniformState::advance;
-    fn _inputs(colors: &SnapshotColors) -> UniformInputs<'_> {
+    fn _inputs(colors: &Colours) -> UniformInputs<'_> {
         UniformInputs {
             frame_time: Duration::ZERO,
             pane_px: (0, 0),
@@ -630,6 +631,7 @@ fn shader_gl_signatures() {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use tililix_render::compat::Snapshot;
     use tililix_render::font::registry::GridHandle;
     use tililix_render::font::system::FontSystem;
     use tililix_render::frame::{FrameRenderer, Renderer};
@@ -646,7 +648,6 @@ fn shader_gl_signatures() {
         AgeInputs, FrameParams, FrameStats, GlError, RenderError, RenderedFrame, ShaderFrame,
         SlotId, StackEntry, StackStep,
     };
-    use tililix_vt::snapshot::Snapshot;
 
     let _: fn(&GlCaps) -> ShaderLibrary = ShaderLibrary::new;
     let _: fn(&mut ShaderLibrary, &Gl, &Arc<ShaderSource>) -> ShaderId = ShaderLibrary::request;
@@ -902,10 +903,10 @@ fn grid_signatures() {
 #[cfg(feature = "test-egl")]
 #[test]
 fn grid_probe_signatures() {
+    use tililix_render::compat::Snapshot;
     use tililix_render::frame::grid::GridProbe;
     use tililix_render::gl::Gl;
     use tililix_render::types::{FrameParams, GlError};
-    use tililix_vt::snapshot::Snapshot;
 
     let _: fn() -> GridProbe = GridProbe::new;
     let _: fn(&mut GridProbe, &Gl, &Snapshot, &FrameParams) -> Result<u64, GlError> =
@@ -927,6 +928,7 @@ fn shader_stack_signatures() {
 
 #[test]
 fn age_signatures() {
+    use tililix_render::compat::{Cell, Snapshot, SnapshotModes};
     use tililix_render::frame::age::{
         cell_clock_ms, cell_key, AgeClock, AgeCursor, AgeWork, CellAge, FrameAges, FramePlan,
         TypedCell, TypedList, CAUSE_BITS, CAUSE_SHIFT, CHUNK, CHUNK_NON_BLANK_MIN, KEY_GRAPHEME,
@@ -934,8 +936,6 @@ fn age_signatures() {
         TYPED_LIST_LEN, TYPED_PATH_MAX, TYPED_WINDOW_MS, VOTED,
     };
     use tililix_render::types::{CauseSet, CellCause};
-    use tililix_vt::snapshot::{Snapshot, SnapshotModes};
-    use tililix_vt::Cell;
 
     let _: fn(&Cell) -> u32 = cell_key;
     let _: fn(i64) -> u32 = cell_clock_ms;
@@ -972,7 +972,6 @@ fn age_signatures() {
         paste_open: false,
         viewport_moves: 0,
         scroll_delta: None,
-        relayout: false,
     };
     let _ = AgeCursor {
         row: 0,

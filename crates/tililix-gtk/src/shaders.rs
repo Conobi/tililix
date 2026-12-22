@@ -39,8 +39,8 @@ use tililix_i18n::{gettext, Lang};
 
 pub(crate) use rules::{
     animation_driver, paste_window, settle_allowed, settle_for_frame, settle_rearm, wake_action,
-    AnimationDriver, NoticeBook, NoticeKey, PasteState, RelayoutMarks, SettleSpec, ViewportMoves,
-    WakeAction, BURST, NOTICE_TITLE,
+    AnimationDriver, NoticeBook, NoticeKey, PasteState, SettleSpec, ViewportMoves, WakeAction,
+    BURST, NOTICE_TITLE,
 };
 
 /// How often compiling shaders are polled; the timer exists only while one compiles.

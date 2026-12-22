@@ -104,6 +104,13 @@ impl HostFacts {
     }
 }
 
+impl HostFacts {
+    /// Rebuilds the XTGETTCAP table for a new terminfo name.
+    pub(crate) fn set_terminfo(&mut self, name: &HostText) {
+        self.tcap = TcapTable::new(name);
+    }
+}
+
 #[cfg(any(test, feature = "harness"))]
 impl HostFacts {
     /// Fixed printable texts, for tests and the harness.

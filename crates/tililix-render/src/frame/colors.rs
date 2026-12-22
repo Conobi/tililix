@@ -1,8 +1,9 @@
 //! Colour rules of one frame: the colour each default role takes (tinted background, DECSCNM
 //! swap), inverse through the vt cell flags, dim, unfocused effects, and the pond rule.
 
-use tililix_vt::snapshot::{Rgb, SnapshotColors};
-use tililix_vt::{Cell, CellFlags, Color};
+use crate::compat::{Cell, CellFlags, Color};
+use tililix_engine::engine::Colours;
+use tililix_engine::parser::Rgb;
 
 use super::apply_unfocused_effects;
 use crate::types::{FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects};
@@ -44,10 +45,10 @@ impl FramePalette {
     /// Default fg from the snapshot, default bg from `params.background` (tinted, always
     /// filled), swapped whenever DECSCNM is on: the snapshot's colours never reflect reverse
     /// screen. Effects only when unfocused.
-    pub(super) fn new(colors: &SnapshotColors, reverse_video: bool, params: &FrameParams) -> Self {
-        let (fg, bg) = (rgb(colors.foreground), params.background.rgb);
+    pub(super) fn new(colors: &Colours, reverse_video: bool, params: &FrameParams) -> Self {
+        let (fg, bg) = (rgb(colors.fg), params.background.rgb);
         let (default_fg, default_bg) = if reverse_video { (bg, fg) } else { (fg, bg) };
-        let scheme = rgb(colors.background);
+        let scheme = rgb(colors.bg);
         let (plain_fg, scheme_bg) = if reverse_video {
             (scheme, fg)
         } else {
@@ -208,11 +209,11 @@ fn opaque([r, g, b]: [u8; 3]) -> [u8; 4] {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::compat::testing::Term;
+    use crate::compat::{CellAttributes, CellFlags};
     use crate::types::{
         CursorStyle, FeatureSetId, FrameParams, SearchColors, SrgbAlpha, UnfocusedEffects,
     };
-    use tililix_vt::snapshot::Rgb;
-    use tililix_vt::{CellAttributes, CellFlags};
 
     const FG: Rgb = Rgb {
         r: 200,
@@ -221,13 +222,12 @@ pub(super) mod tests {
     };
     const TINT: [u8; 3] = [30, 31, 46];
 
-    fn colors(cursor: Option<Rgb>) -> SnapshotColors {
-        SnapshotColors {
-            foreground: FG,
-            background: Rgb { r: 0, g: 0, b: 0 },
-            cursor,
-            palette: [Rgb { r: 0, g: 0, b: 0 }; 256],
-        }
+    fn colors(cursor: Option<Rgb>) -> Colours {
+        crate::compat::testing::colours(
+            [FG.r, FG.g, FG.b],
+            [0, 0, 0],
+            cursor.map(|c| [c.r, c.g, c.b]),
+        )
     }
 
     pub(in crate::frame) fn params() -> FrameParams {
@@ -477,8 +477,7 @@ pub(super) mod tests {
             (&b""[..], [200, 201, 202]),
             (&b"\x1b]10;rgb:01/02/03\x07"[..], [1, 2, 3]),
         ] {
-            let mut term = tililix_vt::Terminal::without_scrollback(2, 4).expect("terminal");
-            term.set_default_colors((200, 201, 202), (10, 10, 10), None, &[]);
+            let mut term = Term::new(2, 4, (8, 16), [200, 201, 202], [10, 10, 10]);
             term.feed(program);
             term.feed(b"\x1b[?5hA\x1b[7mB");
             let snap = term.snapshot();
@@ -549,7 +548,7 @@ pub(super) mod tests {
         assert!(!pal.is_scheme_background(&c));
         assert_eq!(pal.cell(&c, true).bg, Some([200, 201, 202, 255]));
         let mut same = colors(None);
-        same.foreground = same.background;
+        same.fg = same.bg;
         let pal = FramePalette::new(&same, false, &params());
         assert!(pal.is_scheme_background(&c));
         assert_eq!(pal.cell(&c, true).bg, None);

@@ -89,3 +89,35 @@ fn rep_is_budgeted_once_per_feed_across_cold_resumes() {
     );
     assert!(filled > 1, "the second REP printed something");
 }
+
+#[test]
+fn feed_to_resize_stops_right_after_deccolm() {
+    let mut e = engine(24, 80);
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    let fed = e.feed_to_resize(b"\x1b[?40h\x1b[?3hX", &mut fx);
+    assert_eq!(fed.consumed, 11);
+    assert_eq!(fx.take_resize(), Some((24, 132)));
+    assert_eq!(fx.take_resize(), None);
+    assert!(!fx.drain().any(|f| matches!(f, Effect::Resize { .. })));
+    assert_eq!(e.feed_to_resize(b"X", &mut fx).consumed, 1);
+}
+
+#[test]
+fn feed_to_resize_without_a_resize_consumes_everything() {
+    let mut e = engine(24, 80);
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    let mut bytes = Vec::new();
+    for i in 0..4096u32 {
+        bytes.extend_from_slice(format!("\x1b[3{}mline {i}\r\n", i % 8).as_bytes());
+    }
+    assert_eq!(e.feed_to_resize(&bytes, &mut fx).consumed, bytes.len());
+}
+
+#[test]
+fn plain_feed_still_consumes_the_whole_read_after_deccolm() {
+    let mut e = engine(24, 80);
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    let fed = e.feed(b"\x1b[?40h\x1b[?3hX", &mut fx);
+    assert_eq!(fed.consumed, 12);
+    assert!(fx.drain().any(|f| matches!(f, Effect::Resize { .. })));
+}

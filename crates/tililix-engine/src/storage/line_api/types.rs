@@ -61,7 +61,8 @@ pub struct Located {
     pub located: usize,
     /// All offsets were resolved.
     pub complete: bool,
-    /// Where an incomplete call stopped (informational).
+    /// Where an incomplete call stopped: the piece it reached and that piece's first byte in the
+    /// joined text. Resume at `next.line` with the remaining offsets minus `next.byte`.
     pub next: LocateResume,
 }
 

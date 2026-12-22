@@ -15,11 +15,11 @@ use shaded::{
     as_gtk_sees_it, assert_shader_golden, at, changed_fraction, corpus, inline, library_with,
     rich_scene, scene, worst_diff, HALVES, PASSTHROUGH, SWAP_RB,
 };
+use tililix_render::compat::{CursorShape, Snapshot};
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{CursorStyle, FrameParams, PresentMode};
-use tililix_vt::snapshot::{CursorShape, Snapshot};
 
 #[test]
 fn shader_golden_passthrough_matches_the_unshaded_frame() {

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agent_process::AgentProcess;
-use crate::spawn::{ForegroundJob, LocalProcess};
+use crate::spawn::{ForegroundJob, ForegroundState, LocalProcess};
 use crate::PtyError;
 
 /// The process behind one pane. Every variant answers the same questions; the
@@ -70,6 +70,15 @@ impl PtyProcess {
         match self {
             Self::Local(p) => p.foreground_job(),
             Self::Agent(p) => p.foreground_job(),
+        }
+    }
+
+    /// Who holds the foreground; `Unreadable` when it cannot be told (an agent
+    /// pane with no snapshot yet, a local pane whose PTY has no foreground group).
+    pub fn foreground_state(&self) -> ForegroundState {
+        match self {
+            Self::Local(p) => p.foreground_state(),
+            Self::Agent(p) => p.foreground_state(),
         }
     }
 

@@ -3,7 +3,7 @@
 
 use std::mem::size_of;
 
-use tililix_vt::{Cell, CellFlags, Underline};
+use crate::compat::{Cell, CellFlags, Underline};
 
 use super::colors::CellColors;
 use crate::font::raster::PAD;
@@ -507,8 +507,8 @@ pub(super) mod tests {
         );
     }
 
+    use crate::compat::CellAttributes;
     use std::sync::Arc;
-    use tililix_vt::CellAttributes;
 
     pub(in crate::frame) fn vt_cell(c: char, flags: CellFlags) -> Cell {
         Cell {

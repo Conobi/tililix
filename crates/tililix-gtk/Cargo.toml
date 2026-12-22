@@ -62,9 +62,6 @@ bundled-nerd-symbols = ["tililix-render/bundled-nerd-symbols"]
 x11 = ["dep:gdk4-x11"]
 # Compositor background blur. Disable for a GTK built without its Wayland backend.
 wayland = ["dep:gdk4-wayland", "dep:wayland-client", "dep:wayland-protocols", "dep:rustix"]
-# Hand-over builds: runs the libghostty input path beside the engine's on every event and logs
-# each difference the reviewed list does not explain. Off by default.
-input-shadow = []
 # Latency-benchmark instrumentation (scripts/bench). Off by default: a
 # default build contains no timestamp hook.
 bench = ["tililix-term/bench", "dep:glib-unix"]

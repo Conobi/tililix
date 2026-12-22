@@ -10,8 +10,9 @@ use std::sync::Arc;
 use tililix_core::search::matches::{MatchSet, Nav};
 use tililix_core::search::progress::Progress;
 use tililix_core::{PaneId, TabId};
+use tililix_engine::engine::ViewScroll;
+use tililix_engine::storage::ScreenKey;
 use tililix_term::maintainer::{Event, MatchesUpdate, ProgressUpdate};
-use tililix_vt::snapshot::ScreenKey;
 
 /// Whether `card`'s entry holds the keyboard focus (its inner `GtkText` does).
 fn entry_has_focus(card: &crate::find_card::FindCard) -> bool {
@@ -379,10 +380,7 @@ fn a_session_keeps_the_view_through_output_the_alternate_screen_and_close() {
         typed.starts_with("1/"),
         "typing selected the newest primary match: {typed}"
     );
-    let offset = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scrollbar_state().1)
-    };
+    let offset = || Some(term.imp().viewport_for_test().1);
 
     // Output while the view is scrolled up updates the count but never moves
     // the view. Typing jumped to the newest match, at the bottom; then the
@@ -470,9 +468,8 @@ fn counted(counter: &str) -> Option<(usize, bool)> {
     Some((digits.parse().ok()?, partial))
 }
 
-/// After a lazy resize the card finds matches in the reflowed rows at once, never shows a
-/// plus for the rows still waiting for their reflow, and ends exact; the highlights of the
-/// view still sit on the cells that spell the needle, stale rows or not.
+/// After a resize the card finds matches in the reflowed rows, ends exact, and the highlights
+/// of the view still sit on the cells that spell the needle.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh reflow_the_card_follows_the_reflow"]
 fn reflow_the_card_follows_the_reflow() {
@@ -490,22 +487,15 @@ fn reflow_the_card_follows_the_reflow() {
         .with_terminal(LockSite::Other, |t| t.feed(text.as_bytes()))
         .expect("the terminal");
     term.imp()
-        .resize_terminal_and_copy(|t| t.resize(24, 10))
+        .resize_terminal_and_copy(|t| t.resize(24, 10).map(drop))
         .expect("the lock")
         .expect("resize");
     term.imp().search_poke();
-    let stale = |term: &TerminalWidget| {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.reflow_state().stale_rows)
-            .expect("the terminal")
-    };
-    assert!(stale(&term) > 1_000, "the resize reflowed everything");
     term.find_card_for_test()
         .expect("a card")
         .entry
         .set_text("needle");
-    // Rows still waiting for their reflow are searched as they are: the count is
-    // exact at the end, and never carries a plus for being incomplete.
+    // The count is exact at the end, and never carries a plus for being incomplete.
     assert!(
         pump_until(WAIT, || {
             let counter = term.search_counter_for_test();
@@ -516,15 +506,8 @@ fn reflow_the_card_follows_the_reflow() {
     );
     let total = counted(&term.search_counter_for_test()).map(|(n, _)| n);
     assert_eq!(total, Some(1_000), "an exact count at the end");
-    // The top of the history has not been reflowed to the new width yet.
-    term.imp()
-        .with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(0))
-        .expect("the terminal");
-    let layout = term
-        .imp()
-        .with_terminal(LockSite::Other, |t| t.reflow_state())
-        .expect("the terminal");
-    assert!(layout.viewport_stale, "the top is not stale yet");
+    // The top of the history, at the new width.
+    term.imp().scroll_viewport(ViewScroll::Top);
     term.imp().refresh_snapshot_blocking();
     {
         // Dropped before the main loop runs: a draw borrows the snapshot.
@@ -533,14 +516,13 @@ fn reflow_the_card_follows_the_reflow() {
         assert!(!runs.is_empty(), "the view's matches are highlighted");
         // A match may wrap over two rows, or run past the view: a run spells part of it.
         for run in runs {
-            let text = run_text(&snap, &run).to_lowercase();
+            let text = run_text(&snap, run.row, run.first, run.last).to_lowercase();
             assert!(
                 "needle".contains(&text),
                 "a highlight off its match: {text:?}"
             );
         }
     }
-    wait_for("the reflow never ended", || stale(&term) == 0);
     wait_for("the search never settled", || {
         term.search_settled_for_test()
     });
@@ -553,10 +535,12 @@ fn reflow_the_card_follows_the_reflow() {
 
 /// The text under a highlighted run.
 fn run_text(
-    snap: &tililix_vt::snapshot::Snapshot,
-    run: &tililix_vt::snapshot::SearchRun,
+    snap: &tililix_render::compat::Snapshot,
+    row: usize,
+    first: usize,
+    last: usize,
 ) -> String {
-    snap.screen().row(run.row)[run.first..=run.last]
+    snap.screen().row(row)[first..=last]
         .iter()
         .map(|c| c.c)
         .collect()
@@ -645,8 +629,10 @@ fn opening_card_does_not_resize_the_grid() {
     let (app, _wid, tid) = seeded_search_app();
     let term = terminal(&app, tid, focused_pane(&app, tid));
     let grid = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| (t.rows(), t.cols()))
+        term.imp().with_terminal(LockSite::Other, |t| {
+            let size = t.engine().size();
+            (usize::from(size.rows), usize::from(size.cols))
+        })
     };
     let before = grid();
     term.open_find();
@@ -1285,7 +1271,14 @@ fn highlighted(term: &TerminalWidget) -> Vec<(String, usize, usize)> {
     let mut runs: Vec<_> = snap
         .visible_search()
         .iter()
-        .map(|run| (run.row, run.first, run.last, run_text(&snap, run)))
+        .map(|run| {
+            (
+                run.row,
+                run.first,
+                run.last,
+                run_text(&snap, run.row, run.first, run.last),
+            )
+        })
         .collect();
     runs.sort();
     runs.dedup();
@@ -1316,8 +1309,13 @@ fn visible_matches_highlight_the_right_cells() {
     }
     // The view shows the last 24 lines: every fourth holds a match.
     assert_eq!(runs.len(), 5, "one run per visible match");
-    let selected = term.imp().snapshot().search_cells().selected;
-    assert!(selected.is_some(), "typing selected the newest match");
+    let selected = term
+        .imp()
+        .snapshot()
+        .search()
+        .map(|c| c.selected.clone())
+        .unwrap_or_default();
+    assert!(!selected.is_empty(), "typing selected the newest match");
 }
 
 /// Past the per-frame cap, matches get whole-row highlights instead of exact cells.
@@ -1332,7 +1330,7 @@ fn highlight_cap_falls_back_to_whole_rows() {
     let runs = highlighted(&term);
     let cols = term
         .imp()
-        .with_terminal(LockSite::Other, |t| t.cols())
+        .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("the terminal");
     let exact = runs.iter().filter(|(_, first, last)| first == last).count();
     let whole = runs
@@ -1372,11 +1370,7 @@ fn next_match_scrolls_to_a_history_match() {
     let (_app, _tid, term) = open_card();
     print_lines(&term, &numbered(300, 30));
     search_and_settle(&term, "needle");
-    let offset = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scrollbar_state().1)
-            .expect("the terminal")
-    };
+    let offset = || term.imp().viewport_for_test().1;
     let before = offset();
     for _ in 0..3 {
         assert!(term.find_nav(Nav::Next));
@@ -1384,15 +1378,15 @@ fn next_match_scrolls_to_a_history_match() {
     }
     assert!(offset() < before, "the view followed the match up");
     term.imp().refresh_snapshot_blocking();
-    let selected = term.imp().snapshot().search_cells().selected;
-    let (start, end) = selected.expect("the current match is in view");
     let snap = term.imp().snapshot();
-    let rows: String = (start.0..=end.0)
-        .map(|r| {
-            let r = r - usize::try_from(snap.viewport().offset).expect("offset");
-            let row: String = snap.screen().row(r).iter().map(|c| c.c).collect();
-            row
-        })
+    let selected = snap
+        .search()
+        .map(|c| c.selected.clone())
+        .unwrap_or_default();
+    assert!(!selected.is_empty(), "the current match is in view");
+    let rows: String = selected
+        .iter()
+        .map(|run| run_text(&snap, run.row, run.first, run.last))
         .collect();
     assert!(rows.contains("needle"), "{rows:?}");
     assert!(term.search_counter_for_test().starts_with("4/"));
@@ -1415,14 +1409,11 @@ fn a_match_deep_in_a_huge_line_places_over_several_turns() {
     // on the row its byte falls on.
     let cols = term
         .imp()
-        .with_terminal(LockSite::Other, |t| t.cols())
+        .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("the terminal");
     let match_row = (80 * 1_800 / cols) as u64;
     let on_deep_match = || {
-        let (_, offset, len) = term
-            .imp()
-            .with_terminal(LockSite::Other, |t| t.scrollbar_state())
-            .expect("the terminal");
+        let (_, offset, len) = term.imp().viewport_for_test();
         (offset..offset + len).contains(&match_row)
     };
     assert!(!on_deep_match());
@@ -1435,7 +1426,10 @@ fn a_match_deep_in_a_huge_line_places_over_several_turns() {
     // Too deep for a frame's own locate: the cells navigation found are drawn.
     wait_for("the deep match is not highlighted", || {
         term.imp().refresh_snapshot_blocking();
-        term.imp().snapshot().search_cells().selected.is_some()
+        term.imp()
+            .snapshot()
+            .search()
+            .is_some_and(|c| !c.selected.is_empty())
     });
 }
 
@@ -1447,7 +1441,7 @@ fn a_match_wrapping_below_the_view_is_scrolled_whole() {
     let (_app, _tid, term) = open_card();
     let cols = term
         .imp()
-        .with_terminal(LockSite::Other, |t| t.cols())
+        .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("the terminal");
     let mut lines: Vec<String> = (0..100).map(|i| format!("before {i}")).collect();
     // "needle" starts three columns before the row's end.
@@ -1460,26 +1454,14 @@ fn a_match_wrapping_below_the_view_is_scrolled_whole() {
         .search
         .selected(ScreenKey::Primary)
         .expect("typing selected the only match");
-    let (start_row, end_row) = term
-        .imp()
-        .with_terminal(LockSite::Other, |t| {
-            let mut start = [0u64];
-            t.lines_rows(&[key.line], &mut start).expect("rows");
-            (start[0], start[0] + 1)
-        })
-        .expect("the terminal");
+    let start_row = row_of_line(&term, key.line);
+    let end_row = start_row + 1;
     // The view ends on the match's first row: its last three letters are below.
     let scroll_to = |row: u64| {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(row))
-            .expect("the terminal");
+        term.imp().scroll_to_row_for_test(row);
         term.imp().sync_adjustment_from_terminal();
     };
-    let view = || {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scrollbar_state())
-            .expect("the terminal")
-    };
+    let view = || term.imp().viewport_for_test();
     let (_, _, len) = view();
     scroll_to(start_row + 1 - len);
     let (_, offset, _) = view();
@@ -1514,22 +1496,10 @@ fn a_match_on_pruned_bytes_is_dropped_when_resolved() {
     term.open_find();
     wait_for("the card never opened", || term.search_open_for_test());
     feed_lines(&term, &numbered(20, 5));
-    let old = term
-        .imp()
-        .with_terminal(LockSite::Other, |t| {
-            t.row_line(t.line_state().expect("state").rows_pruned)
-                .expect("row_line")
-        })
-        .flatten()
-        .expect("the first line");
+    let old = first_line(&term);
     let flood: Vec<String> = (0..3_000).map(|i| format!("filler {i}")).collect();
     feed_lines(&term, &flood);
-    let first = term
-        .imp()
-        .with_terminal(LockSite::Other, |t| {
-            t.line_state().expect("state").first_line
-        })
-        .expect("the terminal");
+    let first = first_line(&term);
     assert!(first > old, "the first line was pruned");
     term.inject_search_event_for_test(Event::Matches(MatchesUpdate {
         generation: term.search_generation_for_test(),
@@ -1550,6 +1520,30 @@ fn a_match_on_pruned_bytes_is_dropped_when_resolved() {
         "0/1",
         "dropped: nothing selected, the count stays"
     );
+}
+
+/// The oldest kept line of the pane's history, as the search names lines.
+fn first_line(term: &TerminalWidget) -> u64 {
+    let shared = term.imp().shared_for_test().expect("the terminal");
+    shared
+        .history_snapshot()
+        .expect("a snapshot")
+        .first_line()
+        .get()
+}
+
+/// The first row of sealed line `line`, counted from the oldest kept line.
+fn row_of_line(term: &TerminalWidget, line: u64) -> u64 {
+    let shared = term.imp().shared_for_test().expect("the terminal");
+    let hs = shared.history_snapshot().expect("a snapshot");
+    let width = term.imp().snapshot().frame().viewport().width;
+    let origin = tililix_engine::storage::LineId::ORIGIN;
+    let id = origin.saturating_add(line.saturating_sub(origin.get()));
+    let mut cache =
+        tililix_engine::storage::BlockCache::new(tililix_engine::storage::MIN_CACHE_BYTES);
+    hs.rows_of_lines(width, id..id.saturating_add(1), &mut cache)
+        .expect("rows")
+        .first_row
 }
 
 /// A card with no maintainer behind it: the tests say what the search is
@@ -1647,5 +1641,25 @@ fn card_opened_on_a_5m_line_copy_answers_from_the_copy() {
         term.search_stats_for_test().lines_read,
         read,
         "answered from the copy, not from the terminal"
+    );
+}
+
+/// Typing a needle logs nothing that carries it, at any level.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh the_find_card_logs_no_needle"]
+fn the_find_card_logs_no_needle() {
+    use super::engine_selection_tests::CAPTURE;
+    assert!(
+        log::set_logger(&CAPTURE).is_ok(),
+        "the test owns the logger"
+    );
+    log::set_max_level(log::LevelFilter::Trace);
+    let (_app, _tid, term) = open_card();
+    print_lines(&term, &[String::from("line with hunter2-needle")]);
+    search_and_settle(&term, "hunter2-needle");
+    let logs = CAPTURE.0.lock().expect("capture");
+    assert!(
+        logs.iter().all(|l| !l.contains("hunter2")),
+        "a log line carries the needle: {logs:?}"
     );
 }

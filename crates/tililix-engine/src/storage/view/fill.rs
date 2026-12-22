@@ -9,7 +9,7 @@ use crate::storage::freeze::id_of;
 use crate::storage::grid::{RowFlags, RowPrompt};
 use crate::storage::history::ReadError;
 use crate::storage::ids::{LineId, RowKey, RowUid};
-use crate::storage::line_api::{cell_place_of, mode_of, BlockCache, Got, LineSpace};
+use crate::storage::line_api::{cell_place_of, mode_of, rows_of_line, BlockCache, Got, LineSpace};
 use crate::storage::style::{LinkId, Style, StyleId};
 use crate::storage::wrap::Wrapped;
 use crate::storage::FrozenLine;
@@ -48,11 +48,7 @@ impl<'a> LineData<'a> {
     }
 
     fn rows(&self, width: u16) -> u32 {
-        if self.cells <= u32::from(width.max(1)) {
-            1
-        } else {
-            crate::storage::wrap::rows_of_text(self.text, mode_of(self.flags), width)
-        }
+        rows_of_line(self.text, self.cells, self.flags, width)
     }
 }
 

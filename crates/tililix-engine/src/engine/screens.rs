@@ -148,7 +148,7 @@ pub(crate) fn deccolm(
     term.region = Region::full(term.size);
     clear_active(term, screens, hook);
     cursor::set_pos_1based(term, 1, 1);
-    fx.set_resize(term.size.rows, if wide { 132 } else { 80 });
+    fx.set_column_resize(term.size.rows, if wide { 132 } else { 80 });
 }
 
 /// The `ModeHost` of the behaviour layer: turns each follow-up of a mode change into its action.

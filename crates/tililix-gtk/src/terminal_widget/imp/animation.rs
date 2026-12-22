@@ -1,16 +1,20 @@
-//! Kitty animation playback of one pane: a single glib timer ticks libghostty's
+//! Kitty animation playback of one pane: a single glib timer ticks the engine's
 //! animation clock under a short terminal hold, re-arms itself from the time
 //! the tick reports, and asks for a draw like PTY output does. The draw never
-//! ticks; a refresh that sees a storage change our tick did not cause kicks
-//! the timer through an idle.
+//! ticks; a refresh that sees a Kitty list it has not seen before kicks the
+//! timer through an idle (a tick that advanced a frame costs one extra no-op
+//! tick this way, which re-arms from the next due time).
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use glib::subclass::prelude::*;
 use tililix_core::bench::LockSite;
+use tililix_engine::storage::ScreenKey;
 use tililix_term::animation::{animation_delay_ms, backoff_delay_ms, clock_ms, should_kick};
-use tililix_vt::StorageStamp;
+
+/// The screen and list generation of a captured Kitty list.
+pub(in crate::terminal_widget) type KittyStamp = (ScreenKey, u64);
 
 /// The pane's animation timer and what its last tick left behind.
 pub(in crate::terminal_widget) struct AnimationState {
@@ -19,8 +23,8 @@ pub(in crate::terminal_widget) struct AnimationState {
     origin_us: i64,
     /// The one armed timer. Taken (not removed) by the callback itself.
     timer: RefCell<Option<glib::SourceId>>,
-    /// Screen and storage generation as of the last tick's end.
-    last_tick: Cell<Option<StorageStamp>>,
+    /// The last list a refresh handed to [`consider_animation_kick`](super::TerminalWidget).
+    last_tick: Cell<Option<KittyStamp>>,
     /// A kick idle is queued.
     kick_queued: Cell<bool>,
     /// How long the last tick held the terminal; the next tick waits four
@@ -108,7 +112,7 @@ impl super::TerminalWidget {
             // Read after the lock is taken, so a wait for the parse thread counts.
             let start_us = glib::monotonic_time();
             let now_ms = clock_ms(start_us, origin_us);
-            let outcome = t.kitty_animation_tick(now_ms);
+            let outcome = t.engine_mut().kitty_tick(now_ms);
             let hold = micros(glib::monotonic_time().saturating_sub(start_us));
             (now_ms, outcome, hold)
         }) else {
@@ -123,10 +127,6 @@ impl super::TerminalWidget {
                 .advances
                 .set(self.anim.advances.get() + u32::from(outcome.advanced));
         }
-        self.anim.last_tick.set(Some(StorageStamp {
-            screen: outcome.screen,
-            generation: outcome.generation,
-        }));
         if let Some(next_ms) = outcome.next_ms {
             let due_ms = animation_delay_ms(now_ms, next_ms);
             self.arm_animation_timer(Duration::from_millis(self.backed_off_ms(due_ms)));
@@ -150,19 +150,17 @@ impl super::TerminalWidget {
         backoff_delay_ms(due_ms, self.anim.last_hold.get(), since)
     }
 
-    /// A refresh read `stamp`: when it is not the generation our last tick left
-    /// (another screen's counts as different), a timer replaces the armed
-    /// one, due at once unless the last tick's hold calls for a back-off. Queued from an idle: this runs inside `snapshot()`, where a direct
-    /// arm or `queue_draw` may be dropped, as `request_after_skip` also notes.
-    pub(in crate::terminal_widget) fn consider_animation_kick(&self, stamp: Option<StorageStamp>) {
+    /// A refresh read `stamp`: when it is not the list the previous refresh saw (another
+    /// screen's counts as different), a timer replaces the armed one, due at once unless the
+    /// last tick's hold calls for a back-off. Queued from an idle: this runs inside
+    /// `snapshot()`, where a direct arm or `queue_draw` may be dropped, as
+    /// `request_after_skip` also notes.
+    pub(in crate::terminal_widget) fn consider_animation_kick(&self, stamp: Option<KittyStamp>) {
         let Some(stamp) = stamp else { return };
-        let last = self
-            .anim
-            .last_tick
-            .get()
-            .filter(|last| last.screen == stamp.screen)
-            .map(|last| last.generation);
-        if !should_kick(stamp.generation, last) || self.anim.kick_queued.replace(true) {
+        let last = self.anim.last_tick.replace(Some(stamp));
+        if !should_kick(stamp.1, last.filter(|l| l.0 == stamp.0).map(|l| l.1))
+            || self.anim.kick_queued.replace(true)
+        {
             return;
         }
         let weak = self.obj().downgrade();
@@ -218,10 +216,10 @@ impl super::TerminalWidget {
         self.on_animation_timer();
     }
 
-    /// Pretends the last tick left `stamp` behind.
+    /// Pretends the last refresh saw `stamp`.
     pub(in crate::terminal_widget) fn set_animation_last_tick_for_test(
         &self,
-        stamp: Option<StorageStamp>,
+        stamp: Option<KittyStamp>,
     ) {
         self.anim.last_tick.set(stamp);
     }

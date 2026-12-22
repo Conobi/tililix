@@ -3,10 +3,11 @@
 use super::host::{HostError, HostLive};
 use super::machine::da1_for;
 use super::Engine;
-use crate::effects::{Effects, Reply, Scheme};
+use crate::effects::{Effects, HostText, Reply, Scheme};
 use crate::engine::modes::Mode;
 use crate::engine::reports;
 use crate::engine::resize::{self, ResizePolicy};
+use crate::engine::state::CursorDefault;
 use crate::storage::{ResizeError, ResizeReport, Size};
 
 impl Engine {
@@ -63,6 +64,18 @@ impl Engine {
         m.term.colours.set_defaults(live.colours);
         m.live = live;
         Ok(())
+    }
+
+    /// Renames the terminfo entry XTGETTCAP reports from now on; never replies.
+    pub fn set_terminfo_name(&mut self, name: HostText) {
+        self.m.facts.set_terminfo(&name);
+    }
+
+    /// Replaces the cursor DECSCUSR 0 and RIS return to, effective now unless a program chose its own
+    /// style with DECSCUSR (that style stays until the program resets it). Never replies.
+    pub fn set_default_cursor(&mut self, default: CursorDefault) {
+        self.m.cfg.cursor = default;
+        self.m.term.set_default_cursor(default);
     }
 
     /// The pane gained or lost focus; replies `CSI I`/`CSI O` only on a change while mode 1004 is set.

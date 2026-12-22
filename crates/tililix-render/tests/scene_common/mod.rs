@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use tililix_render::clock::thread_cpu_time;
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::types::FrameStats;
-use tililix_vt::snapshot::{RenderHandle, Snapshot};
-use tililix_vt::Terminal;
 
 /// A measured scene; its bytes come from `scene_bytes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -622,19 +622,22 @@ pub(crate) fn stream_lines(bytes: &[u8]) -> Vec<Vec<u8>> {
 
 /// One scene terminal and the snapshot every renderer reads.
 pub(crate) struct Pane {
-    pub(crate) term: Terminal,
-    pub(crate) render: RenderHandle,
+    pub(crate) term: Term,
     pub(crate) snap: Snapshot,
 }
 
 impl Pane {
-    fn new(rows: u16, cols: u16) -> Self {
-        let term = Terminal::new(usize::from(rows), usize::from(cols), SCENE_SCROLLBACK)
-            .expect("scene terminal");
-        let render = term.render_handle();
+    fn new(rows: u16, cols: u16, kitty: bool) -> Self {
+        let make = if kitty { Term::with_kitty } else { Term::new };
+        let term = make(
+            usize::from(rows),
+            usize::from(cols),
+            (8, 16),
+            [0xcd, 0xd6, 0xf4],
+            [0x1e, 0x1e, 0x2e],
+        );
         Self {
             term,
-            render,
             snap: Snapshot::new(),
         }
     }
@@ -642,10 +645,7 @@ impl Pane {
     /// The widget's two-phase refresh: begin under the render lock, then copy the dirty rows.
     /// The same snapshot is refreshed every frame, so its row generations stay per consumer.
     fn refresh(&mut self) {
-        let mut guard = self.render.lock();
-        // No synchronized-output hold in a scene: the outcome is always `Updated`.
-        let _ = self.term.begin_snapshot(&mut guard, &mut self.snap);
-        guard.finish_snapshot(&mut self.snap);
+        self.term.capture(&mut self.snap);
     }
 }
 
@@ -662,7 +662,9 @@ pub(crate) struct Scene {
 impl Scene {
     pub(crate) fn new(id: SceneId) -> Self {
         let (count, rows, cols) = id.layout();
-        let mut panes: Vec<Pane> = (0..count).map(|_| Pane::new(rows, cols)).collect();
+        let mut panes: Vec<Pane> = (0..count)
+            .map(|_| Pane::new(rows, cols, id == SceneId::Kitty200x50))
+            .collect();
         let mut streams = scene_bytes(id);
         let input = streams.pop().expect("every scene has a frame stream");
         if id == SceneId::Kitty200x50 {

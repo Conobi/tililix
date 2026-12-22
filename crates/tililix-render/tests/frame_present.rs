@@ -9,18 +9,18 @@ mod font_common;
 mod golden_common;
 
 use fixture::{refresh, Fixture, KITTY_LAYERS};
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{FrameParams, PresentMode, SrgbAlpha};
-use tililix_vt::snapshot::Snapshot;
 
 /// Coloured text on a half-transparent background, Kitty images below the backgrounds, below
 /// and above the text, a selection (alpha 0.3) and a block cursor: every blend the final pass
 /// and GSK's colour conversion could disagree on.
 fn translucent_scene(api: GlApi) -> (Fixture, Snapshot, FrameParams) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
-    let mut term = fx.kitty_terminal(3, 10);
+    let mut term = fx.kitty_terminal(5, 10);
     let mut snap = Snapshot::new();
     for layer in KITTY_LAYERS {
         refresh(&mut term, &mut snap, layer);

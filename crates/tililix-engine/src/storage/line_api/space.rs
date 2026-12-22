@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use super::rows::{mode_of, scan_block, state_of, RowIndex};
+use super::rows::{mode_of, rows_of_line, scan_block, state_of, RowIndex};
 use super::types::{RowCount, RowSpan};
 use super::BlockCache;
 use crate::storage::block::{DecodedBlock, LineFlags, WidthState};
@@ -63,11 +63,7 @@ impl Got<'_> {
     }
     /// Rows the line takes at `width`.
     pub(crate) fn rows(&self, width: u16) -> u32 {
-        if self.cells() <= u32::from(width.max(1)) {
-            1
-        } else {
-            crate::storage::wrap::rows_of_text(self.text(), self.mode(), width)
-        }
+        rows_of_line(self.text(), self.cells(), self.flags(), width)
     }
 }
 
@@ -152,6 +148,21 @@ impl<'a> LineSpace<'a> {
             Err(SpaceError::Read(e)) => Err(e),
             Err(SpaceError::DecodePending) => Err(ReadError::NotReady),
         }
+    }
+
+    /// Cells of line `id` from resident data (no decode); `None` outside the space.
+    pub(crate) fn resident_cells(&self, id: u64) -> Option<u32> {
+        if id < self.first || id >= self.end() {
+            return None;
+        }
+        if id >= self.sealed_end {
+            let i = usize::try_from(id.saturating_sub(self.mem_first)).ok()?;
+            return self.mem.get(i).map(|l| l.cells);
+        }
+        let entry = self.list.find(id).and_then(|i| self.list.get(i))?;
+        entry
+            .block
+            .cells(usize::try_from(id.saturating_sub(entry.start)).ok()?)
     }
 
     /// The `CONTINUES` flag of line `id`, from resident data for sealed lines.
@@ -348,13 +359,9 @@ impl<'a> LineSpace<'a> {
     }
 }
 
-/// Rows of a decoded line at `width`; a line that fits one row is not wrapped.
+/// Rows of a decoded line at `width`.
 fn view_rows(l: &crate::storage::block::LineView<'_>, width: u16) -> u32 {
-    if l.cells <= u32::from(width.max(1)) {
-        1
-    } else {
-        crate::storage::wrap::rows_of_text(l.text, mode_of(l.flags), width)
-    }
+    rows_of_line(l.text, l.cells, l.flags, width)
 }
 
 /// Where cell `off` of a line lands at `width`: row, column and whether it was clipped.

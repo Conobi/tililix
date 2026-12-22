@@ -92,6 +92,11 @@ pub(crate) fn set_profile_scrollback(lines: Option<usize>) {
     imp::PROFILE_SCROLLBACK.with(|s| *s.borrow_mut() = lines);
 }
 
+/// Sets the profile's `kitty_file_mediums` consumed by the next `TerminalWidget::new()`.
+pub(crate) fn set_profile_kitty_file_mediums(on: bool) {
+    imp::PROFILE_KITTY_FILE_MEDIUMS.with(|s| *s.borrow_mut() = Some(on));
+}
+
 glib::wrapper! {
     /// Terminal pane widget.
     ///

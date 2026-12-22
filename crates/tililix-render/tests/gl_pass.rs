@@ -15,7 +15,6 @@ use tililix_render::gl::GlApi;
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::{AtlasFormat, AtlasView};
 use tililix_render::types::{GridId, SrgbAlpha};
-use tililix_vt::snapshot::ImagePixels;
 
 const BLACK: SrgbAlpha = SrgbAlpha {
     rgb: [0, 0, 0],
@@ -84,16 +83,6 @@ fn solid(x: i16, y: i16, w: u16, h: u16, color: [u8; 4]) -> GlyphInstance {
         flags: glyph_flags::SOLID,
         _pad: [0; 3],
         cell: [0; 2],
-    }
-}
-
-fn image_pixels(width: u32, height: u32, rgba: Vec<u8>) -> ImagePixels {
-    ImagePixels {
-        id: 1,
-        fingerprint: 1,
-        width,
-        height,
-        rgba: rgba.into_boxed_slice(),
     }
 }
 
@@ -254,8 +243,7 @@ fn every_painter_method_is_at_most_one_draw_call() {
                 ],
             )
             .expect("glyph upload");
-        let image =
-            ImageTexture::upload(gl, &image_pixels(1, 1, vec![255, 255, 255, 255])).expect("image");
+        let image = ImageTexture::upload(gl, 1, 1, &[255, 255, 255, 255]).expect("image");
         let placement = ImageInstance {
             dest: [8.0, 8.0, 4.0, 4.0],
             src: [0.0, 0.0, 1.0, 1.0],
@@ -422,8 +410,7 @@ fn colour_glyphs_and_images_blend_as_linear_premultiplied() {
                 )],
             )
             .expect("upload");
-        let image =
-            ImageTexture::upload(gl, &image_pixels(1, 1, vec![255, 0, 0, 128])).expect("image");
+        let image = ImageTexture::upload(gl, 1, 1, &[255, 0, 0, 128]).expect("image");
         let placement = ImageInstance {
             dest: [8.0, 0.0, 8.0, 8.0],
             src: [0.0, 0.0, 1.0, 1.0],
@@ -571,7 +558,7 @@ fn final_pass_golden() {
         let image_rgba = vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 128,
         ];
-        let image = ImageTexture::upload(gl, &image_pixels(2, 2, image_rgba)).expect("image");
+        let image = ImageTexture::upload(gl, 2, 2, &image_rgba).expect("image");
         let placement = ImageInstance {
             dest: [40.0, 20.0, 8.0, 8.0],
             src: [0.0, 0.0, 2.0, 2.0],

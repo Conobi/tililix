@@ -6,14 +6,17 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Mutex, MutexGuard};
 use tililix_core::bench::LockSite;
+use tililix_engine::readers::frame::{CaptureError, CaptureReport, Frame, Pending, ViewRequest};
+use tililix_engine::storage::{ClearEpoch, HistorySnapshot, ViewTop};
 use tililix_pty::lock_flag::InsideTerminalLock;
-use tililix_vt::{Terminal, TerminalEvent};
 
-use crate::events::{EventBatch, PendingEvents};
+use crate::events::{EventBatch, PendingEvents, TerminalEvent};
+use crate::hold::{HoldEdge, HoldMirror};
+use crate::term::Term;
 
 /// Longest one try-locked draw waits for the terminal; past it the pane shows its previous
 /// snapshot and its next attempt blocks. Tunable.
@@ -37,12 +40,22 @@ pub enum TryLock<T> {
     Refused,
 }
 
+/// A history snapshot paired with the clear count it was taken at.
+pub struct HistoryGuard {
+    /// The sealed history as of the guard.
+    pub snapshot: HistorySnapshot,
+    /// Readable without the lock.
+    pub epoch: ClearEpoch,
+    /// `epoch.current()` when the snapshot was taken: a later value means a clear came in between.
+    pub seen: u64,
+}
+
 /// A pane's terminal and the count of UI-thread callers waiting for it.
 ///
 /// A feeding thread that releases the lock while `demand` is non-zero hands
 /// it straight to the waiter ([`TermGuard::release`]).
 pub struct TerminalShared {
-    terminal: Mutex<Terminal>,
+    terminal: Mutex<Term>,
     demand: AtomicU32,
     /// Parse threads waiting in [`TerminalShared::lock_as_feeder`]; a worker
     /// turn that sees one ends and backs off.
@@ -61,11 +74,13 @@ pub struct TerminalShared {
     /// by `merge_events` before the report's event is merged. Kept whole, not hashed, so the
     /// UI derives the hash and the route from one read. Never held with another lock.
     directory: Mutex<Vec<u8>>,
+    /// Mode 2026 as of the last lock hold that could change it; read without the lock.
+    hold: Arc<HoldMirror>,
 }
 
 impl TerminalShared {
     /// Wraps `terminal`; the `Arc` is what the UI and the feeding thread share.
-    pub fn new(terminal: Terminal) -> Arc<Self> {
+    pub fn new(terminal: Term) -> Arc<Self> {
         Arc::new(Self {
             terminal: Mutex::new(terminal),
             demand: AtomicU32::new(0),
@@ -75,6 +90,7 @@ impl TerminalShared {
             fed: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             directory: Mutex::new(Vec::new()),
+            hold: Arc::new(HoldMirror::default()),
         })
     }
 
@@ -97,11 +113,7 @@ impl TerminalShared {
     ///
     /// `f` returns plain data and does no GTK work. `site` tags the wait in
     /// the bench lock-wait histogram. `None` when the lock was refused.
-    pub fn with_terminal<T>(
-        &self,
-        site: LockSite,
-        f: impl FnOnce(&mut Terminal) -> T,
-    ) -> Option<T> {
+    pub fn with_terminal<T>(&self, site: LockSite, f: impl FnOnce(&mut Term) -> T) -> Option<T> {
         let _demand = Demand::raise(&self.demand);
         #[cfg(feature = "bench")]
         let started = std::time::Instant::now();
@@ -110,7 +122,9 @@ impl TerminalShared {
         record_wait(site, started.elapsed());
         #[cfg(not(feature = "bench"))]
         let _ = site;
-        Some(f(&mut guard))
+        let out = f(&mut guard);
+        guard.publish_hold();
+        Some(out)
     }
 
     /// UI thread: like `with_terminal`, but gives up after `budget`. Raises `demand` only while
@@ -120,7 +134,7 @@ impl TerminalShared {
         &self,
         site: LockSite,
         budget: Duration,
-        f: impl FnOnce(&mut Terminal) -> T,
+        f: impl FnOnce(&mut Term) -> T,
     ) -> TryLock<T> {
         let Some(inside) = enter_once() else {
             return TryLock::Refused;
@@ -142,13 +156,16 @@ impl TerminalShared {
             shared: self,
             _inside: inside,
         };
-        TryLock::Done(f(&mut guard))
+        let out = f(&mut guard);
+        guard.publish_hold();
+        TryLock::Done(out)
     }
 
-    /// UI thread, background work: runs `f` only if the terminal is free this instant.
+    /// UI thread, background work: runs `f` only if the terminal is free this instant. It never
+    /// changes mode 2026 (maintenance only moves history), so it does not publish the hold.
     /// Never waits and never raises `demand`, so the feeding thread keeps the lock to
     /// itself; `TimedOut` here means busy, not that a budget passed.
-    pub fn try_with_terminal_idle<T>(&self, f: impl FnOnce(&mut Terminal) -> T) -> TryLock<T> {
+    pub fn try_with_terminal_idle<T>(&self, f: impl FnOnce(&mut Term) -> T) -> TryLock<T> {
         let Some(inside) = enter_once() else {
             return TryLock::Refused;
         };
@@ -161,6 +178,11 @@ impl TerminalShared {
             _inside: inside,
         };
         TryLock::Done(f(&mut guard))
+    }
+
+    /// The pane's synchronized-output mirror; read it without the terminal lock.
+    pub fn hold(&self) -> &Arc<HoldMirror> {
+        &self.hold
     }
 
     /// Feeds counted so far. Read it inside the lock that copies a snapshot
@@ -211,9 +233,49 @@ impl TerminalShared {
     /// The search maintainer: [`TerminalShared::lock`] with no demand raised, so
     /// the parse thread's release stays plain unless a draw waits. Nested
     /// calls are refused like `lock`. Release with [`TermGuard::release`]:
-    /// fair only under demand, so a waiting draw goes first.
+    /// fair only under demand, so a waiting draw goes first. It never changes mode 2026, so it
+    /// does not publish the hold.
     pub fn lock_as_worker(&self) -> Option<TermGuard<'_>> {
         self.lock()
+    }
+
+    /// [`TerminalShared::lock_as_worker`] giving up after `wait`: `None` means busy (or refused),
+    /// so the worker can go on with work that needs no lock.
+    pub fn lock_as_worker_for(&self, wait: Duration) -> Option<TermGuard<'_>> {
+        let inside = enter_once()?;
+        let raw = self.terminal.try_lock_for(wait)?;
+        Some(TermGuard {
+            guard: raw,
+            shared: self,
+            _inside: inside,
+        })
+    }
+
+    /// An O(1) read-only copy of the sealed history, taken under a short worker lock hold;
+    /// `None` when the lock was refused. Reading it needs no lock.
+    pub fn history_snapshot(&self) -> Option<HistorySnapshot> {
+        let mut g = self.lock_as_worker()?;
+        Some(g.engine_mut().history_snapshot())
+    }
+
+    /// A snapshot with the clear handle and the count read in the same O(1) lock hold, so a
+    /// later `epoch.current() != seen` proves a clear came in after the snapshot.
+    pub fn history_guard(&self) -> Option<HistoryGuard> {
+        let mut g = self.lock_as_worker()?;
+        let e = g.engine_mut();
+        let epoch = e.clear_epoch_handle();
+        let seen = epoch.current();
+        Some(HistoryGuard {
+            snapshot: e.history_snapshot(),
+            epoch,
+            seen,
+        })
+    }
+
+    /// The clear handle alone, from an O(1) lock hold; reading it afterwards needs no lock.
+    pub fn clear_epoch(&self) -> Option<ClearEpoch> {
+        let g = self.lock_as_worker()?;
+        Some(g.engine().clear_epoch_handle())
     }
 
     /// Parse thread: merges events (never with the terminal lock held). A `PwdReported`
@@ -358,26 +420,114 @@ impl DrawLockPolicy {
     }
 }
 
+/// What one capture read in its lock hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Captured {
+    /// Feeds counted when the rows were copied: the rows hold exactly these.
+    pub fed: u64,
+    /// What the `pre` closure reported (a selection sync); `false` for `|_| false`.
+    pub synced: bool,
+    /// The hold the caller meant to end was already replaced by a fresh one: nothing was ended,
+    /// run or captured, and the caller plans again.
+    pub kept: bool,
+    pub report: CaptureReport,
+}
+
+impl TerminalShared {
+    /// UI thread: `Frame::begin` under the lock, the fed count read in the same hold, then
+    /// `Pending::complete` with the lock released.
+    ///
+    /// `end_hold` is the start of the hold the refresh plan saw: it is ended under the lock only
+    /// if the mirror still carries that start, so a fresh hold the parse thread began since is
+    /// never cut short (that case returns [`Captured::kept`]); a hold already gone is not an error.
+    /// `pre` runs under the lock after the hold ended and before the capture, and its result is
+    /// returned as [`Captured::synced`]. `window_rows` is the widget's allocation; a frame that
+    /// follows the live grid has the engine's size whatever it says. A refused or kept capture
+    /// leaves `frame` untouched.
+    #[allow(clippy::too_many_arguments)]
+    pub fn capture_frame(
+        &self,
+        site: LockSite,
+        mode: LockMode,
+        frame: &mut Frame,
+        window_rows: u16,
+        end_hold: Option<Instant>,
+        now_ms: u64,
+        pre: impl FnOnce(&mut Term) -> bool,
+    ) -> TryLock<Result<Captured, CaptureError>> {
+        let begin = move |term: &mut Term| {
+            if let Some(seen) = end_hold {
+                match self.hold.held_since() {
+                    Some(start) if start == seen => term.end_sync_hold(),
+                    Some(_) => return Ok((self.fed_count(), false, None)),
+                    None => {}
+                }
+            }
+            let synced = pre(term);
+            let fed = self.fed_count();
+            let req = match term.engine().view_top() {
+                ViewTop::At(anchor) => ViewRequest::at(anchor, window_rows),
+                ViewTop::Follow => ViewRequest::follow(window_rows),
+            };
+            frame
+                .begin(term.engine_mut().frame_inputs(now_ms), req)
+                .map(|pending| (fed, synced, Some(pending)))
+        };
+        let attempt = match mode {
+            LockMode::Try(budget) => self.try_with_terminal_for(site, budget, begin),
+            LockMode::Block => self
+                .with_terminal(site, begin)
+                .map_or(TryLock::Refused, TryLock::Done),
+        };
+        match attempt {
+            TryLock::Done(Ok((fed, synced, pending))) => TryLock::Done(Ok(Captured {
+                fed,
+                synced,
+                kept: pending.is_none(),
+                report: pending.map(Pending::complete).unwrap_or_default(),
+            })),
+            TryLock::Done(Err(e)) => TryLock::Done(Err(e)),
+            TryLock::TimedOut => TryLock::TimedOut,
+            TryLock::Refused => TryLock::Refused,
+        }
+    }
+
+    /// Tests: the first half of [`TerminalShared::capture_frame`], so a test can look at the
+    /// lock between `begin` and `complete`.
+    #[doc(hidden)]
+    pub fn begin_for_test<'f>(&self, frame: &'f mut Frame, window_rows: u16) -> Pending<'f> {
+        self.with_terminal(LockSite::Other, |term| {
+            frame
+                .begin(
+                    term.engine_mut().frame_inputs(0),
+                    ViewRequest::follow(window_rows),
+                )
+                .expect("a test capture")
+        })
+        .expect("lock")
+    }
+}
+
 /// Holds the terminal mutex and the thread's [`InsideTerminalLock`].
 ///
 /// Fields drop in order: the mutex unlocks first, then the flag clears.
 /// Dropping the guard is a plain unlock.
 pub struct TermGuard<'a> {
-    guard: MutexGuard<'a, Terminal>,
+    guard: MutexGuard<'a, Term>,
     shared: &'a TerminalShared,
     _inside: InsideTerminalLock,
 }
 
 impl std::ops::Deref for TermGuard<'_> {
-    type Target = Terminal;
+    type Target = Term;
 
-    fn deref(&self) -> &Terminal {
+    fn deref(&self) -> &Term {
         &self.guard
     }
 }
 
 impl std::ops::DerefMut for TermGuard<'_> {
-    fn deref_mut(&mut self) -> &mut Terminal {
+    fn deref_mut(&mut self) -> &mut Term {
         &mut self.guard
     }
 }
@@ -397,10 +547,21 @@ impl TermGuard<'_> {
         self.shared.demand() > 0 || self.shared.feeder_waiting()
     }
 
-    /// Counts one feed of `bytes` bytes; call after each `feed` under this same guard.
-    pub fn note_fed(&self, bytes: usize) {
+    /// Counts one feed of `bytes` bytes and publishes mode 2026; call after each `feed` under
+    /// this same guard.
+    pub fn note_fed(&self, bytes: usize) -> HoldEdge {
         self.shared.fed.fetch_add(1, Ordering::AcqRel);
         self.shared.bytes.fetch_add(bytes as u64, Ordering::AcqRel);
+        self.publish_hold()
+    }
+
+    /// Copies the engine's mode 2026 into the mirror; call after anything that can feed, reset or
+    /// resize. `with_terminal` and `try_with_terminal_for` do it after their closure, `note_fed`
+    /// after a feed.
+    pub fn publish_hold(&self) -> HoldEdge {
+        self.shared
+            .hold
+            .observe(self.guard.sync_output(), Instant::now)
     }
 
     /// Feeding thread: unlocks with `unlock_fair` when `demand` is non-zero,
@@ -453,6 +614,7 @@ fn record_wait(site: LockSite, waited: Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::term::TermConfig;
 
     #[test]
     fn worker_turn_budget_is_the_draw_lock_budget() {
@@ -465,7 +627,13 @@ mod tests {
     /// `release` must hand over fairly exactly when the UI thread has announced demand.
     #[test]
     fn release_is_fair_only_under_demand() {
-        let s = TerminalShared::new(Terminal::without_scrollback(4, 10).expect("terminal"));
+        let s = TerminalShared::new(
+            Term::new(TermConfig {
+                scrollback_lines: 0,
+                ..TermConfig::test(4, 10)
+            })
+            .expect("term"),
+        );
         assert!(!s.wants_fair_unlock());
         s.demand.fetch_add(1, Ordering::AcqRel);
         assert!(s.wants_fair_unlock());
@@ -477,10 +645,11 @@ mod tests {
 #[cfg(test)]
 mod wake_tests {
     use super::*;
-    use tililix_vt::{Terminal, TerminalEvent};
+    use crate::events::TerminalEvent;
+    use crate::term::{Term, TermConfig};
 
     fn shared() -> Arc<TerminalShared> {
-        TerminalShared::new(Terminal::new(24, 80, 100).expect("terminal"))
+        TerminalShared::new(Term::new(TermConfig::test(24, 80)).expect("term"))
     }
 
     #[test]
@@ -605,11 +774,18 @@ mod wake_tests {
 #[cfg(test)]
 mod draw_lock_tests {
     use super::*;
+    use crate::term::TermConfig;
     use proptest::prelude::*;
     use std::sync::mpsc;
 
     fn shared() -> Arc<TerminalShared> {
-        TerminalShared::new(Terminal::without_scrollback(4, 10).expect("terminal"))
+        TerminalShared::new(
+            Term::new(TermConfig {
+                scrollback_lines: 0,
+                ..TermConfig::test(4, 10)
+            })
+            .expect("term"),
+        )
     }
 
     /// Runs `body` while another thread holds `s`'s lock; the holder lets go once `body` returned,
@@ -660,7 +836,7 @@ mod draw_lock_tests {
         let mut calls = 0;
         let outcome = s.try_with_terminal_for(LockSite::Draw, DRAW_LOCK_BUDGET, |t| {
             calls += 1;
-            t.rows()
+            t.engine().size().rows
         });
         assert_eq!(outcome, TryLock::Done(4));
         assert_eq!(calls, 1);
@@ -686,7 +862,7 @@ mod draw_lock_tests {
         let outcome = s.try_with_terminal_idle(|t| {
             calls += 1;
             assert_eq!(s.demand(), 0, "the idle try raised demand");
-            t.rows()
+            t.engine().size().rows
         });
         assert_eq!(outcome, TryLock::Done(4));
         assert_eq!(calls, 1);

@@ -4,7 +4,8 @@
 use std::hash::{Hash, Hasher};
 use std::time::Duration;
 
-use tililix_vt::snapshot::{SearchRun, SelectionSpan, Snapshot};
+use crate::compat::{SearchRun, Snapshot};
+use tililix_engine::readers::view::SelectionSpan;
 
 use crate::shader::inputs::PaneInputs;
 use crate::shader::library::{ShaderId, StackProgram};
@@ -408,9 +409,6 @@ pub struct AgeInputs {
     /// The last move's shift when known: new viewport offset − old offset (negative = toward
     /// history), so new row r shows what old row r + delta showed.
     pub scroll_delta: Option<i32>,
-    /// A background reflow re-laid rows this frame shows: changed cells moved, nothing was
-    /// written.
-    pub relayout: bool,
 }
 
 /// The shader half of a frame's params.
@@ -596,6 +594,9 @@ pub struct FrameKey {
     pub atlas_epoch: u32,
     pub grid: GridId,
     pub metrics: CellMetrics,
+    /// The viewport's `(offset, total)`: a scroll that leaves every row as it was still moves
+    /// the scrollbar and the shaders' scroll uniforms.
+    pub scroll: (u64, u64),
 }
 
 impl FrameKey {
@@ -616,6 +617,7 @@ impl FrameKey {
             atlas_epoch,
             grid,
             metrics,
+            scroll: scroll_of(snapshot),
         }
     }
 
@@ -637,8 +639,15 @@ impl FrameKey {
             atlas_epoch,
             grid,
             metrics,
+            scroll: scroll_of(snapshot),
         }
     }
+}
+
+/// The viewport numbers a frame key tracks.
+fn scroll_of(snapshot: &Snapshot) -> (u64, u64) {
+    let v = snapshot.viewport();
+    (v.offset, v.total)
 }
 
 /// A presentation texture of a pane's pool. `gl_name` is the GL texture object name.
@@ -1050,7 +1059,6 @@ mod tests {
                 paste_open: true,
                 viewport_moves: 9,
                 scroll_delta: Some(-2),
-                relayout: true,
             };
         }
         assert_eq!(

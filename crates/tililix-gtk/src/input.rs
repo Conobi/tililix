@@ -1,20 +1,10 @@
 //! Keyboard and mouse input: GDK events in, PTY bytes out, through the engine's encoders.
 //!
-//! The terminal's modes still come from libghostty (`probe`) until the engine owns the
-//! terminal; only the encoding is the engine's. Typed text reaches the key encoder only through
+//! The modes come from the pane's [`Term`] and the encoding is the engine's. Typed text reaches the key encoder only through
 //! `classify_typed_text`; text that holds a newline, carriage return or Tab is handed back as
 //! `KeyOutcome::Paste` for the widget's paste policy.
 
-#[cfg(test)]
-mod differential;
 mod keymap;
-mod probe;
-#[cfg(any(test, feature = "input-shadow"))]
-mod reference;
-#[cfg(any(test, feature = "input-shadow"))]
-mod reviewed;
-#[cfg(feature = "input-shadow")]
-mod shadow;
 #[cfg(test)]
 mod tests;
 mod text_flow;
@@ -26,9 +16,8 @@ use tililix_engine::input::{
     alternate_scroll, classify_typed_text, encode_key, encode_mouse, KeyAction, KeyError, KeyEvent,
     KeyText, Mods, MouseButton, MouseEvent, MouseGeometry, MouseKind, MouseState, TypedText,
 };
-use tililix_vt::{MouseAction, Terminal};
+use tililix_term::term::Term;
 
-use probe::ModeProbe;
 pub(crate) use text_flow::{commit_route, CommitRoute};
 
 /// Result of encoding a scroll wheel event.
@@ -38,6 +27,17 @@ pub enum ScrollAction {
     WriteBytes(Vec<u8>),
     /// Scroll the viewport by this many rows (no mouse tracking).
     ScrollViewport(isize),
+}
+
+/// A button transition the pointer handler reports to the program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    /// The button went down.
+    Press,
+    /// The button came up.
+    Release,
+    /// The pointer moved with the button down.
+    Motion,
 }
 
 /// What a key event amounts to.
@@ -52,16 +52,13 @@ pub enum KeyOutcome {
     Nothing,
 }
 
-/// Encodes GDK key and mouse events into PTY bytes. Owns the held-key set, the mouse state and
-/// the mode probe.
+/// Encodes GDK key and mouse events into PTY bytes. Owns the held-key set and the mouse state;
+/// the terminal modes are read from the `Term` each call is given.
 pub struct GhosttyInput {
     /// Hardware keycodes currently down, to tell a repeat from a press.
     pressed_keys: HashSet<u32>,
     /// The held buttons; motion reports the lowest one. The wheel never counts.
     mouse: MouseState,
-    probe: ModeProbe,
-    #[cfg(feature = "input-shadow")]
-    shadow: shadow::Shadow,
 }
 
 impl Default for GhosttyInput {
@@ -71,14 +68,11 @@ impl Default for GhosttyInput {
 }
 
 impl GhosttyInput {
-    /// Creates the input object, with its probe encoders.
+    /// Creates the input object with no key held.
     pub fn new() -> Self {
         Self {
             pressed_keys: HashSet::new(),
             mouse: MouseState::new(),
-            probe: ModeProbe::new(),
-            #[cfg(feature = "input-shadow")]
-            shadow: shadow::Shadow::new(),
         }
     }
 
@@ -95,7 +89,7 @@ impl GhosttyInput {
         state: gdk::ModifierType,
         commit: &str,
         composing: bool,
-        terminal: &Terminal,
+        terminal: &Term,
     ) -> KeyOutcome {
         let is_repeat = !self.pressed_keys.insert(keycode);
         let action = if is_repeat {
@@ -108,7 +102,7 @@ impl GhosttyInput {
         } else {
             Some(commit.to_owned())
         };
-        let outcome = self.encode_key_inner(
+        self.encode_key_inner(
             keyval,
             keycode,
             state,
@@ -116,12 +110,7 @@ impl GhosttyInput {
             action,
             text.as_deref(),
             composing,
-        );
-        #[cfg(feature = "input-shadow")]
-        self.shadow.key_press(
-            &outcome, keyval, keycode, state, commit, composing, terminal,
-        );
-        outcome
+        )
     }
 
     /// Encode a key-released event. Only produces output when the Kitty protocol asks for
@@ -132,7 +121,7 @@ impl GhosttyInput {
         keycode: u32,
         state: gdk::ModifierType,
         composing: bool,
-        terminal: &Terminal,
+        terminal: &Term,
     ) -> Option<Vec<u8>> {
         self.pressed_keys.remove(&keycode);
         let outcome = self.encode_key_inner(
@@ -144,14 +133,10 @@ impl GhosttyInput {
             None,
             composing,
         );
-        let bytes = match outcome {
+        match outcome {
             KeyOutcome::Bytes(bytes) => Some(bytes),
             KeyOutcome::Paste(_) | KeyOutcome::Nothing => None,
-        };
-        #[cfg(feature = "input-shadow")]
-        self.shadow
-            .key_release(&bytes, keyval, keycode, state, composing, terminal);
-        bytes
+        }
     }
 
     /// Encode a scroll wheel event.
@@ -165,7 +150,7 @@ impl GhosttyInput {
         dy: f64,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: &Terminal,
+        terminal: &Term,
         mouse_tracking: bool,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
@@ -185,23 +170,11 @@ impl GhosttyInput {
                 );
             }
         }
-        let action = if bytes.is_empty() {
+        if bytes.is_empty() {
             ScrollAction::ScrollViewport(rows)
         } else {
             ScrollAction::WriteBytes(bytes)
-        };
-        #[cfg(feature = "input-shadow")]
-        self.shadow.scroll(
-            &action,
-            dy,
-            position,
-            modifier,
-            terminal,
-            mouse_tracking,
-            screen_size,
-            cell_size,
-        );
-        action
+        }
     }
 
     /// Encode a mouse button press or release, which also marks the button held or released
@@ -214,7 +187,7 @@ impl GhosttyInput {
         action: MouseAction,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: &Terminal,
+        terminal: &Term,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) -> Option<Vec<u8>> {
@@ -224,27 +197,13 @@ impl GhosttyInput {
             MouseAction::Release => MouseKind::Release(button),
             MouseAction::Motion => MouseKind::Motion(Some(button)),
         };
-        let bytes = self.mouse_report(kind, position, modifier, terminal, screen_size, cell_size);
-        #[cfg(feature = "input-shadow")]
-        self.shadow.button(
-            &bytes,
-            gdk_button,
-            action,
-            position,
-            modifier,
-            terminal,
-            screen_size,
-            cell_size,
-        );
-        bytes
+        self.mouse_report(kind, position, modifier, terminal, screen_size, cell_size)
     }
 
     /// Marks `gdk_button` released without reporting it, for a release the program no longer
     /// tracks; a later motion must not report it held.
     pub fn forget_button(&mut self, gdk_button: u32) {
         self.mouse.forget(keymap::button_from_gdk(gdk_button));
-        #[cfg(feature = "input-shadow")]
-        self.shadow.forget(gdk_button);
     }
 
     /// Encode a mouse motion event, carrying the lowest button still held. `None` when nothing
@@ -254,22 +213,18 @@ impl GhosttyInput {
         &mut self,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: &Terminal,
+        terminal: &Term,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) -> Option<Vec<u8>> {
         let kind = MouseKind::Motion(self.mouse.lowest_held());
-        let bytes = self.mouse_report(kind, position, modifier, terminal, screen_size, cell_size);
-        #[cfg(feature = "input-shadow")]
-        self.shadow
-            .motion(&bytes, position, modifier, terminal, screen_size, cell_size);
-        bytes
+        self.mouse_report(kind, position, modifier, terminal, screen_size, cell_size)
     }
 
     /// The cursor keys a wheel turn of `lines` (negative is up) becomes under alternate scroll;
     /// `None` when the wheel should scroll the viewport or go to the program. At most 64 keys.
-    pub fn alternate_scroll_keys(&mut self, lines: isize, terminal: &Terminal) -> Option<Vec<u8>> {
-        let modes = self.probe.alt_scroll_modes(terminal);
+    pub fn alternate_scroll_keys(&mut self, lines: isize, terminal: &Term) -> Option<Vec<u8>> {
+        let modes = terminal.engine().alt_scroll_modes();
         let lines = i32::try_from(lines).unwrap_or(if lines < 0 { i32::MIN } else { i32::MAX });
         alternate_scroll(lines, modes).map(|keys| keys.as_slice().to_vec())
     }
@@ -281,12 +236,12 @@ impl GhosttyInput {
         keyval: gdk::Key,
         keycode: u32,
         state: gdk::ModifierType,
-        terminal: &Terminal,
+        terminal: &Term,
         action: KeyAction,
         text: Option<&str>,
         composing: bool,
     ) -> KeyOutcome {
-        let modes = self.probe.key_modes(terminal);
+        let modes = terminal.engine().key_modes();
         let mods = keymap::mods_from_gdk(state, keycode);
         let unshifted = keymap::unshifted_char(keyval);
         // Only a live press or repeat carries text, and a composing event never does: the
@@ -326,19 +281,19 @@ impl GhosttyInput {
         }
     }
 
-    /// Encodes one pointer event. The motion-dedup cell is forgotten first: the libghostty path
-    /// never deduplicated, and the switch keeps that.
+    /// Encodes one pointer event. The motion-dedup cell is forgotten first, so every
+    /// event is reported.
     fn mouse_report(
         &mut self,
         kind: MouseKind,
         position: (f64, f64),
         modifier: gdk::ModifierType,
-        terminal: &Terminal,
+        terminal: &Term,
         screen_size: (u32, u32),
         cell_size: (u32, u32),
     ) -> Option<Vec<u8>> {
         let geometry = MouseGeometry::new(screen_size.0, screen_size.1, cell_size.0, cell_size.1)?;
-        let modes = self.probe.mouse_modes(terminal);
+        let modes = terminal.engine().mouse_modes();
         self.mouse.reset();
         let event = MouseEvent {
             kind,

@@ -3,6 +3,9 @@
 
 #![allow(dead_code)]
 
+use tililix_engine::readers::view::SelectionSpan;
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::font::registry::GridHandle;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer};
@@ -13,8 +16,6 @@ use tililix_render::types::{
     HintStyle, RenderError, RenderedFrame, SearchColors, SrgbAlpha, StackStep, TargetId,
     UnfocusedEffects,
 };
-use tililix_vt::snapshot::{SearchCells, SelectionSpan, Snapshot};
-use tililix_vt::Terminal;
 
 use crate::font_common;
 use crate::golden_common::{self, Image};
@@ -36,10 +37,7 @@ pub const SELECTED_BG: [u8; 3] = [0xF2, 0xA5, 0x7E];
 
 /// Sets the resolved search cells, in screen-row spans, on `snap`.
 pub fn highlight(snap: &mut Snapshot, matches: &[SelectionSpan], selected: Option<SelectionSpan>) {
-    snap.set_search_cells(SearchCells {
-        spans: matches.to_vec(),
-        selected,
-    });
+    tililix_render::compat::testing::highlight(snap, matches, selected);
 }
 
 /// Three 1×1 Kitty images: red below the backgrounds over columns 0–1, green below the text
@@ -99,29 +97,30 @@ impl Fixture {
     }
 
     /// A terminal with the fixture's device cell size and the scheme default colours.
-    pub fn terminal(&self, rows: usize, cols: usize) -> Terminal {
-        self.scrollback_terminal(rows, cols, 0)
+    pub fn terminal(&self, rows: usize, cols: usize) -> Term {
+        Term::new(
+            rows,
+            cols,
+            (self.metrics.width, self.metrics.height),
+            FOREGROUND,
+            BACKGROUND,
+        )
     }
 
-    /// `terminal` keeping `scrollback` lines of history.
-    pub fn scrollback_terminal(&self, rows: usize, cols: usize, scrollback: usize) -> Terminal {
-        let mut term = if scrollback == 0 {
-            Terminal::without_scrollback(rows, cols)
-        } else {
-            Terminal::new(rows, cols, scrollback)
-        }
-        .expect("terminal");
-        term.set_cell_size(self.metrics.width, self.metrics.height);
-        let t = |c: [u8; 3]| (c[0], c[1], c[2]);
-        term.set_default_colors(t(FOREGROUND), t(BACKGROUND), None, &[]);
-        term
+    /// `terminal` keeping `scrollback` lines of history (the engine always keeps its own); Kitty graphics on.
+    pub fn scrollback_terminal(&self, rows: usize, cols: usize, _scrollback: usize) -> Term {
+        self.kitty_terminal(rows, cols)
     }
 
-    /// `terminal` with Kitty graphics enabled (1 MiB storage).
-    pub fn kitty_terminal(&self, rows: usize, cols: usize) -> Terminal {
-        let mut term = self.terminal(rows, cols);
-        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
-        term
+    /// `terminal` with Kitty graphics enabled.
+    pub fn kitty_terminal(&self, rows: usize, cols: usize) -> Term {
+        Term::with_kitty(
+            rows,
+            cols,
+            (self.metrics.width, self.metrics.height),
+            FOREGROUND,
+            BACKGROUND,
+        )
     }
 
     /// Grid exactly filling the surface, focused, cursor hidden, no inset, opaque background.
@@ -349,14 +348,10 @@ impl Fixture {
     }
 }
 
-/// Refreshes `snap` in place from `term` after feeding `bytes`, as the widget does each frame,
-/// so row generations advance instead of starting over.
-pub fn refresh(term: &mut Terminal, snap: &mut Snapshot, bytes: &[u8]) {
-    term.feed(bytes);
-    let render = term.render_handle();
-    let mut guard = render.lock();
-    term.begin_snapshot(&mut guard, snap);
-    guard.finish_snapshot(snap);
+/// Feeds `bytes`, then captures into `snap` in place as the widget does each frame, so row
+/// generations advance instead of starting over.
+pub fn refresh(term: &mut Term, snap: &mut Snapshot, bytes: &[u8]) {
+    term.refresh(snap, bytes);
 }
 
 /// Premultiplied RGBA at (x, y).

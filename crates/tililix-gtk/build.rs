@@ -28,9 +28,13 @@ fn main() {
     compile_catalogues();
 }
 
-/// Writes the normalised copy of every `resources/scalable/actions/*.svg`
-/// under `$OUT_DIR/icons/scalable/actions` and returns `$OUT_DIR/icons`.
+/// Keeps `$OUT_DIR/icons/scalable/actions` equal to the normalised copies of
+/// `resources/scalable/actions/*.svg` and returns `$OUT_DIR/icons`.
 ///
+/// A copy is written only when its bytes differ, and only copies whose source
+/// is gone are deleted. `compile_resources` asks cargo to watch every copy, so
+/// a copy rewritten during the run would look newer than the run itself and
+/// make every later cargo call rerun this script and rebuild the binary.
 /// The sources stay untouched. Panics, failing the build with the icon's
 /// name, on an SVG `symbolic_icons::normalise` refuses.
 fn normalise_symbolic_icons() -> PathBuf {
@@ -40,8 +44,8 @@ fn normalise_symbolic_icons() -> PathBuf {
     let src = Path::new("resources/scalable/actions");
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-changed=symbolic_icons.rs");
-    let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&out).expect("create normalised icon dir");
+    let mut kept = std::collections::HashSet::new();
     for entry in std::fs::read_dir(src).expect("read icon dir").flatten() {
         let path = entry.path();
         if path.extension().is_none_or(|e| e != "svg") {
@@ -50,7 +54,19 @@ fn normalise_symbolic_icons() -> PathBuf {
         let svg = std::fs::read_to_string(&path).expect("read icon");
         let fixed = symbolic_icons::normalise(&svg)
             .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
-        std::fs::write(out.join(entry.file_name()), fixed).expect("write icon");
+        let copy = out.join(entry.file_name());
+        if std::fs::read(&copy).ok().as_deref() != Some(fixed.as_bytes()) {
+            std::fs::write(&copy, fixed).expect("write icon");
+        }
+        kept.insert(entry.file_name());
+    }
+    for entry in std::fs::read_dir(&out)
+        .expect("read normalised icon dir")
+        .flatten()
+    {
+        if !kept.contains(&entry.file_name()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
     root
 }

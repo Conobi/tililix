@@ -20,6 +20,8 @@ use std::time::{Duration, Instant};
 use perf_common::{workloads, Usage};
 use tililix_core::bench::LockSite;
 use tililix_core::search::store::{Store, CHUNK_TARGET};
+use tililix_engine::storage::batch::{MaintainBudget, WorkRemaining};
+use tililix_engine::storage::{BlockCache, ScreenKey, WidthStep, DEFAULT_CACHE_BYTES};
 use tililix_pty::eventfd::EventFd;
 use tililix_pty::writer::{PtyWriter, WriteSignal};
 use tililix_pty::Launch;
@@ -28,8 +30,27 @@ use tililix_term::events::AppliedEvent;
 use tililix_term::maintainer::{Command, Config, Event, Hook, Maintainer};
 use tililix_term::parse::{ParseConfig, ParseIo, ParseThread};
 use tililix_term::shared::TerminalShared;
+use tililix_term::term::{Term, TermConfig};
 use tililix_term::wake::WakeSink;
-use tililix_vt::{CompressionStep, Terminal};
+
+/// A 24x80 pane keeping every line it is fed (the history budget's own byte cap aside).
+fn unlimited_term() -> Term {
+    Term::new(TermConfig {
+        scrollback_lines: usize::MAX,
+        ..TermConfig::test(24, 80)
+    })
+    .expect("term")
+}
+
+/// Runs the idle maintenance (compression, width scans) until it has nothing left.
+fn maintain_to_the_end(term: &mut Term) {
+    for _ in 0..80_000_000u32 {
+        if term.maintain(MaintainBudget::IDLE) == WorkRemaining::NONE {
+            return;
+        }
+    }
+    panic!("a pass that never ends");
+}
 
 /// Longest a measured wait may take.
 const DEADLINE: Duration = Duration::from_secs(1_800);
@@ -119,7 +140,7 @@ fn one_run(path: &str, with_maintainer: bool) -> Run {
     let launch = Launch::command(&argv, std::path::Path::new("/")).expect("cat resolves");
     let env: Vec<_> = std::env::vars_os().collect();
     let process = tililix_pty::spawn_pty(&launch, &env, 80, 24, 0, 0).expect("spawn");
-    let shared = TerminalShared::new(Terminal::new(24, 80, 0).expect("terminal"));
+    let shared = TerminalShared::new(unlimited_term());
     let maintainer = with_maintainer
         .then(|| Maintainer::spawn(shared.clone(), Box::new(|_: Event| {})).expect("maintainer"));
     let wakeup = Arc::new(EventFd::new().expect("eventfd"));
@@ -437,8 +458,8 @@ fn chunk_ratio_decode_and_seal_latency() {
 
 /// A terminal of `lines` lines of `kind` (history compressed), and the bytes
 /// the copy will hold for them (lowercase text, one `\n` per line).
-fn build(kind: Kind, lines: u64) -> (Terminal, u64) {
-    let mut term = Terminal::new(24, 80, 0).expect("terminal");
+fn build(kind: Kind, lines: u64) -> (Term, u64) {
+    let mut term = unlimited_term();
     let (mut rng, mut plain) = (0x2545_F491_4F6C_DD1Du64, 0u64);
     let mut chunk = String::with_capacity(5 << 20);
     let mut n = 0;
@@ -453,14 +474,8 @@ fn build(kind: Kind, lines: u64) -> (Terminal, u64) {
         }
         term.feed(chunk.as_bytes());
     }
-    for _ in 0..80_000_000u32 {
-        match term.compress_step() {
-            CompressionStep::Pending => {}
-            CompressionStep::Complete => return (term, plain),
-            CompressionStep::Unsupported => panic!("compression unsupported"),
-        }
-    }
-    panic!("a pass that never ends");
+    maintain_to_the_end(&mut term);
+    (term, plain)
 }
 
 /// Fills the copy of a history of `lines` lines, then runs a full query that matches nothing.
@@ -477,13 +492,23 @@ fn fill_and_query(kind: Kind, lines: u64) {
     let shared = TerminalShared::new(term);
     let (history_rows, kept_lines) = shared
         .with_terminal(LockSite::Other, |t| {
-            for _ in 0..10_000_000u32 {
-                let s = t.line_state().expect("state");
-                if s.index_ready {
-                    return (s.history_rows, s.end_line - s.first_line);
+            let e = t.engine_mut();
+            let snap = e.history_snapshot();
+            let st = e.screens().get(ScreenKey::Primary).history_state();
+            let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+            loop {
+                if let Ok(rc) = snap.total_rows(80, &mut cache) {
+                    if rc.exact {
+                        return (rc.rows, st.frozen_end.get() - st.first_line.get());
+                    }
                 }
+                snap.advance_widths(
+                    80,
+                    WidthStep {
+                        max_scan_bytes: 1 << 24,
+                    },
+                );
             }
-            panic!("the index never caught up");
         })
         .expect("lock");
     let (tx, rx) = mpsc::channel();
@@ -610,11 +635,6 @@ fn fill_and_query_30m_seq_lines() {
 fn edits_and_resizes_at_scale() {
     let (term, _) = build(Kind::Seq, 2_000_000);
     let shared = TerminalShared::new(term);
-    shared
-        .with_terminal(LockSite::Other, |t| {
-            while !t.line_state().expect("state").index_ready {}
-        })
-        .expect("lock");
     let m = Maintainer::spawn_with(
         shared.clone(),
         Box::new(|_: Event| {}),
@@ -660,22 +680,17 @@ fn edits_and_resizes_at_scale() {
             m.set_needle(b"zzzz-never-written".to_vec());
         });
     }
-    for (rows, cols) in [(24, 50), (10, 50), (30, 120), (24, 80)] {
+    for (rows, cols) in [(24_u16, 50_u16), (10, 50), (30, 120), (24, 80)] {
         step(&format!("resize to {rows}x{cols}"), &|| {
             shared
                 .with_terminal(LockSite::Other, |t| t.resize(rows, cols).expect("resize"))
                 .expect("lock");
         });
     }
-    step("lazy reflow to its end", &|| loop {
-        let pending = shared
-            .with_terminal(LockSite::Other, |t| {
-                t.reflow_step(2_000, 6).expect("step").pending
-            })
+    step("idle maintenance to its end", &|| {
+        shared
+            .with_terminal(LockSite::Other, maintain_to_the_end)
             .expect("lock");
-        if !pending {
-            break;
-        }
     });
     drop(m);
 }
@@ -687,9 +702,16 @@ fn edits_and_resizes_at_scale() {
 #[ignore = "100 panes; run alone in release"]
 fn a_hundred_panes_idle_rss_and_simultaneous_flood() {
     let (rss0, threads0) = (rss_kib(), thread_count());
-    let panes: Vec<(Arc<TerminalShared>, Maintainer)> = (0..100)
-        .map(|_| {
-            let shared = TerminalShared::new(Terminal::new(24, 80, 0).expect("terminal"));
+    let terms: Vec<Arc<TerminalShared>> = (0..100)
+        .map(|_| TerminalShared::new(unlimited_term()))
+        .collect();
+    println!(
+        "  of which the 100 terminals alone: RSS +{} KiB",
+        rss_kib().saturating_sub(rss0)
+    );
+    let panes: Vec<(Arc<TerminalShared>, Maintainer)> = terms
+        .into_iter()
+        .map(|shared| {
             let m = Maintainer::spawn(shared.clone(), Box::new(|_: Event| {})).expect("maintainer");
             (shared, m)
         })

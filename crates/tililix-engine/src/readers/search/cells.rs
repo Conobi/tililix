@@ -127,7 +127,7 @@ impl Frame {
     }
 
     /// Whether the cell is hidden: SGR 8, or the spacer of a hidden wide character.
-    fn concealed(&self, row: usize, col: usize) -> bool {
+    pub(super) fn concealed(&self, row: usize, col: usize) -> bool {
         let Some(cells) = self.rows.get(row).map(|r| r.cells()) else {
             return false;
         };

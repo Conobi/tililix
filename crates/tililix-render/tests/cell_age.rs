@@ -15,11 +15,11 @@ use fixture::{near, opaque, px, refresh, Fixture};
 use gl_runner::GlRunner;
 use scene_common::{run_scene, SceneId, SceneRenderer};
 use shaded::{at, inline, library_with, steps, Chain};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{CauseSet, CellCause, StackStep};
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 /// The text picture as it is: reads nothing of the grid.
 const PLAIN: &str = "#pragma tililix
@@ -360,7 +360,7 @@ fn cell_age_upload_bytes() {
         runner.set_shader(shader);
         runner.begin_scene(2, 50, 200);
         runner.begin_scene(1, 50, 200);
-        let mut term = Terminal::new(50, 200, 1000).expect("terminal");
+        let mut term = Term::new(50, 200, (8, 16), [0xcd, 0xd6, 0xf4], [0x1e, 0x1e, 0x2e]);
         let mut snap = Snapshot::new();
         let mut lines = Vec::new();
         for i in 0..60 {

@@ -265,28 +265,9 @@ pub(super) fn button_from_gdk(button: u32) -> MouseButton {
     }
 }
 
-/// Serialises the tests that name a Unicode keyval (`0x01xxxxxx`): GDK builds that name in one
-/// shared buffer, so two threads naming such keyvals race. The app names keys on one thread.
-#[cfg(test)]
-pub(super) fn unicode_name_guard() -> std::sync::MutexGuard<'static, ()> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    LOCK.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// A keyval from its raw number, for tests that walk the whole range.
-#[cfg(test)]
-pub(super) fn raw_key(raw: u32) -> gdk::Key {
-    glib::Value::from(raw)
-        .get::<gdk::Key>()
-        .expect("a keyval is a u32 value")
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::reference;
     use super::*;
-    use tililix_vt::ffi;
 
     /// The host reports Caps Lock but never Num Lock: GDK has no portable Num Lock mask (Mod2 (bit 4) is
     /// only conventionally it), and the libghostty path never sent bit 128 either.
@@ -301,66 +282,6 @@ mod tests {
             mods_from_gdk(gdk::ModifierType::from_bits_retain(1 << 4), 0),
             Mods::default()
         );
-    }
-
-    /// Hardware keycodes the old mapping refines: the numpad, the right-hand modifiers, and
-    /// ones it ignores.
-    const KEYCODES: [u32; 12] = [0, 38, 62, 63, 79, 87, 104, 105, 106, 108, 125, 134];
-
-    /// Catches: any wrong row in `NAMED`, `KEYCODES` or `by_name`.
-    #[test]
-    fn every_keyval_and_keycode_maps_like_the_reference() {
-        let _guard = unicode_name_guard();
-        let samples = [0x100_65e5, 0x100_1f600, 0xff_ffff];
-        for raw in (0..0x1_0000u32).chain(samples) {
-            let keyval = raw_key(raw);
-            for keycode in KEYCODES {
-                let old = reference::refine_key_with_keycode(
-                    reference::gdk_keyval_to_ghostty(keyval),
-                    keycode,
-                );
-                assert_eq!(
-                    key_from_gdk(keyval, keycode) as i32,
-                    old,
-                    "keyval {raw:#x} keycode {keycode}"
-                );
-            }
-            assert_eq!(
-                unshifted_char(keyval).map_or(0, u32::from),
-                reference::unshifted_codepoint(keyval),
-                "unshifted of keyval {raw:#x}"
-            );
-            assert_eq!(
-                keyval_text(keyval),
-                reference::keyval_text(keyval),
-                "text of {raw:#x}"
-            );
-        }
-    }
-
-    #[test]
-    fn every_modifier_state_maps_like_the_reference() {
-        let flags = [
-            gdk::ModifierType::SHIFT_MASK,
-            gdk::ModifierType::CONTROL_MASK,
-            gdk::ModifierType::ALT_MASK,
-            gdk::ModifierType::SUPER_MASK,
-            gdk::ModifierType::LOCK_MASK,
-        ];
-        for bits in 0..32u32 {
-            let state = flags
-                .iter()
-                .enumerate()
-                .filter(|(i, _)| bits >> i & 1 == 1)
-                .fold(gdk::ModifierType::empty(), |all, (_, flag)| all | *flag);
-            for keycode in KEYCODES {
-                assert_eq!(
-                    u32::from(mods_from_gdk(state, keycode).bits()),
-                    u32::from(reference::gdk_mods_to_ghostty(state, keycode)),
-                    "state {state:?} keycode {keycode}"
-                );
-            }
-        }
     }
 
     #[test]
@@ -387,13 +308,5 @@ mod tests {
                 "{gdk_button}"
             );
         }
-    }
-
-    #[test]
-    fn the_engine_key_numbers_are_libghostty_s() {
-        assert_eq!(Key::Unidentified as i32, ffi::GHOSTTY_KEY_UNIDENTIFIED);
-        assert_eq!(Key::ArrowUp as i32, ffi::GHOSTTY_KEY_ARROW_UP);
-        assert_eq!(Key::NumpadEnter as i32, ffi::GHOSTTY_KEY_NUMPAD_ENTER);
-        assert_eq!(Key::F24 as i32, ffi::GHOSTTY_KEY_F24);
     }
 }

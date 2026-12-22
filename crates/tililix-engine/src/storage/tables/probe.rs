@@ -72,10 +72,11 @@ pub(crate) struct ProbeTable {
 }
 
 impl ProbeTable {
-    /// An empty table of the minimum size.
+    /// An empty table that behaves as one of the minimum size and allocates its slots on the first
+    /// [`fill`](Self::fill), so a pane that never styles, clusters or links holds none.
     pub(crate) fn new() -> ProbeTable {
         ProbeTable {
-            slots: vec![Slot::default(); MIN_SLOTS],
+            slots: Vec::new(),
             len: 0,
         }
     }
@@ -86,7 +87,7 @@ impl ProbeTable {
         self.len
     }
 
-    /// Slots held, for byte accounting.
+    /// Slots held, for byte accounting: 0 until the first fill.
     pub(crate) fn slots_len(&self) -> usize {
         self.slots.len()
     }
@@ -103,6 +104,10 @@ impl ProbeTable {
     // Inlined: it is the hot lookup of every SGR change, and `eq` is a closure the call site knows.
     #[inline(always)]
     pub(crate) fn probe(&self, hash: u64, mut eq: impl FnMut(u32) -> bool) -> Probe {
+        if self.slots.is_empty() {
+            // Nothing stored yet: the first fill allocates `MIN_SLOTS`, whose mask this slot is for.
+            return Probe::Vacant((hash as usize) & MIN_SLOTS.wrapping_sub(1));
+        }
         let mask = self.slots.len().wrapping_sub(1);
         let home = (hash as usize) & mask;
         let tag = tag_of(hash);
@@ -132,6 +137,9 @@ impl ProbeTable {
 
     /// Stores `id` in the `slot` a `Vacant` probe of `hash` returned, with nothing inserted since.
     pub(crate) fn fill(&mut self, slot: usize, hash: u64, id: u32) {
+        if self.slots.is_empty() {
+            self.slots.resize(MIN_SLOTS, Slot::default());
+        }
         if let Some(s) = self.slots.get_mut(slot) {
             debug_assert_eq!(s.tag, 0, "fill of an occupied slot");
             *s = Slot {
@@ -142,10 +150,9 @@ impl ProbeTable {
         }
     }
 
-    /// Forgets every id and returns to the minimum size.
+    /// Forgets every id and returns to the unallocated state.
     pub(crate) fn clear(&mut self) {
-        self.slots.clear();
-        self.slots.resize(MIN_SLOTS, Slot::default());
+        self.slots = Vec::new();
         self.len = 0;
     }
 
@@ -312,13 +319,51 @@ mod tests {
     #[test]
     fn capacity_starts_at_64_and_doubles_at_half_load() {
         let mut t = ProbeTable::new();
+        assert_eq!(
+            t.slots_len(),
+            0,
+            "nothing is allocated before the first fill"
+        );
+        put(&mut t, 7, 0);
         assert_eq!(t.slots_len(), 64);
-        for key in 0..32_u32 {
+        for key in 1..32_u32 {
             assert!(!t.wants_growth(), "{key} entries of 64 slots");
             put(&mut t, u64::from(key) << 40 | u64::from(key * 2), key);
         }
         assert!(!t.wants_growth(), "exactly half is not over half");
         put(&mut t, 0x77 << 40 | 1, 99);
         assert!(t.wants_growth());
+    }
+
+    #[test]
+    fn the_first_probe_of_an_unallocated_table_matches_a_fresh_64_slot_one() {
+        let lazy = ProbeTable::new();
+        assert_eq!(lazy.slots_len(), 0);
+        let eager = ProbeTable {
+            slots: vec![Slot::default(); MIN_SLOTS],
+            len: 0,
+        };
+        for hash in [0_u64, 1, 63, 64, 0xdead_beef_u64, u64::MAX] {
+            assert_eq!(
+                lazy.probe(hash, |_| true),
+                eager.probe(hash, |_| true),
+                "hash {hash:#x}"
+            );
+            assert_eq!(lazy.find(hash, |_| true), None);
+        }
+        let mut t = ProbeTable::new();
+        let Probe::Vacant(slot) = t.probe(0x1234, |_| true) else {
+            panic!("an empty table is vacant");
+        };
+        t.fill(slot, 0x1234, 9);
+        assert_eq!(
+            t.slots_len(),
+            64,
+            "the first fill allocates the minimum size"
+        );
+        assert_eq!(t.find(0x1234, |id| id == 9), Some(9));
+        t.clear();
+        assert_eq!(t.slots_len(), 0);
+        assert_eq!(t.find(0x1234, |id| id == 9), None);
     }
 }

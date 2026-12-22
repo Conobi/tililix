@@ -91,6 +91,20 @@ impl LocalProcess {
         })
     }
 
+    /// Who holds the PTY's foreground, telling "the shell at its prompt" from
+    /// "cannot be read" (the child exited, or the PTY has no foreground group),
+    /// which [`Self::foreground_job`] folds into `None`.
+    pub fn foreground_state(&self) -> ForegroundState {
+        match crate::ffi::foreground_pgrp(self.master_fd.as_fd()) {
+            None => ForegroundState::Unreadable,
+            Some(pgid) if pgid == self.child_pid => ForegroundState::Shell,
+            Some(pgid) => ForegroundState::Job(ForegroundJob {
+                pgid,
+                name: process_name(pgid),
+            }),
+        }
+    }
+
     /// The command name of the child itself (`/proc/<pid>/comm`), which follows an `exec`:
     /// `sh -c 'exec sleep 30'` reads `sleep` once it ran. `None` once the child is gone.
     pub fn child_name(&self) -> Option<String> {
@@ -192,6 +206,17 @@ pub struct ForegroundJob {
     /// The group leader's command name (`/proc/<pgid>/comm`, at most 15
     /// bytes); `None` when `/proc` does not show it.
     pub name: Option<String>,
+}
+
+/// The PTY's foreground, as [`LocalProcess::foreground_state`] reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForegroundState {
+    /// The pane's own process holds it: a shell at its prompt.
+    Shell,
+    /// Another job holds it.
+    Job(ForegroundJob),
+    /// The foreground group cannot be read.
+    Unreadable,
 }
 
 /// The command name of `pid` from `/proc/<pid>/comm`, without its newline.
@@ -388,7 +413,7 @@ mod tests {
     /// An exited, reaped child has no directory to report.
     #[test]
     fn cwd_is_none_once_the_child_is_gone() {
-        let process = spawn_argv(&["/bin/true"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exit 0"]);
         process.wait().expect("child exits");
         assert_eq!(process.cwd(), None);
     }
@@ -400,7 +425,7 @@ mod tests {
     /// handle; without the `Drop` reap it would linger well past the test.
     #[test]
     fn drop_hangs_up_and_reaps_the_child() {
-        let process = spawn_argv(&["/bin/sleep", "60"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exec sleep 60"]);
         let pid = process.child_pid();
 
         assert!(pid_exists(pid), "child should be alive before drop");
@@ -452,7 +477,7 @@ mod tests {
     /// writer holding [`LocalProcess::master`] keeps the fd open until it drops.
     #[test]
     fn the_master_outlives_the_process_while_shared() {
-        let process = spawn_argv(&["/bin/sleep", "5"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exec sleep 5"]);
         let master = process.master();
         assert_eq!(Arc::strong_count(&master), 2);
         drop(process);
@@ -474,7 +499,7 @@ mod tests {
     #[test]
     fn the_master_is_non_blocking() {
         use std::io::Read;
-        let process = spawn_argv(&["/bin/sleep", "5"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exec sleep 5"]);
         let mut master = std::fs::File::from(process.master().try_clone().expect("dup the master"));
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -530,7 +555,7 @@ mod tests {
 
     #[test]
     fn a_gone_child_runs_no_job() {
-        let process = spawn_argv(&["/bin/true"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exit 0"]);
         process.wait().expect("child exits");
         assert_eq!(process.foreground_job(), None);
     }
@@ -564,7 +589,7 @@ mod tests {
     /// A reaped child's pid may be reused: neither `kill` nor drop may signal it again.
     #[test]
     fn a_reaped_child_is_never_signalled() {
-        let process = spawn_argv(&["/bin/true"]);
+        let process = spawn_argv(&["/bin/sh", "-c", "exit 0"]);
         process.wait().expect("child exits");
         assert!(process.kill(libc::SIGTERM).is_err());
         assert!(process.is_reaped());

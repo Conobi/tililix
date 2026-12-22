@@ -5,6 +5,7 @@
 mod font_common;
 
 use criterion::{criterion_group, criterion_main, Criterion};
+use tililix_render::compat::testing::Term;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer};
 use tililix_render::gl::GlApi;
@@ -13,7 +14,6 @@ use tililix_render::types::{
     CursorStyle, FontRenderOptions, FontSpec, FrameParams, SearchColors, SrgbAlpha,
     UnfocusedEffects,
 };
-use tililix_vt::Terminal;
 
 /// 50 rows of a 200-column code line with ligature pairs.
 fn screen() -> Vec<u8> {
@@ -33,7 +33,7 @@ fn frames(c: &mut Criterion) {
     let grid = fonts.acquire(&spec).expect("bundled font");
     let m = fonts.metrics(&grid);
     let feature_set = fonts.intern_features(&grid, &[], true);
-    let mut term = Terminal::without_scrollback(50, 200).expect("terminal");
+    let mut term = Term::new(50, 200, (8, 16), [0xcd, 0xd6, 0xf4], [0x1e, 0x1e, 0x2e]);
     term.feed(&screen());
     let snap = term.snapshot();
     let mut params = FrameParams {

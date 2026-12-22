@@ -9,12 +9,15 @@ description = "Per-pane terminal runtime for Tililix: lock, parse thread, events
 
 [dependencies]
 tililix-vt = { path = "../tililix-vt" }
+tililix-engine = { path = "../tililix-engine" }
 tililix-pty = { path = "../tililix-pty" }
 tililix-core = { path = "../tililix-core" }
 parking_lot = { workspace = true }
 log = { workspace = true }
 zstd = { workspace = true }
 memchr = "2.8"
+libc = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
 
 [features]
 # Times UI-thread lock waits for the bench kit. Off by default: a default
@@ -22,9 +25,12 @@ memchr = "2.8"
 bench = []
 # Lets tests reach into the search maintainer's thread (corrupt a chunk, dump the copy, panic it).
 test-hooks = ["tililix-core/test-hooks"]
+# Exposes `kitty_host::testing` (a recording `RequestPort`) to other crates' tests.
+testing = []
 
 [dev-dependencies]
-tililix-term = { path = ".", features = ["test-hooks"] }
+tililix-term = { path = ".", features = ["test-hooks", "testing"] }
 tililix-core = { path = "../tililix-core", features = ["test-hooks"] }
+tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 png = { workspace = true }
 proptest = "1"

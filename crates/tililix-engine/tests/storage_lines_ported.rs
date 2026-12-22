@@ -229,20 +229,26 @@ fn locate_bytes_agrees_with_row_line_and_lines_rows() {
         RowSpan::PRUNED
     );
 
-    // a tiny scan budget stops early; a larger one completes with the same cell
+    // a tiny scan budget stops early, after the first offset (a call always places one, so a
+    // resume loop ends); a larger one completes with the same cell
     let mut one = Vec::new();
     let early = snap
         .locate(
             80,
             line,
-            &[131],
+            &[131, 132],
             &LocateLimits { max_scan_bytes: 1 },
             &mut cache(),
             &mut one,
         )
         .unwrap();
     assert!(!early.complete);
-    assert_eq!(early.located, 0);
+    assert_eq!(early.located, 1);
+    assert_eq!(
+        one,
+        [at(start + 1, 51)],
+        "the first offset is placed whatever it costs"
+    );
     one.clear();
     let rest = snap
         .locate(

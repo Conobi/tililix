@@ -4,13 +4,14 @@
 mod age_inputs;
 mod animation;
 mod clipboard;
-mod compression;
 mod controllers;
 mod draw;
 mod focus;
 mod ime;
 mod keys;
+mod kitty;
 mod links;
+mod maintain;
 mod paste;
 mod pointer;
 mod pty_io;
@@ -20,14 +21,19 @@ mod search_cells;
 mod selection;
 mod visibility;
 
-#[cfg(test)]
-pub(super) use links::WALK_CAP;
 pub(crate) use search::SearchUi;
+#[cfg(test)]
+pub(super) use tililix_engine::readers::links::WALK_CAP;
+
+#[cfg(test)]
+pub(super) use controllers::GridSize;
+#[cfg(test)]
+pub(super) use draw::Refresh;
 
 use animation::AnimationState;
-use compression::CompressionState;
 use draw::FrameState;
 use focus::FocusState;
+use maintain::MaintainState;
 use pty_io::PaneIo;
 use selection::SelectionState;
 use visibility::VisibilityState;
@@ -42,13 +48,14 @@ use glib::subclass::Signal;
 use gtk4::prelude::*;
 use gtk4::subclass::prelude::*;
 
-use tililix_vt::{enable_kitty_graphics, install_png_decoder, Terminal};
+use tililix_engine::engine::DefaultColours;
+use tililix_engine::graphics::request::FileMediums;
+use tililix_term::term::{Term, TermConfig};
 
 use crate::input::GhosttyInput;
-use std::time::Duration;
 use tililix_core::bench::LockSite;
 use tililix_core::CursorStyle;
-use tililix_term::shared::{TerminalShared, TryLock};
+use tililix_term::shared::TerminalShared;
 
 thread_local! {
     /// What the next terminal's child runs and the pane number exported to
@@ -62,16 +69,14 @@ thread_local! {
     pub(crate) static PROFILE_CURSOR_STYLE: StdRefCell<Option<CursorStyle>> = const { StdRefCell::new(None) };
     /// Profile scrollback lines, consumed by `constructed()`.
     pub(crate) static PROFILE_SCROLLBACK: StdRefCell<Option<usize>> = const { StdRefCell::new(None) };
+    /// Profile `kitty_file_mediums`, consumed by `start_pty_io()`.
+    pub(crate) static PROFILE_KITTY_FILE_MEDIUMS: StdRefCell<Option<bool>> = const { StdRefCell::new(None) };
 }
 
 /// Initial terminal rows.
 const INITIAL_ROWS: usize = 24;
 /// Initial terminal columns.
 const INITIAL_COLS: usize = 80;
-
-/// Kitty image storage per screen, in bytes: Ghostty's default
-/// `image-storage-limit`.
-const KITTY_IMAGE_STORAGE_BYTES: u64 = 320 * 1000 * 1000;
 
 /// Selection overlay RGBA in `0..=1` until the pane's accent is resynced.
 const DEFAULT_SELECTION_COLOR: (f64, f64, f64, f64) = (0.4, 0.6, 1.0, 0.3);
@@ -96,12 +101,14 @@ pub struct TerminalWidget {
     pub(super) vis: VisibilityState,
     /// The Kitty animation timer and the clock it ticks on.
     pub(super) anim: AnimationState,
-    /// The idle scrollback compression timer and its gate.
-    pub(super) comp: CompressionState,
+    /// The idle history maintenance timer.
+    pub(super) maint: MaintainState,
     /// The input method, its preedit and the text it commits.
     pub(super) ime: ime::ImState,
     /// Programs' clipboard requests: the terminal's switches and the dialogs.
     pub(super) clip: clipboard::ClipboardState,
+    /// The pane's Kitty host and the foreground guard of its clipboard reads.
+    pub(super) kitty: kitty::KittyState,
     /// Cell-age inputs: the last typed key, the paste window, viewport moves.
     pub(super) age: age_inputs::AgeInputState,
     /// The find card's state and the pane's search maintainer handle.
@@ -151,7 +158,7 @@ pub struct TerminalWidget {
     pub(super) config_unfocused_text_transparency: Cell<f64>,
     /// Cached unfocused text desaturation from appearance config.
     pub(super) config_unfocused_text_desaturation: Cell<f64>,
-    /// GtkAdjustment driving the scrollbar, synced from terminal.scrollbar_state().
+    /// GtkAdjustment driving the scrollbar, synced from the displayed frame's viewport.
     pub(super) scroll_adjustment: gtk4::Adjustment,
     /// True while programmatically updating the adjustment (suppresses value-changed handler).
     is_programmatic_scroll: Cell<bool>,
@@ -192,9 +199,10 @@ impl Default for TerminalWidget {
             focus: FocusState::default(),
             vis: VisibilityState::default(),
             anim: AnimationState::default(),
-            comp: CompressionState::default(),
+            maint: MaintainState::default(),
             ime: ime::ImState::default(),
             clip: clipboard::ClipboardState::default(),
+            kitty: kitty::KittyState::default(),
             age: age_inputs::AgeInputState::default(),
             search: search::SearchState::default(),
             input: RefCell::new(None),
@@ -294,13 +302,6 @@ impl ObjectImpl for TerminalWidget {
 
         let widget = self.obj();
 
-        // --- Install the PNG decoder (process-global, once) ---
-        use std::sync::Once;
-        static PNG_DECODER_INIT: Once = Once::new();
-        PNG_DECODER_INIT.call_once(|| {
-            install_png_decoder();
-        });
-
         // Read per-profile overrides seeded by create_terminal().
         let defaults = tililix_core::Profile::default();
         // Seeded by `create_terminal`, which then applies the whole profile
@@ -327,18 +328,27 @@ impl ObjectImpl for TerminalWidget {
             ..crate::font_request::FontRequest::default()
         };
 
-        // --- Create the VT terminal ---
-        let mut terminal = Terminal::new(INITIAL_ROWS, INITIAL_COLS, scrollback)
-            .expect("libghostty-vt terminal creation should succeed");
-        self.attach_clipboard(terminal.clipboard_shared());
-
-        // Enable Kitty graphics: all transmission mediums.
-        if let Err(e) = enable_kitty_graphics(&mut terminal, KITTY_IMAGE_STORAGE_BYTES) {
-            log::warn!("Kitty graphics left disabled: {e}");
-        }
-
-        // The profile's cursor, also the one DECSCUSR 0 restores.
-        super::appearance::write_profile_cursor(&mut terminal, cursor_style);
+        // --- Create the terminal ---
+        let terminal = Term::new(TermConfig {
+            rows: INITIAL_ROWS as u16,
+            cols: INITIAL_COLS as u16,
+            scrollback_lines: scrollback,
+            terminfo_name: tililix_pty::terminfo::choose_term().to_owned(),
+            xtversion: tililix_core::version::xtversion(),
+            focused: self.is_focused_pane(),
+            cursor: super::appearance::profile_cursor(cursor_style),
+            clipboard: tililix_term::kitty_host::engine_policy(&clipboard::current_config()),
+            graphics: Some(
+                tililix_term::kitty_host::graphics_config()
+                    .expect("the Kitty graphics limits are within the engine's ceilings"),
+            ),
+            file_mediums: FileMediums::Off,
+            cell_px: (0, 0),
+            // The profile's colours arrive with `apply_profile_scheme` in `create_terminal`.
+            colours: DefaultColours::default(),
+            seed: None,
+        })
+        .expect("the engine accepts the initial pane configuration");
         self.applied_cursor_style.set(Some(cursor_style));
 
         // VT color overrides are set by apply_profile_scheme in
@@ -346,9 +356,6 @@ impl ObjectImpl for TerminalWidget {
 
         // --- Create the input encoder ---
         let input = GhosttyInput::new();
-
-        // Focus edges before this point found no terminal to tell.
-        terminal.set_focused(self.is_focused_pane());
 
         // The terminal is shared first: the PTY side's parse thread holds it.
         *self.shared.borrow_mut() = Some(TerminalShared::new(terminal));
@@ -383,7 +390,7 @@ impl ObjectImpl for TerminalWidget {
         // A closing pane's dialogs go with it, before anything they could act on.
         self.close_clipboard_dialogs();
         self.stop_animation_timer();
-        self.stop_compression_timer();
+        self.stop_maintain_timer();
         self.stop_title_refresh();
         self.stop_cursor_blink();
         self.forget_shader();
@@ -431,7 +438,7 @@ impl TerminalWidget {
     pub(super) fn with_terminal<T>(
         &self,
         site: LockSite,
-        f: impl FnOnce(&mut Terminal) -> T,
+        f: impl FnOnce(&mut Term) -> T,
     ) -> Option<T> {
         let shared = self.shared.borrow().clone()?;
         shared.with_terminal(site, f)
@@ -447,31 +454,5 @@ impl TerminalWidget {
     #[cfg(test)]
     pub(in crate::terminal_widget) fn drop_terminal_for_test(&self) {
         self.shared.borrow_mut().take();
-    }
-
-    /// [`Self::with_terminal`] that gives up after `budget` (`TimedOut`);
-    /// `Refused` once the terminal is gone or when nested. Same rules for `f`.
-    pub(super) fn try_with_terminal_for<T>(
-        &self,
-        site: LockSite,
-        budget: Duration,
-        f: impl FnOnce(&mut Terminal) -> T,
-    ) -> TryLock<T> {
-        let Some(shared) = self.shared.borrow().clone() else {
-            return TryLock::Refused;
-        };
-        shared.try_with_terminal_for(site, budget, f)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::KITTY_IMAGE_STORAGE_BYTES;
-
-    // The only path that builds the terminal is display-gated, so the
-    // contract is pinned on the constant.
-    #[test]
-    fn kitty_storage_matches_ghosttys_default() {
-        assert_eq!(KITTY_IMAGE_STORAGE_BYTES, 320_000_000);
     }
 }

@@ -8,6 +8,7 @@ use super::visibility_tests::{
 use super::*;
 use glib::prelude::ObjectExt;
 use std::collections::HashSet;
+use tililix_engine::storage::ScreenKey;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -33,8 +34,9 @@ fn extra_frame(gap_ms: u32) -> Vec<u8> {
 /// The first pixel of image 1 in the pane's snapshot.
 fn shown_pixel(pane: &TerminalWidget) -> Option<[u8; 4]> {
     let snap = pane.imp().snapshot();
-    let image = snap.kitty().images.get(&1)?;
-    Some([image.rgba[0], image.rgba[1], image.rgba[2], image.rgba[3]])
+    let image = snap.kitty().images.iter().find(|i| i.id.get() == 1)?;
+    let px = &image.rgba.bytes;
+    Some([px[0], px[1], px[2], px[3]])
 }
 
 /// The front pane of a fresh window, animation fed and its timer armed.
@@ -416,11 +418,10 @@ fn animation_equal_generation_on_another_screen_kicks() {
     // Settle: the first refresh costs one kick and one tick, then nothing moves.
     await_frame(&pane);
     drain_idle();
-    let seen = pane
-        .imp()
-        .snapshot()
-        .kitty_stamp()
-        .expect("kitty graphics are on");
+    let seen = {
+        let snap = pane.imp().snapshot();
+        (snap.kitty().screen, snap.kitty_generation())
+    };
     pane.imp().set_animation_last_tick_for_test(Some(seen));
 
     // The same generation on the same screen is our own tick's: no kick.
@@ -435,13 +436,13 @@ fn animation_equal_generation_on_another_screen_kicks() {
     );
 
     // The same number on the other screen is another storage's: it must kick.
-    let other = tililix_vt::StorageStamp {
-        screen: match seen.screen {
-            tililix_vt::snapshot::ScreenKey::Primary => tililix_vt::snapshot::ScreenKey::Alternate,
-            tililix_vt::snapshot::ScreenKey::Alternate => tililix_vt::snapshot::ScreenKey::Primary,
+    let other = (
+        match seen.0 {
+            ScreenKey::Primary => ScreenKey::Alternate,
+            ScreenKey::Alternate => ScreenKey::Primary,
         },
-        generation: seen.generation,
-    };
+        seen.1,
+    );
     pane.imp().consider_animation_kick(Some(other));
     assert!(
         pump_until(WAIT, || pane.imp().animation_kicks() > kicks),

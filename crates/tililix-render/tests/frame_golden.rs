@@ -11,11 +11,11 @@ use fixture::{
     FOREGROUND, KITTY_LAYERS, MATCH_BG, SELECTED_BG,
 };
 use golden_common::Image;
+use tililix_render::compat::Snapshot;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{
     CursorStyle, FrameParams, PreeditOverlay, PreeditOverlayCell, SrgbAlpha, UnfocusedEffects,
 };
-use tililix_vt::snapshot::Snapshot;
 
 /// Large enough to show ligature shapes, small enough for tiny PNGs.
 const POINTS: f64 = 14.0;
@@ -79,6 +79,28 @@ fn max_luma(fx: &Fixture, img: &Image, col: u32) -> u32 {
         .map(|xy| luma(px(img, xy)))
         .max()
         .unwrap_or(0)
+}
+
+/// Bold ANSI 0-7 text draws with the bright entry; no golden, only the ink colour is probed.
+#[test]
+fn bold_ansi_text_draws_with_the_bright_entry() {
+    use tililix_render::compat::testing::ANSI;
+    for api in apis_under_test() {
+        let mut fx = Fixture::new(api, "Fira Code", POINTS);
+        let mut term = fx.terminal(1, 4);
+        let mut snap = Snapshot::new();
+        refresh(&mut term, &mut snap, b"\x1b[1;31mM\x1b[0m\x1b[31mM");
+        let p = fx.params(&snap);
+        let (_, img) = fx.draw(&snap, &p);
+        let ink = |col, rgb: [u8; 3]| fx.in_cell(&p, &img, 0, col, |c| near(c, opaque(rgb), 2));
+        assert!(
+            ink(0, ANSI[9]) > 0,
+            "{api:?}: bold red takes the bright entry"
+        );
+        assert_eq!(ink(0, ANSI[1]), 0, "{api:?}: not the plain entry");
+        assert!(ink(1, ANSI[1]) > 0, "{api:?}: plain red keeps its entry");
+        assert_eq!(ink(1, ANSI[9]), 0, "{api:?}: and not the bright one");
+    }
 }
 
 #[test]
@@ -471,7 +493,7 @@ fn kitty_placeholder_image() {
             [0, 0, 255, 255],
             [255, 255, 255, 255],
         ];
-        let entries = &snap.kitty().entries;
+        let entries = &snap.kitty().placements;
         assert_eq!(
             entries.len(),
             2,
@@ -480,9 +502,8 @@ fn kitty_placeholder_image() {
         let (x0, y0) = (0, p.top_inset_px);
         let m = fx.metrics;
         let first = &entries[0];
-        let top =
-            (y0 as i32 + first.viewport_row * m.height as i32 + first.cell_offset_y as i32) as u32;
-        let x = (x0 + first.viewport_col * m.width as i32 + 3) as u32;
+        let top = (y0 as i32 + first.view_row * m.height as i32 + first.offset_y as i32) as u32;
+        let x = (x0 + first.view_col * m.width as i32 + 3) as u32;
         assert!(
             near(px(img, (x, top)), wanted[0], 2),
             "image starts on its entry's top row"
@@ -497,13 +518,13 @@ fn kitty_placeholder_image() {
                 .enumerate()
             {
                 let cx = f64::from(x0)
-                    + f64::from(e.viewport_col) * f64::from(m.width)
-                    + f64::from(e.cell_offset_x)
-                    + (half as f64 + 0.5) * f64::from(e.pixel_width) / 2.0;
+                    + f64::from(e.view_col) * f64::from(m.width)
+                    + f64::from(e.offset_x)
+                    + (half as f64 + 0.5) * f64::from(e.dest_w) / 2.0;
                 let cy = f64::from(y0)
-                    + f64::from(e.viewport_row) * f64::from(m.height)
-                    + f64::from(e.cell_offset_y)
-                    + 0.5 * f64::from(e.pixel_height);
+                    + f64::from(e.view_row) * f64::from(m.height)
+                    + f64::from(e.offset_y)
+                    + 0.5 * f64::from(e.dest_h);
                 let got = px(img, (cx as u32, cy as u32));
                 assert!(near(got, expect, 2), "row {row}, half {half}: {got:?}");
             }
@@ -826,8 +847,7 @@ fn kitty_images_cropped_to_the_grid() {
     for api in apis_under_test() {
         let mut fx = Fixture::new(api, "Fira Code", POINTS);
         // The scrolled image's top row needs history to live in.
-        let mut term = fx.scrollback_terminal(3, 6, 10);
-        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
+        let mut term = fx.kitty_terminal(3, 6);
         let mut snap = Snapshot::new();
         refresh(&mut term, &mut snap, &bytes);
         let mut p = fx.params(&snap);

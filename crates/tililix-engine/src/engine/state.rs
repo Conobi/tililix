@@ -600,6 +600,25 @@ impl Term {
             .set(Mode::CursorBlinking, d.blink.unwrap_or(true));
     }
 
+    /// Replaces the host's cursor default. The live shape and blink follow it only while no program set
+    /// its own style (`is_default`), as DECSCUSR 0 would; a fixed blink replaces the mode-12 value.
+    pub(crate) fn set_default_cursor(&mut self, default: CursorDefault) {
+        let previous = core::mem::replace(&mut self.cursor_style.default, default);
+        if !self.cursor_style.is_default {
+            return;
+        }
+        self.cursor_style.shape = default.shape;
+        match (default.blink, previous.blink) {
+            (Some(blink), _) => {
+                self.modes.set(Mode::CursorBlinking, blink);
+            }
+            (None, Some(_)) => {
+                self.modes.set(Mode::CursorBlinking, true);
+            }
+            (None, None) => {}
+        }
+    }
+
     /// The active screen's state.
     #[must_use]
     pub(crate) fn screen_state(&self) -> &ScreenState {

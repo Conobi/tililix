@@ -21,6 +21,7 @@ use std::time::Duration;
 use fixture::{refresh, Fixture};
 use golden_common::Image;
 use shaded::{changed_fraction, decode, dialect_caps, inline, load, settle_shader, worst_diff};
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::{GlApi, GlCaps};
 use tililix_render::shader::inputs::{Click, MouseInputs, PaneInputs, TextTrack};
 use tililix_render::shader::library::{FailureKind, ShaderId, ShaderLibrary, ShaderStatus};
@@ -28,7 +29,6 @@ use tililix_render::shader::source::ShaderSource;
 use tililix_render::shader::tililix::{BufferPrecision, BufferSize, BufferSpec, TililixFunction};
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::{AgeInputs, FrameParams, ShaderFrame, SlotId, StackEntry, StackStep};
-use tililix_vt::snapshot::Snapshot;
 
 /// `text_hash("/home/user")`: a fixed working directory.
 const DIRECTORY_HASH: u32 = 0xF448_83B6;
@@ -504,9 +504,7 @@ impl PondPane {
             return None;
         }
         let mut term = fx.terminal(rows, cols);
-        let t = |c: [u8; 3]| (c[0], c[1], c[2]);
-        let palette: Vec<_> = scheme.ansi.iter().map(|&c| t(c)).collect();
-        term.set_default_colors(t(scheme.foreground), t(scheme.background), None, &palette);
+        term.set_default_colors(scheme.foreground, scheme.background, None, &scheme.ansi);
         let mut snap = Snapshot::new();
         refresh(&mut term, &mut snap, scene);
         let caps = fx.gl().caps().clone();

@@ -10,18 +10,28 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use tililix_core::bench::LockSite;
 use tililix_core::search::matcher::{
     scan_chunk, scan_step, scan_tail, ChunkBase, Key, ScanBudget, ScanCursor, Scanner, Step,
 };
 use tililix_core::search::matches::MatchSet;
 use tililix_core::search::progress::{Progress, Tracker};
 use tililix_core::search::schedule::SLICE_TARGET;
-use tililix_core::search::store::{DecodeError, LineId};
+use tililix_core::search::store::{DecodeError, LineId, ROW_PRUNED};
 use tililix_core::search::HISTORY_CAP;
-use tililix_vt::snapshot::ScreenKey;
+use tililix_engine::storage::{ReadError, RowSpan, ScreenKey, WidthStep};
 
 use super::run::Run;
+use super::source::eid;
+use super::turn::UNSEALED_COPY_BYTES;
 use super::{Event, MarksUpdate, MatchesUpdate, ProgressUpdate};
+use crate::shared::{HistoryGuard, TerminalShared};
+
+/// Time before a marks pass whose row counts were not ready asks again.
+const MARKS_RETRY: Duration = Duration::from_millis(50);
+
+/// Bytes of text one width-scan step of a marks pass covers.
+const WIDTH_STEP_BYTES: usize = 256 * 1024;
 
 /// The state of the current needle.
 pub(super) struct Search {
@@ -118,7 +128,10 @@ pub(super) struct MarksJob {
     lines: Vec<u64>,
     rows: Vec<u64>,
     at: usize,
+    /// The pane width the rows are counted at.
     pub(super) layout_generation: u64,
+    /// The first line of the snapshot the rows count from.
+    base: u64,
     version: u64,
     matches: usize,
     slice: usize,
@@ -357,25 +370,9 @@ impl Run<'_> {
         if !read {
             return;
         }
-        let rows = &self.alt_rows;
-        let (mut text, mut firsts) = (Vec::new(), Vec::new());
-        let mut line_start = true;
-        for i in 0..rows.rows() {
-            if line_start {
-                firsts.push(i as u64);
-            }
-            text.extend_from_slice(rows.row(i));
-            line_start = !rows.wrapped.get(i).copied().unwrap_or(false);
-            if line_start {
-                text.push(b'\n');
-            }
-        }
-        if !text.ends_with(b"\n") && !text.is_empty() {
-            text.push(b'\n');
-        }
-        text.make_ascii_lowercase();
+        let (text, firsts) = (&self.alt.text, &self.alt.firsts);
         let keys: Vec<Key> = s
-            .keys_of(&text, 0)
+            .keys_of(text, 0)
             .into_iter()
             .map(|k| Key {
                 line: firsts.get(k.line as usize).copied().unwrap_or(k.line),
@@ -396,6 +393,9 @@ impl Run<'_> {
 
     /// One scan step (about 2 ms of chunks).
     pub(super) fn scan_once(&mut self) {
+        if !self.epoch_ok() {
+            return;
+        }
         let Some(s) = self.search.as_mut() else {
             return;
         };
@@ -455,6 +455,9 @@ impl Run<'_> {
 
     /// Posts what changed, at most once per post period; true if it posted.
     pub(super) fn post_if_due(&mut self, force: bool) -> bool {
+        if !self.epoch_ok() {
+            return false; // erased history is never answered
+        }
         let period = self.ctx.cfg.post_period;
         let now = Instant::now();
         if !force && self.last_post.is_some_and(|t| now - t < period) {
@@ -563,7 +566,7 @@ impl Run<'_> {
             || s.tracker.state() != Progress::Complete
             || self.holding() // the card shows "building": no marks yet
             || self.marks.is_some()
-            || self.marks_done == Some((s.version, self.reflow.layout_generation))
+            || self.marks_done == Some((s.version, u64::from(self.cols)))
             || s.set.is_empty()
         {
             return None;
@@ -586,47 +589,106 @@ impl Run<'_> {
             rows: vec![0; lines.len()],
             lines,
             at: 0,
-            layout_generation: self.reflow.layout_generation,
+            layout_generation: u64::from(self.cols),
+            base: 0,
             version: s.version,
             matches: s.set.len(),
             slice: 256,
         });
+        self.marks_retry = None;
         self.last_marks = Some(Instant::now());
     }
 
-    /// Resolves the next slice of marks under the lock; true when the pass
-    /// is over (finished or dropped) and its result posted.
+    /// Resolves the next slices of marks from a snapshot, taking only the short locks it needs;
+    /// true when the pass is over (finished or dropped) and its result may be posted. Row
+    /// numbers come from the engine: sealed lines from the snapshot, the unsealed rest from a
+    /// copy of the tail, both counted from the snapshot's first line.
     pub(super) fn marks_slice(
         &mut self,
-        term: &tililix_vt::Terminal,
+        shared: &TerminalShared,
         keep_going: &mut dyn FnMut() -> bool,
     ) -> bool {
-        let layout = self.reflow.layout_generation;
+        let width = self.cols;
         let Some(job) = self.marks.as_mut() else {
             return true;
         };
-        if job.layout_generation != layout {
+        if job.layout_generation != u64::from(width) {
             self.marks = None; // the rows moved: due again after the interval
             return true;
         }
-        while job.at < job.lines.len() && keep_going() {
+        let Some(HistoryGuard {
+            snapshot,
+            epoch,
+            seen,
+        }) = shared.history_guard()
+        else {
+            self.marks = None;
+            return true;
+        };
+        let sealed_end = snapshot.sealed_end();
+        job.base = snapshot.first_line().get();
+        // Row counts at this width come from scanning the blocks once; the pass scans them
+        // itself, a bounded step at a time, rather than wait for the idle timer.
+        loop {
+            if matches!(snapshot.total_rows(width, &mut self.cache), Ok(rc) if rc.exact) {
+                break;
+            }
+            if !keep_going() || epoch.current() != seen {
+                self.marks_retry = Some(Instant::now() + MARKS_RETRY);
+                return false;
+            }
+            snapshot.advance_widths(
+                width,
+                WidthStep {
+                    max_scan_bytes: WIDTH_STEP_BYTES,
+                },
+            );
+        }
+        let mem = shared.with_terminal(LockSite::Other, |t| {
+            let set = t.engine().screens();
+            set.get(ScreenKey::Primary)
+                .lines_from(set.tables(), sealed_end, UNSEALED_COPY_BYTES)
+                .ok()
+        });
+        let mem = mem.flatten();
+        let mut done = true;
+        while job.at < job.lines.len() {
+            if !keep_going() || epoch.current() != seen {
+                done = epoch.current() != seen;
+                break;
+            }
             let end = (job.at + job.slice).min(job.lines.len());
             let began = Instant::now();
-            if term
-                .lines_rows(&job.lines[job.at..end], &mut job.rows[job.at..end])
-                .is_err()
-            {
-                // Not retried until the set or the layout changes.
-                self.marks_done = Some((job.version, job.layout_generation));
-                self.marks = None;
-                return true;
+            for i in job.at..end {
+                let id = eid(job.lines[i]);
+                let next = id.saturating_add(1);
+                let got = if id < sealed_end {
+                    snapshot.rows_of_lines(width, id..next, &mut self.cache)
+                } else if let Some(m) = &mem {
+                    m.rows_of_lines(width, id..next, &mut self.cache)
+                } else {
+                    Err(ReadError::NotReady)
+                };
+                job.rows[i] = match got {
+                    Ok(s) if s != RowSpan::PRUNED => s.first_row,
+                    Err(ReadError::NotReady) => {
+                        // Widths moved under the pass: next turn.
+                        self.marks_retry = Some(Instant::now() + MARKS_RETRY);
+                        return false;
+                    }
+                    _ => ROW_PRUNED,
+                };
             }
             let took = began.elapsed().max(Duration::from_nanos(1));
             let scale = SLICE_TARGET.as_secs_f64() / took.as_secs_f64();
             job.slice = ((job.slice as f64 * scale) as usize).clamp(32, 16_384);
             job.at = end;
         }
-        job.at >= job.lines.len()
+        if epoch.current() != seen {
+            self.marks = None; // erased history: no marks of it
+            return true;
+        }
+        done && job.at >= job.lines.len()
     }
 
     /// Posts the finished marks pass.
@@ -639,7 +701,7 @@ impl Run<'_> {
             .rows
             .iter()
             .copied()
-            .filter(|&r| r != tililix_vt::lines::ROW_PRUNED)
+            .filter(|&r| r != ROW_PRUNED)
             .collect();
         self.marks_done = Some((job.version, job.layout_generation));
         (self.ctx.post)(Event::Marks(MarksUpdate {
@@ -647,6 +709,7 @@ impl Run<'_> {
             rows: rows.into(),
             matches: job.matches,
             layout_generation: job.layout_generation,
+            base: job.base,
         }));
     }
 }

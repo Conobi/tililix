@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod clock;
+pub mod compat;
 pub mod font;
 pub mod frame;
 pub mod gl;

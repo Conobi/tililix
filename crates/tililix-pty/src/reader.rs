@@ -68,7 +68,20 @@ pub fn poll_master(
     want_write: bool,
     wakeup: &EventFd,
 ) -> Result<Readiness, PtyError> {
-    let mut events = libc::POLLIN;
+    poll_master_for(master, true, want_write, wakeup)
+}
+
+/// [`poll_master`] that may leave POLLIN out: with `want_read` false, pending
+/// output is not reported (the kernel's PTY buffer fills and the program
+/// blocks: backpressure), while a hang-up or error and the eventfd still are.
+/// The parse thread does this while a Kitty request holds its input.
+pub fn poll_master_for(
+    master: BorrowedFd<'_>,
+    want_read: bool,
+    want_write: bool,
+    wakeup: &EventFd,
+) -> Result<Readiness, PtyError> {
+    let mut events = if want_read { libc::POLLIN } else { 0 };
     if want_write {
         events |= libc::POLLOUT;
     }
@@ -125,6 +138,32 @@ mod tests {
         assert_eq!(&buf[..3], b"abc");
         drop(peer);
         assert_eq!(reader.read(&mut buf).expect("read"), ReadOutcome::Eof);
+    }
+
+    #[test]
+    fn a_paused_poll_ignores_pending_input() {
+        let (fd, mut peer) = pair();
+        let wake = EventFd::new().expect("eventfd");
+        peer.write_all(b"x").expect("write");
+        // Reading is off: the pending byte is not reported, the eventfd still is.
+        wake.signal();
+        let ready = poll_master_for(fd.as_fd(), false, false, &wake).expect("poll");
+        assert!(!ready.readable && ready.woken, "{ready:?}");
+        wake.reset();
+        assert!(
+            poll_master_for(fd.as_fd(), true, false, &wake)
+                .expect("poll")
+                .readable
+        );
+    }
+
+    #[test]
+    fn a_paused_poll_still_reports_a_hang_up() {
+        let (fd, peer) = pair();
+        let wake = EventFd::new().expect("eventfd");
+        drop(peer);
+        let ready = poll_master_for(fd.as_fd(), false, false, &wake).expect("poll");
+        assert!(ready.readable, "a hang-up must be read to be seen");
     }
 
     use crate::eventfd::EventFd;

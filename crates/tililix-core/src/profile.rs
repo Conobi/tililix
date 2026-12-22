@@ -339,6 +339,12 @@ pub struct Profile {
     pub custom_shaders: Vec<ShaderPath>,
     /// When the custom shaders animate.
     pub custom_shader_animation: ShaderAnimation,
+    /// Lets programs name local files for Kitty images. Off by default; local trust only.
+    ///
+    /// Hidden (no preferences UI): a program that can print to the terminal
+    /// can ask the host to read any file the user can, so the owner opts in
+    /// knowing the risk.
+    pub kitty_file_mediums: bool,
 }
 
 impl Default for Profile {
@@ -361,6 +367,7 @@ impl Default for Profile {
             font_features: BTreeMap::new(),
             custom_shaders: Vec::new(),
             custom_shader_animation: ShaderAnimation::Focused,
+            kitty_file_mediums: false,
         }
     }
 }

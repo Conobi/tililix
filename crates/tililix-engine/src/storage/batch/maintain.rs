@@ -30,7 +30,7 @@ impl Screen {
         if self.frozen.tail_closed_payload() >= MAINTAIN_SEAL_BYTES && self.frozen.seal_now() {
             report.blocks_sealed = report.blocks_sealed.saturating_add(1);
         }
-        if idle {
+        if idle && budget.compress_bytes > 0 {
             let step = self.frozen.compress_raw(budget.effective_compress(), None);
             report.blocks_compressed = report.blocks_compressed.saturating_add(step.blocks);
             report.bytes_compressed = report.bytes_compressed.saturating_add(step.bytes);

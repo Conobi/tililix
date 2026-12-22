@@ -1,10 +1,10 @@
 //! The input object's contracts: the old module's tests on the new path, and the new rules.
 
 use super::*;
-use tililix_vt::Terminal;
+use tililix_term::term::{Term, TermConfig};
 
-fn terminal(sequence: &[u8]) -> Terminal {
-    let mut terminal = Terminal::without_scrollback(24, 80).expect("terminal");
+fn terminal(sequence: &[u8]) -> Term {
+    let mut terminal = Term::new(TermConfig::test(24, 80)).expect("terminal");
     terminal.feed(sequence);
     terminal
 }
@@ -15,7 +15,7 @@ fn none() -> gdk::ModifierType {
 
 fn press(
     input: &mut GhosttyInput,
-    t: &Terminal,
+    t: &Term,
     keyval: gdk::Key,
     keycode: u32,
     commit: &str,
@@ -179,6 +179,29 @@ fn a_long_commit_with_an_arrow_key_keeps_the_arrow() {
     );
 }
 
+/// What reaches the PTY or the paste policy for one key event.
+#[derive(Debug, PartialEq, Eq)]
+enum Delivered {
+    /// Bytes written as typed input.
+    Typed(Vec<u8>),
+    /// A text handed to the paste policy.
+    Paste(String),
+}
+
+/// What the widget delivers for `outcome`: its bytes, the paste hand-off, or the commit routed
+/// as `commit_text` does when the key encodes to nothing.
+fn delivered(outcome: &KeyOutcome, commit: &str) -> Delivered {
+    match outcome {
+        KeyOutcome::Bytes(bytes) => Delivered::Typed(bytes.clone()),
+        KeyOutcome::Paste(text) => Delivered::Paste(text.clone()),
+        KeyOutcome::Nothing => match commit_route(commit) {
+            CommitRoute::Type(bytes) => Delivered::Typed(bytes),
+            CommitRoute::Paste => Delivered::Paste(commit.to_owned()),
+            CommitRoute::Nothing => Delivered::Typed(Vec::new()),
+        },
+    }
+}
+
 /// A key that confirms a composition is consumed by the input method: whatever the commit's
 /// length and the Kitty flags, the commit is delivered as typed text and nothing else, unless
 /// the frame reports the associated text (flags 16 and 8), where the frame carries it.
@@ -191,7 +214,7 @@ fn a_commit_with_a_confirming_key_is_delivered_as_text_at_every_length() {
         for (keyval, keycode) in CONFIRMING_KEYS {
             for commit in ["語".repeat(3), "語".repeat(100)] {
                 let outcome = press(&mut input, &t, keyval, keycode, &commit, false);
-                let delivered = super::reviewed::delivered_new(&outcome, &commit);
+                let delivered = delivered(&outcome, &commit);
                 let carried_by_frame = sequence == b"\x1b[>31u"
                     && commit.len() == 9
                     && matches!(
@@ -207,7 +230,7 @@ fn a_commit_with_a_confirming_key_is_delivered_as_text_at_every_length() {
                 }
                 assert_eq!(
                     delivered,
-                    super::reviewed::Delivered::Typed(commit.clone().into_bytes()),
+                    Delivered::Typed(commit.clone().into_bytes()),
                     "{:?} {} bytes {sequence:?}",
                     keyval.name(),
                     commit.len()
@@ -225,11 +248,11 @@ const CONFIRMING_KEYS: [(gdk::Key, u32); 5] = [
     (gdk::Key::BackSpace, 22),
 ];
 
-/// The 9 short-commit cases libghostty lost, each with the bytes it sent and the bytes now sent.
-/// Catches: a case drifting back to the key's own bytes, or the old bytes changing under it.
+/// The 9 short-commit cases libghostty lost: the commit is typed, except under associated text
+/// (flag 31) where the frame already carries it.
+/// Catches: a case drifting back to the key's own bytes.
 #[test]
-fn the_cases_that_lost_a_short_commit_are_pinned_old_and_new() {
-    use super::reference::ReferenceInput;
+fn the_cases_that_lost_a_short_commit_type_it() {
     let commit = "語語語";
     let kitty_9 = &b"\x1b[>9u"[..];
     let kitty_31 = &b"\x1b[>31u"[..];
@@ -254,17 +277,12 @@ fn the_cases_that_lost_a_short_commit_are_pinned_old_and_new() {
         ),
         (gdk::Key::Tab, 23, kitty_31, b"\x1b[9;;35486:35486:35486u"),
     ];
-    for (keyval, keycode, sequence, old_bytes) in cases {
+    for (keyval, keycode, sequence, frame) in cases {
         let t = terminal(sequence);
-        let old =
-            ReferenceInput::new().encode_key_press(keyval, keycode, none(), commit, false, &t);
         let new = press(&mut GhosttyInput::new(), &t, keyval, keycode, commit, false);
         let name = keyval.name();
-        let carried = sequence == kitty_31;
-        assert_eq!(old.as_deref(), Some(old_bytes), "old {name:?} {sequence:?}");
-        if carried {
-            // Associated text: the frame already carries the commit, nothing changes.
-            assert_eq!(new, KeyOutcome::Bytes(old_bytes.to_vec()), "{name:?}");
+        if sequence == kitty_31 {
+            assert_eq!(new, KeyOutcome::Bytes(frame.to_vec()), "{name:?}");
         } else {
             assert_eq!(
                 new,
@@ -435,31 +453,4 @@ fn a_held_key_repeats() {
     let first = press(&mut input, &t, gdk::Key::Up, 111, "", false);
     let second = press(&mut input, &t, gdk::Key::Up, 111, "", false);
     assert_ne!(first, second, "press and repeat differ under flag 2");
-}
-
-/// Informational only: nanoseconds per key press on the new and the old path.
-#[test]
-#[ignore = "informational timing, run in release with --nocapture"]
-fn key_press_cost_is_informational() {
-    let t = terminal(b"");
-    let mut new = GhosttyInput::new();
-    let mut old = super::reference::ReferenceInput::new();
-    let n = 100_000u32;
-    let start = std::time::Instant::now();
-    for _ in 0..n {
-        let _ = new.encode_key_press(gdk::Key::a, 38, none(), "", false, &t);
-        let _ = new.encode_key_release(gdk::Key::a, 38, none(), false, &t);
-    }
-    let engine = start.elapsed();
-    let start = std::time::Instant::now();
-    for _ in 0..n {
-        let _ = old.encode_key_press(gdk::Key::a, 38, none(), "", false, &t);
-        let _ = old.encode_key_release(gdk::Key::a, 38, none(), false, &t);
-    }
-    let reference = start.elapsed();
-    println!(
-        "per press+release: engine {} ns, libghostty {} ns",
-        engine.as_nanos() / u128::from(n),
-        reference.as_nanos() / u128::from(n)
-    );
 }

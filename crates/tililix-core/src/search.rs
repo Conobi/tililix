@@ -16,8 +16,6 @@ pub mod sync;
 #[cfg(test)]
 mod testing;
 
-use tililix_vt::snapshot::Viewport;
-
 /// Longest needle the scan can be asked for: 256 chars of 4 bytes. Sizes the
 /// seam window kept between chunks.
 pub const MAX_NEEDLE_BYTES: usize = 256 * 4;
@@ -178,12 +176,23 @@ fn grouped(n: usize) -> String {
     out
 }
 
+/// The numbers of a scrollbar: all rows, the first visible row, the rows shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ViewNumbers {
+    /// Rows of the whole history and the grid.
+    pub total: u64,
+    /// Rows above the first visible one.
+    pub offset: u64,
+    /// Rows in the window.
+    pub len: u64,
+}
+
 /// The viewport row to scroll to so a match spanning absolute rows
 /// `span_rows` shows its start a third of the way down; `None` when the span
 /// is already fully visible. Clamped to `[0, total − len]`, so the start is
 /// visible afterwards (for a start inside the scrollback). Rows are screen
 /// rows (the scrollbar offset's space).
-pub fn scroll_target(span_rows: (usize, usize), view: Viewport) -> Option<u64> {
+pub fn scroll_target(span_rows: (usize, usize), view: ViewNumbers) -> Option<u64> {
     let start = u64::try_from(span_rows.0).unwrap_or(u64::MAX);
     let end = u64::try_from(span_rows.1).unwrap_or(u64::MAX);
     if view.len == 0 {
@@ -592,11 +601,9 @@ mod tests {
         );
     }
 
-    use tililix_vt::snapshot::Viewport;
-
     #[test]
     fn scroll_target_none_when_fully_visible() {
-        let view = Viewport {
+        let view = ViewNumbers {
             total: 100,
             offset: 40,
             len: 30,
@@ -616,7 +623,7 @@ mod tests {
         assert_eq!(
             scroll_target(
                 (99, 99),
-                Viewport {
+                ViewNumbers {
                     total: 100,
                     offset: 0,
                     len: 30
@@ -638,7 +645,7 @@ mod tests {
             let offset = offset % (total - len + 1);
             let start = start % total;
             let end = start + extent;
-            let view = Viewport { total, offset, len };
+            let view = ViewNumbers { total, offset, len };
             match scroll_target((start as usize, end as usize), view) {
                 None => prop_assert!(start >= offset && end < offset + len),
                 Some(row) => {
@@ -652,7 +659,7 @@ mod tests {
 
     #[test]
     fn scroll_target_scrolls_for_an_end_one_row_below_the_view() {
-        let view = Viewport {
+        let view = ViewNumbers {
             total: 100,
             offset: 40,
             len: 30,

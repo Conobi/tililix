@@ -22,6 +22,9 @@ use memchr::{memchr, memchr_iter, memrchr};
 /// Stable name of a logical line: the count of line ends before it.
 pub type LineId = u64;
 
+/// The row of a line the history no longer holds (the marks drop it).
+pub const ROW_PRUNED: u64 = u64::MAX;
+
 /// A chunk is sealed at the first line end at or past this many bytes.
 pub const CHUNK_TARGET: usize = 64 * 1024;
 /// A single line is cut into chunks of at most this many bytes.

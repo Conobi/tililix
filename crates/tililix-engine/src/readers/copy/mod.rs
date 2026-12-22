@@ -8,7 +8,7 @@ mod scrub;
 mod walk;
 
 pub use cut::{CopyCut, CopyLimits};
-pub use driver::{copy, copy_with};
+pub use driver::{copy, copy_with, finish_with};
 pub use emit::{Emitter, PlainEmitter, StyleRef};
 pub use scrub::{is_replaced, scrub, REPLACE_REORDER_CONTROLS};
 

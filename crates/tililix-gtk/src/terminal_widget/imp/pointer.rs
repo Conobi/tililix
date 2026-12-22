@@ -6,6 +6,9 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use tililix_core::bench::LockSite;
 use tililix_core::selection::drag_started;
+use tililix_engine::engine::ViewScroll;
+use tililix_engine::input::MouseTracking;
+use tililix_term::term::Term;
 
 use crate::shader_inputs::ShaderEvent;
 
@@ -16,16 +19,26 @@ const SCROLL_LINES: f64 = 3.0;
 enum ScrollOutcome {
     /// No font or encoder yet: let GTK propagate the event.
     Proceed,
-    /// The viewport scrolled, by this many rows (0: already at that edge).
-    Scrolled(i64),
+    /// The viewport scrolls by this many rows (negative toward history).
+    Scroll(isize),
     /// The program tracks the mouse: write these bytes to the PTY.
     Write(Vec<u8>),
-    /// Alternate scroll turned the wheel into these cursor keys: write them. The selection was
-    /// dropped under the lock, as Ghostty does.
+    /// Alternate scroll turned the wheel into these cursor keys: write them and drop the
+    /// selection, as Ghostty does.
     CursorKeys(Vec<u8>),
     /// The program tracks the mouse but the pointer is over the inset strip,
     /// which maps to no cell: report nothing and stop the event.
     Dropped,
+}
+
+/// Whether the program asked for mouse reports.
+fn mouse_tracking(t: &Term) -> bool {
+    t.engine().mouse_modes().tracking != MouseTracking::None
+}
+
+/// The engine's view scroll for a wheel or scrollbar step of `rows`, saturated into `i32`.
+pub(super) fn lines_scroll(rows: isize) -> ViewScroll {
+    ViewScroll::Lines(i32::try_from(rows).unwrap_or(if rows < 0 { i32::MIN } else { i32::MAX }))
 }
 
 impl super::TerminalWidget {
@@ -39,7 +52,7 @@ impl super::TerminalWidget {
     pub(in crate::terminal_widget) fn forward_mouse_button(
         &self,
         gdk_button: u32,
-        action: tililix_vt::MouseAction,
+        action: crate::input::MouseAction,
         x: f64,
         y: f64,
         modifier: gdk4::ModifierType,
@@ -47,8 +60,8 @@ impl super::TerminalWidget {
         let geometry = self.hit_geometry();
         let forwarded = self
             .with_terminal(LockSite::Key, |t| {
-                if !t.is_mouse_tracking() {
-                    if action == tililix_vt::MouseAction::Release {
+                if !mouse_tracking(t) {
+                    if action == crate::input::MouseAction::Release {
                         if let Some(input) = self.input.borrow_mut().as_mut() {
                             input.forget_button(gdk_button);
                         }
@@ -58,13 +71,13 @@ impl super::TerminalWidget {
                 let geometry = geometry?;
                 let bit = 1u32.checked_shl(gdk_button).unwrap_or(0);
                 let swallowed = self.swallowed_presses.get();
-                if action == tililix_vt::MouseAction::Press {
+                if action == crate::input::MouseAction::Press {
                     if geometry.cell_at(x, y).is_none() {
                         self.swallowed_presses.set(swallowed | bit);
                         return Some(None);
                     }
                     self.swallowed_presses.set(swallowed & !bit);
-                } else if action == tililix_vt::MouseAction::Release && swallowed & bit != 0 {
+                } else if action == crate::input::MouseAction::Release && swallowed & bit != 0 {
                     self.swallowed_presses.set(swallowed & !bit);
                     return Some(None);
                 }
@@ -97,7 +110,7 @@ impl super::TerminalWidget {
         let geometry = self.hit_geometry();
         let forwarded = self
             .with_terminal(LockSite::Key, |t| {
-                if !t.is_mouse_tracking() {
+                if !mouse_tracking(t) {
                     return None;
                 }
                 let geometry = geometry?;
@@ -142,16 +155,10 @@ impl super::TerminalWidget {
                 .as_mut()
                 .and_then(|input| input.alternate_scroll_keys(lines, t));
             if let Some(keys) = alternate_keys {
-                // Ghostty clears only when keys go out, not for a zero-line turn.
-                if !keys.is_empty() {
-                    super::selection::clear_in(t);
-                }
                 return ScrollOutcome::CursorKeys(keys);
             }
-            if !t.is_mouse_tracking() {
-                return ScrollOutcome::Scrolled(super::age_inputs::measured_scroll(t, |t| {
-                    t.scroll_viewport_delta(lines)
-                }));
+            if !mouse_tracking(t) {
+                return ScrollOutcome::Scroll(lines);
             }
             let Some(geometry) = geometry else {
                 return ScrollOutcome::Proceed;
@@ -173,22 +180,22 @@ impl super::TerminalWidget {
                 geometry.cell_px,
             ) {
                 crate::input::ScrollAction::WriteBytes(bytes) => ScrollOutcome::Write(bytes),
-                crate::input::ScrollAction::ScrollViewport(delta) => {
-                    ScrollOutcome::Scrolled(super::age_inputs::measured_scroll(t, |t| {
-                        t.scroll_viewport_delta(delta)
-                    }))
-                }
+                crate::input::ScrollAction::ScrollViewport(delta) => ScrollOutcome::Scroll(delta),
             }
         });
         match outcome {
             None | Some(ScrollOutcome::Proceed) => return glib::Propagation::Proceed,
             Some(ScrollOutcome::Write(bytes)) => self.send_pty_bytes(bytes),
             Some(ScrollOutcome::CursorKeys(keys)) if keys.is_empty() => {}
-            Some(ScrollOutcome::CursorKeys(keys)) => self.send_pty_bytes(keys),
+            // Ghostty clears only when keys go out, not for a zero-line turn.
+            Some(ScrollOutcome::CursorKeys(keys)) => {
+                self.release_selection();
+                self.send_pty_bytes(keys);
+            }
             // The user moved the viewport: show them live content. Wheel
             // events sent to the program leave its hold alone.
-            Some(ScrollOutcome::Scrolled(moved)) => {
-                self.note_viewport_move(moved);
+            Some(ScrollOutcome::Scroll(rows)) => {
+                self.scroll_viewport(lines_scroll(rows));
                 self.note_user_scroll();
                 self.end_hold_for_interaction();
                 self.obj().note_shader_event(ShaderEvent::Scroll);
@@ -255,15 +262,13 @@ impl super::TerminalWidget {
                 let distance = (past / geometry.cell_height_logical()).max(1.0) as usize;
                 self.start_selection_scroll(direction, distance);
                 // Also extend the selection to the edge at once.
-                self.with_terminal(LockSite::Selection, |t| {
-                    let cell = super::selection::edge(t, direction);
-                    self.extend_in(t, cell);
-                });
+                let cell = super::selection::edge(self.snapshot().frame(), direction);
+                self.extend_in(cell);
             }
             None => {
                 self.stop_selection_scroll();
                 if let Some(cell) = geometry.cell_at(x, y) {
-                    self.with_terminal(LockSite::Selection, |t| self.extend_in(t, cell));
+                    self.extend_in(cell);
                 }
             }
         }
@@ -337,7 +342,7 @@ impl super::TerminalWidget {
             return;
         }
 
-        if self.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Press, x, y, modifier) {
+        if self.forward_mouse_button(gdk_button, crate::input::MouseAction::Press, x, y, modifier) {
             return;
         }
 
@@ -390,14 +395,19 @@ impl super::TerminalWidget {
         if gdk_button == gdk4::BUTTON_PRIMARY && self.suppress_primary_release.replace(false) {
             return;
         }
-        self.forward_mouse_button(gdk_button, tililix_vt::MouseAction::Release, x, y, modifier);
+        self.forward_mouse_button(
+            gdk_button,
+            crate::input::MouseAction::Release,
+            x,
+            y,
+            modifier,
+        );
         if gdk_button != gdk4::BUTTON_PRIMARY || !self.sel.is_selecting.replace(false) {
             return;
         }
         self.stop_selection_scroll();
-        if let Some(text) = self.selection_text() {
-            self.obj().primary_clipboard().set_text(&text);
-        }
+        let widget = self.obj().clone();
+        self.copy_text_then(move |text| widget.primary_clipboard().set_text(&text));
     }
 
     /// A cancelled sequence (grab broken) ends without `released`: the shader mouse must not

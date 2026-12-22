@@ -36,6 +36,15 @@ pub enum ViewScroll {
     Bottom,
 }
 
+/// Result of a measured view scroll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScrolledBy {
+    /// Where the view's top is now.
+    pub top: ViewTop,
+    /// Rows the view moved after clamping, negative toward history; 0 when nothing could move.
+    pub rows_moved: i64,
+}
+
 impl Engine {
     /// The host's idle step (call on a 16 ms timer while [`work_remaining`](Self::work_remaining) is not
     /// empty): compresses, scans widths and sweeps within `budget`.

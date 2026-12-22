@@ -12,9 +12,9 @@ use tililix_pty::writer::{PtyWriter, WriteSignal};
 use tililix_pty::{Launch, PtyProcess};
 use tililix_term::events::AppliedEvent;
 use tililix_term::parse::{FeedTap, ParseConfig, ParseIo, ParseThread, FEED_SLICE};
-use tililix_term::shared::TerminalShared;
+use tililix_term::shared::{TerminalShared, TryLock};
+use tililix_term::term::{Term, TermConfig};
 use tililix_term::wake::WakeSink;
-use tililix_vt::Terminal;
 
 /// Longest any test waits for the next wake.
 const DEADLINE: Duration = Duration::from_secs(30);
@@ -77,7 +77,11 @@ impl Pane {
     fn start(pane: u32, argv: &[&str], tap: Option<Arc<dyn FeedTap>>) -> Self {
         Self::start_with(
             pane,
-            Terminal::new(24, 80, 1_000).expect("terminal"),
+            Term::new(TermConfig {
+                scrollback_lines: 1_000,
+                ..TermConfig::test(24, 80)
+            })
+            .expect("term"),
             argv,
             tap,
             None,
@@ -86,7 +90,7 @@ impl Pane {
 
     fn start_with(
         pane: u32,
-        term: Terminal,
+        term: Term,
         argv: &[&str],
         tap: Option<Arc<dyn FeedTap>>,
         on_started: Option<Box<dyn FnOnce(u64) + Send>>,
@@ -391,30 +395,46 @@ fn a_reply_flood_with_no_reader_stays_under_the_cap() {
     );
 }
 
+use tililix_term::events::TerminalEvent;
 use tililix_term::events::{
     Notification, MAX_NOTIFICATIONS, NOTIFICATION_BODY_CAP, NOTIFICATION_TITLE_CAP, TITLE_CAP,
 };
-use tililix_vt::TerminalEvent;
 
 /// Every capped string at up to twice its cap, plus overhead (as in events.rs).
 const EVENT_BOUND: usize = 2
     * (TITLE_CAP + MAX_NOTIFICATIONS * (NOTIFICATION_TITLE_CAP + NOTIFICATION_BODY_CAP))
     + 16 * 1024;
 
-/// The events a lone terminal raises for `bytes`.
-fn events_of(bytes: &[u8]) -> Vec<TerminalEvent> {
-    let mut term = Terminal::new(24, 80, 1_000).expect("terminal");
+/// Keeps every fed slice, so a lone terminal can replay exactly what the pane's parse thread fed.
+#[derive(Default)]
+struct BytesTap {
+    slices: Mutex<Vec<Vec<u8>>>,
+}
+
+impl FeedTap for BytesTap {
+    fn on_fed(&self, slice: &[u8]) {
+        self.slices.lock().expect("tap").push(slice.to_vec());
+    }
+}
+
+/// The events a lone terminal raises when fed `slices` one by one, draining after each (as the
+/// parse thread does, so the engine's per-drain coalescing and budgets apply the same way).
+fn events_of(slices: &[Vec<u8>]) -> Vec<TerminalEvent> {
+    let mut term = Term::new(TermConfig {
+        scrollback_lines: 1_000,
+        ..TermConfig::test(24, 80)
+    })
+    .expect("term");
     let mut events = Vec::new();
-    for chunk in bytes.chunks(FEED_SLICE) {
-        term.feed(chunk);
+    for slice in slices {
+        term.feed(slice);
         term.drain_events_into(&mut events);
     }
     events
 }
 
-/// libghostty at the pinned commit parses OSC 9 into a fixed 2 KiB buffer and
-/// drops longer sequences whole, so the multi-MiB bodies raise no event; the
-/// near-limit ones arrive whole. The accounting holds whichever it accepts.
+/// The engine bounds an OSC 9 body, so the multi-MiB ones raise no event and the near-limit ones
+/// arrive whole; the accounting holds whichever it accepts.
 #[test]
 fn multi_mib_osc_9_bodies_are_capped_and_the_newest_kept() {
     let mut bytes = Vec::new();
@@ -431,17 +451,26 @@ fn multi_mib_osc_9_bodies_are_capped_and_the_newest_kept() {
     for i in 0..20 {
         bytes.extend_from_slice(format!("\x1b]9;n{i}\x07").as_bytes());
     }
-    let expected = events_of(&bytes)
-        .iter()
-        .filter(|e| matches!(e, TerminalEvent::DesktopNotification { .. }))
-        .count() as u64;
-    assert!(
-        expected >= 23,
-        "the near-limit bodies are notifications: {expected}"
-    );
     let payload = Payload::new("osc9", &bytes);
-    let pane = Pane::start(47, &["cat", payload.path()], None);
+    let tap = Arc::new(BytesTap::default());
+    let pane = Pane::start(47, &["cat", payload.path()], Some(tap.clone()));
     let seen = pane.pump_to_exit();
+    // The engine delivers at most `DrainBudget::DEFAULT.notifications` per slice, so what arrives
+    // depends on how the PTY cut the stream: replay the slices that were really fed.
+    let raised: Vec<String> = events_of(&tap.slices.lock().expect("tap"))
+        .into_iter()
+        .filter_map(|e| match e {
+            TerminalEvent::DesktopNotification { body, .. } => Some(body),
+            _ => None,
+        })
+        .collect();
+    let expected = raised.len() as u64;
+    // 23 notifications fit the limit and the engine keeps the newest 16 of each drain; however the
+    // PTY cut the stream, the drains together keep at least 16.
+    assert!(
+        expected >= 16,
+        "the 23 bounded bodies reach the engine, which keeps the newest 16 per drain: {expected}"
+    );
     let notes: Vec<&Notification> = seen
         .iter()
         .filter_map(|e| match e {
@@ -454,8 +483,8 @@ fn multi_mib_osc_9_bodies_are_capped_and_the_newest_kept() {
         .all(|n| n.body.len() <= NOTIFICATION_BODY_CAP && n.title.len() <= NOTIFICATION_TITLE_CAP));
     assert_eq!(
         notes.last().map(|n| n.body.as_str()),
-        Some("n19"),
-        "the newest survives"
+        raised.last().map(String::as_str),
+        "the newest the engine delivered survives"
     );
     let stats = pane.shared.event_stats();
     assert_eq!(
@@ -469,13 +498,15 @@ fn multi_mib_osc_9_bodies_are_capped_and_the_newest_kept() {
 #[test]
 fn a_bel_flood_rings_at_most_once_per_wake_and_loses_no_count() {
     let bytes = vec![0x07; 1 << 20];
-    let expected = events_of(&bytes)
+    let payload = Payload::new("bel", &bytes);
+    let tap = Arc::new(BytesTap::default());
+    let pane = Pane::start(48, &["cat", payload.path()], Some(tap.clone()));
+    let seen = pane.pump_to_exit();
+    // The engine rings once per fed slice, so the count to account for is the replayed one.
+    let expected = events_of(&tap.slices.lock().expect("tap"))
         .iter()
         .filter(|e| **e == TerminalEvent::Bell)
         .count() as u64;
-    let payload = Payload::new("bel", &bytes);
-    let pane = Pane::start(48, &["cat", payload.path()], None);
-    let seen = pane.pump_to_exit();
     let rung = seen.iter().filter(|e| **e == AppliedEvent::Bell).count();
     let wakes = pane.wake_count.load(Ordering::Relaxed);
     assert!(rung <= wakes, "{rung} bells for {wakes} wakes");
@@ -512,86 +543,6 @@ fn a_title_flood_applies_only_the_latest_capped_titles() {
     assert!(titles.iter().all(|t| t.len() <= TITLE_CAP));
     assert_eq!(titles.last().map(|t| t.as_str()), Some("title-final"));
     assert!(pane.shared.event_stats().high_water_bytes <= EVENT_BOUND);
-}
-
-/// A `side` x `side` RGBA PNG with varied pixels, so decoding does real work.
-fn pattern_png(side: u32) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut encoder = png::Encoder::new(&mut out, side, side);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    let mut writer = encoder.write_header().expect("PNG header");
-    let pixels: Vec<u8> = (0..side * side)
-        .flat_map(|i| {
-            let (x, y) = (i % side, i / side);
-            [(x ^ y) as u8, x as u8, y as u8, 255]
-        })
-        .collect();
-    writer.write_image_data(&pixels).expect("PNG data");
-    drop(writer);
-    out
-}
-
-/// Standard base64 with padding.
-fn base64(data: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(chunk.get(1).copied().unwrap_or(0)) << 8)
-            | u32::from(chunk.get(2).copied().unwrap_or(0));
-        out.push(ALPHABET[(n >> 18) as usize & 63] as char);
-        out.push(ALPHABET[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-/// Kitty transmit-and-display of `png`, in 4096-byte chunks as the protocol asks.
-fn kitty_png_sequence(png: &[u8]) -> Vec<u8> {
-    let encoded = base64(png);
-    let chunks: Vec<&[u8]> = encoded.as_bytes().chunks(4096).collect();
-    let mut seq = Vec::new();
-    for (i, chunk) in chunks.iter().enumerate() {
-        let more = u8::from(i + 1 < chunks.len());
-        let keys = if i == 0 {
-            format!("a=T,f=100,t=d,m={more}")
-        } else {
-            format!("m={more}")
-        };
-        seq.extend_from_slice(format!("\x1b_G{keys};").as_bytes());
-        seq.extend_from_slice(chunk);
-        seq.extend_from_slice(b"\x1b\\");
-    }
-    seq
-}
-
-/// A stack overflow here kills the whole test process, so a crash is a failure.
-#[test]
-fn a_kitty_png_decodes_on_the_parse_thread_stack() {
-    static DECODER: std::sync::Once = std::sync::Once::new();
-    DECODER.call_once(tililix_vt::install_png_decoder);
-    let mut term = Terminal::new(24, 80, 1_000).expect("terminal");
-    tililix_vt::enable_kitty_graphics(&mut term, 64 << 20).expect("kitty graphics");
-    let payload = Payload::new("kitty", &kitty_png_sequence(&pattern_png(512)));
-    let pane = Pane::start_with(50, term, &["cat", payload.path()], None, None);
-    pane.pump_to_exit();
-    let images = pane
-        .shared
-        .with_terminal(tililix_core::bench::LockSite::Other, |t| {
-            t.snapshot().kitty().images.len()
-        })
-        .expect("not nested");
-    assert_eq!(images, 1, "the image was decoded and placed");
 }
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -676,98 +627,6 @@ fn the_main_side_is_guarded_during_a_flood() {
     );
 }
 
-use tililix_vt::snapshot::Snapshot;
-
-/// A "main" thread alternates a bare key-site access with the refresh shape
-/// (terminal, then render inside it; render kept after the terminal is
-/// released) while the parse thread feeds a 32 MiB flood of titles, bells and
-/// text. No deadlock, no lost event, and under `--release` bounded waits.
-#[test]
-fn main_side_waits_stay_short_and_lock_order_holds_under_a_flood() {
-    let mut bytes = Vec::new();
-    for i in 0..4_000 {
-        bytes.extend_from_slice(format!("\x1b]2;t{i}\x07\x07").as_bytes());
-        bytes.extend(std::iter::repeat_n(b'y', 8 * 1024));
-        bytes.extend_from_slice(b"\r\n");
-    }
-    bytes.extend_from_slice(b"\x1b]2;final\x07");
-    let expected_bells = events_of(&bytes)
-        .iter()
-        .filter(|e| **e == TerminalEvent::Bell)
-        .count() as u64;
-    let payload = Payload::new("stress", &bytes);
-    let pane = Pane::start(53, &["cat", payload.path()], None);
-
-    let shared = pane.shared.clone();
-    let (done_tx, done_rx) = mpsc::channel();
-    let main_side = std::thread::spawn(move || {
-        let render = shared
-            .with_terminal(LockSite::Other, |t| t.render_handle())
-            .expect("lock");
-        let mut snap = Snapshot::new();
-        let mut waits = Vec::with_capacity(2_000);
-        for i in 0..2_000u32 {
-            let before = Instant::now();
-            if i % 2 == 0 {
-                waits.push(
-                    shared
-                        .with_terminal(LockSite::Key, |_| before.elapsed())
-                        .expect("not nested"),
-                );
-            } else {
-                let (waited, mut guard) = shared
-                    .with_terminal(LockSite::Draw, |t| {
-                        let waited = before.elapsed();
-                        let mut guard = render.lock(); // terminal held, then render
-                        t.begin_snapshot(&mut guard, &mut snap);
-                        (waited, guard)
-                    })
-                    .expect("not nested");
-                guard.finish_snapshot(&mut snap); // render held, terminal free
-                waits.push(waited);
-            }
-            std::thread::sleep(Duration::from_micros(200)); // key-repeat-like pacing
-        }
-        let _ = done_tx.send(waits);
-    });
-
-    let seen = pane.pump_to_exit();
-    let waits = done_rx
-        .recv_timeout(Duration::from_secs(60))
-        .expect("the main side finished: no deadlock");
-    main_side.join().expect("main side");
-
-    assert_eq!(
-        seen.last(),
-        Some(&AppliedEvent::Exited),
-        "exited comes last"
-    );
-    let last_title = seen.iter().rev().find_map(|e| match e {
-        AppliedEvent::Title(t) => Some(t.as_str()),
-        _ => None,
-    });
-    assert_eq!(last_title, Some("final"));
-    let rung = seen.iter().filter(|e| **e == AppliedEvent::Bell).count() as u64;
-    assert_eq!(
-        rung + pane.shared.event_stats().bells_coalesced,
-        expected_bells,
-        "no bell lost"
-    );
-
-    if !cfg!(debug_assertions) {
-        let mut sorted = waits.clone();
-        sorted.sort();
-        let p99 = sorted[sorted.len() * 99 / 100];
-        let max = *sorted.last().expect("samples");
-        eprintln!(
-            "main-side lock wait: p99 {p99:?}, max {max:?}, n {}",
-            sorted.len()
-        );
-        assert!(p99 < Duration::from_millis(4), "p99 {p99:?}");
-        assert!(max < Duration::from_millis(25), "max {max:?}");
-    }
-}
-
 /// The hook runs once, on the parse thread, with that thread's kernel id, at the nice the
 /// thread has after its reset (a boost asked for from the hook is never undone by it).
 #[test]
@@ -785,7 +644,11 @@ fn on_started_runs_after_the_nice_reset_with_the_thread_tid() {
     let expected_nice = own_nice().max(0);
     let pane = Pane::start_with(
         8,
-        Terminal::new(24, 80, 1_000).expect("terminal"),
+        Term::new(TermConfig {
+            scrollback_lines: 1_000,
+            ..TermConfig::test(24, 80)
+        })
+        .expect("term"),
         &["cat"],
         None,
         Some(hook),
@@ -831,4 +694,189 @@ fn directory_path_follows_a_remote_osc_7_report() {
     let seen = pane.pump_until(|event| *event == AppliedEvent::PwdChanged);
     assert!(seen.contains(&AppliedEvent::PwdChanged), "{seen:?}");
     assert_eq!(pane.shared.directory_path(), b"/home/user");
+}
+
+/// The main side alternates a key-site lock with a draw capture (terminal, then `complete` outside
+/// it) while a flood is parsed: no deadlock, no lost bell, the last title wins, and in release
+/// the waits stay short.
+#[test]
+fn main_side_waits_stay_short_under_a_flood() {
+    use tililix_engine::readers::frame::Frame;
+    use tililix_term::shared::LockMode;
+
+    let mut bytes = Vec::new();
+    for i in 0..4_000 {
+        bytes.extend_from_slice(format!("\x1b]2;t{i}\x07\x07").as_bytes());
+        bytes.extend(std::iter::repeat_n(b'y', 8 * 1024));
+        bytes.extend_from_slice(b"\r\n");
+    }
+    bytes.extend_from_slice(b"\x1b]2;final\x07");
+    let payload = Payload::new("stress", &bytes);
+    let tap = Arc::new(BytesTap::default());
+    let pane = Pane::start(53, &["cat", payload.path()], Some(tap.clone()));
+
+    let shared = pane.shared.clone();
+    let (done_tx, done_rx) = mpsc::channel();
+    let main_side = std::thread::spawn(move || {
+        let mut frame = Frame::with_cell_cap(2 << 20);
+        let mut waits = Vec::with_capacity(2_000);
+        for i in 0..2_000u32 {
+            let before = Instant::now();
+            if i % 2 == 0 {
+                waits.push(
+                    shared
+                        .with_terminal(LockSite::Key, |_| before.elapsed())
+                        .expect("not nested"),
+                );
+            } else {
+                let mut waited = None;
+                let outcome = shared.capture_frame(
+                    LockSite::Draw,
+                    LockMode::Block,
+                    &mut frame,
+                    24,
+                    None,
+                    0,
+                    |_| {
+                        waited = Some(before.elapsed());
+                        false
+                    },
+                );
+                assert!(
+                    matches!(outcome, TryLock::Done(Ok(_))),
+                    "capture refused: {outcome:?}"
+                );
+                waits.push(waited.expect("the pre closure ran under the lock"));
+            }
+            std::thread::sleep(Duration::from_micros(200)); // key-repeat-like pacing
+        }
+        let _ = done_tx.send(waits);
+    });
+
+    let seen = pane.pump_to_exit();
+    let waits = done_rx
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the main side finished: no deadlock");
+    main_side.join().expect("main side");
+
+    assert_eq!(
+        seen.last(),
+        Some(&AppliedEvent::Exited),
+        "exited comes last"
+    );
+    let last_title = seen.iter().rev().find_map(|e| match e {
+        AppliedEvent::Title(t) => Some(t.as_str()),
+        _ => None,
+    });
+    assert_eq!(last_title, Some("final"));
+    // The engine rings per fed slice, so the count to account for is the replay of what was fed.
+    let expected_bells = events_of(&tap.slices.lock().expect("tap"))
+        .iter()
+        .filter(|e| **e == TerminalEvent::Bell)
+        .count() as u64;
+    let rung = seen.iter().filter(|e| **e == AppliedEvent::Bell).count() as u64;
+    assert_eq!(
+        rung + pane.shared.event_stats().bells_coalesced,
+        expected_bells,
+        "no bell lost"
+    );
+
+    if !cfg!(debug_assertions) {
+        let mut sorted = waits.clone();
+        sorted.sort();
+        let p99 = sorted[sorted.len() * 99 / 100];
+        let max = *sorted.last().expect("samples");
+        eprintln!(
+            "main-side lock wait: p99 {p99:?}, max {max:?}, n {}",
+            sorted.len()
+        );
+        assert!(p99 < Duration::from_millis(4), "p99 {p99:?}");
+        assert!(max < Duration::from_millis(25), "max {max:?}");
+    }
+}
+
+/// A 4x4 RGBA PNG.
+fn pattern_png(w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, w, h);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header().expect("header");
+        let data: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
+        writer.write_image_data(&data).expect("data");
+    }
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for c in bytes.chunks(3) {
+        let n = c.iter().fold(0u32, |a, &b| a << 8 | u32::from(b)) << (8 * (3 - c.len()));
+        for k in 0..=c.len() {
+            out.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+        }
+        for _ in c.len() + 1..4 {
+            out.push('=');
+        }
+    }
+    out
+}
+
+#[test]
+fn a_kitty_png_raises_a_decode_request_and_never_decodes_on_the_parse_thread() {
+    use tililix_core::bench::LockSite;
+    use tililix_engine::effects::{Answer, Request};
+    use tililix_engine::graphics::decode;
+    use tililix_engine::readers::frame::Frame;
+    use tililix_term::shared::LockMode;
+
+    let mut term = Term::new(TermConfig {
+        graphics: Some(tililix_term::kitty_host::graphics_config().expect("limits")),
+        cell_px: (10, 20),
+        ..TermConfig::test(24, 80)
+    })
+    .expect("term");
+    let (tx, requests) = mpsc::channel();
+    let tx = Mutex::new(tx);
+    term.set_request_sink(Box::new(move |id, request| {
+        let _ = tx.lock().expect("sink").send((id, request));
+    }));
+    let shared = TerminalShared::new(term);
+    let seq = format!("\x1b_Ga=T,f=100;{}\x1b\\", base64(&pattern_png(4, 4)));
+    let before = decode::runs_on_this_thread();
+    let id = {
+        let mut guard = shared.lock().expect("lock");
+        let mut scratch = tililix_term::parse::FeedScratch::default();
+        tililix_term::parse::feed_locked(&mut guard, seq.as_bytes(), "testhost", &mut scratch);
+        assert!(guard.is_parked() || guard.engine().outstanding().next().is_some());
+        let (id, request) = requests.try_recv().expect("a request was raised");
+        let Request::Decode(job) = request else {
+            panic!("a PNG raises a decode");
+        };
+        // The worker: a decode on another thread, as the pool does.
+        let answer = std::thread::spawn(move || decode::run(job))
+            .join()
+            .expect("decode thread");
+        assert!(guard.answer(id, Answer::Decode(answer)));
+        id
+    };
+    let _ = id;
+    assert_eq!(
+        decode::runs_on_this_thread(),
+        before,
+        "the thread that holds the lock never decodes"
+    );
+    let mut frame = Frame::with_cell_cap(2 << 20);
+    let _ = shared.capture_frame(
+        LockSite::Draw,
+        LockMode::Block,
+        &mut frame,
+        24,
+        None,
+        0,
+        |_| false,
+    );
+    assert_eq!(frame.kitty().placements.len(), 1);
 }

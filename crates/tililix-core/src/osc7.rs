@@ -1,7 +1,7 @@
 //! OSC 7 / OSC 9;9 working-directory reports, validated.
 //!
-//! libghostty-vt parses the sequences and reports the raw payload
-//! (`tililix_vt::TerminalEvent::PwdReported`). The payload is untrusted: any
+//! The engine parses the sequences and reports the raw payload
+//! (`tililix_term::events::TerminalEvent::PwdReported`). The payload is untrusted: any
 //! program, or `cat` of a crafted file, can emit one. [`parse`] therefore
 //! rejects possibly truncated payloads, requires this host, an absolute path
 //! and no NUL. The result is only ever used to pick an existing directory for

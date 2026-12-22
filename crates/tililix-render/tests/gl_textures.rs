@@ -11,7 +11,6 @@ use tililix_render::gl::GlApi;
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::SrgbAlpha;
 use tililix_render::types::{AtlasFormat, AtlasRect, AtlasView, GridId};
-use tililix_vt::snapshot::ImagePixels;
 
 fn harness(api: GlApi) -> EglHarness {
     EglHarness::new(api, Driver::Software).expect("surfaceless EGL context")
@@ -111,16 +110,6 @@ fn view<'a>(
         dirty,
         epoch,
         modified,
-    }
-}
-
-fn image_pixels(width: u32, height: u32, rgba: Vec<u8>) -> ImagePixels {
-    ImagePixels {
-        id: 7,
-        fingerprint: 1,
-        width,
-        height,
-        rgba: rgba.into_boxed_slice(),
     }
 }
 
@@ -273,19 +262,13 @@ fn kitty_images_update_in_place_and_refuse_another_size() {
     for api in apis_under_test() {
         let h = harness(api);
         let gl = h.gl();
-        let mut image =
-            ImageTexture::upload(gl, &image_pixels(2, 1, vec![255; 8])).expect("upload");
-        image
-            .update(gl, &image_pixels(2, 1, vec![0; 8]))
-            .expect("same size");
+        let mut image = ImageTexture::upload(gl, 2, 1, &[255; 8]).expect("upload");
+        image.update(gl, 2, 1, &[0; 8]).expect("same size");
         assert!(
-            image.update(gl, &image_pixels(1, 2, vec![0; 8])).is_err(),
+            image.update(gl, 1, 2, &[0; 8]).is_err(),
             "{api:?}: other size"
         );
-        assert!(
-            image.update(gl, &image_pixels(2, 1, vec![0; 7])).is_err(),
-            "{api:?}: short"
-        );
+        assert!(image.update(gl, 2, 1, &[0; 7]).is_err(), "{api:?}: short");
         assert_eq!(image.bytes(), 8);
         gl.check_error().expect("no GL error");
         image.delete(gl);
@@ -297,14 +280,14 @@ fn kitty_images_upload_once_and_check_their_pixels() {
     for api in apis_under_test() {
         let h = harness(api);
         let gl = h.gl();
-        let image = ImageTexture::upload(gl, &image_pixels(3, 2, vec![255; 24])).expect("upload");
+        let image = ImageTexture::upload(gl, 3, 2, &[255; 24]).expect("upload");
         assert_eq!(image.bytes(), 24, "{api:?}");
         assert!(
-            ImageTexture::upload(gl, &image_pixels(3, 2, vec![255; 23])).is_err(),
+            ImageTexture::upload(gl, 3, 2, &[255; 23]).is_err(),
             "{api:?}: short"
         );
         assert!(
-            ImageTexture::upload(gl, &image_pixels(0, 0, Vec::new())).is_err(),
+            ImageTexture::upload(gl, 0, 0, &[]).is_err(),
             "{api:?}: empty"
         );
         image.delete(gl);

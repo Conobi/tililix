@@ -11,11 +11,11 @@ mod moves;
 
 use fixture::{px, refresh, Fixture};
 use moves::stack;
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::CursorStyle;
-use tililix_vt::snapshot::Snapshot;
 
 const ROWS: usize = 3;
 const COLS: usize = 10;

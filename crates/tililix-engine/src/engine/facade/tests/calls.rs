@@ -325,3 +325,57 @@ fn da1_lists_the_clipboard_only_while_writes_are_allowed() {
     let mut e = engine_with_clipboard(allowed.clipboard);
     assert_eq!(drained(&mut e, b"\x1b[c").0, DA1_52);
 }
+
+fn tn_reply(e: &mut Engine) -> String {
+    let (reply, _) = drained(e, b"\x1bP+q544e\x1b\\");
+    String::from_utf8(reply).expect("ASCII reply")
+}
+
+fn hex_of(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02X}")).collect()
+}
+
+#[test]
+fn terminfo_name_can_change_after_construction() {
+    let mut e = engine(4, 10);
+    assert!(tn_reply(&mut e).contains(&hex_of("xterm-tililix-256color")));
+    e.set_terminfo_name(crate::effects::HostText::new("xterm-256color").expect("text"));
+    let after = tn_reply(&mut e);
+    assert!(after.contains(&hex_of("xterm-256color")), "{after}");
+    assert!(
+        !after.contains(&hex_of("xterm-tililix-256color")),
+        "{after}"
+    );
+}
+
+#[test]
+fn default_cursor_follows_the_host_until_a_program_sets_one() {
+    use crate::engine::CursorDefault;
+    use crate::parser::CursorShape;
+    let cursor = |shape, blink| CursorDefault {
+        shape,
+        blink: Some(blink),
+    };
+    let mut e = engine(4, 10);
+    e.set_default_cursor(cursor(CursorShape::Block, true));
+    e.set_default_cursor(cursor(CursorShape::Bar, false));
+    let c = e.cursor();
+    assert_eq!((c.shape, c.blinking), (CursorShape::Bar, false));
+
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    e.feed(b"\x1b[3 q", &mut fx);
+    e.set_default_cursor(cursor(CursorShape::Block, true));
+    assert_eq!(
+        e.cursor().shape,
+        CursorShape::Underline,
+        "program's style kept"
+    );
+
+    e.feed(b"\x1b[0 q", &mut fx);
+    let c = e.cursor();
+    assert_eq!((c.shape, c.blinking), (CursorShape::Block, true));
+
+    // A reset returns to the host's new default, not the construction one.
+    e.feed(b"\x1b[5 q\x1bc", &mut fx);
+    assert_eq!(e.cursor().shape, CursorShape::Block);
+}

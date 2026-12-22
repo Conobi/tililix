@@ -14,18 +14,18 @@ mod moves;
 use fixture::{luma, near, px, refresh, Fixture, KITTY_LAYERS};
 use golden_common::Image;
 use moves::{all_down, assert_moves_golden, letters, slide_left, stack};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{CursorStyle, FrameParams};
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 const POINTS: f64 = 14.0;
 
 /// One pane: fixture (Fira Code 14 pt, Kitty graphics on), terminal and snapshot.
 struct Scene {
     fx: Fixture,
-    _term: Terminal,
+    _term: Term,
     snap: Snapshot,
 }
 

@@ -458,11 +458,23 @@ impl Engine {
     /// Feeds PTY bytes. Any length is correct. Returns early only for a suspending request
     /// (a Kitty file read or decode); synchronized output never stops it.
     pub fn feed(&mut self, bytes: &[u8], fx: &mut Effects) -> Fed {
-        self.feed_with(bytes, fx)
+        self.feed_with(bytes, fx, false)
     }
 
-    /// The loop behind [`Engine::feed`].
-    pub(crate) fn feed_with(&mut self, bytes: &[u8], fx: &mut Effects) -> Fed {
+    /// Like [`feed`](Self::feed), but returns right after a column-mode switch (DECCOLM) that asked the
+    /// host for a new width, with `consumed` short of the input; read the request with
+    /// [`Effects::take_resize`] and feed the rest after resizing, so a later size query sees the new grid.
+    pub fn feed_to_resize(&mut self, bytes: &[u8], fx: &mut Effects) -> Fed {
+        self.feed_with(bytes, fx, true)
+    }
+
+    /// The loop behind [`Engine::feed`]; `stop_at_resize` ends it after a cold arm left a resize pending.
+    pub(crate) fn feed_with(
+        &mut self,
+        bytes: &[u8],
+        fx: &mut Effects,
+        stop_at_resize: bool,
+    ) -> Fed {
         if let Some(id) = self.m.table.suspended() {
             return Fed {
                 consumed: 0,
@@ -519,6 +531,9 @@ impl Engine {
             match stop {
                 Stop::None | Stop::Suspend => break,
                 Stop::Cold(op) => self.cold(op, fx),
+            }
+            if stop_at_resize && fx.resize_pending() {
+                break;
             }
             if done >= bytes.len() {
                 break;

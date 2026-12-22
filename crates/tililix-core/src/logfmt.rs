@@ -8,10 +8,10 @@ use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::fmt::{self, Write as _};
 
+use crate::log_text::{sanitize_target_segment, LossyBytes};
 use jiff::tz::TimeZone;
 use jiff::Timestamp;
 use log::{Level, LevelFilter};
-use tililix_vt::log_bridge::{sanitize_target_segment, LossyBytes};
 
 pub use env_filter::Filter;
 
@@ -1800,7 +1800,7 @@ mod tests {
             );
             assert!(!enabled(&filter, Level::Info, loud), "{loud} info is off");
         }
-        for ours in ["tililix", "tililix_gtk", "tililix_vt::paste"] {
+        for ours in ["tililix", "tililix_gtk", "tililix_engine::input"] {
             assert!(enabled(&filter, Level::Info, ours), "{ours} info is on");
             assert!(!enabled(&filter, Level::Debug, ours), "{ours} debug is off");
         }
@@ -1817,7 +1817,7 @@ mod tests {
 
         // The ghostty rate-limit summary is Tililix's own diagnostic; it
         // must survive the ghostty quieting or rate limiting goes silent.
-        assert!(enabled(&filter, Level::Warn, "tililix_vt::log_bridge"));
+        assert!(enabled(&filter, Level::Warn, "tililix_gtk::logging"));
     }
 
     #[test]

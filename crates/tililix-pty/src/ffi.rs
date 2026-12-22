@@ -193,6 +193,17 @@ mod open_pty_tests {
 }
 
 #[cfg(test)]
+/// `cat` as an absolute path from `PATH` (NixOS has no `/bin/cat`).
+fn cat_path() -> std::ffi::CString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let found = std::env::split_paths(&path)
+        .map(|d| d.join("cat"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| "/bin/cat".into());
+    std::ffi::CString::new(found.into_os_string().into_encoded_bytes()).expect("no NUL")
+}
+
+#[cfg(test)]
 mod child_priority_tests {
     use super::*;
     use std::io::Read;
@@ -214,14 +225,29 @@ mod child_priority_tests {
         euid == 0 || (ok && limit.rlim_cur >= 20)
     }
 
-    /// Forks `cat /proc/self/stat` from a thread at nice +5 and returns the
-    /// child's nice (field 19 of its stat line).
-    fn child_nice_under_nice_5() -> i32 {
+    /// This thread's current nice. `getpriority` can return -1 as a value, so errno is cleared and
+    /// checked.
+    fn own_nice() -> i32 {
+        // SAFETY: reads this thread's nice; errno is thread-local.
+        unsafe {
+            *libc::__errno_location() = 0;
+            let nice = libc::getpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t);
+            assert_eq!(*libc::__errno_location(), 0, "reading this thread's nice");
+            nice
+        }
+    }
+
+    /// Forks `cat /proc/self/stat` from a thread raised to nice +5, or kept at the nice the test
+    /// runs under when that is already higher (a suite run under `nice -n 19` cannot go down to
+    /// 5), and returns that nice with the child's (field 19 of its stat line).
+    fn child_nice_from_a_reniced_thread() -> (i32, i32) {
         std::thread::spawn(|| {
+            let target = own_nice().max(5);
             // SAFETY: raises this thread's own nice, which needs no privilege.
-            let rc =
-                unsafe { libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 5) };
-            assert_eq!(rc, 0, "raising this thread's nice to 5");
+            let rc = unsafe {
+                libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, target)
+            };
+            assert_eq!(rc, 0, "setting this thread's nice to {target}");
             let argv = [
                 c"cat".as_ptr(),
                 c"/proc/self/stat".as_ptr(),
@@ -234,8 +260,8 @@ mod child_priority_tests {
                 ws_xpixel: 0,
                 ws_ypixel: 0,
             };
-            let (master, pid) =
-                fork_pty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
+            let (master, pid) = fork_pty_execve(&super::cat_path(), &argv, &envp, c"/", &size)
+                .expect("fork the child");
             let mut file = std::fs::File::from(master);
             let mut out = Vec::new();
             let mut buf = [0u8; 4096];
@@ -252,24 +278,28 @@ mod child_priority_tests {
             unsafe { libc::waitpid(pid, &mut status, 0) };
             let text = String::from_utf8_lossy(&out).into_owned();
             let after_comm = &text[text.rfind(')').expect("a stat line has a comm field") + 1..];
-            after_comm
+            let child = after_comm
                 .split_whitespace()
                 .nth(16)
                 .expect("a stat line has a nice field")
                 .parse()
-                .expect("nice is an integer")
+                .expect("nice is an integer");
+            (target, child)
         })
         .join()
         .expect("the probe thread")
     }
 
     /// The reset is ignored when it fails (EPERM from a positive nice
-    /// without CAP_SYS_NICE): spawning still works and the child keeps +5,
-    /// as in any terminal. Where lowering is allowed, the child starts at 0.
+    /// without CAP_SYS_NICE): spawning still works and the child keeps its parent's nice,
+    /// as in any terminal. Where lowering is allowed, the child starts at 0. The parent's nice
+    /// is 5, or higher when the suite itself runs at a higher nice.
     #[test]
     fn spawning_survives_a_refused_reset_and_resets_where_allowed() {
-        let expected = if may_lower_nice_to_zero() { 0 } else { 5 };
-        assert_eq!(child_nice_under_nice_5(), expected);
+        let (parent, child) = child_nice_from_a_reniced_thread();
+        assert!(parent >= 5, "the probe thread must run at a positive nice");
+        let expected = if may_lower_nice_to_zero() { 0 } else { parent };
+        assert_eq!(child, expected, "parent nice {parent}");
     }
 }
 
@@ -293,7 +323,7 @@ mod child_signal_tests {
             ws_ypixel: 0,
         };
         let (master, pid) =
-            fork_pty_execve(c"/bin/cat", &argv, &envp, c"/", &size).expect("fork the child");
+            fork_pty_execve(&super::cat_path(), &argv, &envp, c"/", &size).expect("fork the child");
         let mut file = std::fs::File::from(master);
         let mut out = Vec::new();
         let mut buf = [0u8; 4096];

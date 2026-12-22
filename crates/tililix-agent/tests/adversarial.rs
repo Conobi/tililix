@@ -169,7 +169,7 @@ fn no_descriptor_leaks_across_many_spawns_and_closes() {
     drop(master);
     let baseline = agent.fd_count();
     for round in 0..100 {
-        let (pane, master) = agent.spawn_command(&["/bin/sleep", "60"]);
+        let (pane, master) = agent.spawn_command(&["/bin/sh", "-c", "exec sleep 60"]);
         if round % 2 == 0 {
             let (reply, _) = agent.request(Message::Close { pane });
             assert_eq!(reply, Message::Ack);
@@ -314,7 +314,7 @@ fn a_request_for_a_hostile_environment_is_refused() {
 #[test]
 fn signals_outside_the_allowed_set_are_refused() {
     let mut agent = Agent::ready();
-    let (pane, _master) = agent.spawn_command(&["/bin/sleep", "60"]);
+    let (pane, _master) = agent.spawn_command(&["/bin/sh", "-c", "exec sleep 60"]);
     for signo in [0, libc::SIGSEGV, libc::SIGSTOP, 9999, -5] {
         let (reply, _) = agent.request(Message::Signal { pane, signo });
         assert!(is_error(&reply, ErrorCode::BadSignal), "{signo}: {reply:?}");
@@ -339,7 +339,7 @@ fn many_panes_at_once_are_served_and_the_agent_stays_responsive() {
     let mut agent = Agent::ready();
     let mut kept = Vec::new();
     for _ in 0..100 {
-        let (_, master) = agent.spawn_command(&["/bin/sleep", "60"]);
+        let (_, master) = agent.spawn_command(&["/bin/sh", "-c", "exec sleep 60"]);
         kept.push(master);
     }
     let (reply, _) = agent.request(Message::PreferredShell);

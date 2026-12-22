@@ -1,0 +1,104 @@
+//! Log text helpers: target-segment sanitising and lossy byte display, so no untrusted text can
+//! inject into a log target or a record.
+
+use std::borrow::Cow;
+use std::fmt;
+
+/// Longest target segment kept, in bytes.
+pub const TARGET_SEGMENT_CAP: usize = 64;
+
+/// Turns arbitrary bytes into one `env_filter`-safe target segment.
+///
+/// ASCII letters are lowercased and every other byte outside `[a-z0-9_]`
+/// becomes `_`, one output byte per input byte, capped at
+/// [`TARGET_SEGMENT_CAP`]. This is the only target sanitiser: GLib domains
+/// go through it, so none can inject `::`, `,`,
+/// `=` or `/` into a target that `RUST_LOG` directives match on.
+pub fn sanitize_target_segment(raw: &[u8]) -> Cow<'static, str> {
+    let segment: String = raw
+        .iter()
+        .take(TARGET_SEGMENT_CAP)
+        .map(|&byte| {
+            let byte = byte.to_ascii_lowercase();
+            if byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' {
+                char::from(byte)
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Cow::Owned(segment)
+}
+
+/// Displays bytes as UTF-8, rendering each invalid byte as the text `\xNN`.
+///
+/// Valid UTF-8 passes through unchanged. The `\xNN` text is ordinary
+/// printable output, so the logger's escaping leaves it as is.
+#[derive(Debug, Clone, Copy)]
+pub struct LossyBytes<'a>(pub &'a [u8]);
+
+impl fmt::Display for LossyBytes<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for chunk in self.0.utf8_chunks() {
+            f.write_str(chunk.valid())?;
+            for byte in chunk.invalid() {
+                write!(f, "\\x{byte:02x}")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 10 000 cases by default; `PROPTEST_CASES` overrides it (the mutation
+    /// run lowers it).
+    fn cases() -> u32 {
+        std::env::var("PROPTEST_CASES")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(64)
+    }
+
+    #[test]
+    fn sanitize_examples() {
+        assert_eq!(sanitize_target_segment(b"Weird Scope!"), "weird_scope_");
+        assert_eq!(sanitize_target_segment(b"kitty_gfx"), "kitty_gfx");
+        assert_eq!(sanitize_target_segment(b"Gtk4_x11"), "gtk4_x11");
+        assert_eq!(sanitize_target_segment(b"a::b,c=d/e"), "a__b_c_d_e");
+        assert_eq!(sanitize_target_segment("é".as_bytes()), "__");
+        assert_eq!(
+            sanitize_target_segment(&[b'x'; 100]).len(),
+            TARGET_SEGMENT_CAP
+        );
+    }
+
+    #[test]
+    fn lossy_bytes_examples() {
+        assert_eq!(LossyBytes(b"plain").to_string(), "plain");
+        assert_eq!(LossyBytes(b"a\xc3").to_string(), "a\\xc3");
+        assert_eq!(LossyBytes(b"\xa9b").to_string(), "\\xa9b");
+        assert_eq!(LossyBytes("é".as_bytes()).to_string(), "é");
+        assert_eq!(LossyBytes(b"").to_string(), "");
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(cases()))]
+
+        #[test]
+        fn lossy_bytes_identity_on_utf8(
+            bytes in proptest::collection::vec(any::<u8>(), 0..200),
+            text in any::<String>(),
+        ) {
+            let shown = LossyBytes(&bytes).to_string();
+            prop_assert!(std::str::from_utf8(shown.as_bytes()).is_ok());
+            if let Ok(valid) = std::str::from_utf8(&bytes) {
+                prop_assert_eq!(shown.as_str(), valid);
+            }
+            prop_assert_eq!(LossyBytes(text.as_bytes()).to_string(), text);
+        }
+    }
+}

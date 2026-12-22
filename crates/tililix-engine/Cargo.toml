@@ -134,6 +134,10 @@ name = "readers_frame_dhat"
 harness = false
 
 [[test]]
+name = "readers_search_dhat"
+harness = false
+
+[[test]]
 name = "readers_selection_dhat"
 harness = false
 

@@ -7,10 +7,10 @@ mod font_common;
 mod golden_common;
 
 use fixture::{highlight, refresh, Fixture};
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::grid::{GridProbe, GRID_TEXEL_BYTES};
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{AgeInputs, CellCause, SearchColors};
-use tililix_vt::snapshot::Snapshot;
 
 const ROWS: usize = 4;
 const COLS: usize = 10;

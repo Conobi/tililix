@@ -17,7 +17,7 @@ mod view;
 
 pub use checksum::{ChecksumFlags, Rect};
 pub(crate) use graphics::Graphics;
-pub use history::{ScreenAnchorEvent, ViewScroll};
+pub use history::{ScreenAnchorEvent, ScrolledBy, ViewScroll};
 pub use host::{HostConfig, HostError, HostInfo, HostLive};
 pub(crate) use machine::Machine;
 pub use machine::WiringStats;

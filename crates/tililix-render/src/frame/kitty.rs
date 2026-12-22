@@ -1,6 +1,6 @@
 //! Kitty images of one pane: one GL texture per image id, created once, rewritten in place
-//! when a new generation has the same size, reallocated when it does not, freed when the snapshot no longer holds
-//! the image, drawn in libghostty's layers.
+//! when a new generation has the same size, reallocated when it does not, freed when the draw list no longer holds
+//! the image, drawn in the engine's layers.
 //!
 //! Images and placements come from untrusted programs: an image the GPU cannot hold is
 //! skipped (never fails the frame, never retried for that generation), and a frame draws at
@@ -10,8 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use std::sync::Arc;
 
-use tililix_vt::snapshot::{ImagePixels, KittyFrame};
-use tililix_vt::{ImageEntry, PlacementLayer, MAX_DRAWN_ENTRIES};
+use tililix_engine::graphics::display::geometry::Layer;
+use tililix_engine::graphics::resolve::{KittyFrame, ResolvedPlacement, MAX_DRAWN_PLACEMENTS};
+use tililix_engine::graphics::store::ImageData;
 
 use super::placement_geometry;
 use crate::gl::paint::Painter;
@@ -19,18 +20,18 @@ use crate::gl::textures::ImageTexture;
 use crate::gl::Gl;
 use crate::types::{FrameStats, GlError};
 
-/// Entries drawn per frame, all layers together (the snapshot already keeps only this many).
-pub(super) const MAX_PLACEMENTS: usize = MAX_DRAWN_ENTRIES;
+/// Placements drawn per frame, all layers together (the engine already keeps only this many).
+pub(super) const MAX_PLACEMENTS: usize = MAX_DRAWN_PLACEMENTS;
 
-/// The entries a frame draws, in draw order.
-fn drawable(kitty: &KittyFrame) -> impl Iterator<Item = &ImageEntry> {
-    kitty.entries.iter().take(MAX_PLACEMENTS)
+/// The placements a frame draws, in draw order.
+fn drawable(kitty: &KittyFrame) -> impl Iterator<Item = &ResolvedPlacement> {
+    kitty.placements.iter().take(MAX_PLACEMENTS)
 }
 
-/// Whether `pixels` fits a texture of at most `max_side` texels a side and carries exactly
+/// Whether `image` fits a texture of at most `max_side` texels a side and carries exactly
 /// width × height × 4 bytes (checked arithmetic: dimensions are untrusted).
-pub(super) fn uploadable(pixels: &ImagePixels, max_side: u32) -> bool {
-    let (w, h) = (pixels.width, pixels.height);
+pub(super) fn uploadable(image: &ImageData, max_side: u32) -> bool {
+    let (w, h) = (image.width, image.height);
     let expected = u64::from(w)
         .checked_mul(u64::from(h))
         .and_then(|n| n.checked_mul(4));
@@ -38,7 +39,12 @@ pub(super) fn uploadable(pixels: &ImagePixels, max_side: u32) -> bool {
         && h > 0
         && w <= max_side
         && h <= max_side
-        && expected == u64::try_from(pixels.rgba.len()).ok()
+        && expected == u64::try_from(image.rgba.bytes.len()).ok()
+}
+
+/// The image `id` of a draw list.
+fn find_image(images: &[Arc<ImageData>], id: u32) -> Option<&Arc<ImageData>> {
+    images.iter().find(|i| i.id.get() == id)
 }
 
 /// What a live texture holds.
@@ -188,21 +194,21 @@ impl Synced {
     /// Whether `images` is a non-empty set exactly equal to the remembered one
     /// (order-independent, no allocation). An empty set never matches: it must still free
     /// the textures of the images that left.
-    fn matches(&self, images: &HashMap<u32, Arc<ImagePixels>>) -> bool {
+    fn matches(&self, images: &[Arc<ImageData>]) -> bool {
         !images.is_empty()
             && self.0.len() == images.len()
             && images
                 .iter()
-                .all(|(id, p)| self.0.get(id) == Some(&(p.fingerprint, (p.width, p.height))))
+                .all(|p| self.0.get(&p.id.get()) == Some(&(p.generation, (p.width, p.height))))
     }
 
     /// Remembers `images`, reusing the map's storage.
-    fn record(&mut self, images: &HashMap<u32, Arc<ImagePixels>>) {
+    fn record(&mut self, images: &[Arc<ImageData>]) {
         self.0.clear();
         self.0.extend(
             images
                 .iter()
-                .map(|(&id, p)| (id, (p.fingerprint, (p.width, p.height)))),
+                .map(|p| (p.id.get(), (p.generation, (p.width, p.height)))),
         );
     }
 }
@@ -238,9 +244,9 @@ impl ImageCache {
         let wanted: Vec<Want> = kitty
             .images
             .iter()
-            .map(|(&id, p)| Want {
-                id,
-                generation: p.fingerprint,
+            .map(|p| Want {
+                id: p.id.get(),
+                generation: p.generation,
                 size: (p.width, p.height),
                 fits: uploadable(p, max_side),
             })
@@ -258,11 +264,11 @@ impl ImageCache {
                 }
                 Step::Update { id, generation, .. } => {
                     let (Some(texture), Some(pixels)) =
-                        (self.textures.get_mut(&id), kitty.images.get(&id))
+                        (self.textures.get_mut(&id), find_image(&kitty.images, id))
                     else {
                         continue;
                     };
-                    match texture.update(gl, pixels) {
+                    match texture.update(gl, pixels.width, pixels.height, &pixels.rgba.bytes) {
                         Ok(()) => stats.upload_image_bytes += texture.bytes(),
                         Err(e) => {
                             log::debug!("Kitty image {id} not updated: {e}");
@@ -279,10 +285,11 @@ impl ImageCache {
                     if let Some(old) = self.textures.remove(&id) {
                         old.delete(gl);
                     }
-                    let Some(pixels) = kitty.images.get(&id) else {
+                    let Some(pixels) = find_image(&kitty.images, id) else {
                         continue;
                     };
-                    match ImageTexture::upload(gl, pixels) {
+                    match ImageTexture::upload(gl, pixels.width, pixels.height, &pixels.rgba.bytes)
+                    {
                         Ok(texture) => {
                             stats.texture_allocations += 1;
                             stats.texture_bytes_allocated += texture.bytes();
@@ -304,18 +311,18 @@ impl ImageCache {
         Ok(())
     }
 
-    /// One draw call per drawable entry of `layer` with an uploaded image, in draw order, each
-    /// cropped to the `grid_px` rectangle (device px).
+    /// One draw call per drawable placement of `layer` with an uploaded image, in draw order,
+    /// each cropped to the `grid_px` rectangle (device px).
     pub(super) fn draw(
         &self,
         painter: &mut Painter<'_>,
         kitty: &KittyFrame,
-        layer: PlacementLayer,
+        layer: Layer,
         cell_px: (u32, u32),
         grid_px: (u32, u32),
     ) {
         for entry in drawable(kitty).filter(|e| e.layer == layer) {
-            let Some(texture) = self.textures.get(&entry.image_id) else {
+            let Some(texture) = self.textures.get(&entry.key.image.get()) else {
                 continue;
             };
             if let Some(instance) = placement_geometry(*entry, cell_px, grid_px) {
@@ -349,14 +356,22 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
     use std::collections::{BTreeMap, HashMap};
+    use tililix_engine::graphics::budget::PixelBuf;
+    use tililix_engine::graphics::display::geometry::Src;
+    use tililix_engine::graphics::placement::{ImageId, PlacementKey};
+    use tililix_engine::graphics::request::test_lease;
+    use tililix_engine::graphics::resolve::Kind;
 
-    fn image(width: u32, height: u32, bytes: usize) -> ImagePixels {
-        ImagePixels {
-            id: 1,
-            fingerprint: 1,
+    fn image(width: u32, height: u32, bytes: usize) -> ImageData {
+        ImageData {
+            id: ImageId::MIN,
+            generation: 1,
             width,
             height,
-            rgba: vec![0; bytes].into_boxed_slice(),
+            rgba: Arc::new(
+                PixelBuf::new(vec![0; bytes].into_boxed_slice(), test_lease(bytes as u64))
+                    .expect("paid"),
+            ),
         }
     }
 
@@ -416,6 +431,19 @@ mod tests {
         assert!(
             run(&mut book, &w).is_empty(),
             "same generation: nothing to do"
+        );
+    }
+
+    #[test]
+    fn a_dropped_image_frees_its_texture() {
+        let mut book = Book::default();
+        run(
+            &mut book,
+            &[want(1, 5, (2, 2), true), want(2, 1, (1, 1), true)],
+        );
+        assert_eq!(
+            run(&mut book, &[want(2, 1, (1, 1), true)]),
+            vec![Step::Free { id: 1 }]
         );
     }
 
@@ -509,32 +537,78 @@ mod tests {
 
     #[test]
     fn the_draw_cap_applies_to_the_frame_entries() {
-        let entry = |id| tililix_vt::ImageEntry {
-            image_id: id,
-            generation: 1,
-            layer: PlacementLayer::AboveText,
+        let entry = |n: u32| ResolvedPlacement {
+            key: PlacementKey::first(ImageId::new(n + 1).expect("non-zero")),
+            kind: Kind::Fixed,
+            layer: Layer::AboveText,
             z: 0,
-            kind: tililix_vt::PlacementKind::Fixed,
-            placement_id: 0,
-            viewport_col: 0,
-            viewport_row: 0,
-            grid_cols: 1,
-            grid_rows: 1,
-            cell_offset_x: 0,
-            cell_offset_y: 0,
-            pixel_width: 1,
-            pixel_height: 1,
-            source_x: 0,
-            source_y: 0,
-            source_width: 1,
-            source_height: 1,
+            view_row: 0,
+            view_col: 0,
+            cols: 1,
+            rows: 1,
+            offset_x: 0,
+            offset_y: 0,
+            source: Src {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            },
+            dest_w: 1,
+            dest_h: 1,
         };
-        let kitty = KittyFrame {
-            entries: (0..MAX_PLACEMENTS as u32 + 10).map(entry).collect(),
-            images: Default::default(),
-            placements_read: 0,
-        };
+        let mut kitty = KittyFrame::empty(tililix_engine::storage::ScreenKey::Primary);
+        kitty.placements = (0..MAX_PLACEMENTS as u32 + 10).map(entry).collect();
         assert_eq!(drawable(&kitty).count(), MAX_PLACEMENTS);
+    }
+
+    #[test]
+    fn placements_come_out_in_engine_order() {
+        let at = |col: i32| ResolvedPlacement {
+            key: PlacementKey::first(ImageId::MIN),
+            kind: Kind::Fixed,
+            layer: Layer::BelowText,
+            z: 0,
+            view_row: 0,
+            view_col: col,
+            cols: 1,
+            rows: 1,
+            offset_x: 0,
+            offset_y: 0,
+            source: Src {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1,
+            },
+            dest_w: 1,
+            dest_h: 1,
+        };
+        let mut kitty = KittyFrame::empty(tililix_engine::storage::ScreenKey::Primary);
+        kitty.placements = vec![at(5), at(1), at(9)];
+        let cols: Vec<i32> = drawable(&kitty).map(|p| p.view_col).collect();
+        assert_eq!(cols, [5, 1, 9], "the renderer never reorders the draw list");
+    }
+
+    #[test]
+    fn a_zero_sized_image_is_skipped() {
+        assert!(!uploadable(&image(0, 0, 0), 4096));
+    }
+
+    #[test]
+    fn the_synced_set_is_keyed_on_the_generation() {
+        let a = Arc::new(image(2, 2, 16));
+        let mut synced = Synced::default();
+        synced.record(std::slice::from_ref(&a));
+        assert!(synced.matches(std::slice::from_ref(&a)));
+        let newer = Arc::new(ImageData {
+            generation: 2,
+            ..image(2, 2, 16)
+        });
+        assert!(
+            !synced.matches(std::slice::from_ref(&newer)),
+            "the same id at another generation must be uploaded again"
+        );
     }
 
     proptest! {

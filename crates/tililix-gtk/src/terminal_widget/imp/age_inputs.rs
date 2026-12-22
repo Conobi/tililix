@@ -4,10 +4,11 @@
 
 use std::cell::Cell;
 
+use tililix_core::bench::LockSite;
+use tililix_engine::engine::ViewScroll;
 use tililix_render::types::AgeInputs;
-use tililix_vt::Terminal;
 
-use crate::shaders::{PasteState, RelayoutMarks, ViewportMoves};
+use crate::shaders::{PasteState, ViewportMoves};
 
 /// The pane's cell-age input state between frames.
 #[derive(Debug, Default)]
@@ -19,19 +20,8 @@ pub(in crate::terminal_widget) struct AgeInputState {
     paste: Cell<PasteState>,
     /// Tililix viewport scrolls that moved the view.
     viewport: Cell<ViewportMoves>,
-    /// Reflow steps that re-laid shown rows, until a frame reports them.
-    relayout: Cell<RelayoutMarks>,
-}
-
-/// Runs `scroll` on `t` and returns how far it moved the viewport, in rows: new viewport
-/// offset − old offset (negative = toward history; 0 when it could not move). Every Tililix
-/// viewport scroll runs through here. Its caller hands the result to `note_viewport_move`
-/// once the lock is released.
-pub(super) fn measured_scroll(t: &mut Terminal, scroll: impl FnOnce(&mut Terminal)) -> i64 {
-    let offset = |t: &Terminal| i64::try_from(t.scrollbar_state().1).unwrap_or(i64::MAX);
-    let before = offset(t);
-    scroll(t);
-    offset(t).saturating_sub(before)
+    /// The view offset the scrollbar last showed or was moved to, in rows from the top.
+    pub(super) scrollbar_offset: Cell<i64>,
 }
 
 impl super::TerminalWidget {
@@ -53,22 +43,29 @@ impl super::TerminalWidget {
         self.send_pty_bytes(bytes);
     }
 
-    /// A viewport scroll moved the view by `delta` rows (see `measured_scroll`); the next
+    /// Scrolls the view and tells the cell-age tracker how far it really moved: the signed rows
+    /// the view moved after clamping (negative toward history, 0 when it could not move). Every
+    /// Tililix viewport scroll runs through here.
+    pub(in crate::terminal_widget) fn scroll_viewport(&self, by: ViewScroll) -> i64 {
+        let moved = self
+            .with_terminal(LockSite::Other, |t| {
+                t.engine_mut().scroll_view_by(by).rows_moved
+            })
+            .unwrap_or(0);
+        self.note_viewport_move(moved);
+        self.age
+            .scrollbar_offset
+            .set(self.age.scrollbar_offset.get().saturating_add(moved));
+        moved
+    }
+
+    /// A viewport scroll moved the view by `delta` rows (see `scroll_viewport`); the next
     /// snapshot copy shows it.
     pub(super) fn note_viewport_move(&self, delta: i64) {
         let generation = self.snapshot().generation();
         let mut moves = self.age.viewport.get();
         moves.note(delta, generation);
         self.age.viewport.set(moves);
-    }
-
-    /// A background reflow step replaced rows the viewport shows; the next snapshot copy
-    /// shows them re-laid, and that frame's changed cells are not writes.
-    pub(super) fn note_relayout(&self) {
-        let generation = self.snapshot().generation();
-        let mut marks = self.age.relayout.get();
-        marks.note(generation);
-        self.age.relayout.set(marks);
     }
 
     /// The cell-age inputs of the shaded frame drawn at `now_us` from the snapshot of
@@ -92,15 +89,11 @@ impl super::TerminalWidget {
         let mut moves = self.age.viewport.get();
         let (viewport_moves, scroll_delta) = moves.for_frame(generation);
         self.age.viewport.set(moves);
-        let mut marks = self.age.relayout.get();
-        let relayout = marks.for_frame(generation);
-        self.age.relayout.set(marks);
         AgeInputs {
             typed_key_us: self.age.typed_key_us.get(),
             paste_open,
             viewport_moves,
             scroll_delta,
-            relayout,
         }
     }
 }
@@ -115,5 +108,29 @@ impl super::TerminalWidget {
     /// Viewport moves noted so far.
     pub(in crate::terminal_widget) fn viewport_moves_for_test(&self) -> u64 {
         self.age.viewport.get().count()
+    }
+}
+
+#[cfg(test)]
+impl super::TerminalWidget {
+    /// The displayed frame's scrollbar numbers `(total, offset, len)`, after a blocking refresh.
+    pub(in crate::terminal_widget) fn viewport_for_test(&self) -> (u64, u64, u64) {
+        self.refresh_snapshot_blocking();
+        let v = self.snapshot().frame().viewport();
+        (v.total, v.offset, v.len)
+    }
+
+    /// Scrolls the view by `rows` and shows it: a blocking refresh follows, so a press
+    /// resolves on the moved frame.
+    pub(in crate::terminal_widget) fn scroll_for_test(&self, rows: i32) {
+        self.scroll_viewport(ViewScroll::Lines(rows));
+        self.refresh_snapshot_blocking();
+    }
+
+    /// Scrolls so row `row` (counted from the oldest kept line) is the view's first.
+    pub(in crate::terminal_widget) fn scroll_to_row_for_test(&self, row: u64) {
+        let (_, offset, _) = self.viewport_for_test();
+        let delta = i64::try_from(row).unwrap_or(i64::MAX) - i64::try_from(offset).unwrap_or(0);
+        self.scroll_for_test(i32::try_from(delta).unwrap_or(0));
     }
 }

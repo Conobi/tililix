@@ -12,12 +12,12 @@ mod shaded;
 use fixture::{px, Fixture};
 use golden_common::Image;
 use shaded::{at, decode, inline, library_with, scene, settle, steps, ChainStatus, BLUE_POND};
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlCaps;
 use tililix_render::shader::library::{FailureKind, ShaderFailure, ShaderLibrary, ShaderStatus};
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::FrameParams;
-use tililix_vt::snapshot::Snapshot;
 
 /// A counts frames; A.g reads B's previous value; B copies A's new one.
 const ORDER: &str = "#pragma tililix

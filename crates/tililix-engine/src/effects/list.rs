@@ -14,7 +14,7 @@ pub const NOTIFICATION_MAX: usize = 8192;
 /// Per-drain limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DrainBudget {
-    /// Notifications kept per drain; extra ones are dropped, newest first.
+    /// Notifications kept per drain; past it the oldest queued one is dropped, so the newest stay.
     pub notifications: u8,
     /// Largest clipboard write text per location slot, in bytes.
     pub clipboard_write_bytes: u32,
@@ -37,7 +37,7 @@ impl Default for DrainBudget {
 /// Counters over the life of the `Effects`, not reset by a drain.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct EffectStats {
-    /// Notifications over the per-drain count.
+    /// Notifications dropped for the per-drain count (the oldest queued one goes).
     pub notifications_dropped: u64,
     /// Notifications over [`NOTIFICATION_MAX`].
     pub notifications_oversized: u64,
@@ -150,6 +150,8 @@ pub struct Effects {
     pwd: Option<Vec<u8>>,
     progress: Option<ProgressState>,
     resize: Option<(u16, u16)>,
+    /// The pending resize came from DECCOLM, not from CSI 8 t.
+    resize_column_mode: bool,
     clip_standard: Option<ClipboardWrite>,
     clip_selection: Option<ClipboardWrite>,
     clip_primary: Option<ClipboardWrite>,
@@ -169,6 +171,7 @@ impl Effects {
             pwd: None,
             progress: None,
             resize: None,
+            resize_column_mode: false,
             clip_standard: None,
             clip_selection: None,
             clip_primary: None,
@@ -177,15 +180,28 @@ impl Effects {
         }
     }
 
-    /// Queues a notification; `false` when it is oversized or the drain already holds the budget.
+    /// Queues a notification. Past the per-drain budget the oldest queued notification is dropped
+    /// (counted in `notifications_dropped`) so the newest ones are the ones delivered. `false` only
+    /// for an oversized notification, or when the budget is zero.
     pub fn push_notification(&mut self, n: Notification<'static>) -> bool {
         if n.len() > NOTIFICATION_MAX {
             bump(&mut self.stats.notifications_oversized);
             return false;
         }
-        if self.notifications >= self.budget.notifications {
+        if self.budget.notifications == 0 {
             bump(&mut self.stats.notifications_dropped);
             return false;
+        }
+        if self.notifications >= self.budget.notifications {
+            let oldest = self
+                .ordered
+                .iter()
+                .position(|e| matches!(e, Effect::Notify(_)));
+            if let Some(at) = oldest {
+                self.ordered.remove(at);
+                self.notifications = self.notifications.saturating_sub(1);
+            }
+            bump(&mut self.stats.notifications_dropped);
         }
         self.notifications = self.notifications.saturating_add(1);
         self.ordered.push(Effect::Notify(n));
@@ -233,11 +249,35 @@ impl Effects {
         self.bell = true;
     }
 
-    /// Last wins.
+    /// A resize the program asked for with CSI 8 t. Last wins.
     pub fn set_resize(&mut self, rows: u16, cols: u16) {
+        self.resize_column_mode = false;
         if self.resize.replace((rows, cols)).is_some() {
             bump(&mut self.stats.resizes_coalesced);
         }
+    }
+
+    /// The width a DECCOLM switch asks for. Last wins; see [`resize_is_column_mode`](Self::resize_is_column_mode).
+    pub fn set_column_resize(&mut self, rows: u16, cols: u16) {
+        self.set_resize(rows, cols);
+        self.resize_column_mode = true;
+    }
+
+    /// Whether the pending resize came from DECCOLM rather than CSI 8 t, so the host applies only
+    /// the former.
+    pub fn resize_is_column_mode(&self) -> bool {
+        self.resize.is_some() && self.resize_column_mode
+    }
+
+    /// The pending host resize, removed so `drain` does not deliver it again.
+    pub fn take_resize(&mut self) -> Option<(u16, u16)> {
+        self.resize_column_mode = false;
+        self.resize.take()
+    }
+
+    /// Whether a host resize waits for [`take_resize`](Self::take_resize) or `drain`.
+    pub(crate) fn resize_pending(&self) -> bool {
+        self.resize.is_some()
     }
 
     /// Last wins per location; text over the slot budget is refused and the previous write kept.
@@ -332,6 +372,7 @@ impl Effects {
         self.pwd = None;
         self.progress = None;
         self.resize = None;
+        self.resize_column_mode = false;
         self.clip_standard = None;
         self.clip_selection = None;
         self.clip_primary = None;

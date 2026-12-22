@@ -6,18 +6,24 @@ use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
 use tililix_core::bench::LockSite;
-use tililix_core::selection::{hull, line_bounds, word_bounds};
-use tililix_vt::selection::GridRef;
-use tililix_vt::snapshot::{Snapshot, Viewport};
-use tililix_vt::{Screen, Terminal};
+use tililix_engine::engine::{Engine, ViewScroll};
+use tililix_engine::readers::copy::{
+    finish_with, CopyCut, CopyError, CopyLimits, COPY_INLINE_LINES,
+};
+use tililix_engine::readers::frame::Frame;
+use tililix_engine::readers::selection::{Granularity, Hit, Selection, SelectionError, Synced};
+use tililix_engine::readers::view::{SelectionSpan, Viewport};
+use tililix_engine::storage::{
+    BlockCache, Cell as EngineCell, ScreenKey, Wide, DEFAULT_CACHE_BYTES,
+};
 
 use crate::url_detector;
 
-/// The selection gesture, its drag auto-scroll, and the URL under the pointer. The selection
-/// and its anchor live in the terminal.
+/// The selection gesture, its drag auto-scroll, and the URL under the pointer. The selection's
+/// ends are anchors the engine keeps; the widget holds the value that names them.
 pub(in crate::terminal_widget) struct SelectionState {
     /// Granularity set at press time (char, word, or line).
-    pub(in crate::terminal_widget) selection_granularity: Cell<SelectionGranularity>,
+    pub(in crate::terminal_widget) selection_granularity: Cell<Granularity>,
     /// True while the primary button is held after a press that selects.
     pub(in crate::terminal_widget) is_selecting: Cell<bool>,
     /// Motion moves the selection's free end; false after a char press until the drag
@@ -31,16 +37,9 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) selection_scroll_state: Cell<(isize, usize)>,
     /// Link under the mouse pointer, if any.
     pub(in crate::terminal_widget) hovered_url: RefCell<Option<HoveredUrl>>,
-    /// URI buffers the OSC 8 lookups reuse.
-    pub(in crate::terminal_widget) link_bufs: RefCell<super::links::LinkBuffers>,
-    /// `(viewport row, col, generation)` of the last lookup that completed: a
-    /// motion over the same cell of the same frame looks nothing up.
-    pub(in crate::terminal_widget) last_probe: Cell<Option<(usize, usize, u64)>>,
-    /// The last lookup timed out or read a viewport the frame does not show:
-    /// the next copied frame runs it again.
-    pub(in crate::terminal_widget) hover_pending: Cell<bool>,
-    /// An idle retry of a pending lookup is queued.
-    pub(in crate::terminal_widget) hover_retry_queued: Cell<bool>,
+    /// `(viewport row, col, generation, view offset)` of the last lookup: a motion over the
+    /// same cell of the same frame and view looks nothing up.
+    pub(in crate::terminal_widget) last_probe: Cell<Option<(usize, usize, u64, u64)>>,
     /// Ctrl was held at the last pointer motion: a newly hovered link's pill
     /// shows without its delay.
     pub(in crate::terminal_widget) hover_ctrl: Cell<bool>,
@@ -50,93 +49,62 @@ pub(in crate::terminal_widget) struct SelectionState {
     /// the hover had shown that same target; a right-click reported to a
     /// program tracking the mouse leaves it.
     pub(in crate::terminal_widget) context_link: RefCell<Option<super::links::PressedLink>>,
+    /// The selection on the engine's anchors; `None` when nothing is selected.
+    pub(in crate::terminal_widget) engine: RefCell<Option<Selection>>,
+    /// The block cache the selection's reads share.
+    pub(in crate::terminal_widget) cache: RefCell<BlockCache>,
+    /// A capture's sync cleared the selection: the draw queues one more frame.
+    pub(in crate::terminal_widget) cleared_by_sync: Cell<bool>,
 }
 
 impl Default for SelectionState {
     fn default() -> Self {
         Self {
-            selection_granularity: Cell::new(SelectionGranularity::Char),
+            selection_granularity: Cell::new(Granularity::Char),
             is_selecting: Cell::new(false),
             extending: Cell::new(false),
             press_at: Cell::new((0.0, 0)),
             selection_scroll_source: RefCell::new(None),
             selection_scroll_state: Cell::new((0, 0)),
             hovered_url: RefCell::new(None),
-            link_bufs: RefCell::default(),
             last_probe: Cell::new(None),
-            hover_pending: Cell::new(false),
-            hover_retry_queued: Cell::new(false),
             hover_ctrl: Cell::new(false),
             cursor_name: Cell::new("text"),
             context_link: RefCell::new(None),
+            engine: RefCell::new(None),
+            cache: RefCell::new(BlockCache::new(DEFAULT_CACHE_BYTES)),
+            cleared_by_sync: Cell::new(false),
         }
     }
 }
 
-/// Granularity of the active selection drag.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::terminal_widget) enum SelectionGranularity {
-    Char,
-    Word,
-    Line,
-}
-
-/// Viewport `cell` clamped onto `t`'s grid.
-fn clamp(t: &Terminal, (row, col): (usize, usize)) -> (usize, usize) {
-    (
-        row.min(t.rows().saturating_sub(1)),
-        col.min(t.cols().saturating_sub(1)),
-    )
-}
-
-/// The cells a press or drag at viewport `cell` covers at `granularity`: the cell, its word, or
-/// its logical line. A press on a blank cell takes the line for its word, as Tilix does.
-fn bounds_at(
-    t: &Terminal,
-    cell: (usize, usize),
-    granularity: SelectionGranularity,
-    press: bool,
-) -> Option<(GridRef<'_>, GridRef<'_>)> {
-    let (row, col) = clamp(t, cell);
-    if granularity == SelectionGranularity::Char {
-        let at = t.grid_ref(row, col)?;
-        return Some((at, at));
+/// The granularity GTK's click count `n_press` selects: 1 char, 2 word, anything else a line.
+pub(in crate::terminal_widget) fn granularity_for(n_press: i32) -> Granularity {
+    match n_press {
+        1 => Granularity::Char,
+        2 => Granularity::Word,
+        _ => Granularity::Line,
     }
-    let line = t.logical_line_at(row, col)?;
-    let (chars, i) = (line.chars(), line.clicked());
-    let range = if granularity == SelectionGranularity::Line
-        || (press && matches!(chars.get(i), Some('\0' | ' ')))
-    {
-        line_bounds(chars)
-    } else {
-        word_bounds(chars, i)
-    };
-    Some((line.grid_ref(*range.start())?, line.grid_ref(*range.end())?))
 }
 
 /// The viewport cell an auto-scroll in `direction` extends to: the top-left or bottom-right corner.
-pub(super) fn edge(t: &Terminal, direction: isize) -> (usize, usize) {
+pub(super) fn edge(frame: &Frame, direction: isize) -> (usize, usize) {
     if direction < 0 {
         (0, 0)
     } else {
-        (t.rows().saturating_sub(1), t.cols().saturating_sub(1))
+        (
+            frame.rows().saturating_sub(1),
+            frame.cols().saturating_sub(1),
+        )
     }
 }
 
-/// Drops the selection and its anchor; true when there was a selection.
-pub(super) fn clear_in(t: &Terminal) -> bool {
-    let had = t.has_selection();
-    t.set_selection(None);
-    t.set_anchor(None);
-    had
-}
-
-/// The regex URL covering viewport cell `(row, col)` of `snap`, if any.
-pub(super) fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredUrl> {
-    if row >= snap.rows() {
+/// The regex URL covering viewport cell `(row, col)` of `frame`, if any.
+pub(super) fn url_at(frame: &Frame, row: usize, col: usize) -> Option<HoveredUrl> {
+    if row >= frame.rows() {
         return None;
     }
-    let (text, offsets) = extract_row_text_with_offsets(snap.screen(), row);
+    let (text, offsets) = extract_row_text_with_offsets(frame, row);
     url_detector::detect_urls(&text).into_iter().find_map(|m| {
         let start_col = byte_offset_to_col(&offsets, m.start);
         let end_col = byte_offset_to_col(&offsets, m.end);
@@ -145,8 +113,8 @@ pub(super) fn url_at(snap: &Snapshot, row: usize, col: usize) -> Option<HoveredU
             url: m.url,
             source: LinkSource::Regex,
             lines: (row, row),
-            generation: snap.generation(),
-            viewport: snap.viewport(),
+            generation: frame.generation(),
+            viewport: frame.viewport(),
         })
     })
 }
@@ -172,7 +140,7 @@ pub(in crate::terminal_widget) struct HoveredUrl {
     /// First and last viewport rows the lookup read: an OSC 8 link's
     /// soft-wrapped line, a regex URL's row.
     pub(in crate::terminal_widget) lines: (usize, usize),
-    /// `Snapshot::generation` of the drawn frame the lookup read.
+    /// `Frame::generation` of the drawn frame the lookup read.
     pub(in crate::terminal_widget) generation: u64,
     pub(in crate::terminal_widget) viewport: Viewport,
 }
@@ -185,14 +153,14 @@ impl HoveredUrl {
             .any(|&(r, start, end)| r == row && (start..end).contains(&col))
     }
 
-    /// Whether the link still describes `snap`: the frame it was read from,
-    /// or the same viewport with none of its rows rewritten since, nor the
-    /// row above them (wrapping it would extend the line upward).
-    pub(in crate::terminal_widget) fn is_fresh(&self, snap: &Snapshot) -> bool {
+    /// Whether the link still describes `frame`: the frame it was read from, or the same
+    /// viewport with none of its rows rewritten since, nor the row above them (wrapping it
+    /// would extend the line upward).
+    pub(in crate::terminal_widget) fn is_fresh(&self, frame: &Frame) -> bool {
         let (first, last) = self.lines;
-        self.generation == snap.generation()
-            || (self.viewport == snap.viewport()
-                && !snap
+        self.generation == frame.generation()
+            || (self.viewport == frame.viewport()
+                && !frame
                     .rows_changed_since(self.generation)
                     .any(|row| (first.saturating_sub(1)..=last).contains(&row)))
     }
@@ -299,76 +267,229 @@ impl super::TerminalWidget {
     }
 
     /// Starts a selection at viewport `cell` for a primary press with GTK's click count
-    /// `n_press` (char, word, line). With Shift and a valid anchor it moves the free end there at
-    /// the current granularity whatever the count (GTK may count a quick Shift+click after a
-    /// double-click as a third press); without one, Shift+press is a plain press. A
-    /// synchronized-output hold is ended first; the terminal is locked once.
+    /// `n_press` (char, word, line). With Shift and a held press origin it moves the free end
+    /// there at the current granularity whatever the count (GTK may count a quick Shift+click
+    /// after a double-click as a third press); without one, Shift+press is a plain press. A
+    /// synchronized-output hold is ended first.
     pub(crate) fn begin_selection(&self, cell: (usize, usize), n_press: i32, shift: bool) {
         self.end_hold_for_interaction();
         self.sel.is_selecting.set(true);
-        self.with_terminal(LockSite::Selection, |t| {
-            if shift && t.anchor().is_some() {
-                self.sel.extending.set(true);
-                self.extend_in(t, cell);
-                return;
-            }
-            let granularity = match n_press {
-                1 => SelectionGranularity::Char,
-                2 => SelectionGranularity::Word,
-                _ => SelectionGranularity::Line,
-            };
+        let extends = shift
+            && self
+                .sel
+                .engine
+                .borrow()
+                .as_ref()
+                .is_some_and(Selection::has_origin);
+        if extends {
+            self.sel.extending.set(true);
+            self.extend_in(cell);
+        } else {
+            let granularity = granularity_for(n_press);
             self.sel.selection_granularity.set(granularity);
-            self.sel
-                .extending
-                .set(granularity != SelectionGranularity::Char);
-            self.press_in(t, cell);
-        });
+            self.sel.extending.set(granularity != Granularity::Char);
+            self.press_in(cell, granularity);
+        }
         self.queue_draw();
     }
 
-    /// A fresh press at viewport `cell` at the current granularity: the anchor goes there, and
-    /// a word or line is selected; a char press selects nothing yet.
-    fn press_in(&self, t: &Terminal, cell: (usize, usize)) {
-        let granularity = self.sel.selection_granularity.get();
-        let ends = bounds_at(t, cell, granularity, true);
-        t.set_anchor(ends);
-        t.set_selection(ends.filter(|_| granularity != SelectionGranularity::Char));
+    /// The hit under viewport `cell` on the displayed frame, clamped to it, and the frame's
+    /// screen. The frame may be older than the live state: the engine resolves a stale row by
+    /// its identity or reports it gone.
+    fn hit_at(&self, cell: (usize, usize)) -> Option<(Hit, ScreenKey)> {
+        let snap = self.snapshot();
+        let frame = snap.frame();
+        if frame.rows() == 0 {
+            return None;
+        }
+        let row = cell.0.min(frame.rows() - 1);
+        let col = cell.1.min(frame.row(row).cells().len().saturating_sub(1));
+        Some((frame.hit_at(row, col)?, frame.screen_key()))
     }
 
-    /// Moves the selection's free end to viewport `cell`: from the anchor's cell for a char
-    /// drag, the union of the anchor and the word or line under `cell` otherwise. An anchor
-    /// gone (pruned, other screen) makes it a fresh press.
-    pub(super) fn extend_in(&self, t: &Terminal, cell: (usize, usize)) {
-        let granularity = self.sel.selection_granularity.get();
-        let Some(((a0, a1), (b0, b1))) = t.anchor().zip(bounds_at(t, cell, granularity, false))
-        else {
-            self.press_in(t, cell);
+    /// A fresh press at viewport `cell`: the anchors go there, and a word or line is selected;
+    /// a char press selects nothing yet. Any earlier selection is released first.
+    fn press_in(&self, cell: (usize, usize), g: Granularity) {
+        self.release_selection();
+        let Some((hit, key)) = self.hit_at(cell) else {
             return;
         };
-        t.set_selection(Some(if granularity == SelectionGranularity::Char {
-            (a0, b0)
-        } else {
-            hull((a0, a1), (b0, b1))
-        }));
+        self.with_terminal(LockSite::Selection, |t| {
+            let mut cache = self.sel.cache.borrow_mut();
+            match Selection::start(t.engine_mut().screens_mut(), key, hit, g, &mut cache) {
+                Ok(s) => *self.sel.engine.borrow_mut() = Some(s),
+                Err(e) => log::debug!("selection press refused: {e:?}"),
+            }
+        });
     }
 
-    /// Whether the terminal has a selection.
+    /// Moves the selection's free end to viewport `cell` at the press granularity. `Gone`
+    /// changes nothing and the next pointer event retries; any other refusal releases it.
+    pub(in crate::terminal_widget) fn extend_in(&self, cell: (usize, usize)) {
+        let g = self.sel.selection_granularity.get();
+        let Some((hit, _)) = self.hit_at(cell) else {
+            return;
+        };
+        self.with_terminal(LockSite::Selection, |t| {
+            let set = t.engine_mut().screens_mut();
+            let mut cache = self.sel.cache.borrow_mut();
+            let mut slot = self.sel.engine.borrow_mut();
+            match slot.as_mut().map(|s| s.extend(set, hit, g, &mut cache)) {
+                Some(Ok(_) | Err(SelectionError::Gone)) | None => {}
+                Some(Err(e)) => {
+                    log::debug!("selection extend refused: {e:?}");
+                    if let Some(s) = slot.take() {
+                        s.release(set);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Gives the selection's anchors back to the engine; true when there was a selection.
+    pub(in crate::terminal_widget) fn release_selection(&self) -> bool {
+        let Some(sel) = self.sel.engine.borrow_mut().take() else {
+            return false;
+        };
+        self.with_terminal(LockSite::Selection, |t| {
+            sel.release(t.engine_mut().screens_mut());
+        });
+        true
+    }
+
+    /// Whether some text is selected (a char press alone selects nothing).
     pub(crate) fn has_selection(&self) -> bool {
-        self.with_terminal(LockSite::Selection, |t| t.has_selection())
-            .unwrap_or(false)
+        self.sel
+            .engine
+            .borrow()
+            .as_ref()
+            .is_some_and(|s| s.span().is_some())
     }
 
-    /// The selection's text as copy formats it, read under the lock; `None` without a selection
-    /// or when it is only blanks.
-    pub(in crate::terminal_widget) fn selection_text(&self) -> Option<String> {
-        let text = self
-            .with_terminal(LockSite::Selection, |t| t.selection_text())
-            .flatten();
-        if text.is_some() {
-            // Reading history rows decompresses their pages without moving the token.
-            self.note_compression_restore();
+    /// Syncs the selection with the screens inside a capture's lock hold: follows moved text,
+    /// clamps or drops it. A dropped selection asks the draw for one more frame.
+    pub(in crate::terminal_widget) fn sync_selection(&self, e: &mut Engine) -> Option<Synced> {
+        let active = e.active_screen();
+        let mut slot = self.sel.engine.borrow_mut();
+        let r = slot.as_mut().map(|s| s.sync(e.screens_mut(), active));
+        if r == Some(Synced::Cleared) {
+            // `sync` already released the anchors.
+            *slot = None;
+            self.sel.cleared_by_sync.set(true);
         }
-        text
+        r
+    }
+
+    /// The selection's visible cells on `frame`, for the painter.
+    pub(in crate::terminal_widget) fn selection_span(
+        &self,
+        frame: &Frame,
+    ) -> Option<SelectionSpan> {
+        self.sel
+            .engine
+            .borrow()
+            .as_ref()
+            .and_then(|s| frame.visible_span(s))
+    }
+
+    /// Takes the selection's cut under the lock. `Ok(None)`: nothing selected.
+    fn take_cut(&self) -> Result<Option<CopyCut>, CopyError> {
+        let mut slot = self.sel.engine.borrow_mut();
+        let Some(sel) = slot.as_mut() else {
+            return Ok(None);
+        };
+        self.with_terminal(LockSite::Selection, |t| {
+            CopyCut::take(t.engine_mut().screens_mut(), sel)
+        })
+        .unwrap_or(Ok(None))
+    }
+
+    #[cfg(test)]
+    /// The selection's text, built on this thread (tests and small selections); `None` without
+    /// a selection, when it is only blanks, or when the copy failed.
+    pub(in crate::terminal_widget) fn selection_text(&self) -> Option<String> {
+        let mut cache = self.sel.cache.borrow_mut();
+        let mut slot = self.sel.engine.borrow_mut();
+        let sel = slot.as_mut()?;
+        let r = tililix_engine::readers::copy::copy(
+            |f| {
+                self.with_terminal(LockSite::Selection, |t| {
+                    f(t.engine_mut().screens_mut(), &mut *sel);
+                });
+            },
+            &mut cache,
+        );
+        r.unwrap_or_else(|e| {
+            self.copy_failed(e);
+            None
+        })
+    }
+
+    /// Logs why a copy delivered nothing: the variant only, never text.
+    pub(in crate::terminal_widget) fn copy_failed(&self, e: CopyError) {
+        log::debug!("copy failed: {e:?}");
+    }
+
+    /// Delivers the selection's text to `then` on the main loop: inline when small, from a
+    /// worker when large. A pane closed meanwhile delivers nothing.
+    pub(in crate::terminal_widget) fn copy_text_then(&self, then: impl FnOnce(String) + 'static) {
+        self.copy_attempt(1, Box::new(then));
+    }
+
+    /// One try of [`Self::copy_text_then`]; a cut the engine revoked is taken once more.
+    fn copy_attempt(&self, attempt: u8, then: Box<dyn FnOnce(String)>) {
+        let cut = match self.take_cut() {
+            Ok(Some(c)) => c,
+            Ok(None) => return,
+            Err(e) => return self.copy_failed(e),
+        };
+        if cut.sealed_lines() <= COPY_INLINE_LINES && !cut.tail_pending() {
+            let done = {
+                let mut cache = self.sel.cache.borrow_mut();
+                cut.finish(&mut cache)
+            };
+            match done {
+                Ok(Some(t)) => then(t),
+                Ok(None) => {}
+                // `finish` says Retry for any revocation and for a tail needing another cut.
+                Err(CopyError::Retry) if attempt < 2 => self.copy_attempt(attempt + 1, then),
+                Err(e) => self.copy_failed(e),
+            }
+            return;
+        }
+        let Some(shared) = self.shared.borrow().clone() else {
+            return;
+        };
+        let weak = self.obj().downgrade();
+        glib::spawn_future_local(async move {
+            let done = gio::spawn_blocking(move || {
+                let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+                finish_with(
+                    CopyLimits::default(),
+                    cut,
+                    |f| {
+                        // A refused lock revokes the pass.
+                        if let Some(mut g) = shared.lock_as_worker() {
+                            f(g.engine_mut().screens_mut());
+                        }
+                    },
+                    &mut cache,
+                )
+            })
+            .await;
+            // The pane closed mid-copy: nothing is delivered.
+            let Some(widget) = weak.upgrade() else {
+                return;
+            };
+            let imp = widget.imp();
+            match done {
+                Ok(Ok(Some(text))) => then(text),
+                Ok(Ok(None)) => {}
+                Ok(Err(CopyError::Retry)) if attempt < 2 => imp.copy_attempt(attempt + 1, then),
+                Ok(Err(e)) => imp.copy_failed(e),
+                Err(_) => imp.copy_failed(CopyError::Unreadable),
+            }
+        });
     }
 
     /// Copies the terminal's selection, history included; the clipboard is set after the lock is
@@ -379,26 +500,39 @@ impl super::TerminalWidget {
         &self,
         widget: &crate::terminal_widget::TerminalWidget,
     ) {
-        if let Some(text) = self.selection_text() {
-            widget.clipboard().set_text(&text);
+        let w = widget.clone();
+        self.copy_text_then(move |text| {
+            w.clipboard().set_text(&text);
             log::debug!("copied {} bytes to clipboard", text.len());
-            widget.emit_by_name::<()>("copied", &[]);
-        }
+            w.emit_by_name::<()>("copied", &[]);
+        });
     }
 
     /// Selects viewport cells `start` to `end`, as a drag would.
     #[cfg(test)]
     pub(crate) fn set_selection(&self, start: (usize, usize), end: (usize, usize)) {
-        self.with_terminal(LockSite::Other, |t| {
-            t.set_selection(t.grid_ref(start.0, start.1).zip(t.grid_ref(end.0, end.1)));
-        });
+        self.refresh_snapshot_blocking();
+        self.press_in(start, Granularity::Char);
+        self.sel.selection_granularity.set(Granularity::Char);
+        self.extend_in(end);
     }
 
     /// The selection's span on a frame refreshed now, in viewport rows.
     #[cfg(test)]
-    pub(crate) fn selection(&self) -> Option<tililix_vt::snapshot::SelectionSpan> {
+    pub(crate) fn selection(&self) -> Option<SelectionSpan> {
         self.refresh_snapshot_blocking();
-        self.snapshot().visible_selection()
+        let snap = self.snapshot();
+        self.selection_span(snap.frame())
+    }
+
+    /// Whether the selection still holds engine anchors.
+    #[cfg(test)]
+    pub(in crate::terminal_widget) fn selection_anchors_held(&self) -> bool {
+        self.sel
+            .engine
+            .borrow()
+            .as_ref()
+            .is_some_and(Selection::holds_anchors)
     }
 
     /// Ends a selection drag without a release (cancelled sequence, missed release): motion no
@@ -454,22 +588,18 @@ impl super::TerminalWidget {
             let imp = widget.imp();
             let (dir, dist) = imp.sel.selection_scroll_state.get();
             let scroll_amount = (dist as isize).max(1) * dir.signum();
-            let moved = imp.sel.is_selecting.get().then(|| {
-                imp.with_terminal(LockSite::Selection, |t| {
-                    let moved = super::age_inputs::measured_scroll(t, |t| {
-                        t.scroll_viewport_delta(scroll_amount)
-                    });
-                    // The edge row comes from the live terminal, in the same lock section.
-                    imp.extend_in(t, edge(t, dir));
-                    moved
-                })
+            let moved = (imp.sel.is_selecting.get() && imp.shared.borrow().is_some()).then(|| {
+                let by = ViewScroll::Lines(i32::try_from(scroll_amount).unwrap_or(i32::MAX));
+                imp.scroll_viewport(by);
+                // The edge cell comes from the displayed frame.
+                let cell = edge(imp.snapshot().frame(), dir);
+                imp.extend_in(cell);
             });
-            let Some(moved) = moved.flatten() else {
+            if moved.is_none() {
                 imp.sel.selection_scroll_source.take();
                 imp.sel.selection_scroll_state.set((0, 0));
                 return glib::ControlFlow::Break;
-            };
-            imp.note_viewport_move(moved);
+            }
             imp.sync_adjustment_from_terminal();
             imp.note_user_scroll();
             imp.queue_draw();
@@ -479,7 +609,7 @@ impl super::TerminalWidget {
     }
 }
 
-/// Extract the text content of a single screen row, along with
+/// Extract the text content of a single frame row, along with
 /// cumulative byte offsets for URL column mapping.
 ///
 /// Returns `(text, byte_offsets)` where `byte_offsets[col]` is the
@@ -488,13 +618,13 @@ impl super::TerminalWidget {
 /// never becomes part of a hovered or opened URL, and a URL running into an
 /// OSC 8 link ends where the link starts (copying a selection still gives the
 /// real characters).
-fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<usize>) {
-    let cells = screen.row(row);
+fn extract_row_text_with_offsets(frame: &Frame, row: usize) -> (String, Vec<usize>) {
+    let cells = frame.row(row).cells();
     let mut text = String::with_capacity(cells.len());
     let mut offsets = Vec::with_capacity(cells.len() + 1);
     for cell in cells {
         offsets.push(text.len());
-        push_url_cell(cell, &mut text);
+        push_url_cell(frame, row, cell, &mut text);
     }
     offsets.push(text.len());
     let trimmed_len = text.trim_end().len();
@@ -505,12 +635,17 @@ fn extract_row_text_with_offsets(screen: &Screen, row: usize) -> (String, Vec<us
 /// Appends `cell` as URL detection reads it: a concealed, OSC 8 linked or
 /// empty cell reads as a space, so it ends a URL; a wide character's second
 /// half adds nothing.
-fn push_url_cell(cell: &tililix_vt::Cell, text: &mut String) {
+fn push_url_cell(frame: &Frame, row: usize, cell: &EngineCell, text: &mut String) {
     let before = text.len();
-    if !cell.attrs.invisible && !cell.flags.contains(tililix_vt::CellFlags::HYPERLINK) {
-        cell.write_grapheme(text);
+    let style = frame.style(row, cell.style());
+    if !style.attrs.invisible() && style.link.get() == 0 {
+        match (cell.scalar(), cell.cluster_index()) {
+            (Some(c), _) if !c.is_control() && c != '\u{10EEEE}' => text.push(c),
+            (None, Some(_)) => text.push_str(frame.cluster(row, cell)),
+            _ => {}
+        }
     }
-    if text.len() == before && !cell.flags.contains(tililix_vt::CellFlags::WIDE_CHAR_SPACER) {
+    if text.len() == before && !matches!(cell.wide(), Wide::SpacerTail | Wide::SpacerHead) {
         text.push(' ');
     }
 }
@@ -528,8 +663,16 @@ fn byte_offset_to_col(offsets: &[usize], byte_offset: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tililix_vt::snapshot::Snapshot;
-    use tililix_vt::Terminal;
+    use tililix_render::compat::testing::Term;
+    use tililix_render::compat::Snapshot;
+
+    /// A terminal of `rows` x `cols` fed `bytes`, and the frame drawn from it.
+    fn drawn(rows: usize, cols: usize, bytes: &[u8]) -> (Term, Snapshot) {
+        let mut term = Term::new(rows, cols, (8, 16), [255; 3], [0; 3]);
+        term.feed(bytes);
+        let snap = term.snapshot();
+        (term, snap)
+    }
 
     /// The cursor cell's rect for the input method: the inset counts, and a
     /// fractional scale rounds outward so the whole cell is covered.
@@ -552,63 +695,67 @@ mod tests {
     }
 
     #[test]
+    fn a_granularity_follows_the_click_count() {
+        let got: Vec<_> = (1..=4).map(granularity_for).collect();
+        assert_eq!(
+            got,
+            [
+                Granularity::Char,
+                Granularity::Word,
+                Granularity::Line,
+                Granularity::Line
+            ]
+        );
+    }
+
+    #[test]
     fn url_under_a_viewport_cell() {
-        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
-        term.feed(b"see https://example.com now");
-        let snap = term.snapshot();
-        let url = url_at(&snap, 0, 6).expect("URL under col 6");
+        let (_t, snap) = drawn(2, 40, b"see https://example.com now");
+        let frame = snap.frame();
+        let url = url_at(frame, 0, 6).expect("URL under col 6");
         assert_eq!(url.spans, [(0, 4, 23)]);
         assert_eq!(url.url, "https://example.com");
-        assert!(url_at(&snap, 0, 1).is_none());
-        assert!(url_at(&snap, 5, 6).is_none(), "row outside the grid");
+        assert!(url_at(frame, 0, 1).is_none());
+        assert!(url_at(frame, 5, 6).is_none(), "row outside the grid");
     }
 
     #[test]
     fn a_concealed_suffix_is_cut_from_the_url() {
-        let mut term = Terminal::without_scrollback(2, 60).expect("terminal");
-        term.feed(b"see https://exa\x1b[8mmple.evil/x\x1b[28m now");
-        let snap = term.snapshot();
-        let url = url_at(&snap, 0, 6).expect("the visible part is a URL");
+        let (_t, snap) = drawn(2, 60, b"see https://exa\x1b[8mmple.evil/x\x1b[28m now");
+        let frame = snap.frame();
+        let url = url_at(frame, 0, 6).expect("the visible part is a URL");
         assert_eq!(url.url, "https://exa", "nothing hidden reaches the URL");
         assert_eq!(url.spans, [(0, 4, 15)]);
-        assert!(url_at(&snap, 0, 18).is_none(), "no URL under hidden text");
+        assert!(url_at(frame, 0, 18).is_none(), "no URL under hidden text");
     }
 
     #[test]
     fn never_written_cells_break_a_url() {
-        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
-        term.feed(b"https://exa\x1b[3Cmple.evil/x");
-        let snap = term.snapshot();
-        let url = url_at(&snap, 0, 2).expect("the part before the gap");
+        let (_t, snap) = drawn(2, 40, b"https://exa\x1b[3Cmple.evil/x");
+        let url = url_at(snap.frame(), 0, 2).expect("the part before the gap");
         assert_eq!(url.url, "https://exa", "the gap ends the URL");
         assert_eq!(url.spans, [(0, 0, 11)]);
     }
 
     #[test]
     fn an_empty_cell_breaks_a_url_and_a_wide_spacer_does_not() {
-        use tililix_vt::{Cell, CellFlags};
-        let blank = |flags| Cell {
-            c: '\0',
-            flags,
-            ..Cell::default()
-        };
-        let mut text = String::from("https://exa");
-        push_url_cell(&blank(CellFlags::empty()), &mut text);
-        assert_eq!(text, "https://exa ", "an empty cell ends the URL");
-        push_url_cell(&blank(CellFlags::WIDE_CHAR_SPACER), &mut text);
+        let (_t, snap) = drawn(2, 20, "https://exa\u{4e2d}".as_bytes());
+        let frame = snap.frame();
+        let (text, offsets) = extract_row_text_with_offsets(frame, 0);
+        assert_eq!(text, "https://exa\u{4e2d}");
         assert_eq!(
-            text, "https://exa ",
+            offsets[12], offsets[13],
             "a wide character's second half adds nothing"
         );
+        let (text, _) = extract_row_text_with_offsets(frame, 1);
+        assert_eq!(text, "", "empty cells read as blanks");
     }
 
     #[test]
     fn a_fully_concealed_url_is_no_url() {
-        let mut term = Terminal::without_scrollback(2, 40).expect("terminal");
-        term.feed(b"\x1b[8mhttps://example.com\x1b[28m");
-        let snap = term.snapshot();
+        let (_t, snap) = drawn(2, 40, b"\x1b[8mhttps://example.com\x1b[28m");
         for col in 0..19 {
-            assert!(url_at(&snap, 0, col).is_none(), "col {col}");
+            assert!(url_at(snap.frame(), 0, col).is_none(), "col {col}");
         }
     }
 
@@ -616,57 +763,42 @@ mod tests {
     /// link's own cells are never regex text.
     #[test]
     fn a_url_running_into_an_osc8_link_is_cut_at_the_link() {
-        let mut term = Terminal::without_scrollback(2, 60).expect("terminal");
-        term.feed(b"https://good.example/\x1b]8;;https://evil.example/\x1b\\../evil\x1b]8;;\x1b\\");
-        let snap = term.snapshot();
-        let url = url_at(&snap, 0, 3).expect("the plain part is a URL");
+        let (_t, snap) = drawn(
+            2,
+            60,
+            b"https://good.example/\x1b]8;;https://evil.example/\x1b\\../evil\x1b]8;;\x1b\\",
+        );
+        let frame = snap.frame();
+        let url = url_at(frame, 0, 3).expect("the plain part is a URL");
         assert_eq!(url.url, "https://good.example/");
         assert_eq!(url.spans, [(0, 0, 21)]);
         assert_eq!((url.source, url.lines), (LinkSource::Regex, (0, 0)));
-        assert!(url_at(&snap, 0, 23).is_none(), "the link's cells");
-    }
-
-    /// One refresh into `snap`, through the render state, as the widget does.
-    fn refresh(term: &mut Terminal, snap: &mut Snapshot) {
-        let render = term.render_handle();
-        let mut guard = render.lock();
-        term.begin_snapshot(&mut guard, snap);
-        guard.finish_snapshot(snap);
+        assert!(url_at(frame, 0, 23).is_none(), "the link's cells");
     }
 
     /// A hover stays fresh across frames that leave its rows alone, and goes
     /// stale when one of them changes.
     #[test]
     fn a_hover_stays_fresh_until_its_rows_change() {
-        let mut term = Terminal::without_scrollback(4, 40).expect("terminal");
-        let mut snap = Snapshot::new();
-        term.feed(b"see https://example.com now\x1b[4;1H");
-        refresh(&mut term, &mut snap);
-        let url = url_at(&snap, 0, 6).expect("a URL");
-        assert!(url.is_fresh(&snap), "the frame it was read from");
-        term.feed(b"other");
-        refresh(&mut term, &mut snap);
-        assert!(url.is_fresh(&snap), "only another row changed");
-        term.feed(b"\x1b[1;1Hx");
-        refresh(&mut term, &mut snap);
-        assert!(!url.is_fresh(&snap), "its row changed");
+        let (mut term, mut snap) = drawn(4, 40, b"see https://example.com now\x1b[4;1H");
+        let url = url_at(snap.frame(), 0, 6).expect("a URL");
+        assert!(url.is_fresh(snap.frame()), "the frame it was read from");
+        term.refresh(&mut snap, b"other");
+        assert!(url.is_fresh(snap.frame()), "only another row changed");
+        term.refresh(&mut snap, b"\x1b[1;1Hx");
+        assert!(!url.is_fresh(snap.frame()), "its row changed");
     }
 
     /// A row above the link that changes may now wrap into it: the hover is
     /// stale. The row below its line is not part of it.
     #[test]
     fn a_hover_goes_stale_when_the_row_above_changes() {
-        let mut term = Terminal::without_scrollback(4, 40).expect("terminal");
-        let mut snap = Snapshot::new();
-        term.feed(b"\r\nsee https://example.com now\x1b[4;1H");
-        refresh(&mut term, &mut snap);
-        let url = url_at(&snap, 1, 6).expect("a URL");
-        term.feed(b"\x1b[3;1Hbelow");
-        refresh(&mut term, &mut snap);
-        assert!(url.is_fresh(&snap), "the row below");
-        term.feed(b"\x1b[1;1Habove");
-        refresh(&mut term, &mut snap);
-        assert!(!url.is_fresh(&snap), "the row above changed");
+        let (mut term, mut snap) = drawn(4, 40, b"\r\nsee https://example.com now\x1b[4;1H");
+        let url = url_at(snap.frame(), 1, 6).expect("a URL");
+        term.refresh(&mut snap, b"\x1b[3;1Hbelow");
+        assert!(url.is_fresh(snap.frame()), "the row below");
+        term.refresh(&mut snap, b"\x1b[1;1Habove");
+        assert!(!url.is_fresh(snap.frame()), "the row above changed");
     }
 }
 

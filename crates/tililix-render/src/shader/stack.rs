@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use tililix_vt::snapshot::Viewport;
+use tililix_engine::readers::view::Viewport;
 
 use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
 use crate::frame::SHADER_FAILURE_LIMIT;
@@ -1752,7 +1752,8 @@ vec4 background(vec2 p, vec4 c) { return c; }
 mod plan_tests {
     use super::*;
     use crate::shader::source::validate;
-    use tililix_vt::snapshot::Viewport;
+    use tililix_engine::readers::view::Viewport;
+    use tililix_engine::storage::LineId;
 
     const BUFFER_A: &str = "vec4 bufferA(vec2 p) { return vec4(0.0); }\n";
     const BUFFER_B: &str = "vec4 bufferB(vec2 p) { return vec4(0.0); }\n";
@@ -1883,6 +1884,9 @@ mod plan_tests {
             total: 100,
             offset: 76,
             len: 24,
+            exact: true,
+            base: LineId::ORIGIN,
+            width: 80,
         };
         assert_eq!(scroll_rows(live), (0, 76));
         assert_eq!(scroll_rows(Viewport { offset: 50, ..live }), (26, 76));
@@ -1890,6 +1894,9 @@ mod plan_tests {
             total: 24,
             offset: 0,
             len: 24,
+            exact: true,
+            base: LineId::ORIGIN,
+            width: 80,
         };
         assert_eq!(scroll_rows(fresh), (0, 0));
     }

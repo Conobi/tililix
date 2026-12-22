@@ -7,7 +7,26 @@ use std::ops::Range;
 use super::schedule::{GAP_LIMIT, SLICE_CELLS};
 use super::store::{Codec, Coverage, LineId, Rejected, Store};
 
-pub use tililix_vt::LineEdit;
+/// A rewrite of lines already read: the lines `first_line..first_line + lines`. `first_line == 0
+/// && lines == 0` marks lost edits (the source could not say which lines changed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEdit {
+    /// Sequence number, from 1 and rising.
+    pub seq: u64,
+    /// Id of the first line rewritten.
+    pub first_line: u64,
+    /// Lines rewritten from `first_line`.
+    pub lines: u64,
+}
+
+impl LineEdit {
+    /// An all-zero edit, to size a buffer a source fills.
+    pub const EMPTY: Self = Self {
+        seq: 0,
+        first_line: 0,
+        lines: 0,
+    };
+}
 
 /// Bounds the plan is made with.
 #[derive(Debug, Clone, Copy)]
@@ -33,6 +52,8 @@ impl Limits {
 /// Why the copy is dropped and rebuilt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClearWhy {
+    /// A clear (ED 3, RIS) or a lost notice: the copy may hold erased history.
+    Erased,
     /// The edit log overflowed.
     EditOverflow,
     /// More edits queued than the log keeps.

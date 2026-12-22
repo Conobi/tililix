@@ -477,8 +477,8 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
     use std::time::Duration;
+    use tililix_render::compat::Snapshot;
     use tililix_render::types::{FrameParams, GlError, RenderError};
-    use tililix_vt::snapshot::Snapshot;
 
     /// `x` is `want` to well under a millionth of a pixel.
     fn close(x: f64, want: f64) -> bool {

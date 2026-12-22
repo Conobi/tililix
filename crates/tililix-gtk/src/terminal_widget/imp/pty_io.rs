@@ -13,7 +13,8 @@ use tililix_core::bench::LockSite;
 
 use crate::shader_inputs::ShaderEvent;
 
-use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH};
+use super::{INITIAL_COLS, INITIAL_ROWS, PENDING_LAUNCH, PROFILE_KITTY_FILE_MEDIUMS};
+use tililix_term::term::Replies;
 
 /// The pane's PTY side. Field order is drop order: the parse thread stops
 /// first, then the writer goes, then the child is hung up and reaped. The
@@ -189,6 +190,7 @@ impl super::TerminalWidget {
                 if let Some(widget) = widget.upgrade() {
                     widget.note_shader_event(ShaderEvent::Directory);
                     widget.refresh_derived_title();
+                    widget.imp().check_clipboard_asker();
                 }
             });
         }));
@@ -214,9 +216,7 @@ impl super::TerminalWidget {
         }
         let (pty_process, term) = self.spawn_pane_process(pending, pane_number);
         // XTGETTCAP "TN" names the entry the child was actually given.
-        if let Some(Err(e)) = self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(&term)) {
-            log::warn!("XTGETTCAP TN left unanswered: {e}");
-        }
+        self.with_terminal(LockSite::Other, |t| t.set_terminfo_name(&term));
         self.attach_agent_handlers(&pty_process);
         log::info!("PTY spawned, child PID = {:?}", pty_process.child_pid());
 
@@ -259,6 +259,18 @@ impl super::TerminalWidget {
                 );
             });
         });
+        self.start_kitty_host(
+            &shared,
+            &writer,
+            &wakeup,
+            &(wake.clone() as Arc<dyn tililix_term::wake::WakeSink>),
+        );
+        self.apply_file_mediums(
+            &pty_process,
+            PROFILE_KITTY_FILE_MEDIUMS
+                .with(|s| s.borrow_mut().take())
+                .unwrap_or(false),
+        );
         let parse = tililix_term::parse::ParseThread::spawn(
             shared,
             tililix_term::parse::ParseIo {
@@ -327,12 +339,6 @@ impl super::TerminalWidget {
         }
     }
 
-    /// As [`Self::send_pty_bytes`], but never in `TILILIX_PTY_LOG`: for the
-    /// clipboard contents a program asked for.
-    pub(super) fn send_unlogged_pty_bytes(&self, bytes: &[u8]) {
-        self.send_input(bytes, false);
-    }
-
     /// The body of both senders; `logged` picks the writer entry point.
     fn send_input(&self, bytes: &[u8], logged: bool) {
         let Some(writer) = self.io.writer.borrow().clone() else {
@@ -357,21 +363,26 @@ impl super::TerminalWidget {
     /// Tells the terminal whether the pane has the keyboard and, when the
     /// program enabled focus reporting (DECSET 1004) and the focus changed,
     /// writes `CSI I` / `CSI O`. Not input: no echo wait, no draw.
-    pub(super) fn report_focus(&self, focused: bool) {
+    pub(in crate::terminal_widget) fn report_focus(&self, focused: bool) {
         let Some(shared) = self.shared.borrow().clone() else {
             return;
         };
-        let Some(report) = shared
-            .with_terminal(LockSite::Other, |t| t.set_focused(focused))
-            .flatten()
-        else {
+        let Some(replies) = shared.with_terminal(LockSite::Other, |t| {
+            t.set_focused(focused);
+            let mut replies = Replies::default();
+            t.take_replies(&mut replies);
+            replies
+        }) else {
             return;
         };
         let Some(writer) = self.io.writer.borrow().clone() else {
             return;
         };
-        if let Err(e) = writer.write_input(&report) {
-            self.note_write_error(&e);
+        for report in replies.iter() {
+            if let Err(e) = writer.write_input(report) {
+                self.note_write_error(&e);
+                break;
+            }
         }
     }
 
@@ -437,7 +448,7 @@ impl super::TerminalWidget {
         }
         let obj = self.obj();
         obj.note_output(shared.bytes_fed());
-        self.note_compression_output(shared.bytes_fed());
+        self.note_maintain_output(shared.bytes_fed());
         for event in batch.into_ordered() {
             match event {
                 // pwd and the shaders' copy of its path are stored on the parse thread.
@@ -463,6 +474,7 @@ impl super::TerminalWidget {
                     obj.emit_by_name::<()>("bell", &[]);
                 }
                 AppliedEvent::ClipboardWrite(write) => self.apply_clipboard_write(write),
+                AppliedEvent::ClipboardReadCancelled(id) => self.cancel_clipboard_read(id),
                 AppliedEvent::ClipboardRead(read) => self.apply_clipboard_read(read),
                 AppliedEvent::Exited => {
                     log::info!("shell exited, emitting shell-exited signal");

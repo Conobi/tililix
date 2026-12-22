@@ -53,7 +53,7 @@ impl super::TerminalWidget {
         text: &str,
     ) -> bool {
         let bracketed = self
-            .with_terminal(LockSite::Other, |t| t.is_bracketed_paste())
+            .with_terminal(LockSite::Other, |t| t.engine().is_bracketed_paste())
             .unwrap_or(false);
 
         if let Some(warning) =

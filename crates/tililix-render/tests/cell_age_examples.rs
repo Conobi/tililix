@@ -17,13 +17,13 @@ use fixture::refresh;
 use gl_runner::GlRunner;
 use scene_common::SceneRenderer;
 use shaded::{dialect_caps, load, settle_shader};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::GlApi;
 use tililix_render::shader::library::{FailureKind, ShaderLibrary, ShaderStatus};
 use tililix_render::shader::tililix::TililixFunction;
 use tililix_render::testing::{apis_under_test, Driver, EglHarness};
 use tililix_render::types::CellCause;
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 /// The example shader `name` of `data/shaders`.
 fn example(name: &str) -> PathBuf {
@@ -116,7 +116,7 @@ fn example_shaders_gpu_time() {
         let text = std::fs::read_to_string(&path).expect("example shader");
         runner.set_shader(Some(&text));
         runner.gpu_ns.clear();
-        let mut term = Terminal::new(50, 200, 1000).expect("terminal");
+        let mut term = Term::new(50, 200, (8, 16), [0xcd, 0xd6, 0xf4], [0x1e, 0x1e, 0x2e]);
         let mut snap = Snapshot::new();
         for n in 0..300u64 {
             let typed = n % 2 == 1;

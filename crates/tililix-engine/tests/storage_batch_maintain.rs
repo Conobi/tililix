@@ -105,16 +105,36 @@ fn compression_per_call_is_the_budget_plus_one_block() {
         ..MaintainBudget::IDLE
     }); // encodes the stage
     let r = set.maintain(MaintainBudget {
-        compress_bytes: 0,
+        compress_bytes: 1,
         ..MaintainBudget::IDLE
     });
     assert_eq!(
         r.blocks_compressed, 1,
-        "a zero budget still makes progress, once: {r:?}"
+        "the smallest budget still makes progress, once: {r:?}"
     );
     assert!(
         r.bytes_compressed < 4_000,
         "one block of about 8 lines: {r:?}"
+    );
+}
+
+/// Catches: a caller that asks for sealing alone paying for the compression of a 1 MiB block under the pane lock.
+#[test]
+fn a_zero_compression_budget_seals_and_compresses_nothing() {
+    let mut set = flooded(2_000);
+    let r = set.maintain(MaintainBudget {
+        compress_bytes: 0,
+        ..MaintainBudget::IDLE
+    });
+    assert!(r.blocks_sealed > 0, "{r:?}");
+    let r = set.maintain(MaintainBudget {
+        compress_bytes: 0,
+        ..MaintainBudget::IDLE
+    });
+    assert_eq!((r.blocks_compressed, r.bytes_compressed), (0, 0), "{r:?}");
+    assert!(
+        r.work_remaining.contains(WorkRemaining::COMPRESS),
+        "the raw blocks are still reported: {r:?}"
     );
 }
 

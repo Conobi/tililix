@@ -5,8 +5,8 @@
 //! Owner thread; the context is current for every call taking `&Gl`. No `Drop`: `hide` frees,
 //! `context_lost` forgets.
 
+use crate::compat::Snapshot;
 use glow::{NativeBuffer, NativeFramebuffer, NativeTexture};
-use tililix_vt::snapshot::Snapshot;
 
 use super::rows;
 use crate::ffi::epoxy_gl::{RawGl, TexelFormat};
@@ -645,7 +645,7 @@ mod tests {
 
 #[cfg(all(test, feature = "test-egl"))]
 mod gl_tests {
-    use tililix_vt::Terminal;
+    use crate::compat::testing::Term;
 
     use super::*;
     use crate::gl::shader_prefix;
@@ -659,15 +659,7 @@ mod gl_tests {
 
     /// A `rows` × `cols` view, cursor at its origin.
     fn view(rows: usize, cols: usize) -> Snapshot {
-        let mut term = Terminal::without_scrollback(rows, cols).expect("terminal");
-        let mut snap = Snapshot::new();
-        let render = term.render_handle();
-        {
-            let mut guard = render.lock();
-            term.begin_snapshot(&mut guard, &mut snap);
-            guard.finish_snapshot(&mut snap);
-        }
-        snap
+        Term::new(rows, cols, (8, 16), [255; 3], [0; 3]).snapshot()
     }
 
     /// `Globals` and `TililixPane` stand-ins.

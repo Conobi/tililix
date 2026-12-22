@@ -11,10 +11,10 @@ mod shaded;
 
 use fixture::Fixture;
 use shaded::{at, inline, library_with, scene, steps, BLUE_POND, HALVES, PASSTHROUGH};
+use tililix_render::compat::Snapshot;
 use tililix_render::shader::stack::OUT_OF_MEMORY_MESSAGE;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::{FrameParams, GlError, RenderError, StackStep};
-use tililix_vt::snapshot::Snapshot;
 
 /// The error of a frame that must fail.
 fn failure(fx: &mut Fixture, snap: &Snapshot, p: &FrameParams, steps: &[StackStep]) -> RenderError {

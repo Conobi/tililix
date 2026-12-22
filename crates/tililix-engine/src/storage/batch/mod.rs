@@ -49,7 +49,8 @@ impl WorkRemaining {
 pub struct MaintainBudget {
     /// Bytes fed since the previous call: zero means idle.
     pub fed_bytes: u32,
-    /// Bytes of raw blocks to compress (at least one block is always compressed when idle).
+    /// Bytes of raw blocks to compress when idle: at least one block, which can hold 1 MiB and take 2 ms; 0
+    /// compresses none, for a caller that only wants rows sealed.
     pub compress_bytes: u32,
     /// Bytes of width scan; 0 skips the scan, and `WIDTHS` is then never reported.
     pub width_scan_bytes: u32,

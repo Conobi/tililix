@@ -7,14 +7,14 @@ mod font_common;
 mod golden_common;
 
 use fixture::{highlight, refresh, Fixture, KITTY_LAYERS};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::frame::FrameRenderer;
 use tililix_render::gl::GlApi;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::RenderError;
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
-fn setup(api: GlApi, rows: usize, cols: usize, bytes: &[u8]) -> (Fixture, Terminal, Snapshot) {
+fn setup(api: GlApi, rows: usize, cols: usize, bytes: &[u8]) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.terminal(rows, cols);
     let mut snap = Snapshot::new();
@@ -112,7 +112,7 @@ fn draw_calls_stay_within_budget_at_any_grid_size() {
 
 const KITTY_TEXT: &[u8] = b"\x1b[1;2H\x1b[48;2;40;90;160m \x1b[0m\x1b[1;4HX\x1b[1;7HY";
 
-fn kitty_setup(api: GlApi, images: bool) -> (Fixture, Terminal, Snapshot) {
+fn kitty_setup(api: GlApi, images: bool) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.kitty_terminal(1, 8);
     let mut snap = Snapshot::new();
@@ -221,6 +221,25 @@ fn a_new_frame_of_the_same_size_is_written_in_place() {
     }
 }
 
+/// A texture is uploaded when its image is new or changes generation, never per frame.
+#[test]
+fn kitty_texture_uploads_are_counted_once_per_generation() {
+    for api in apis_under_test() {
+        let (mut fx, mut term, mut snap) = kitty_setup(api, true);
+        let p = fx.params(&snap);
+        let first = fx.frame(&snap, &p);
+        assert_eq!(first.upload_image_bytes, 12, "{api:?}: three new images");
+        for n in 0..3 {
+            let steady = fx.frame(&snap, &p);
+            assert_eq!(steady.upload_image_bytes, 0, "{api:?}: steady frame {n}");
+        }
+        refresh(&mut term, &mut snap, BLUE_IMAGE_2);
+        let changed = fx.frame(&snap, &p);
+        assert_eq!(changed.upload_image_bytes, 4, "{api:?}: one new generation");
+        assert_eq!(fx.frame(&snap, &p).upload_image_bytes, 0, "{api:?}");
+    }
+}
+
 /// The animation tick moves the image generation, so the cache sync memo must not skip the
 /// frame it advanced: the new frame is uploaded in place, then the memo holds again.
 #[test]
@@ -237,8 +256,8 @@ fn an_advanced_animation_frame_is_uploaded_not_skipped_by_the_sync_memo() {
         let steady = fx.frame(&snap, &p);
         assert_eq!(steady.image_syncs_skipped, 1, "{api:?}: memo armed");
 
-        term.kitty_animation_tick(1000);
-        assert!(term.kitty_animation_tick(1030).advanced, "{api:?}");
+        // The capture ticks the animation against the engine clock.
+        term.advance_clock(1030);
         refresh(&mut term, &mut snap, b"");
         let advanced = fx.frame(&snap, &p);
         assert_eq!(
@@ -329,7 +348,7 @@ fn kitty_placement_draws_are_capped_per_frame() {
         }
         refresh(&mut term, &mut snap, &bytes);
         assert_eq!(
-            snap.kitty().entries.len(),
+            snap.kitty().placements.len(),
             1024,
             "{api:?}: 1100 placed, the first 1024 in draw order kept"
         );

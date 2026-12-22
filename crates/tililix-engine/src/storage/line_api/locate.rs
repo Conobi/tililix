@@ -1,9 +1,12 @@
 //! Row maps and byte location over a `LineSpace`.
 
-use super::rows::mode_of;
+use crate::sync::Arc;
+
+use super::rows::{rows_by_cells, rows_of_line};
 use super::space::{cell_place, Got, LineSpace};
 use super::types::{LineCell, LineWindow, LocateLimits, LocateResume, Located, RowRef};
 use super::BlockCache;
+use crate::storage::block::LineFlags;
 use crate::storage::freeze::id_of;
 use crate::storage::history::ReadError;
 use crate::storage::ids::{LineId, Pos};
@@ -36,8 +39,10 @@ impl LineSpace<'_> {
             let n = entry.block.line_count();
             let mut dec = None;
             for i in 0..n {
-                let rows = if entry.block.cells(i).unwrap_or(0) <= u32::from(width.max(1)) {
-                    1
+                let cells = entry.block.cells(i).unwrap_or(0);
+                let flags = entry.block.flags(i).unwrap_or(LineFlags::empty());
+                let rows = if let Some(known) = rows_by_cells(cells, flags, width) {
+                    known
                 } else {
                     if dec.is_none() {
                         dec = Some(
@@ -47,9 +52,8 @@ impl LineSpace<'_> {
                         );
                     }
                     let Some(d) = &dec else { break };
-                    d.line(i).map_or(1, |l| {
-                        crate::storage::wrap::rows_of_text(l.text, mode_of(l.flags), width)
-                    })
+                    d.line(i)
+                        .map_or(1, |l| rows_of_line(l.text, l.cells, l.flags, width))
                 };
                 let next = at.saturating_add(u64::from(rows));
                 if abs < next {
@@ -165,6 +169,15 @@ impl LineSpace<'_> {
     }
 
     /// Resolves ascending emitted-byte `offsets` of `line` to cells at `width`.
+    ///
+    /// Offsets index the joined text of `line` and the stored lines that continue it (the
+    /// pieces a size limit cut a long line into): an offset past a piece's text goes to the next
+    /// piece, and rows stay absolute. Without a continuation an offset past the end is placed at
+    /// the end (ASCII) or refused with `BadResume`. Every piece visited is charged to the shared
+    /// scan budget; an incomplete call returns in `next` the piece it reached and that piece's
+    /// first byte in the joined text, and the caller resumes with `line = next.line` and the
+    /// remaining offsets minus `next.byte`. A call always places its first offset and walks at
+    /// least one piece, so resuming always makes progress however small the budget.
     pub(crate) fn locate(
         &self,
         width: u16,
@@ -188,90 +201,193 @@ impl LineSpace<'_> {
                 next: LocateResume::default(),
             });
         }
-        let Some(got) = self.line_free(id, cache)? else {
-            return Err(ReadError::NotSealed {
-                first_line: id_of(self.end()),
-                end_line: id_of(self.end()),
-            });
-        };
-        let ix = self.index(width, cache, true)?;
-        let row0 = self.first_row_of(id, &ix, width, cache)?;
-        let text = got.text();
-        let mode = got.mode();
-        let ascii = text.is_ascii();
-        let (mut done, mut spent, mut prev) = (0_usize, 0_usize, 0_usize);
-        if ascii {
-            for &off in offsets {
-                let cost = (off.saturating_sub(prev) / 8).saturating_add(1);
-                if spent.saturating_add(cost) > lim.max_scan_bytes {
+        let mut index = None;
+        let (mut piece, mut base, mut done) = (id, 0_usize, 0_usize);
+        let mut spent = Spent::default();
+        let mut visited = 0_usize;
+        while done < offsets.len() {
+            let Some(got) = self.line_free(piece, cache)? else {
+                return Err(ReadError::NotSealed {
+                    first_line: id_of(self.end()),
+                    end_line: id_of(self.end()),
+                });
+            };
+            let len = emitted_len(&got);
+            let joined = piece.saturating_add(1) < self.end() && self.continues(piece)?;
+            let rest = offsets.get(done..).unwrap_or_default();
+            let here = if joined {
+                rest.partition_point(|&o| o.saturating_sub(base) < len)
+            } else {
+                rest.len()
+            };
+            if here == 0 {
+                // A piece walked past: charged like the distance it covers, and the call stops
+                // before it when the budget is gone. The first piece of a call is always walked,
+                // so a resumed call (from `next`) advances at least one piece.
+                let cost = skip_cost(&got, len);
+                if visited > 0 && spent.units.saturating_add(cost) > lim.max_scan_bytes {
                     break;
                 }
-                spent = spent.saturating_add(cost);
-                prev = off;
-                let cell = u32::try_from(off).unwrap_or(u32::MAX);
-                let (r, c, clipped) = cell_place(&got, width, cell);
+                spent.units = spent.units.saturating_add(cost);
+                piece = piece.saturating_add(1);
+                base = base.saturating_add(len);
+                spent.prev = base;
+                visited = visited.saturating_add(1);
+                continue;
+            }
+            let ix = match &index {
+                Some(ix) => Arc::clone(ix),
+                None => {
+                    let ix = self.index(width, cache, true)?;
+                    index = Some(Arc::clone(&ix));
+                    ix
+                }
+            };
+            let row0 = self.first_row_of(piece, &ix, width, cache)?;
+            let placed = place_in_piece(
+                &got,
+                width,
+                row0,
+                rest.get(..here).unwrap_or_default(),
+                base,
+                lim.max_scan_bytes,
+                &mut spent,
+                out,
+            )?;
+            done = done.saturating_add(placed);
+            if placed < here {
+                break;
+            }
+            piece = piece.saturating_add(1);
+            base = base.saturating_add(len);
+            visited = visited.saturating_add(1);
+        }
+        Ok(Located {
+            located: done,
+            complete: done == offsets.len(),
+            next: LocateResume {
+                line: piece,
+                byte: base,
+            },
+        })
+    }
+}
+
+/// Budget units a piece costs to walk past: ASCII text is eight bytes per unit, like the
+/// distance between two placed offsets; other text must be scanned whole.
+fn skip_cost(got: &Got<'_>, len: usize) -> usize {
+    if got.text().is_ascii() {
+        (len / 8).saturating_add(1)
+    } else {
+        len.max(1)
+    }
+}
+
+/// Scan work a locate call has spent, over all the pieces it visits.
+#[derive(Default)]
+struct Spent {
+    /// Units of the shared budget.
+    units: usize,
+    /// The last joined offset the ASCII path placed: the next one pays for the distance from it.
+    prev: usize,
+    /// Offsets placed by this call: the first is always placed, whatever it costs (bounded by
+    /// one piece), so a caller that resumes from `next` always makes progress.
+    placed: usize,
+}
+
+/// Places `offsets` (joined-text bytes; `base` is where this piece starts in it) in one stored
+/// line, pushing a cell per offset placed; returns how many it placed before `budget` ran out.
+#[allow(clippy::too_many_arguments)]
+fn place_in_piece(
+    got: &Got<'_>,
+    width: u16,
+    row0: u64,
+    offsets: &[usize],
+    base: usize,
+    budget: usize,
+    spent: &mut Spent,
+    out: &mut Vec<LineCell>,
+) -> Result<usize, ReadError> {
+    let (text, mode) = (got.text(), got.mode());
+    let mut done = 0_usize;
+    if text.is_ascii() {
+        for &joined in offsets {
+            let off = joined.saturating_sub(base);
+            let cost = (joined.saturating_sub(spent.prev) / 8).saturating_add(1);
+            if spent.placed > 0 && spent.units.saturating_add(cost) > budget {
+                break;
+            }
+            spent.placed = spent.placed.saturating_add(1);
+            spent.units = spent.units.saturating_add(cost);
+            spent.prev = joined;
+            let cell = u32::try_from(off).unwrap_or(u32::MAX);
+            let (r, c, clipped) = cell_place(got, width, cell);
+            out.push(LineCell::At {
+                row: row0.saturating_add(u64::from(r)),
+                col: c,
+                clipped,
+            });
+            done = done.saturating_add(1);
+        }
+        return Ok(done);
+    }
+    let mut segs = Wrapped::new(text, mode, width).peekable();
+    let mut emit = 0_usize;
+    let mut cells_end = 0_u32;
+    'offs: for &off in offsets {
+        let off = off.saturating_sub(base);
+        loop {
+            let Some(seg) = segs.peek().copied() else {
+                // at or past the end of the text
+                if off != emit && off > em_len_of(text, mode) {
+                    return Err(ReadError::BadResume);
+                }
+                let (r, c, clipped) = cell_place(got, width, cells_end);
                 out.push(LineCell::At {
                     row: row0.saturating_add(u64::from(r)),
                     col: c,
                     clipped,
                 });
                 done = done.saturating_add(1);
+                spent.placed = spent.placed.saturating_add(1);
+                continue 'offs;
+            };
+            if emit == off {
+                out.push(LineCell::At {
+                    row: row0.saturating_add(u64::from(seg.at.row)),
+                    col: seg.at.col,
+                    clipped: seg.at.clipped,
+                });
+                done = done.saturating_add(1);
+                spent.placed = spent.placed.saturating_add(1);
+                continue 'offs;
             }
-        } else {
-            let mut segs = Wrapped::new(text, mode, width).peekable();
-            let mut emit = 0_usize;
-            let mut cells_end = 0_u32;
-            'offs: for &off in offsets {
-                loop {
-                    let Some(seg) = segs.peek().copied() else {
-                        // at or past the end of the text
-                        if off != emit && off > em_len_of(text, mode) {
-                            return Err(ReadError::BadResume);
-                        }
-                        let (r, c, clipped) = cell_place(&got, width, cells_end);
-                        out.push(LineCell::At {
-                            row: row0.saturating_add(u64::from(r)),
-                            col: c,
-                            clipped,
-                        });
-                        done = done.saturating_add(1);
-                        continue 'offs;
-                    };
-                    if emit == off {
-                        out.push(LineCell::At {
-                            row: row0.saturating_add(u64::from(seg.at.row)),
-                            col: seg.at.col,
-                            clipped: seg.at.clipped,
-                        });
-                        done = done.saturating_add(1);
-                        continue 'offs;
-                    }
-                    if emit > off {
-                        return Err(ReadError::BadResume);
-                    }
-                    spent = spent.saturating_add(seg.text.len());
-                    if spent > lim.max_scan_bytes {
-                        break 'offs;
-                    }
-                    emit = emit.saturating_add(if seg.text.starts_with(PLACEHOLDER) {
-                        1
-                    } else {
-                        seg.text.len()
-                    });
-                    cells_end = seg.cell.saturating_add(u32::from(seg.cells));
-                    segs.next();
-                }
+            if emit > off {
+                return Err(ReadError::BadResume);
             }
+            spent.units = spent.units.saturating_add(seg.text.len());
+            if spent.units > budget && spent.placed > 0 {
+                break 'offs;
+            }
+            emit = emit.saturating_add(if seg.text.starts_with(PLACEHOLDER) {
+                1
+            } else {
+                seg.text.len()
+            });
+            cells_end = seg.cell.saturating_add(u32::from(seg.cells));
+            segs.next();
         }
-        let complete = done == offsets.len();
-        Ok(Located {
-            located: done,
-            complete,
-            next: LocateResume {
-                line: id,
-                byte: offsets.get(done).copied().unwrap_or(0),
-            },
-        })
+    }
+    Ok(done)
+}
+
+/// Bytes the line's text emits (a Kitty placeholder is one byte).
+fn emitted_len(got: &Got<'_>) -> usize {
+    let text = got.text();
+    if text.is_ascii() {
+        text.len()
+    } else {
+        em_len_of(text, got.mode())
     }
 }
 

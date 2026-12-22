@@ -72,7 +72,12 @@ struct VtCache {
 }
 
 impl VtCache {
-    /// Copies the cached archive into `lib_dir`; false when the stamp differs.
+    /// Puts the cached archive in `lib_dir`; false when the stamp differs.
+    ///
+    /// An installed copy with the same bytes (size, then content) is left
+    /// alone: cargo watches it, so a copy rewritten during the run would look
+    /// newer than the run itself and make every later cargo call rerun this
+    /// script and relink everything above it.
     fn restore(&self, lib_dir: &Path) -> bool {
         let archive = self.dir.join("libghostty-vt.a");
         if fs::read_to_string(self.dir.join("stamp")).ok().as_deref() != Some(self.stamp.as_str())
@@ -80,10 +85,21 @@ impl VtCache {
         {
             return false;
         }
-        fs::create_dir_all(lib_dir).expect("create the install lib dir");
-        fs::copy(&archive, lib_dir.join("libghostty-vt.a"))
-            .expect("copy the cached libghostty-vt.a");
-        eprintln!("build.rs: libghostty-vt.a from {}", self.dir.display());
+        let installed = lib_dir.join("libghostty-vt.a");
+        let same_size = match (fs::metadata(&archive), fs::metadata(&installed)) {
+            (Ok(a), Ok(b)) => a.len() == b.len(),
+            _ => false,
+        };
+        let same = same_size
+            && match (fs::read(&archive), fs::read(&installed)) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => false,
+            };
+        if !same {
+            fs::create_dir_all(lib_dir).expect("create the install lib dir");
+            fs::copy(&archive, &installed).expect("copy the cached libghostty-vt.a");
+            eprintln!("build.rs: libghostty-vt.a from {}", self.dir.display());
+        }
         true
     }
 

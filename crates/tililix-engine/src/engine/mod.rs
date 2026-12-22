@@ -42,7 +42,7 @@ pub mod work {
 
 pub use facade::{
     ChecksumFlags, Engine, EngineConfig, HostConfig, HostError, HostInfo, HostLive, Rect,
-    ScreenAnchorEvent, ViewScroll, WiringStats,
+    ScreenAnchorEvent, ScrolledBy, ViewScroll, WiringStats,
 };
 pub use feed::Fed;
 pub use modes::{Mode, ModeDefaults, ModeError};

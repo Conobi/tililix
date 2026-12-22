@@ -61,10 +61,10 @@ fn bell_capped() {
 }
 
 #[test]
-fn notifications_capped_at_sixteen() {
+fn notifications_capped_at_sixteen_keeping_the_newest() {
     let mut fx = Effects::new(DrainBudget::DEFAULT);
-    let kept: usize = (0..100).filter(|n| fx.push_notification(note(*n))).count();
-    assert_eq!(kept, 16);
+    assert!((0..100).all(|n| fx.push_notification(note(n))));
+    assert_eq!(fx.iter().count(), 16);
     assert_eq!(fx.stats().notifications_dropped, 84);
     let titles: Vec<String> = fx
         .iter()
@@ -75,8 +75,8 @@ fn notifications_capped_at_sixteen() {
         .collect();
     assert_eq!(
         titles,
-        (0..16).map(|n| format!("t{n}")).collect::<Vec<_>>(),
-        "the first 16, in order"
+        (84..100).map(|n| format!("t{n}")).collect::<Vec<_>>(),
+        "the newest 16, in order"
     );
 }
 
@@ -87,9 +87,26 @@ fn a_custom_budget_is_honoured_and_refilled_by_drain() {
         clipboard_write_bytes: 8,
     });
     assert!(fx.push_notification(note(0)) && fx.push_notification(note(1)));
-    assert!(!fx.push_notification(note(2)));
-    assert_eq!(fx.drain().count(), 2);
+    assert!(fx.push_notification(note(2)), "the oldest makes room");
+    assert_eq!(fx.stats().notifications_dropped, 1);
+    let kept: Vec<String> = fx
+        .drain()
+        .map(|e| match e {
+            Effect::Notify(n) => n.title.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(kept, ["t1", "t2"]);
     assert!(fx.push_notification(note(3)), "a drain starts a new budget");
+    let mut none = Effects::new(DrainBudget {
+        notifications: 0,
+        clipboard_write_bytes: 8,
+    });
+    assert!(
+        !none.push_notification(note(0)),
+        "a zero budget keeps nothing"
+    );
+    assert_eq!(none.stats().notifications_dropped, 1);
 }
 
 #[test]
@@ -243,4 +260,18 @@ fn drain_and_clear_empty_it_and_it_can_be_reused() {
         0,
         "the second bell was the first of its drain"
     );
+}
+
+#[test]
+fn only_a_column_mode_resize_is_marked_as_one() {
+    let mut fx = Effects::new(DrainBudget::DEFAULT);
+    fx.set_resize(10, 20);
+    assert!(!fx.resize_is_column_mode());
+    fx.set_column_resize(24, 132);
+    assert!(fx.resize_is_column_mode());
+    fx.set_resize(30, 40);
+    assert!(!fx.resize_is_column_mode(), "the last request decides");
+    fx.set_column_resize(24, 80);
+    assert_eq!(fx.take_resize(), Some((24, 80)));
+    assert!(!fx.resize_is_column_mode(), "taken");
 }

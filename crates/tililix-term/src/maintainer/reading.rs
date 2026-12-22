@@ -1,6 +1,6 @@
 //! Reading lines from the terminal into a reused buffer, slice by slice.
 //!
-//! A [`LineJob`] follows `read_lines`' resume token across lock turns, so a
+//! A [`LineJob`] follows the engine's resume token across lock turns, so a
 //! line longer than one slice (or one turn) is read in pieces and stored once
 //! whole. Text is lowercased as it arrives: the copy and the scan expect it.
 
@@ -9,8 +9,9 @@ use std::time::Duration;
 use memchr::{memchr, memrchr};
 use tililix_core::search::schedule::{SLICE_CELLS, SLICE_MIN_ROWS, SLICE_START_ROWS, SLICE_TARGET};
 use tililix_core::search::store::LineId;
-use tililix_vt::lines::{LineResume, MAX_READ_BYTES};
-use tililix_vt::{Terminal, VtError};
+use tililix_engine::storage::{BlockCache, LineResume, ReadError, ReadLimits, MAX_READ_BYTES};
+
+use super::source::{raw_of, Source};
 
 /// Most bytes one line keeps, whichever job reads it (append, fill or edit);
 /// the rest of a longer line is read and dropped. Fill and edit blocks need
@@ -77,12 +78,8 @@ impl Sizer {
 pub(super) struct LineJob {
     /// The line the next call reads (the unfinished one, if any).
     pub(super) next: LineId,
+    /// Where inside `next` the read goes on; an engine offset, valid at every width.
     resume: Option<LineResume>,
-    /// The terminal's layout generation at the last read: `resume` holds a
-    /// row index, which means nothing once a resize or reflow moved rows.
-    layout: u64,
-    /// The last read stopped inside the line `next`.
-    mid_line: bool,
     /// Whole lines, then the unfinished line's text so far.
     pub(super) buf: Vec<u8>,
     /// The unfinished line passed the cap; its rest is dropped.
@@ -93,22 +90,24 @@ pub(super) struct LineJob {
     /// The next slice probably starts by decoding a compressed page, which
     /// costs about a millisecond whatever the slice: it is kept small.
     decode_next: bool,
+    /// Pieces of the joined line in `buf` whose newline was dropped: each of
+    /// them still ends one maintainer line, as an empty one after the joined
+    /// line, so the store's consecutive ids keep holding.
+    deferred: u64,
+    /// The first engine line of the unfinished joined line, if there is one.
+    open_at: Option<LineId>,
 }
 
 /// What one slice did.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Pulled {
-    /// Lines finished by this slice.
+    /// Lines finished by this slice, the empty ones standing for further pieces included.
     pub(super) lines: u64,
     /// The slice moved the read forward.
     pub(super) progressed: bool,
     /// The next slice starts by decoding a compressed page, about a
     /// millisecond: it belongs in a new lock turn.
     pub(super) page_boundary: bool,
-    /// A resize or reflow moved the rows under the unfinished line: its read
-    /// was dropped from the buffer and starts over at its first byte. The
-    /// call read nothing; pieces of that line stored earlier are stale.
-    pub(super) restarted: bool,
     /// A line passed the cap in this slice: its rest is dropped.
     pub(super) cut: bool,
 }
@@ -118,19 +117,23 @@ impl LineJob {
     pub(super) fn restart(&mut self, at: LineId) {
         self.next = at;
         self.decode_next = true;
-        self.resume = None;
         self.buf.clear();
-        self.discarding = false;
-        self.mid_line = false;
-        self.open_len = 0;
+        self.reset_resume();
     }
 
     /// Drops the resume token: the next call starts a line at its beginning.
     pub(super) fn reset_resume(&mut self) {
         self.resume = None;
         self.discarding = false;
-        self.mid_line = false;
         self.open_len = 0;
+        self.deferred = 0;
+        self.open_at = None;
+    }
+
+    /// The line the stored copy must end at for this job to go on: the start
+    /// of the unfinished joined line, else `next`.
+    pub(super) fn start(&self) -> LineId {
+        self.open_at.unwrap_or(self.next)
     }
 
     /// Whether the next slice should be the smallest: see `decode_next`.
@@ -152,44 +155,43 @@ impl LineJob {
     /// Reads one slice of lines up to (not including) line `until`.
     ///
     /// `max_lines` and `max_bytes` bound the slice. The text is lowercased
-    /// and a line past `max_line` bytes is cut there ([`Pulled::cut`]). A line left open by
-    /// an earlier call restarts (see [`Pulled::restarted`]) when the layout
-    /// changed since.
+    /// and a line past `max_line` bytes is cut there ([`Pulled::cut`]). A line
+    /// the engine stored as several pieces is joined: the pieces' newlines are
+    /// dropped, and the empty lines that keep the ids consecutive follow the joined
+    /// line once it ends.
     pub(super) fn pull(
         &mut self,
-        term: &Terminal,
+        src: &Source,
+        cache: &mut BlockCache,
         until: LineId,
         max_lines: usize,
         max_bytes: usize,
         max_line: usize,
-    ) -> Result<Pulled, VtError> {
-        let want = until.saturating_sub(self.next).min(max_lines as u64) as usize;
+    ) -> Result<Pulled, ReadError> {
+        let want = usize::try_from(until.saturating_sub(self.next))
+            .unwrap_or(usize::MAX)
+            .min(max_lines);
         if want == 0 {
             return Ok(Pulled::default());
         }
-        let layout = term.reflow_state().layout_generation;
-        let moved = layout != self.layout;
-        self.layout = layout;
-        if moved && self.mid_line {
-            let whole = self.whole();
-            self.buf.truncate(whole);
-            self.reset_resume();
-            return Ok(Pulled {
-                restarted: true,
-                ..Pulled::default()
-            });
-        }
-        let before = self.buf.len();
         let at = self.next;
-        let read = term.read_lines(
-            self.next,
-            self.resume.as_ref(),
-            want,
-            max_bytes.min(MAX_READ_BYTES),
-            &mut self.buf,
+        self.open_at.get_or_insert(at);
+        let mut text = String::new();
+        let read = src.read(
+            at,
+            self.resume,
+            &ReadLimits {
+                max_lines: want,
+                max_bytes: max_bytes.clamp(1, MAX_READ_BYTES),
+                max_blocks_decoded: 1,
+            },
+            cache,
+            &mut text,
         )?;
-        let progressed = read.bytes > 0 || read.next_line > self.next || read.rows_formatted > 0;
+        let before = self.buf.len();
+        self.append_joined(src, at, text.as_bytes())?;
         self.buf[before..].make_ascii_lowercase();
+        let progressed = read.bytes > 0 || raw_of(read.next_line) > at;
         if self.discarding {
             match memchr(b'\n', &self.buf[before..]) {
                 Some(nl) => {
@@ -205,9 +207,11 @@ impl LineJob {
             Some(nl) => fresh.len() - nl - 1,
             None => self.open_len + fresh.len(),
         };
-        self.mid_line = read.next_line == at;
-        self.next = read.next_line;
-        self.decode_next = read.page_boundary;
+        if self.open_len == 0 && self.deferred == 0 {
+            self.open_at = None;
+        }
+        self.next = raw_of(read.next_line);
+        self.decode_next = read.decode_pending;
         self.resume = Some(read.next);
         let cut = self.open_len > max_line;
         if cut {
@@ -220,16 +224,46 @@ impl LineJob {
         Ok(Pulled {
             lines: finished,
             progressed,
-            page_boundary: read.page_boundary,
-            restarted: false,
+            page_boundary: read.decode_pending,
             cut,
         })
+    }
+
+    /// Appends the read's text, joining the pieces of a line the engine stored cut: the k-th
+    /// newline ends stored line `at + k`, and one that continues has its newline held back
+    /// (`deferred`) until the joined line ends.
+    fn append_joined(&mut self, src: &Source, at: LineId, text: &[u8]) -> Result<(), ReadError> {
+        let (mut line, mut from) = (at, 0);
+        while let Some(i) = memchr(b'\n', &text[from..]) {
+            let end = from + i;
+            self.buf.extend_from_slice(&text[from..end]);
+            if src.continues(line)? {
+                self.deferred += 1;
+            } else {
+                self.buf.push(b'\n');
+                for _ in 0..std::mem::take(&mut self.deferred) {
+                    self.buf.push(b'\n');
+                }
+                self.open_at = Some(line + 1);
+            }
+            from = end + 1;
+            line += 1;
+        }
+        self.buf.extend_from_slice(&text[from..]);
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use tililix_engine::storage::DEFAULT_CACHE_BYTES;
+
+    use super::super::source::testing::{source_of, term_with};
     use super::*;
+
+    fn cache() -> BlockCache {
+        BlockCache::new(DEFAULT_CACHE_BYTES)
+    }
 
     #[test]
     fn slices_never_shrink_below_the_minimum_or_grow_past_the_cell_cap() {
@@ -244,34 +278,26 @@ mod tests {
     }
 
     #[test]
-    fn a_resize_mid_line_drops_the_partial_read_and_starts_the_line_over() {
+    fn a_resize_mid_line_does_not_restart_the_line() {
         let text = "0123456789 ".repeat(40_000);
-        let mut t = Terminal::new(24, 80, 0).expect("terminal");
-        t.set_lazy_reflow(false);
-        t.feed(text.as_bytes());
-        t.feed(b"x\r\nafter\r\n");
-        let first = loop {
-            let state = t.line_state().expect("state");
-            if state.index_ready {
-                break state.first_line;
-            }
-        };
+        let mut feed = text.clone().into_bytes();
+        feed.extend_from_slice(b"x\r\nafter\r\n");
+        let mut t = term_with(&feed);
+        let src = source_of(&mut t);
+        let first = src.probe.first_line;
         let mut job = LineJob::default();
+        let mut c = cache();
         job.restart(first);
-        job.pull(&t, first + 1, 1, 8 * 1024, MAX_LINE_BYTES)
+        job.pull(&src, &mut c, first + 1, 1, 8 * 1024, MAX_LINE_BYTES)
             .expect("pull");
         assert!(!job.buf.is_empty() && job.whole() == 0, "a partial line");
         t.resize(24, 120).expect("resize");
-        while !t.line_state().expect("state").index_ready {}
-        let restarted = job
-            .pull(&t, first + 1, 1, 8 * 1024, MAX_LINE_BYTES)
-            .expect("pull");
-        assert!(restarted.restarted && job.buf.is_empty());
+        let src = source_of(&mut t);
         while job.next == first {
             let again = job
-                .pull(&t, first + 1, 1, 8 * 1024, MAX_LINE_BYTES)
+                .pull(&src, &mut c, first + 1, 1, 8 * 1024, MAX_LINE_BYTES)
                 .expect("pull");
-            assert!(!again.restarted);
+            assert!(again.progressed);
         }
         assert_eq!(job.buf.len(), text.len() + 2, "the line, once");
     }
@@ -279,21 +305,20 @@ mod tests {
     #[test]
     fn a_line_past_the_cap_is_cut_even_when_its_caller_drains_the_pieces() {
         let line = "0123456789 ".repeat(60_000);
-        let mut t = Terminal::new(24, 80, 0).expect("terminal");
-        t.feed(line.as_bytes());
-        t.feed(b"x\r\nafter\r\n");
-        let first = loop {
-            let state = t.line_state().expect("state");
-            if state.index_ready {
-                break state.first_line;
-            }
-        };
+        let mut feed = line.into_bytes();
+        feed.extend_from_slice(b"x\r\nafter\r\n");
+        let mut t = term_with(&feed);
+        let src = source_of(&mut t);
+        let first = src.probe.first_line;
         let mut job = LineJob::default();
+        let mut c = cache();
         job.restart(first);
         let mut kept = Vec::new();
         let mut cuts = 0;
         while job.next < first + 2 {
-            let pulled = job.pull(&t, first + 2, 1, 8 * 1024, 100_000).expect("pull");
+            let pulled = job
+                .pull(&src, &mut c, first + 2, 1, 8 * 1024, 100_000)
+                .expect("pull");
             cuts += u32::from(pulled.cut);
             // As the append job's caller does: store everything, drain it.
             kept.extend_from_slice(&job.buf);
@@ -304,5 +329,44 @@ mod tests {
         assert_eq!(lines.next().map(<[u8]>::len), Some(100_000), "cut");
         assert_eq!(lines.next(), Some(&b"after"[..]), "the next line is whole");
         assert_eq!(cuts, 1, "the cut is reported once");
+    }
+
+    #[test]
+    fn a_line_the_engine_cut_is_joined_and_its_ids_stay_consecutive() {
+        let long = "0123456789 ".repeat(250_000);
+        let mut feed = long.clone().into_bytes();
+        feed.extend_from_slice(b"\r\nafter\r\n");
+        let mut t = term_with(&feed);
+        let src = source_of(&mut t);
+        let first = src.probe.first_line;
+        let pieces = (first..src.probe.end_line)
+            .take_while(|&l| src.continues(l).expect("continues"))
+            .count() as u64
+            + 1;
+        assert!(pieces >= 2, "the engine stored the line as pieces");
+        let mut job = LineJob::default();
+        let mut c = cache();
+        job.restart(first);
+        let until = first + pieces + 1;
+        let mut guard = 0;
+        while job.next < until {
+            guard += 1;
+            assert!(guard < 10_000, "the read must end");
+            let p = job
+                .pull(&src, &mut c, until, 100, 64 * 1024, usize::MAX)
+                .expect("pull");
+            assert!(p.progressed, "every slice moves on");
+        }
+        let text = String::from_utf8(job.buf.clone()).expect("utf8");
+        let mut lines = text.split('\n');
+        assert_eq!(
+            lines.next().map(str::len),
+            Some(long.len() - 1),
+            "one joined line"
+        );
+        for _ in 1..pieces {
+            assert_eq!(lines.next(), Some(""), "an empty line per further piece");
+        }
+        assert_eq!(lines.next(), Some("after"));
     }
 }

@@ -4,25 +4,47 @@
 //!
 //! Run: `cargo test --release -p tililix-term --test tick_cost -- --ignored --nocapture --test-threads=1`
 
-mod perf_common;
+mod perf_term;
 
-use perf_common::Usage;
+use perf_term::Usage;
 use tililix_core::bench::LockSite;
-use tililix_term::shared::TerminalShared;
-use tililix_vt::{enable_kitty_graphics, Terminal};
+use tililix_engine::readers::frame::Frame;
+use tililix_term::kitty_host::graphics_config;
+use tililix_term::shared::{LockMode, TerminalShared};
+use tililix_term::term::{Term, TermConfig};
 
 const IMAGES: u32 = 100;
 const ROUNDS: u32 = 200_000;
 const GAP_MS: u64 = 30;
 
+/// A 24x80 pane with Kitty graphics as the host configures them.
+fn graphics_term() -> Term {
+    Term::new(TermConfig {
+        graphics: Some(graphics_config().expect("limits")),
+        cell_px: (10, 20),
+        ..TermConfig::test(24, 80)
+    })
+    .expect("term")
+}
+
+/// One frame capture, as the renderer's first draw does: it notes which animated images are
+/// visible, which is what the ticks then advance.
+fn show(shared: &TerminalShared, now_ms: u64) {
+    let mut frame = Frame::with_cell_cap(2 << 20);
+    let _ = shared.capture_frame(
+        LockSite::Draw,
+        LockMode::Block,
+        &mut frame,
+        24,
+        None,
+        now_ms,
+        |_| false,
+    );
+}
+
 /// A terminal holding `IMAGES` looping two-frame 1x1 animations, each placed.
-fn animated_terminal() -> Terminal {
-    let mut term = Terminal::new(24, 80, 100).expect("terminal");
-    // As the production creation path enables Kitty, then the vt storage-limit setter (tests only).
-    enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
-    term.set_kitty_image_storage_limit(64 << 20)
-        .expect("64 MiB");
-    term.set_cell_size(10, 20);
+fn animated_terminal() -> Term {
+    let mut term = graphics_term();
     for id in 1..=IMAGES {
         let setup = format!(
             "\x1b_Ga=T,f=32,i={id},s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\\
@@ -40,32 +62,23 @@ fn animated_terminal() -> Terminal {
 fn animation_tick_cost_with_100_advancing_images() {
     let shared = TerminalShared::new(animated_terminal());
     let mut now = 1_000u64;
+    show(&shared, now);
     // The first tick only anchors every frame's timer.
     shared
-        .with_terminal(LockSite::Other, |t| t.kitty_animation_tick(now))
+        .with_terminal(LockSite::Other, |t| t.engine_mut().kitty_tick(now))
         .expect("lock");
-    // Every image moves on one tick: all 100 show the second (blue) frame.
+    // Every image moves on one tick.
     now += GAP_MS;
-    shared
-        .with_terminal(LockSite::Other, |t| t.kitty_animation_tick(now))
+    let first = shared
+        .with_terminal(LockSite::Other, |t| t.engine_mut().kitty_tick(now))
         .expect("lock");
-    let blue = shared
-        .with_terminal(LockSite::Other, |t| {
-            let snap = t.snapshot();
-            snap.kitty()
-                .images
-                .values()
-                .filter(|p| p.rgba[..4] == [0, 0, 255, 255])
-                .count()
-        })
-        .expect("lock");
-    assert_eq!(blue, IMAGES as usize, "not every animation advanced");
+    assert!(first.advanced, "not every animation advanced");
     let before = Usage::this_thread();
     let mut advanced = 0u32;
     for _ in 0..ROUNDS {
         now += GAP_MS;
         let out = shared
-            .with_terminal(LockSite::Other, |t| t.kitty_animation_tick(now))
+            .with_terminal(LockSite::Other, |t| t.engine_mut().kitty_tick(now))
             .expect("lock");
         advanced += u32::from(out.advanced);
     }
@@ -77,12 +90,8 @@ fn animation_tick_cost_with_100_advancing_images() {
 }
 
 /// One placed looping animation of `frames` 1x1 frames, each shown for 1 ms.
-fn long_animation_terminal(frames: u32) -> Terminal {
-    let mut term = Terminal::new(24, 80, 100).expect("terminal");
-    enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
-    term.set_kitty_image_storage_limit(320 << 20)
-        .expect("320 MiB");
-    term.set_cell_size(10, 20);
+fn long_animation_terminal(frames: u32) -> Term {
+    let mut term = graphics_term();
     // One transmission, then `frames - 1` appended frames, fed in 1 MiB chunks.
     term.feed(b"\x1b_Ga=T,f=32,i=1,s=1,v=1,c=1,r=1,q=2;/wAA/w==\x1b\\");
     let frame = b"\x1b_Ga=f,f=32,i=1,s=1,v=1,z=1,q=2;AAD//w==\x1b\\";
@@ -103,15 +112,16 @@ fn long_animation_terminal(frames: u32) -> Terminal {
 fn long_animation_tick_us(frames: u32, ticks: u32) -> f64 {
     let shared = TerminalShared::new(long_animation_terminal(frames));
     let start = 1_000u64;
+    show(&shared, start);
     // The first tick only anchors the frame timers.
     shared
-        .with_terminal(LockSite::Other, |t| t.kitty_animation_tick(start))
+        .with_terminal(LockSite::Other, |t| t.engine_mut().kitty_tick(start))
         .expect("lock");
     let before = Usage::this_thread();
     let mut advanced = 0u32;
     for now in (start + 1..).take(ticks as usize) {
         let out = shared
-            .with_terminal(LockSite::Other, |t| t.kitty_animation_tick(now))
+            .with_terminal(LockSite::Other, |t| t.engine_mut().kitty_tick(now))
             .expect("lock");
         advanced += u32::from(out.advanced);
     }

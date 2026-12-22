@@ -11,7 +11,7 @@ use std::collections::hash_map::RandomState;
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher};
 
-use tililix_vt::{Cell, CellFlags};
+use crate::compat::{Cell, CellFlags};
 
 use super::grid::GRID_TEXEL_BYTES as TEXEL;
 use crate::types::{CauseSet, CellCause};
@@ -108,10 +108,6 @@ pub struct AgeClock {
     /// That move's shift when known: new viewport offset − old offset (negative = toward
     /// history), so new row r shows old row r + delta.
     pub scroll_delta: Option<i32>,
-    /// A background reflow re-laid rows this frame shows: cells with no old cell to carry
-    /// from moved, they were not written (no birth). Frame-wide: a real write in the same
-    /// frame gets no birth animation either, the trade for never animating moved cells.
-    pub relayout: bool,
 }
 
 /// The cursor as the typed path reads it: its cell, and whether it has a pending wrap.
@@ -1377,14 +1373,11 @@ impl Frame {
     }
 }
 
-/// The cause of a cell born now on a non-reveal frame: unknown (`None`) when a background
-/// reflow re-laid the rows, else scrolled (the view moved and the cell has no mapped old
-/// cell) > pasted (the paste window is open) > typed (on the typed path) > written. Swap is
+/// The cause of a cell born now on a non-reveal frame: scrolled (the view moved and the cell
+/// has no mapped old cell) > pasted (the paste window is open) > typed (on the typed path) > written. Swap is
 /// decided earlier, by the reveal.
 fn born_cause(frame: &Frame, unmapped: bool, on_path: bool) -> Option<CellCause> {
-    Some(if frame.clock.relayout {
-        return None;
-    } else if frame.scrolled && unmapped {
+    Some(if frame.scrolled && unmapped {
         CellCause::Scrolled
     } else if frame.clock.paste_open {
         CellCause::Pasted
@@ -1561,8 +1554,8 @@ fn write_stamp(texels: &mut [u8], cell: usize, (birth, cause): (u32, u32)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compat::{CellAttributes, Color};
     use std::sync::Arc;
-    use tililix_vt::cell::{CellAttributes, Color};
 
     fn cell(c: char, flags: CellFlags, extra: Option<&[char]>) -> Cell {
         Cell {
@@ -1852,8 +1845,6 @@ mod tests {
         last_ids: Vec<[u64; 2]>,
         /// The cursor has a pending wrap.
         pending: bool,
-        /// Set before a frame that shows rows a background reflow re-laid.
-        relayout: bool,
     }
 
     impl Pane {
@@ -1887,7 +1878,6 @@ mod tests {
                 paste_open: self.paste,
                 viewport_moves: self.moves,
                 scroll_delta: delta,
-                relayout: std::mem::take(&mut self.relayout),
             };
             self.age.sources.get_or_insert_with(Vec::new);
             let plan = self
@@ -2011,50 +2001,9 @@ mod tests {
     }
 
     #[test]
-    fn a_relayout_frame_gives_changed_cells_no_birth_and_starts_no_animation() {
-        let mut pane = ab();
-        pane.relayout = true;
-        let ages = pane.show(&screen(6, &["ax"]), &[1], 30);
-        assert_eq!(pane.at(0, 1), (0, None), "unknown, not written");
-        assert_eq!(pane.at(0, 0), (0, None));
-        assert!(ages.births.is_empty(), "no birth means no animation");
-        // The flag is for that frame only: the next change is a write again.
-        let ages = pane.show(&screen(6, &["ay"]), &[1], 40);
-        assert_eq!(pane.at(0, 1), (40, W));
-        assert_eq!(ages.births, CauseSet::EMPTY.with(CellCause::Written));
-    }
-
-    /// A 2-row pane that showed blanks at 10 (unknown) and "c" below "ab" at 20: 'c' born at 20.
-    fn abc() -> Pane {
-        let mut pane = Pane::default();
-        pane.show(&screen(6, &["ab", ""]), &[1, 2], 10);
-        pane.show(&screen(6, &["ab", "c"]), &[1, 2], 20);
-        pane
-    }
-
-    #[test]
-    fn a_relayout_keeps_the_births_of_cells_that_did_not_change() {
-        let mut pane = abc();
-        assert_eq!(pane.at(1, 0), (20, W));
-        pane.relayout = true;
-        pane.show(&screen(6, &["ab", "cz"]), &[1, 2], 30);
-        assert_eq!(pane.at(1, 0), (20, W), "'c' was already there");
-        assert_eq!(pane.at(1, 1), (0, None), "a new cell is unknown");
-    }
-
-    #[test]
-    fn a_frame_that_is_not_a_relayout_behaves_as_before() {
-        let mut pane = abc();
-        let ages = pane.show(&screen(6, &["ab", "cz"]), &[1, 2], 30);
-        assert_eq!(pane.at(1, 1), (30, W));
-        assert_eq!(ages.births, CauseSet::EMPTY.with(CellCause::Written));
-    }
-
-    #[test]
-    fn a_resize_frame_stays_a_swap_even_when_marked_relayout() {
+    fn a_resize_frame_is_a_swap() {
         let mut pane = Pane::default();
         pane.show(&screen(4, &["ab"]), &[1], 10);
-        pane.relayout = true;
         pane.show(&screen(5, &["ab"]), &[1], 20);
         assert_eq!(pane.at(0, 0), (20, SWAP));
     }

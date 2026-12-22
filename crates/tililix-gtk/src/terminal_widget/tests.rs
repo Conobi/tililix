@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 use tililix_core::bench::LockSite;
 
 mod animation;
-mod compression;
+mod clipboard;
 mod input;
+mod maintain;
 mod search;
+mod selection_big;
 
 /// A widget running `cat`, which prints nothing that could disturb the
 /// selection under test.
@@ -18,6 +20,60 @@ fn quiet_widget() -> TerminalWidget {
         .expect("cat is on PATH");
     set_pending_launch(launch, None);
     TerminalWidget::new()
+}
+
+/// What the pane's terminal answers to `query`, concatenated.
+fn reply_to(widget: &TerminalWidget, query: &[u8]) -> Vec<u8> {
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| {
+            t.feed(query);
+            let mut replies = tililix_term::term::Replies::default();
+            t.take_replies(&mut replies);
+            replies.iter().flatten().copied().collect()
+        })
+        .expect("the pane has a terminal")
+}
+
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_new_pane_answers"]
+fn a_new_pane_answers_the_product_device_attributes() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    assert_eq!(reply_to(&widget, b"\x1b[>c"), b"\x1b[>1;1;0c");
+}
+
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh the_spawned_term_name"]
+fn the_spawned_term_name_reaches_xtgettcap() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let name = tililix_pty::terminfo::choose_term();
+    let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
+    let expected = format!("\x1bP1+r544e={hex}\x1b\\");
+    // `TN` is hex 544e.
+    assert_eq!(reply_to(&widget, b"\x1bP+q544e\x1b\\"), expected.as_bytes());
+}
+
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_focus_change_writes"]
+fn a_focus_change_writes_the_focus_report() {
+    crate::test_display::init_test_display();
+    let widget = quiet_widget();
+    let writes = widget.capture_pty_writes();
+    widget
+        .imp()
+        .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1004h"));
+    widget.imp().report_focus(false);
+    widget.imp().report_focus(true);
+    let mut sent = Vec::new();
+    pump_until(Duration::from_secs(2), || {
+        while let Ok(bytes) = writes.try_recv() {
+            sent.extend(bytes);
+        }
+        sent.len() >= 6
+    });
+    assert_eq!(sent, b"\x1b[O\x1b[I");
 }
 
 #[test]
@@ -55,6 +111,7 @@ fn shift_click_extends_a_word_selection() {
     widget
         .imp()
         .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
+    widget.imp().refresh_snapshot_blocking();
     widget.imp().begin_selection((0, 1), 2, false);
     assert_eq!(widget.imp().selection(), Some(((0, 0), (0, 4))));
 
@@ -72,6 +129,7 @@ fn shift_click_extends_whatever_the_click_count() {
     widget
         .imp()
         .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
+    widget.imp().refresh_snapshot_blocking();
     widget.imp().begin_selection((0, 13), 2, false);
     widget.imp().begin_selection((0, 7), 3, true);
     assert_eq!(widget.imp().selection(), Some(((0, 6), (0, 15))));
@@ -88,9 +146,10 @@ fn shift_click_extends_a_line_selection() {
         .with_terminal(LockSite::Other, |t| t.feed(b"one\r\ntwo\r\nthree"));
     let last_col = widget
         .imp()
-        .with_terminal(LockSite::Other, |t| t.cols())
+        .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("terminal")
         - 1;
+    widget.imp().refresh_snapshot_blocking();
     widget.imp().begin_selection((0, 1), 3, false);
     widget.imp().begin_selection((2, 2), 1, true);
     assert_eq!(widget.imp().selection(), Some(((0, 0), (2, last_col))));
@@ -105,6 +164,7 @@ fn shift_click_extends_only_with_shift() {
     widget
         .imp()
         .with_terminal(LockSite::Other, |t| t.feed(b"alpha beta gamma"));
+    widget.imp().refresh_snapshot_blocking();
     widget.imp().begin_selection((0, 1), 2, false);
     widget.imp().begin_selection((0, 12), 1, false);
     assert!(
@@ -142,6 +202,7 @@ fn no_terminal_path_nests_the_lock() {
     widget.process_output(&output);
     widget.sync_scroll_adjustment();
     widget.scroll_adjustment().set_value(10.0);
+    widget.imp().refresh_snapshot_blocking();
     widget.imp().begin_selection((3, 3), 2, false);
     widget.imp().begin_selection((4, 0), 3, true);
     assert!(widget.try_perform_action("terminal.copy"));
@@ -194,14 +255,12 @@ fn a_press_reads_the_live_viewport() {
         .imp()
         .with_terminal(LockSite::Other, |t| {
             t.feed(lines.as_bytes());
-            t.rows()
+            usize::from(t.engine().size().rows)
         })
         .expect("terminal");
     assert!(rows <= 38, "premise: viewport row 7 shows a numbered line");
     widget.imp().refresh_snapshot_blocking();
-    widget
-        .imp()
-        .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-10));
+    widget.imp().scroll_for_test(-10);
     widget.imp().begin_selection((7, 1), 2, false);
     assert_eq!(
         widget.imp().selection_text(),
@@ -639,13 +698,8 @@ fn closing_a_flooding_pane_returns_promptly() {
         None
     });
     wait_for("the child never flooded", || {
-        widget
-            .imp()
-            .with_terminal(LockSite::Other, |t| {
-                let (total, _, len) = t.scrollbar_state();
-                total > len
-            })
-            .unwrap_or(false)
+        let (total, _, len) = widget.imp().viewport_for_test();
+        total > len
     });
     // The last reference: dropping it runs dispose (`run_dispose` is unsafe).
     assert_eq!(widget.ref_count(), 1, "something else holds the widget");
@@ -1096,6 +1150,15 @@ mod visibility_tests {
             "no draw ran during the hold"
         );
         assert!(!shows(&term, "held-output"), "drawn during the hold");
+        assert!(
+            term.imp()
+                .frame
+                .lock_uses
+                .borrow()
+                .contains(&"no-lock:held"),
+            "{:?}",
+            term.imp().frame.lock_uses.borrow()
+        );
         assert_eq!(
             term.imp().frame.painted_fed.get(),
             painted,
@@ -1113,6 +1176,115 @@ mod visibility_tests {
         assert!(term.imp().frame.painted_fed.get() > painted);
     }
 
+    /// While a young hold stands, no capture runs: the generation of the kept frame does not
+    /// move and the held text is not shown.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh during_a_hold_the_last_drawn_frame_stays"]
+    fn during_a_hold_the_last_drawn_frame_stays() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"before-hold\r\n\x1b[?2026h");
+        await_frame(&term);
+        assert!(term.imp().hold_active_for_test());
+        let generation = term.imp().snapshot().generation();
+        term.process_output(b"held-text\r\n");
+        await_frame(&term);
+        assert_eq!(
+            term.imp().snapshot().generation(),
+            generation,
+            "a capture ran during the hold"
+        );
+        assert!(shows(&term, "before-hold") && !shows(&term, "held-text"));
+        assert_eq!(
+            term.imp().refresh_snapshot(),
+            imp::Refresh::Held,
+            "a refresh during the hold reuses the frame"
+        );
+    }
+
+    /// A hold ended by the program's own batch draws what was written during it, with no other
+    /// output to wake the pane.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_hold_ended_by_a_batch_redraws_without_other_output"]
+    fn a_hold_ended_by_a_batch_redraws_without_other_output() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"\x1b[?2026h\r\nbatch-text");
+        await_frame(&term);
+        assert!(term.imp().hold_active_for_test());
+        assert!(!shows(&term, "batch-text"));
+        term.process_output(b"\x1b[?2026l");
+        wait_for("the batch's end never drew the text", || {
+            !term.imp().hold_active_for_test() && shows(&term, "batch-text")
+        });
+    }
+
+    /// A hidden held pane keeps its rows: the reveal shows the last drawn frame and captures
+    /// nothing.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh reveal_during_a_hold_shows_the_last_drawn_frame"]
+    fn reveal_during_a_hold_shows_the_last_drawn_frame() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let imp = term.imp();
+        term.process_output(b"drawn-before\r\n");
+        await_frame(&term);
+        term.process_output(b"\x1b[?2026hheld-later");
+        await_frame(&term);
+        assert!(imp.hold_active_for_test());
+        let generation = imp.snapshot().generation();
+        imp.release_snapshot();
+        assert_eq!(imp.refresh_snapshot(), imp::Refresh::Held);
+        assert_eq!(imp.snapshot().generation(), generation, "a capture ran");
+        assert!(shows(&term, "drawn-before") && !shows(&term, "held-later"));
+    }
+
+    /// A hold ended and begun again between two draws still shows the frame drawn before it.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_release_and_rehold_between_draws_shows_the_last_drawn_frame"]
+    fn a_release_and_rehold_between_draws_shows_the_last_drawn_frame() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"frame-zero\r\n\x1b[?2026h");
+        await_frame(&term);
+        assert!(term.imp().hold_active_for_test());
+        term.process_output(b"\x1b[?2026l\x1b[?2026hnewer-text");
+        assert!(term.imp().hold_active_for_test());
+        await_frame(&term);
+        assert!(
+            shows(&term, "frame-zero"),
+            "the frame drawn before the hold"
+        );
+        assert!(!shows(&term, "newer-text"), "text from the second hold");
+    }
+
+    /// A frame follows the engine's size while the allocation is taller than the grid the
+    /// resize has reached.
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh frame_size_follows_the_engine_during_a_pending_resize"]
+    fn frame_size_follows_the_engine_during_a_pending_resize() {
+        use crate::terminal_widget::imp::GridSize;
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        let imp = term.imp();
+        await_frame(&term);
+        let grid = imp.frame.grid.get().expect("a grid");
+        let rows = imp.snapshot().rows();
+        imp.frame.grid.set(Some(GridSize {
+            rows: grid.rows + 5,
+            ..grid
+        }));
+        imp.refresh_snapshot_blocking();
+        assert_eq!(
+            imp.snapshot().rows(),
+            rows,
+            "the frame has the engine's rows"
+        );
+        imp.frame.grid.set(Some(grid));
+        imp.refresh_snapshot_blocking();
+        assert_eq!(imp.snapshot().rows(), rows);
+    }
+
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh starting_a_selection_ends_the_hold"]
     fn starting_a_selection_ends_the_hold() {
@@ -1121,6 +1293,7 @@ mod visibility_tests {
         term.process_output(b"\x1b[?2026h\r\nlive-text");
         await_frame(&term);
         assert!(term.imp().hold_active_for_test());
+        term.imp().refresh_snapshot_blocking();
         term.imp().begin_selection((0, 0), 1, false);
         assert!(
             !term.imp().hold_active_for_test(),
@@ -1232,7 +1405,10 @@ mod visibility_tests {
         assert!(after.rows <= before.rows);
         let live = term
             .imp()
-            .with_terminal(LockSite::Other, |t| (t.rows(), t.cols()))
+            .with_terminal(LockSite::Other, |t| {
+                let size = t.engine().size();
+                (usize::from(size.rows), usize::from(size.cols))
+            })
             .expect("the terminal");
         assert_eq!(
             live,
@@ -1250,7 +1426,21 @@ mod visibility_tests {
         );
         let reported = term
             .imp()
-            .with_terminal(LockSite::Other, |t| t.pixel_size())
+            .with_terminal(LockSite::Other, |t| {
+                // CSI 14 t answers `CSI 4 ; height ; width t`.
+                t.feed(b"\x1b[14t");
+                let mut replies = tililix_term::term::Replies::default();
+                t.take_replies(&mut replies);
+                let reply: Vec<u8> = replies.iter().flatten().copied().collect();
+                let text = String::from_utf8(reply).expect("ASCII reply");
+                let mut parts = text
+                    .trim_start_matches("\x1b[4;")
+                    .trim_end_matches('t')
+                    .split(';')
+                    .map(|n| n.parse::<u32>().expect("a number"));
+                let (height, width) = (parts.next().expect("height"), parts.next().expect("width"));
+                (width, height)
+            })
             .expect("the terminal");
         assert_eq!(
             reported,
@@ -1369,7 +1559,7 @@ mod visibility_tests {
             !first.ligatures,
             "the profile's switch reached the first frame"
         );
-        let fg = term.imp().snapshot().colors().foreground;
+        let fg = term.imp().snapshot().colors().fg;
         assert_eq!(
             (fg.r, fg.g, fg.b),
             (
@@ -1498,7 +1688,7 @@ mod visibility_tests {
         term.pty_writer().set_observer(Some(recorder.clone()));
         let written = || recorder.0.lock().expect("recorder").len();
         let none = gdk4::ModifierType::empty();
-        let press = tililix_vt::MouseAction::Press;
+        let press = crate::input::MouseAction::Press;
 
         assert!(
             term.imp()
@@ -1506,7 +1696,7 @@ mod visibility_tests {
             "a tracked press is consumed"
         );
         term.imp().on_wheel(1.0, (2.0, top - 1.0), none);
-        let release = tililix_vt::MouseAction::Release;
+        let release = crate::input::MouseAction::Release;
         assert!(
             term.imp()
                 .forward_mouse_button(1, release, 2.0, top + 1.0, none),
@@ -2337,41 +2527,40 @@ mod draw_lock_tests {
         let holder = imp.hold_lock_elsewhere_for_test();
         imp.queue_draw_for_test();
         assert!(
-            pump_until(Duration::from_secs(5), || imp
+            pump_until(Duration::from_secs(5), || !imp
                 .frame
                 .lock_uses
                 .borrow()
-                .len()
-                >= 3),
+                .is_empty()),
             "{:?}",
             imp.frame.lock_uses.borrow()
         );
         assert_eq!(
-            imp.frame.lock_uses.borrow()[..3],
-            ["try:skipped", "follow-up:routed", "block:held"],
-            "a skip, its re-request, then a blocking retry"
+            imp.frame.lock_uses.borrow()[..],
+            ["no-lock:held"],
+            "a held draw tries no lock, so the lock held elsewhere does not matter"
         );
         assert!(
-            holder.released(),
-            "the retry ran while the other thread held the lock"
+            !holder.released(),
+            "the held draw waited for the other thread's lock"
         );
         assert!(
             imp.frame.hold_deadline.borrow().is_some(),
-            "the skip removed the deadline timer"
+            "the held draw removed the deadline timer"
         );
         assert_eq!(
             imp.frame.painted_fed.get(),
             painted,
-            "a skip counted output as painted"
+            "a held draw counted output as painted"
         );
         assert!(
             presenter_counters(&surface).reused > reused,
-            "the skipped draw did not show the kept texture"
+            "the held draw did not show the kept texture"
         );
         assert_eq!(
             imp.frame.lock_policy.get().mode(true),
             LockMode::Try(DRAW_LOCK_BUDGET),
-            "the retry's acquisition did not clear the skip"
+            "a held draw changed the lock policy"
         );
         drop(holder);
 
@@ -5314,8 +5503,7 @@ mod selection_tests {
         assert!(term.has_focus(), "precondition: the pane has the keyboard");
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        term.imp().scroll_for_test(-100_000);
         let (x, y) = cell_point(&term, 0, 0);
         term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
         let (_, bottom) = term
@@ -5325,12 +5513,8 @@ mod selection_tests {
             .grid_span_logical();
         term.imp().on_motion(x, bottom + 200.0, HELD);
         let at_bottom = || {
-            term.imp()
-                .with_terminal(LockSite::Other, |t| {
-                    let (total, offset, len) = t.scrollbar_state();
-                    offset + len >= total
-                })
-                .unwrap_or(false)
+            let (total, offset, len) = term.imp().viewport_for_test();
+            offset + len >= total
         };
         assert!(
             pump_until(Duration::from_secs(20), at_bottom),
@@ -5386,6 +5570,19 @@ mod selection_tests {
             term.imp().has_selection(),
             "setting PRIMARY keeps the selection"
         );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_triple_click_copies_the_line_without_its_trailing_blanks"]
+    fn a_triple_click_copies_the_line_without_its_trailing_blanks() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"first line   \r\nsecond line");
+        let (x, y) = cell_point(&term, 0, 3);
+        term.imp().on_press(gdk4::BUTTON_PRIMARY, 3, x, y, NONE);
+        term.imp().on_release(gdk4::BUTTON_PRIMARY, x, y, NONE);
+        assert_eq!(term.imp().selection_text().as_deref(), Some("first line"));
+        assert_eq!(primary_text(&term).as_deref(), Some("first line"));
     }
 
     #[test]
@@ -5582,8 +5779,7 @@ mod selection_tests {
         let term = terminal(&app, tid, focused_pane(&app, tid));
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        term.imp().scroll_for_test(-100_000);
         let (x, y) = cell_point(&term, 0, 0);
         let (_, bottom) = term
             .imp()
@@ -5627,8 +5823,7 @@ mod selection_tests {
         let term = terminal(&app, tid, focused_pane(&app, tid));
         let lines: Vec<String> = (0..300).map(|i| format!("line {i:03}")).collect();
         term.process_output(format!("{}\r\n", lines.join("\r\n")).as_bytes());
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.scroll_viewport_delta(-100_000));
+        term.imp().scroll_for_test(-100_000);
         let (x, y) = cell_point(&term, 0, 0);
         let (_, bottom) = term
             .imp()
@@ -5647,5 +5842,243 @@ mod selection_tests {
         );
         term.imp()
             .on_release(gdk4::BUTTON_PRIMARY, x, bottom + 200.0, NONE);
+    }
+}
+
+/// Selection, copy and their privacy on the engine's anchors.
+#[cfg(test)]
+pub(in crate::terminal_widget) mod engine_selection_tests {
+    use super::visibility_tests::{focused_pane, seeded_app, terminal};
+    use super::*;
+    use std::sync::Mutex;
+    use tililix_engine::engine::ViewScroll;
+
+    /// Every record the process logs, as text.
+    pub(in crate::terminal_widget) struct Capture(
+        pub(in crate::terminal_widget) Mutex<Vec<String>>,
+    );
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, record: &log::Record) {
+            self.0
+                .lock()
+                .expect("capture")
+                .push(format!("{}", record.args()));
+        }
+        fn flush(&self) {}
+    }
+
+    pub(in crate::terminal_widget) static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+
+    /// A quiet pane fed `text` and shown.
+    fn fed(text: &[u8]) -> TerminalWidget {
+        crate::test_display::init_test_display();
+        let widget = quiet_widget();
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(text));
+        widget.imp().refresh_snapshot_blocking();
+        widget
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_char_press_selects_nothing_until_it_extends"]
+    fn a_char_press_selects_nothing_until_it_extends() {
+        let widget = fed(b"hello world");
+        widget.imp().begin_selection((0, 2), 1, false);
+        assert!(
+            !widget.imp().has_selection(),
+            "a press alone selects nothing"
+        );
+        assert!(
+            widget.imp().selection_anchors_held(),
+            "but it holds its anchors"
+        );
+        widget.imp().extend_in((0, 5));
+        assert!(widget.imp().has_selection());
+        assert_eq!(widget.imp().selection(), Some(((0, 2), (0, 5))));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_released_selection_frees_its_anchors"]
+    fn a_released_selection_frees_its_anchors() {
+        let widget = fed(b"hello world");
+        for _ in 0..16 {
+            widget.imp().set_selection((0, 0), (0, 4));
+            assert!(widget.imp().has_selection(), "the press found a free slot");
+            assert!(widget.imp().release_selection());
+            assert!(!widget.imp().selection_anchors_held());
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh typing_releases_the_selection_anchors"]
+    fn typing_releases_the_selection_anchors() {
+        let widget = fed(b"hello world");
+        widget.imp().set_selection((0, 0), (0, 4));
+        assert!(widget.imp().selection_anchors_held());
+        widget.imp().on_typing();
+        assert!(!widget.imp().selection_anchors_held());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_viewport_move_is_measured_in_rows_moved_not_rows_asked"]
+    fn a_viewport_move_is_measured_in_rows_moved_not_rows_asked() {
+        let lines: String = (0..100).map(|i| format!("line {i}\r\n")).collect();
+        let widget = fed(lines.as_bytes());
+        let (_, offset, _) = widget.imp().viewport_for_test();
+        let moves = widget.imp().viewport_moves_for_test();
+        let moved = widget.imp().scroll_viewport(ViewScroll::Lines(-10_000));
+        assert!(offset > 0, "premise: there is history above the view");
+        assert_eq!(
+            moved,
+            -i64::try_from(offset).expect("offset"),
+            "the rows above the view, not the rows asked for"
+        );
+        assert_eq!(widget.imp().viewport_moves_for_test(), moves + 1);
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_selection_is_released_when_the_screen_switches"]
+    fn the_selection_is_released_when_the_screen_switches() {
+        let widget = fed(b"hello world");
+        widget.imp().set_selection((0, 0), (0, 4));
+        assert!(widget.imp().has_selection());
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[?1049h"));
+        widget.imp().refresh_snapshot_blocking();
+        assert!(!widget.imp().has_selection(), "a screen switch ends it");
+        assert!(!widget.imp().selection_anchors_held());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_selection_survives_output_below_it"]
+    fn a_selection_survives_output_below_it() {
+        let widget = fed(b"alpha\r\nbeta");
+        widget.imp().set_selection((0, 0), (0, 4));
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(b"\r\nmore\r\nlines"));
+        widget.imp().refresh_snapshot_blocking();
+        assert_eq!(widget.imp().selection(), Some(((0, 0), (0, 4))));
+        assert_eq!(widget.imp().selection_text().as_deref(), Some("alpha"));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh selection_click_on_a_held_frame_is_not_lost"]
+    fn selection_click_on_a_held_frame_is_not_lost() {
+        let (app, _wid, tid) = seeded_app();
+        let term = terminal(&app, tid, focused_pane(&app, tid));
+        term.process_output(b"held-text\r\n");
+        await_frame(&term);
+        term.process_output(b"\x1b[?2026h\r\nrewritten");
+        await_frame(&term);
+        term.imp().refresh_snapshot_blocking();
+        term.imp().begin_selection((0, 1), 2, false);
+        assert!(
+            term.imp().has_selection(),
+            "the press on the held frame found its row"
+        );
+        assert_eq!(term.imp().selection_text().as_deref(), Some("held-text"));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_copy_is_fresh_after_a_thaw"]
+    fn a_copy_is_fresh_after_a_thaw() {
+        let widget = fed(b"first\r\n");
+        widget.imp().set_selection((0, 0), (0, 4));
+        assert_eq!(widget.imp().selection_text().as_deref(), Some("first"));
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[1;1Hsecnd"));
+        widget.imp().refresh_snapshot_blocking();
+        assert_eq!(widget.imp().selection_text().as_deref(), Some("secnd"));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_copy_whose_tail_needs_another_cut_completes"]
+    fn a_copy_whose_tail_needs_another_cut_completes() {
+        // A 3 MB unsealed tail: more than one cut of CUT_TAIL_BYTES.
+        let mut text = Vec::new();
+        for _ in 0..3 {
+            text.extend(std::iter::repeat_n(b'x', 1 << 20));
+        }
+        let widget = fed(b"");
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(&text));
+        widget.imp().refresh_snapshot_blocking();
+        widget.imp().set_selection((0, 0), (23, 79));
+        let copied = widget.imp().selection_text().expect("a copy");
+        assert!(copied.len() > 1 << 20, "{} bytes", copied.len());
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh copy_replaces_bidi_controls_with_a_space"]
+    fn copy_replaces_bidi_controls_with_a_space() {
+        let widget = fed("a\u{202E}b".as_bytes());
+        widget.imp().set_selection((0, 0), (0, 1));
+        assert_eq!(widget.imp().selection_text().as_deref(), Some("a b"));
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh copy_text_has_no_control_scalars"]
+    fn copy_text_has_no_control_scalars() {
+        let widget = fed("a\u{85}b\u{9b}c\u{7f}d\u{202E}e".as_bytes());
+        widget.imp().set_selection((0, 0), (0, 10));
+        let copied = widget.imp().selection_text().expect("a copy");
+        assert!(
+            copied.chars().all(|c| !c.is_control() && c != '\u{202E}'),
+            "{copied:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh an_erased_scrollback_selection_copies_nothing"]
+    fn an_erased_scrollback_selection_copies_nothing() {
+        let lines: String = (0..100).map(|i| format!("secret {i}\r\n")).collect();
+        let widget = fed(lines.as_bytes());
+        widget.imp().scroll_for_test(-10_000);
+        widget.imp().set_selection((0, 0), (0, 5));
+        assert!(
+            widget.imp().selection_text().is_some(),
+            "premise: it copies"
+        );
+        widget
+            .imp()
+            .with_terminal(LockSite::Other, |t| t.feed(b"\x1b[3J"));
+        widget.imp().refresh_snapshot_blocking();
+        assert_eq!(
+            widget.imp().selection_text(),
+            None,
+            "erased text is not copied"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh the_copy_toast_and_logs_never_contain_the_text"]
+    fn the_copy_toast_and_logs_never_contain_the_text() {
+        assert!(
+            log::set_logger(&CAPTURE).is_ok(),
+            "the test owns the logger"
+        );
+        log::set_max_level(log::LevelFilter::Trace);
+        let widget = fed(b"hunter2-secret");
+        widget.imp().set_selection((0, 0), (0, 13));
+        let copied = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let sink = copied.clone();
+        widget
+            .imp()
+            .copy_text_then(move |text| *sink.borrow_mut() = Some(text));
+        assert_eq!(copied.borrow().as_deref(), Some("hunter2-secret"));
+        let logs = CAPTURE.0.lock().expect("capture");
+        assert!(
+            logs.iter().all(|l| !l.contains("hunter2")),
+            "a log line carries the copied text: {logs:?}"
+        );
     }
 }

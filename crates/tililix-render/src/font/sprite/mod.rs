@@ -9,9 +9,9 @@ mod canvas;
 mod powerline;
 mod underline;
 
+use crate::compat::Underline;
 use crate::types::{CellMetrics, GlyphBitmap};
 use canvas::Canvas;
-use tililix_vt::Underline;
 
 /// Sprite glyph id of the first underline pattern: past Unicode, so never a character.
 const UNDERLINE_BASE: u32 = 0x11_0000;

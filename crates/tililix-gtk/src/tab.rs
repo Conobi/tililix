@@ -1589,6 +1589,7 @@ impl TabWidget {
         crate::terminal_widget::set_profile_font_size(Some(profile.font_size));
         crate::terminal_widget::set_profile_cursor_style(Some(profile.cursor_style));
         crate::terminal_widget::set_profile_scrollback(Some(profile.scrollback_lines));
+        crate::terminal_widget::set_profile_kitty_file_mediums(profile.kitty_file_mediums);
 
         let terminal = TerminalWidget::new();
 
@@ -1669,6 +1670,7 @@ impl TabWidget {
             family_changed |= terminal.font_family() != profile.font_family;
             terminal.apply_font_config(profile);
             terminal.apply_cursor_config(profile.cursor_style, force);
+            terminal.apply_kitty_file_mediums(profile.kitty_file_mediums);
             terminal.apply_shader_profile(
                 crate::shaders::resolved_profile_name(profile_name, &config),
                 profile,
@@ -8484,7 +8486,7 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh cursor_style_reload"]
     fn cursor_style_reload_wins_over_the_program() {
-        use tililix_vt::snapshot::CursorShape;
+        use tililix_render::compat::CursorShape;
         let (app, tid, tab) = seeded_app();
         let pane = tab.focused_pane();
         let mut config = app.config();
@@ -8540,7 +8542,7 @@ mod tests {
     #[test]
     #[ignore = "needs a display; run alone via scripts/gtk-test.sh same_scheme_profile_switch"]
     fn a_same_scheme_profile_switch_applies_font_and_cursor() {
-        use tililix_vt::snapshot::CursorShape;
+        use tililix_render::compat::CursorShape;
         let (app, _tid, tab) = seeded_app();
         let pane = tab.focused_pane();
         let mut config = app.config();

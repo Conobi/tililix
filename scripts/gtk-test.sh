@@ -32,6 +32,10 @@ set -euo pipefail
 # text nor GTK's, since the tests look widgets up by their English labels.
 export LC_ALL=C.UTF-8
 unset LANGUAGE
+# Likewise the login shell: panes started without a profile shell run $SHELL,
+# and a prompt that sets the terminal title (zsh, fish) overwrites the titles
+# the tests set and then read back.
+export SHELL=/bin/sh
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TEST_TIMEOUT="${GTK_TEST_TIMEOUT:-120}"
@@ -248,6 +252,9 @@ for target in "${TARGETS[@]}"; do
     # The D-Bus tests need a private bus, and the system rtkit test is
     # opt-in: scripts/bus-test.sh runs them.
     [[ "$name" == *bus_tests::* || "$name" == *system_rtkit* ]] && continue
+    # Minutes in release and far past the time limit in debug; it needs no
+    # display, so run it by hand with `cargo test --release -- --ignored`.
+    [[ "$name" == *the_full_key_cross_product_matches_the_reference ]] && continue
     # Already run above, before every other test.
     [[ "$name" == gl_context::tests::xvfb_has_gl ]] && continue
     if is_mode_test "$name"; then

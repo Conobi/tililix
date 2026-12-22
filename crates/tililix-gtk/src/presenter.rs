@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use glib::prelude::*;
 use tililix_render::clock::thread_cpu_time;
+use tililix_render::compat::Snapshot;
 use tililix_render::font::registry::GridHandle;
 use tililix_render::font::system::FontSystem;
 use tililix_render::frame::{FrameRenderer, Renderer, SHADER_FAILURE_LIMIT};
@@ -25,7 +26,6 @@ use tililix_render::types::{
     FrameParams, FrameStats, GlError, PaneMemory, PresentMode, RenderError, RenderedFrame,
     StackStep, TargetId,
 };
-use tililix_vt::snapshot::Snapshot;
 
 use crate::gl_context::{AppGl, GlUnavailable, LossAction};
 
@@ -812,6 +812,7 @@ pub(crate) mod test_support {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
+    use tililix_render::compat::Snapshot;
     use tililix_render::font::registry::GridHandle;
     use tililix_render::font::system::FontSystem;
     use tililix_render::frame::FrameRenderer;
@@ -823,7 +824,6 @@ pub(crate) mod test_support {
         GridId, PaneMemory, PresentMode, RenderError, RenderedFrame, SearchColors, SrgbAlpha,
         TargetId, UnfocusedEffects,
     };
-    use tililix_vt::snapshot::Snapshot;
 
     use super::{FontState, InlinePresenter, Presenter};
     use crate::gl_context::AppGl;
@@ -1128,7 +1128,8 @@ pub(crate) mod test_support {
     /// (one fresh terminal, one copy), so two of these share a frame key; use `keyed` for
     /// frames that must differ.
     pub(crate) fn snapshot_of(text: &[u8]) -> Snapshot {
-        let mut terminal = tililix_vt::Terminal::without_scrollback(4, 10).expect("terminal");
+        let mut terminal =
+            tililix_render::compat::testing::Term::new(4, 10, (8, 16), [255; 3], [0; 3]);
         terminal.feed(text);
         terminal.snapshot()
     }

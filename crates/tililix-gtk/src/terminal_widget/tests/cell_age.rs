@@ -288,8 +288,8 @@ fn wheel_scrolling_bumps_the_viewport_move_counter_and_output_does_not() {
     );
 }
 
-/// A background reflow re-wraps the rows a pane shows: its cells moved, nobody wrote them, so
-/// no frame presents a birth for them.
+/// A resize re-wraps the rows a pane shows: its cells moved, nobody wrote them, so no frame
+/// presents a birth for them.
 #[test]
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh reflow_rewrapped_cells_are_not_born"]
 fn reflow_rewrapped_cells_are_not_born() {
@@ -305,21 +305,12 @@ fn reflow_rewrapped_cells_are_not_born() {
     let imp = term.imp();
     imp.with_terminal(LockSite::Other, |t| t.feed(history.as_bytes()))
         .expect("the terminal");
-    imp.resize_terminal_and_copy(|t| t.resize(24, 40))
-        .expect("the lock")
-        .expect("resize");
-    // Looking at stale rows: the timer reflows them at once, under the viewport.
-    imp.with_terminal(LockSite::Other, |t| t.scroll_viewport_to_row(0))
-        .expect("the terminal");
-    let stale = |term: &TerminalWidget| {
-        term.imp()
-            .with_terminal(LockSite::Other, |t| t.reflow_state().stale_rows)
-            .expect("the terminal")
-    };
-    assert!(stale(&term) > 0, "the resize reflowed everything");
     await_frame(&term);
     imp.take_births_seen();
-    wait_for("the reflow never ended", || stale(&term) == 0);
+    imp.resize_terminal_and_copy(|t| t.resize(24, 40).map(drop))
+        .expect("the lock")
+        .expect("resize");
+    // The engine re-wraps at the resize, in the frame that shows the new size.
     await_frame(&term);
     let seen = imp.take_births_seen();
     assert!(

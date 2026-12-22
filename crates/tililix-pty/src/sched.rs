@@ -15,6 +15,14 @@ pub fn reset_thread_nice() -> std::io::Result<()> {
     crate::ffi::set_thread_nice(0)
 }
 
+/// Lowers the calling thread's priority to nice 10, for background decodes.
+///
+/// Raising the nice value never needs a privilege; the thread cannot take it
+/// back, which is the point.
+pub fn lower_thread_priority() -> std::io::Result<()> {
+    crate::ffi::set_thread_nice(10)
+}
+
 /// CPU time the calling thread has used (a vDSO clock, cheap to read): what
 /// the search maintainer records per lock turn.
 pub fn thread_cpu_time() -> std::time::Duration {

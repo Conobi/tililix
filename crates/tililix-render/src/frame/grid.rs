@@ -2,8 +2,8 @@
 //! texel y 0, packed from the snapshot (after the terminal lock is released) and sent row by
 //! row as rows change. Owner thread; every method taking a `&Gl` needs that context current.
 
-use tililix_vt::snapshot::{SearchRun, SelectionSpan, Snapshot};
-use tililix_vt::{Cell, CellFlags, Underline};
+use crate::compat::{Cell, CellFlags, SearchRun, Snapshot, Underline};
+use tililix_engine::readers::view::SelectionSpan;
 
 use super::age::{self, AgeClock, AgeCursor, CellAge, TypedList};
 use super::colors::FramePalette;
@@ -509,7 +509,6 @@ pub(crate) fn age_clock(now_us: i64, inputs: &AgeInputs) -> AgeClock {
         paste_open: inputs.paste_open,
         viewport_moves: inputs.viewport_moves,
         scroll_delta: inputs.scroll_delta,
-        relayout: inputs.relayout,
     }
 }
 
@@ -600,11 +599,11 @@ impl GridProbe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compat::testing::Term;
     use crate::frame::colors::tests::params;
     use crate::frame::search::{sorted_runs, tests::highlight, Mark};
     use crate::types::SearchColors;
     use crate::types::{AgeInputs, CauseSet, CellCause, FrameParams, UnfocusedEffects};
-    use tililix_vt::Terminal;
 
     /// Default foreground and scheme background of every test terminal.
     const FG: [u8; 3] = [200, 201, 202];
@@ -612,29 +611,18 @@ mod tests {
     /// `params().background`: the tinted default background role.
     const TINT: [u8; 3] = [30, 31, 46];
 
-    fn terminal(rows: usize, cols: usize) -> Terminal {
+    fn terminal(rows: usize, cols: usize) -> Term {
         history_terminal(rows, cols, 0)
     }
 
-    /// `terminal` keeping `scrollback` lines of history.
-    fn history_terminal(rows: usize, cols: usize, scrollback: usize) -> Terminal {
-        let mut term = Terminal::new(rows, cols, scrollback).expect("terminal");
-        term.set_default_colors(
-            (FG[0], FG[1], FG[2]),
-            (SCHEME[0], SCHEME[1], SCHEME[2]),
-            None,
-            &[],
-        );
-        term
+    /// `terminal` keeping `scrollback` lines of history (the engine keeps its own).
+    fn history_terminal(rows: usize, cols: usize, _scrollback: usize) -> Term {
+        Term::new(rows, cols, (8, 16), FG, SCHEME)
     }
 
     /// Feeds `bytes`, then refreshes `snap` in place so row generations advance.
-    fn refresh(term: &mut Terminal, snap: &mut Snapshot, bytes: &[u8]) {
-        term.feed(bytes);
-        let render = term.render_handle();
-        let mut guard = render.lock();
-        term.begin_snapshot(&mut guard, snap);
-        guard.finish_snapshot(snap);
+    fn refresh(term: &mut Term, snap: &mut Snapshot, bytes: &[u8]) {
+        term.refresh(snap, bytes);
     }
 
     fn view(snap: &Snapshot, params: &FrameParams) -> GridView {
@@ -646,7 +634,7 @@ mod tests {
     }
 
     /// Row 0 after feeding `bytes`, packed without selection or cursor marks.
-    fn row0(term: &mut Terminal, bytes: &[u8], params: &FrameParams) -> Vec<[u32; 4]> {
+    fn row0(term: &mut Term, bytes: &[u8], params: &FrameParams) -> Vec<[u32; 4]> {
         let mut snap = Snapshot::new();
         refresh(term, &mut snap, bytes);
         let view = view(&snap, params);
@@ -771,15 +759,14 @@ mod tests {
 
     #[test]
     fn grid_pack_kitty_above_keeps_the_character() {
-        let mut term = terminal(1, 4);
-        tililix_vt::enable_kitty_graphics(&mut term, 1 << 20).expect("kitty graphics");
+        let mut term = Term::with_kitty(1, 4, (8, 16), FG, SCHEME);
         let mut snap = Snapshot::new();
         refresh(
             &mut term,
             &mut snap,
             b"abc\x1b[1;2H\x1b_Ga=T,f=32,s=1,v=1,c=1,r=1,i=3,z=1,C=1,q=2;AAD//w==\x1b\\",
         );
-        assert!(!snap.kitty().entries.is_empty(), "image over 'b'");
+        assert!(!snap.kitty().placements.is_empty(), "image over 'b'");
         let v = view(&snap, &params());
         let b = pack_cell(snap.screen().cell(0, 1), &v, false, false, Mark::None).0;
         assert_eq!(b[0], u32::from('b'));
@@ -889,7 +876,7 @@ mod tests {
     }
 
     /// A 4×6 terminal fed `bytes` and its grid after a first repack.
-    fn synced(bytes: &[u8]) -> (Terminal, Snapshot, CellGrid) {
+    fn synced(bytes: &[u8]) -> (Term, Snapshot, CellGrid) {
         let mut term = terminal(4, 6);
         let mut snap = Snapshot::new();
         refresh(&mut term, &mut snap, bytes);
@@ -899,7 +886,7 @@ mod tests {
     }
 
     /// Feeds `bytes`, refreshes and repacks with `params()`; whether the size changed.
-    fn step(term: &mut Terminal, snap: &mut Snapshot, grid: &mut CellGrid, bytes: &[u8]) -> bool {
+    fn step(term: &mut Term, snap: &mut Snapshot, grid: &mut CellGrid, bytes: &[u8]) -> bool {
         refresh(term, snap, bytes);
         grid.repack(snap, &view(snap, &params()), &sorted_runs(snap))
     }
@@ -1066,7 +1053,7 @@ mod tests {
 
     /// Feeds `bytes`, refreshes and repacks with ages on: a frame at `ms` seen with `inputs`.
     fn aged(
-        term: &mut Terminal,
+        term: &mut Term,
         snap: &mut Snapshot,
         grid: &mut CellGrid,
         ms: i64,
@@ -1291,7 +1278,7 @@ mod tests {
     /// `aged` with search matches `lit` (absolute spans; none = no highlight) set on the
     /// refreshed snapshot.
     fn aged_lit(
-        (term, snap, grid): (&mut Terminal, &mut Snapshot, &mut CellGrid),
+        (term, snap, grid): (&mut Term, &mut Snapshot, &mut CellGrid),
         ms: i64,
         inputs: AgeInputs,
         bytes: &[u8],
@@ -1406,7 +1393,7 @@ mod tests {
     /// Feeds `bytes`, then repacks `plain` (ages off) and `aged` (on, at `ms`) from the same
     /// snapshot; the rows each rewrote.
     fn both(
-        term: &mut Terminal,
+        term: &mut Term,
         snap: &mut Snapshot,
         plain: &mut CellGrid,
         aged: &mut CellGrid,
@@ -1632,7 +1619,7 @@ mod tests {
         fn apply(
             op: &Op,
             sh: &mut Shadow,
-            term: &mut Terminal,
+            term: &mut Term,
             pool: &[char],
             (start, start_alt): (&[Vec<u32>], bool),
             st: &mut FrameState,
@@ -1758,7 +1745,7 @@ mod tests {
                     if to == sh.offset {
                         return;
                     }
-                    let delta = isize::try_from(to - sh.offset).expect("a few rows");
+                    let delta = i32::try_from(to - sh.offset).expect("a few rows");
                     term.scroll_viewport_delta(-delta);
                     sh.offset = to;
                     st.view_moved = true;
@@ -1809,7 +1796,6 @@ mod tests {
                     paste_open: *pasted,
                     viewport_moves: moves,
                     scroll_delta: None,
-                    relayout: false,
                 };
                 grid.set_age(Some(age_clock(now_us, &inputs)));
                 grid.repack(&snap, &view(&snap, &params()), &sorted_runs(&snap));

@@ -3,8 +3,8 @@
 
 use crate::scene_common::*;
 use std::time::{Duration, Instant};
+use tililix_render::compat::Snapshot;
 use tililix_render::types::FrameStats;
-use tililix_vt::snapshot::Snapshot;
 
 #[test]
 fn percentiles_take_the_nearest_rank() {
@@ -316,9 +316,10 @@ fn screen_scenes_rewrite_every_row_each_frame() {
     }
 }
 
-/// The cursor leaves its row and comes back every frame, so that row is dirty too.
+/// The cursor leaves its row and comes back every frame; the engine marks rows by content, so
+/// only the written row is dirty.
 #[test]
-fn one_dirty_row_rewrites_its_row_and_the_cursor_row() {
+fn one_dirty_row_rewrites_only_its_row() {
     use std::collections::BTreeSet;
     let mut probe = Probe::default();
     run_scene(SceneId::OneDirtyRow, 1, &mut probe);
@@ -326,10 +327,9 @@ fn one_dirty_row_rewrites_its_row_and_the_cursor_row() {
         probe.changed[0], 50,
         "the first frame sees the whole screen"
     );
-    let cursor_row = 49;
     for (frame, rows) in probe.changed_rows.iter().enumerate().skip(1) {
         let rows: BTreeSet<usize> = rows.iter().copied().collect();
-        let expected = BTreeSet::from([frame % 50, cursor_row]);
+        let expected = BTreeSet::from([frame % 50]);
         assert_eq!(rows, expected, "frame {frame}");
     }
 }
@@ -353,9 +353,9 @@ fn the_unicode_scene_holds_wide_cells_graphemes_and_box_drawing() {
     scene.advance();
     let screen = scene.panes[0].snap.screen();
     let cells: Vec<_> = (0..screen.rows()).flat_map(|r| screen.row(r)).collect();
-    assert!(cells
-        .iter()
-        .any(|c| c.flags.contains(tililix_vt::CellFlags::WIDE_CHAR)));
+    assert!(cells.iter().any(|c| c
+        .flags
+        .contains(tililix_render::compat::CellFlags::WIDE_CHAR)));
     assert!(
         cells.iter().any(|c| c.extra.is_some()),
         "combining marks and ZWJ clusters"
@@ -370,19 +370,18 @@ fn the_unicode_scene_holds_wide_cells_graphemes_and_box_drawing() {
 
 #[test]
 fn the_kitty_scene_places_one_image_per_layer_every_frame() {
-    use tililix_vt::PlacementLayer;
+    use tililix_engine::graphics::display::geometry::Layer;
     let mut scene = Scene::new(SceneId::Kitty200x50);
     for _ in 0..3 {
         scene.advance();
         let kitty = scene.panes[0].snap.kitty();
         assert_eq!(kitty.images.len(), 3, "transmitted once, still stored");
-        assert_eq!(kitty.entries.len(), 3);
-        for layer in [
-            PlacementLayer::BelowBackground,
-            PlacementLayer::BelowText,
-            PlacementLayer::AboveText,
-        ] {
-            assert!(kitty.entries.iter().any(|p| p.layer == layer), "{layer:?}");
+        assert_eq!(kitty.placements.len(), 3);
+        for layer in [Layer::BelowBackground, Layer::BelowText, Layer::AboveText] {
+            assert!(
+                kitty.placements.iter().any(|p| p.layer == layer),
+                "{layer:?}"
+            );
         }
     }
 }

@@ -19,8 +19,9 @@ mod search;
 use std::marker::PhantomData;
 use std::ops::Range;
 
-use tililix_vt::snapshot::{CursorShape, SearchRun, Snapshot, SnapshotColors};
-use tililix_vt::{ImageEntry, PlacementLayer};
+use crate::compat::{CursorShape, SearchRun, Snapshot};
+use tililix_engine::graphics::display::geometry::Layer;
+use tililix_engine::graphics::resolve::{KittyFrame, ResolvedPlacement};
 
 use crate::font::registry::GridHandle;
 use crate::font::shape::{CellInput, ShapedGlyph};
@@ -227,7 +228,7 @@ struct FrameInputs {
     grid: GridId,
     epoch: u32,
     metrics: CellMetrics,
-    colors: SnapshotColors,
+    colours_gen: u64,
     reverse_video: bool,
     background: SrgbAlpha,
     feature_set: FeatureSetId,
@@ -332,7 +333,7 @@ impl Renderer {
             grid: grid.id(),
             epoch: fonts.epoch(grid),
             metrics,
-            colors: *snap.colors(),
+            colours_gen: snap.colors().colours_gen,
             reverse_video: snap.modes().reverse_video,
             background: params.background,
             feature_set: params.feature_set,
@@ -638,28 +639,23 @@ impl Renderer {
         snapshot: &Snapshot,
         cell_px: (u32, u32),
     ) {
-        let kitty = snapshot.kitty();
+        let kitty: &KittyFrame = snapshot.kitty();
         let grid_px = (
             idx(snapshot.cols()).saturating_mul(cell_px.0),
             idx(snapshot.rows()).saturating_mul(cell_px.1),
         );
-        self.images.draw(
-            painter,
-            kitty,
-            PlacementLayer::BelowBackground,
-            cell_px,
-            grid_px,
-        );
+        self.images
+            .draw(painter, kitty, Layer::BelowBackground, cell_px, grid_px);
         if let Some(bg) = self.bg_buf.as_ref().filter(|_| !self.scratch.bg.is_empty()) {
             painter.backgrounds(bg);
         }
         self.images
-            .draw(painter, kitty, PlacementLayer::BelowText, cell_px, grid_px);
+            .draw(painter, kitty, Layer::BelowText, cell_px, grid_px);
         if let Some(glyphs) = self.glyph_buf.as_ref() {
             draw_range(painter, glyphs, &ranges.text);
         }
         self.images
-            .draw(painter, kitty, PlacementLayer::AboveText, cell_px, grid_px);
+            .draw(painter, kitty, Layer::AboveText, cell_px, grid_px);
         if let Some(glyphs) = self.glyph_buf.as_ref() {
             draw_range(painter, glyphs, &ranges.selection);
             draw_range(painter, glyphs, &ranges.url);
@@ -1528,42 +1524,42 @@ pub fn apply_unfocused_effects(
     ([r, g, b], a, false)
 }
 
-/// In device px (libghostty's placement pixels are device px): destination relative to the
+/// In device px (the engine's placement pixels are device px): destination relative to the
 /// grid origin, source in texels, both cropped to the `grid_px` rectangle. Fixed and relative
 /// entries come at full size and may start above or left of the grid; uncropped, they would
 /// paint over the pane header the surface also covers. None when a cell size or a
-/// destination/source extent is zero (libghostty and Ghostty skip those) or nothing of the
+/// destination/source extent is zero (Ghostty skips those) or nothing of the
 /// entry lies on the grid. Products are f64 and may round for extreme inputs; every result is
 /// clamped, so the output is finite, inside the grid and inside the entry's source rectangle.
 pub fn placement_geometry(
-    entry: ImageEntry,
+    entry: ResolvedPlacement,
     cell_px: (u32, u32),
     grid_px: (u32, u32),
 ) -> Option<ImageInstance> {
     let extents = [
         cell_px.0,
         cell_px.1,
-        entry.pixel_width,
-        entry.pixel_height,
-        entry.source_width,
-        entry.source_height,
+        entry.dest_w,
+        entry.dest_h,
+        entry.source.w,
+        entry.source.h,
     ];
     if extents.contains(&0) {
         return None;
     }
     let (cw, ch) = (f64::from(cell_px.0), f64::from(cell_px.1));
     let x = crop_axis(
-        f64::from(entry.viewport_col) * cw + f64::from(entry.cell_offset_x),
-        f64::from(entry.pixel_width),
-        f64::from(entry.source_x),
-        f64::from(entry.source_width),
+        f64::from(entry.view_col) * cw + f64::from(entry.offset_x),
+        f64::from(entry.dest_w),
+        f64::from(entry.source.x),
+        f64::from(entry.source.w),
         f64::from(grid_px.0),
     )?;
     let y = crop_axis(
-        f64::from(entry.viewport_row) * ch + f64::from(entry.cell_offset_y),
-        f64::from(entry.pixel_height),
-        f64::from(entry.source_y),
-        f64::from(entry.source_height),
+        f64::from(entry.view_row) * ch + f64::from(entry.offset_y),
+        f64::from(entry.dest_h),
+        f64::from(entry.source.y),
+        f64::from(entry.source.h),
         f64::from(grid_px.1),
     )?;
     Some(ImageInstance {
@@ -1664,32 +1660,34 @@ mod tests {
         assert!(apply_unfocused_effects([0.5; 3], 0.5, fx).2);
     }
 
-    use tililix_vt::{ImageEntry, PlacementKind, PlacementLayer};
+    use tililix_engine::graphics::display::geometry::Src;
+    use tililix_engine::graphics::placement::{ImageId, PlacementKey};
+    use tililix_engine::graphics::resolve::Kind;
 
     /// A grid large enough that nothing in the older cases is cropped.
     const BIG: (u32, u32) = (1000, 1000);
 
     /// A 4x2-pixel image placed at cell (2, 1), drawn at 8x4 px.
-    fn info() -> ImageEntry {
-        ImageEntry {
-            image_id: 1,
-            generation: 1,
-            layer: PlacementLayer::AboveText,
+    fn info() -> ResolvedPlacement {
+        ResolvedPlacement {
+            key: PlacementKey::first(ImageId::MIN),
+            kind: Kind::Fixed,
+            layer: Layer::AboveText,
             z: 0,
-            kind: PlacementKind::Fixed,
-            placement_id: 0,
-            viewport_col: 2,
-            viewport_row: 1,
-            grid_cols: 1,
-            grid_rows: 1,
-            cell_offset_x: 0,
-            cell_offset_y: 0,
-            pixel_width: 8,
-            pixel_height: 4,
-            source_x: 0,
-            source_y: 0,
-            source_width: 4,
-            source_height: 2,
+            view_row: 1,
+            view_col: 2,
+            cols: 1,
+            rows: 1,
+            offset_x: 0,
+            offset_y: 0,
+            source: Src {
+                x: 0,
+                y: 0,
+                w: 4,
+                h: 2,
+            },
+            dest_w: 8,
+            dest_h: 4,
         }
     }
 
@@ -1702,9 +1700,9 @@ mod tests {
 
     #[test]
     fn geometry_ignores_grid_size() {
-        let i = ImageEntry {
-            grid_cols: 0,
-            grid_rows: 0,
+        let i = ResolvedPlacement {
+            cols: 0,
+            rows: 0,
             ..info()
         };
         assert!(placement_geometry(i, (10, 20), BIG).is_some());
@@ -1713,9 +1711,9 @@ mod tests {
     #[test]
     fn geometry_rejects_zero_destination() {
         for (w, h) in [(0, 4), (8, 0), (0, 0)] {
-            let i = ImageEntry {
-                pixel_width: w,
-                pixel_height: h,
+            let i = ResolvedPlacement {
+                dest_w: w,
+                dest_h: h,
                 ..info()
             };
             assert_eq!(placement_geometry(i, (10, 20), BIG), None, "dest {w}x{h}");
@@ -1725,9 +1723,12 @@ mod tests {
     #[test]
     fn geometry_rejects_zero_source() {
         for (w, h) in [(0, 2), (4, 0)] {
-            let i = ImageEntry {
-                source_width: w,
-                source_height: h,
+            let i = ResolvedPlacement {
+                source: Src {
+                    w,
+                    h,
+                    ..info().source
+                },
                 ..info()
             };
             assert_eq!(placement_geometry(i, (10, 20), BIG), None, "source {w}x{h}");
@@ -1742,11 +1743,14 @@ mod tests {
 
     #[test]
     fn geometry_keeps_offsets() {
-        let i = ImageEntry {
-            viewport_col: 1,
-            cell_offset_x: 3,
-            cell_offset_y: 2,
-            source_x: 1,
+        let i = ResolvedPlacement {
+            view_col: 1,
+            offset_x: 3,
+            offset_y: 2,
+            source: Src {
+                x: 1,
+                ..info().source
+            },
             ..info()
         };
         let g = placement_geometry(i, (10, 20), BIG).expect("drawable placement");
@@ -1755,14 +1759,17 @@ mod tests {
     }
 
     /// A 50x70 image drawn 1:1 at cell (0, 0) on a 10x5 grid of 11x24 cells.
-    fn tall() -> ImageEntry {
-        ImageEntry {
-            viewport_col: 0,
-            viewport_row: 0,
-            pixel_width: 50,
-            pixel_height: 70,
-            source_width: 50,
-            source_height: 70,
+    fn tall() -> ResolvedPlacement {
+        ResolvedPlacement {
+            view_col: 0,
+            view_row: 0,
+            dest_w: 50,
+            dest_h: 70,
+            source: Src {
+                w: 50,
+                h: 70,
+                ..info().source
+            },
             ..info()
         }
     }
@@ -1772,8 +1779,8 @@ mod tests {
 
     #[test]
     fn geometry_crops_rows_scrolled_above_the_grid() {
-        let i = ImageEntry {
-            viewport_row: -1,
+        let i = ResolvedPlacement {
+            view_row: -1,
             ..tall()
         };
         let g = placement_geometry(i, CELL, GRID).expect("partly visible");
@@ -1782,10 +1789,37 @@ mod tests {
     }
 
     #[test]
+    fn a_placement_cropped_by_source_keeps_its_destination() {
+        let i = ResolvedPlacement {
+            source: Src {
+                x: 1,
+                y: 0,
+                w: 2,
+                h: 2,
+            },
+            ..info()
+        };
+        let g = placement_geometry(i, (10, 20), BIG).expect("drawable placement");
+        assert_eq!(g.dest, [20.0, 20.0, 8.0, 4.0], "the box is the placement's");
+        assert_eq!(g.src, [1.0, 0.0, 2.0, 2.0], "only the source window moves");
+    }
+
+    #[test]
+    fn negative_view_rows_clip_at_the_top() {
+        let i = ResolvedPlacement {
+            view_row: -2,
+            ..tall()
+        };
+        let g = placement_geometry(i, CELL, GRID).expect("partly visible");
+        assert_eq!(g.dest, [0.0, 0.0, 50.0, 22.0]);
+        assert_eq!(g.src, [0.0, 48.0, 50.0, 22.0]);
+    }
+
+    #[test]
     fn geometry_crops_right_and_bottom_overflow() {
-        let i = ImageEntry {
-            viewport_col: 8,
-            viewport_row: 4,
+        let i = ResolvedPlacement {
+            view_col: 8,
+            view_row: 4,
             ..tall()
         };
         let g = placement_geometry(i, CELL, GRID).expect("partly visible");
@@ -1796,10 +1830,10 @@ mod tests {
     #[test]
     fn geometry_crops_the_source_in_proportion_when_scaled() {
         // 50x70 texels drawn at 100x140 px, one row (24 px) scrolled off: 12 texels go.
-        let i = ImageEntry {
-            viewport_row: -1,
-            pixel_width: 100,
-            pixel_height: 140,
+        let i = ResolvedPlacement {
+            view_row: -1,
+            dest_w: 100,
+            dest_h: 140,
             ..tall()
         };
         let g = placement_geometry(i, CELL, GRID).expect("partly visible");
@@ -1810,9 +1844,9 @@ mod tests {
     #[test]
     fn geometry_drops_placements_outside_the_grid() {
         for (col, row) in [(0, -3), (10, 0), (0, 5), (-5, 0)] {
-            let i = ImageEntry {
-                viewport_col: col,
-                viewport_row: row,
+            let i = ResolvedPlacement {
+                view_col: col,
+                view_row: row,
                 ..tall()
             };
             assert_eq!(placement_geometry(i, CELL, GRID), None, "at ({col}, {row})");
@@ -1849,18 +1883,20 @@ mod tests {
         (ox, oy): (u32, u32),
         (pw, ph): (u32, u32),
         (sx, sy, sw, sh): (u32, u32, u32, u32),
-    ) -> ImageEntry {
-        ImageEntry {
-            viewport_col: col,
-            viewport_row: row,
-            cell_offset_x: ox,
-            cell_offset_y: oy,
-            pixel_width: pw,
-            pixel_height: ph,
-            source_x: sx,
-            source_y: sy,
-            source_width: sw,
-            source_height: sh,
+    ) -> ResolvedPlacement {
+        ResolvedPlacement {
+            view_col: col,
+            view_row: row,
+            offset_x: ox,
+            offset_y: oy,
+            dest_w: pw,
+            dest_h: ph,
+            source: Src {
+                x: sx,
+                y: sy,
+                w: sw,
+                h: sh,
+            },
             ..info()
         }
     }

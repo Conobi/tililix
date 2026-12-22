@@ -13,12 +13,12 @@ mod shaded;
 use fixture::{px, refresh, Fixture};
 use golden_common::Image;
 use shaded::{at, corpus, decode, release_chain, request_chain, settle, steps, ChainStatus};
+use tililix_render::compat::testing::Term;
+use tililix_render::compat::Snapshot;
 use tililix_render::gl::GlApi;
 use tililix_render::shader::library::ShaderLibrary;
 use tililix_render::testing::apis_under_test;
 use tililix_render::types::FrameParams;
-use tililix_vt::snapshot::Snapshot;
-use tililix_vt::Terminal;
 
 /// Texel (x, y) of `image_probe.glsl`'s image: 16 (4y + x) + 8.
 fn texel(x: u32, y: u32) -> f64 {
@@ -26,7 +26,7 @@ fn texel(x: u32, y: u32) -> f64 {
 }
 
 /// 3 × 20 empty cells, cursor hidden: nothing drawn over the background.
-fn blank_scene(api: GlApi) -> (Fixture, Terminal, Snapshot) {
+fn blank_scene(api: GlApi) -> (Fixture, Term, Snapshot) {
     let fx = Fixture::new(api, "Fira Code", 12.0);
     let mut term = fx.terminal(3, 20);
     let mut snap = Snapshot::new();

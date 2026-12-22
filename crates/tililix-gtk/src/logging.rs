@@ -73,10 +73,6 @@ pub fn init() {
     }
     log::set_max_level(max_level);
 
-    if !tililix_vt::log_bridge::install() {
-        log::warn!("libghostty-vt refused the log callback; its messages are dropped");
-    }
-
     let mask = FatalMask(fatal_mask().bits());
     glib::log_set_writer_func(move |level, fields| glib_writer(level, fields, mask));
 

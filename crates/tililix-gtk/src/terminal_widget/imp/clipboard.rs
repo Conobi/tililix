@@ -1,17 +1,19 @@
 //! Programs' clipboard requests (OSC 52, OSC 1337 Copy, OSC 5522): the deny
-//! switches in tililix-vt, the ordered rule from `tililix_core::clipboard`,
+//! switches in the engine's policy, the ordered rule from `tililix_core::clipboard`,
 //! the permission dialogs and the read answers.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use glib::subclass::prelude::*;
 use gtk4::prelude::*;
 use libadwaita::prelude::{AdwDialogExt, AlertDialogExt};
 use tililix_core::clipboard::{decide, AllowGate, ClipboardConfig, ClipboardDecision};
+use tililix_engine::clipboard::{ClipboardTarget, ClipboardWrite};
+use tililix_engine::effects::{Answer, ClipboardContents, RequestId};
 use tililix_i18n::{gettext, ngettext_f, pgettext};
-use tililix_vt::clipboard::{ClipboardRead, ClipboardShared, ClipboardTarget, ClipboardWrite};
+use tililix_term::events::PendingClipboardRead;
+use tililix_term::kitty_host::engine_policy;
 
 /// How long a program's read waits for the clipboard owner's text before it
 /// is answered empty: an owner that stalls mid-transfer never completes the
@@ -35,7 +37,7 @@ struct WriteDialog {
 /// A read waiting in its dialog; whatever closes the dialog answers it.
 struct ReadDialog {
     dialog: libadwaita::AlertDialog,
-    read: ClipboardRead,
+    read: PendingClipboardRead,
 }
 
 /// A dialog's preview (see `crate::dialog_preview`): the escaped text, then
@@ -193,7 +195,7 @@ impl AllowDelay {
 /// others find it gone, so the read is answered at most once and the
 /// pending count drops once.
 struct PendingRead {
-    read: Cell<Option<ClipboardRead>>,
+    read: Cell<Option<PendingClipboardRead>>,
     /// Cancels the clipboard transfer on timeout or close.
     cancel: gio::Cancellable,
     /// The timeout task, on the thread-default main context (the default
@@ -205,9 +207,9 @@ impl PendingRead {
     /// Starts the timeout: after `timeout` without the text, `on_timeout`
     /// gets the read and the transfer is cancelled.
     fn start(
-        read: ClipboardRead,
+        read: PendingClipboardRead,
         timeout: std::time::Duration,
-        on_timeout: impl FnOnce(ClipboardRead) + 'static,
+        on_timeout: impl FnOnce(PendingClipboardRead) + 'static,
     ) -> Rc<Self> {
         let pending = Rc::new(Self {
             read: Cell::new(Some(read)),
@@ -231,7 +233,7 @@ impl PendingRead {
     }
 
     /// The text arrived: the read, unless the timeout or a close took it.
-    fn take_for_text(&self) -> Option<ClipboardRead> {
+    fn take_for_text(&self) -> Option<PendingClipboardRead> {
         let read = self.read.take();
         if read.is_some() {
             self.stop_timer();
@@ -256,9 +258,6 @@ impl PendingRead {
 /// The pane's side of its programs' clipboard requests.
 #[derive(Default)]
 pub(in crate::terminal_widget) struct ClipboardState {
-    /// The terminal's deny switches and pending-read count; set once, in
-    /// `constructed`, before the parse thread starts.
-    shared: RefCell<Option<Arc<ClipboardShared>>>,
     /// The pane is closing: later requests, and clipboard reads still in
     /// flight, do nothing.
     closed: Cell<bool>,
@@ -323,29 +322,59 @@ pub(super) fn current_config() -> ClipboardConfig {
         .unwrap_or_default()
 }
 
-/// Mirrors `config`'s Deny settings into the terminal's switches; Allow and
-/// Ask are read from the config when a request is applied.
-fn apply_switches(shared: &ClipboardShared, config: &ClipboardConfig) {
-    shared.set_writes_denied(config.writes_denied());
-    shared.set_reads_denied(config.reads_denied());
-}
-
 impl super::TerminalWidget {
-    /// Keeps the terminal's switches and sets them from the config, so the
-    /// first byte the parse thread feeds already follows it.
-    pub(super) fn attach_clipboard(&self, shared: Arc<ClipboardShared>) {
-        apply_switches(&shared, &current_config());
-        *self.clip.shared.borrow_mut() = Some(shared);
+    /// Answers `read` with `text` (empty text is the empty answer). The engine encodes it and
+    /// the port writes it unlogged, never into the debug PTY log, and frees the read's slot.
+    pub(super) fn answer_clipboard_read(&self, read: &PendingClipboardRead, text: &str) {
+        self.kitty.asker.borrow_mut().resolved(read.id);
+        let answer = Answer::Clipboard(
+            (!text.is_empty()).then(|| ClipboardContents::new(text.as_bytes().to_vec())),
+        );
+        if let Some(port) = self.kitty.port.borrow().as_ref() {
+            port.answer(read.id, answer);
+        }
     }
 
-    /// Answers `read` with `text` as one input entry (never dropped by the
-    /// reply cap, never in the debug PTY log) and frees its slot in
-    /// tililix-vt's pending count.
-    pub(super) fn answer_clipboard_read(&self, read: &ClipboardRead, text: &str) {
-        self.send_unlogged_pty_bytes(&read.answer(text));
-        if let Some(shared) = self.clip.shared.borrow().as_ref() {
-            shared.read_answered();
+    /// The engine cancelled `id` (reset, resize): its dialog closes unanswered, as the engine
+    /// already resolved the read.
+    pub(super) fn cancel_clipboard_read(&self, id: RequestId) {
+        self.kitty.asker.borrow_mut().resolved(id);
+        let open = self
+            .clip
+            .read_dialog
+            .borrow()
+            .as_ref()
+            .is_some_and(|open| open.read.id == id);
+        if open {
+            if let Some(open) = self.clip.read_dialog.take() {
+                open.dialog.force_close();
+            }
+            self.clip.read_busy.set(false);
         }
+        let waiting = self
+            .clip
+            .pending_read
+            .borrow()
+            .as_ref()
+            .is_some_and(|p| p.read.get().is_some_and(|r| r.id == id));
+        if waiting {
+            if let Some(pending) = self.clip.pending_read.take() {
+                pending.abandon();
+            }
+            self.clip.read_busy.set(false);
+        }
+    }
+
+    /// The asker of `id` left the foreground: the program gets the empty answer, the dialog
+    /// closes and half-received Kitty transfers are dropped.
+    pub(super) fn cancel_clipboard_read_by_host(&self, id: RequestId) {
+        self.cancel_clipboard_read(id);
+        if let Some(port) = self.kitty.port.borrow().as_ref() {
+            port.cancel(id);
+        }
+        self.with_terminal(tililix_core::bench::LockSite::Other, |t| {
+            t.engine_mut().drop_loads();
+        });
     }
 
     /// The tab this pane is in now, whose "Don't ask again" flags apply.
@@ -401,14 +430,14 @@ impl super::TerminalWidget {
     /// when text is selected.
     fn set_clipboard(&self, write: &ClipboardWrite) {
         let obj = self.obj();
-        let clipboard = match write.target {
+        let clipboard = match write.location.target() {
             ClipboardTarget::Clipboard => obj.clipboard(),
             ClipboardTarget::Primary => obj.primary_clipboard(),
         };
         match &write.text {
             Some(text) => {
                 clipboard.set_text(text);
-                if write.target == ClipboardTarget::Clipboard {
+                if write.location.target() == ClipboardTarget::Clipboard {
                     obj.emit_by_name::<()>("copied", &[]);
                 }
             }
@@ -489,6 +518,7 @@ impl super::TerminalWidget {
     /// the dialogs emit while closing does nothing.
     pub(super) fn close_clipboard_dialogs(&self) {
         self.clip.closed.set(true);
+        self.stop_asker_poll();
         if let Some(pending) = self.clip.pending_read.take() {
             pending.abandon();
         }
@@ -527,10 +557,15 @@ impl super::TerminalWidget {
     /// not arrived after [`READ_TIMEOUT`] is answered empty and its transfer
     /// cancelled. It loads the whole clipboard before the 8 MiB check (GTK
     /// has no size query; accepted).
-    pub(super) fn apply_clipboard_read(&self, read: ClipboardRead) {
+    pub(super) fn apply_clipboard_read(&self, read: PendingClipboardRead) {
         if self.clip.closed.get() {
             return;
         }
+        self.kitty
+            .asker
+            .borrow_mut()
+            .ask(read.id, self.foreground_identity());
+        self.arm_asker_poll();
         if self.clip.read_busy.get() || self.clip.write_dialog.borrow().is_some() {
             self.answer_clipboard_read(&read, "");
             return;
@@ -605,14 +640,14 @@ impl super::TerminalWidget {
     }
 
     /// Ends the pane's read in progress with its answer.
-    fn finish_clipboard_read(&self, read: &ClipboardRead, text: &str) {
+    fn finish_clipboard_read(&self, read: &PendingClipboardRead, text: &str) {
         self.clip.read_busy.set(false);
         self.answer_clipboard_read(read, text);
     }
 
     /// Asks before sharing `text`. Allow answers exactly that text, even if
     /// the focus moved since; Deny or a dismissal answers empty.
-    fn ask_clipboard_read(&self, read: ClipboardRead, text: String) {
+    fn ask_clipboard_read(&self, read: PendingClipboardRead, text: String) {
         let preview = PreviewWidgets::new();
         preview.show(Some(&text));
         // Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
@@ -674,15 +709,57 @@ impl crate::terminal_widget::TerminalWidget {
     /// a direction now set to Deny closes the Deny way.
     pub(crate) fn apply_clipboard_config(&self, config: &ClipboardConfig) {
         let imp = self.imp();
-        if let Some(shared) = imp.clip.shared.borrow().as_ref() {
-            apply_switches(shared, config);
-        }
+        let policy = engine_policy(config);
+        imp.with_terminal(tililix_core::bench::LockSite::Other, |t| {
+            if let Err(e) = t.set_clipboard(policy) {
+                log::warn!("the engine refused the clipboard policy: {e}");
+            }
+        });
         imp.deny_open_dialogs(config);
     }
 
     /// Closes this pane's clipboard dialogs; the pane is closing.
     pub(crate) fn close_clipboard_dialogs(&self) {
         self.imp().close_clipboard_dialogs();
+    }
+}
+
+#[cfg(test)]
+impl super::TerminalWidget {
+    /// Replaces the pane's Kitty port with `port`.
+    pub(in crate::terminal_widget) fn set_kitty_port_for_test(
+        &self,
+        port: std::sync::Arc<dyn tililix_term::kitty_host::RequestPort>,
+    ) {
+        *self.kitty.port.borrow_mut() = Some(port);
+    }
+
+    /// Opens the read dialog for `read` as a loaded clipboard text would.
+    pub(in crate::terminal_widget) fn ask_read_for_test(&self, read: PendingClipboardRead) {
+        self.clip.read_busy.set(true);
+        self.ask_clipboard_read(read, "secret".to_owned());
+    }
+
+    /// Whether a read dialog is open and whether the pane counts a read in progress.
+    pub(in crate::terminal_widget) fn read_state_for_test(&self) -> (bool, bool) {
+        (
+            self.clip.read_dialog.borrow().is_some(),
+            self.clip.read_busy.get(),
+        )
+    }
+
+    /// Answers `read` as the dialog or the clipboard owner would.
+    pub(in crate::terminal_widget) fn answer_read_for_test(
+        &self,
+        read: &PendingClipboardRead,
+        text: &str,
+    ) {
+        self.answer_clipboard_read(read, text);
+    }
+
+    /// Delivers an engine cancel of `id`.
+    pub(in crate::terminal_widget) fn cancel_read_for_test(&self, id: RequestId) {
+        self.cancel_clipboard_read(id);
     }
 }
 
@@ -700,9 +777,10 @@ mod tests {
         dialog
     }
 
-    const READ: ClipboardRead = ClipboardRead {
-        location: tililix_vt::clipboard::ClipboardLocation::Standard,
-        terminator: tililix_vt::clipboard::OscTerminator::Bel,
+    const READ: PendingClipboardRead = PendingClipboardRead {
+        id: RequestId(1),
+        location: tililix_engine::clipboard::ClipboardLocation::Standard,
+        terminator: tililix_engine::parser::Terminator::Bel,
     };
 
     /// Runs `body` on a private thread-default main context that `spin`
@@ -723,7 +801,7 @@ mod tests {
     }
 
     /// Records each timeout answer.
-    fn recorder() -> (Rc<Cell<usize>>, impl FnOnce(ClipboardRead) + 'static) {
+    fn recorder() -> (Rc<Cell<usize>>, impl FnOnce(PendingClipboardRead) + 'static) {
         let count = Rc::new(Cell::new(0));
         let seen = Rc::clone(&count);
         (count, move |read| {

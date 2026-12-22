@@ -3,7 +3,7 @@
 use crate::storage::block::{Block, LineFlags, WidthState};
 use crate::storage::codec::BlockCodec;
 use crate::storage::line_api::BlockCache;
-use crate::storage::wrap::{PlaceState, WrapCursor, Wrapped};
+use crate::storage::wrap::{rows_for, rows_of_text, PlaceState, WrapCursor, Wrapped};
 use crate::sync::{lock, Arc};
 use crate::unicode::WidthMode;
 
@@ -14,6 +14,18 @@ pub(crate) fn mode_of(flags: LineFlags) -> WidthMode {
     } else {
         WidthMode::Grapheme
     }
+}
+
+/// Rows at `width` of a line of `cells` cells when they alone tell: it fits one row, or it holds only
+/// one-cell clusters, which fill every row to the edge. `None`: its text must be walked.
+pub(crate) fn rows_by_cells(cells: u32, flags: LineFlags, width: u16) -> Option<u32> {
+    (cells <= u32::from(width.max(1)) || flags.has(LineFlags::SIMPLE_WIDTH))
+        .then(|| rows_for(cells, width))
+}
+
+/// Rows of a stored line at `width`.
+pub(crate) fn rows_of_line(text: &str, cells: u32, flags: LineFlags, width: u16) -> u32 {
+    rows_by_cells(cells, flags, width).unwrap_or_else(|| rows_of_text(text, mode_of(flags), width))
 }
 
 /// Cumulative rows per block at one width, built once every block is exact.
@@ -60,8 +72,9 @@ fn further(new: WidthState, old: Option<WidthState>) -> bool {
 }
 
 /// Continues the scan of `block` at `width` from what its memo remembers, spends about `budget`
-/// bytes of text (a line that fits one row costs 1 and is not decoded), and stores the further
-/// progress. A block that fails to decode counts one row per line.
+/// bytes of text (a line whose cell count tells its rows costs 1 and is not decoded), and stores the further
+/// progress. A block that fails to decode counts one row per line; one whose lines are all told by their
+/// cells is never decoded, so its damage shows only when it is read.
 pub(crate) fn scan_block(
     block: &Arc<Block>,
     codec: &dyn BlockCodec,
@@ -100,8 +113,10 @@ pub(crate) fn scan_block(
             break;
         }
         let cells = block.cells(line).unwrap_or(0);
-        if byte == 0 && col == 0 && cells <= u32::from(width.max(1)) {
-            rows = rows.saturating_add(1);
+        let flags = block.flags(line).unwrap_or(LineFlags::empty());
+        let known = rows_by_cells(cells, flags, width).filter(|_| byte == 0 && col == 0);
+        if let Some(known) = known {
+            rows = rows.saturating_add(known);
             line = line.saturating_add(1);
             scanned = scanned.saturating_add(1);
             budget = budget.saturating_sub(1);

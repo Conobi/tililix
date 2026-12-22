@@ -231,6 +231,20 @@ impl AgentProcess {
         })
     }
 
+    /// Who holds the foreground as of the last refresh; `Unreadable` before any.
+    pub fn foreground_state(&self) -> crate::ForegroundState {
+        match self.snapshot() {
+            None => crate::ForegroundState::Unreadable,
+            Some(snap) => match snap.foreground {
+                None => crate::ForegroundState::Shell,
+                Some(job) => crate::ForegroundState::Job(ForegroundJob {
+                    pgid: job.pgid,
+                    name: job.name,
+                }),
+            },
+        }
+    }
+
     /// The pane's own process name, as of the last refresh.
     pub fn child_name(&self) -> Option<String> {
         self.snapshot()?.child_name
@@ -302,7 +316,7 @@ mod tests {
     impl Fake {
         fn new(sock: UnixStream) -> Self {
             let launch = crate::Launch::command(
-                &["/bin/sleep".into(), "30".into()],
+                &["/bin/sh".into(), "-c".into(), "exec sleep 30".into()],
                 std::path::Path::new("/"),
             )
             .expect("sleep");
