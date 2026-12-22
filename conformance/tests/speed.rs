@@ -1,8 +1,10 @@
 //! The speed gate's arithmetic and its refusal to pass without counters.
 
+use tililix_conformance::scratch::Scratch;
 use tililix_conformance::shapes::SHAPES;
 use tililix_conformance::speed::{
-    judge, parse_perf_csv, parse_task_clock_csv, GateReport, GateVerdict, SpeedResult,
+    captures, judge, parse_perf_csv, parse_task_clock_csv, verified_capture, Capture, GateReport,
+    GateVerdict, SpeedResult,
 };
 
 #[test]
@@ -133,4 +135,34 @@ fn a_measured_child_that_fails_fails_the_measurement_even_with_counts() {
         "a failing child must fail"
     );
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_pinned_list_has_twenty_two_distinct_recordings_of_four_mebibytes() {
+    let pinned = captures();
+    assert_eq!(pinned.bytes, 4 << 20);
+    let mut names: Vec<&str> = pinned.capture.iter().map(|c| c.name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), 22);
+    assert_eq!(pinned.capture.len(), 22);
+}
+
+#[test]
+fn a_recording_is_used_only_with_the_pinned_size_and_sum() {
+    let dir = Scratch::create(&std::env::temp_dir(), "captures").expect("scratch");
+    let pin = Capture {
+        name: "x".to_owned(),
+        // sha256 of "abc"
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_owned(),
+    };
+    let check = || verified_capture(dir.path(), &pin, 3);
+    assert!(check().unwrap_err().starts_with("x.4m: "), "missing");
+    let file = dir.path().join("x.4m");
+    std::fs::write(&file, b"abcd").expect("write");
+    assert_eq!(check().unwrap_err(), "x.4m: size 4, pinned 3");
+    std::fs::write(&file, b"abd").expect("write");
+    assert!(check().unwrap_err().starts_with("x.4m: sha256 "), "sum");
+    std::fs::write(&file, b"abc").expect("write");
+    assert_eq!(check(), Ok(file));
 }

@@ -28,9 +28,10 @@ modules:
     sources:
       - zig.json
 
-  # Build-time only: the Rust release pinned by rust-toolchain.toml, as the rustc, cargo and
-  # std tarballs (generated rust.json). The gnu std builds the app; the musl std next to it
-  # builds the static host agent with a plain `cargo build --target`, no rustup needed.
+  # Build-time only: the Rust release pinned by rust-toolchain.toml, as the rustc, cargo, std
+  # and llvm-tools (llvm-profdata) tarballs (generated rust.json). The gnu std builds the app;
+  # the musl std next to it builds the static host agent with a plain `cargo build --target`,
+  # no rustup needed.
   - name: rust
     buildsystem: simple
     cleanup: ['*']
@@ -41,7 +42,7 @@ modules:
       no-debuginfo: true
     build-commands:
       - |
-        for part in rustc cargo rust-std-gnu rust-std-musl; do
+        for part in rustc cargo rust-std-gnu rust-std-musl llvm-tools; do
           "./$part/install.sh" --prefix=/app/rust --disable-ldconfig
         done
     sources:
@@ -120,10 +121,12 @@ modules:
         TILILIX_ZIG_SYSTEM_DIR: /run/build/tililix/vendor/p
         ZIG_GLOBAL_CACHE_DIR: /run/build/tililix/_zig-global
         PYTHONPATH: /app/tools/py
+        # The release must be profile-guided: fail rather than ship a slower app.
+        TILILIX_PGO: require
     build-commands:
       - mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
       - cargo --offline fetch --locked
-      - cargo --offline build --release --locked -p tililix-gtk
+      - scripts/pgo.sh build --offline --locked
       - install -Dm755 target/release/tililix /app/bin/tililix
       # The host helper: a static musl binary, built against the musl std of the rust module.
       # Its release number is compiled in from TILILIX_VERSION, taken from the tarball's VERSION.

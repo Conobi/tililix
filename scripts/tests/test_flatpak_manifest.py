@@ -55,9 +55,9 @@ def test_the_toolchains_are_left_as_installed():
         assert module(name)["build-options"] == {"strip": False, "no-debuginfo": True}
 
 
-def test_the_rust_module_installs_all_four_components_into_a_prefix_of_its_own():
+def test_the_rust_module_installs_all_five_components_into_a_prefix_of_its_own():
     commands = " ".join(module("rust")["build-commands"])
-    for part in ("rustc", "cargo", "rust-std-gnu", "rust-std-musl"):
+    for part in ("rustc", "cargo", "rust-std-gnu", "rust-std-musl", "llvm-tools"):
         assert part in commands
     assert "install.sh" in commands and "--prefix=/app/rust" in commands
 
@@ -159,3 +159,9 @@ def test_the_ci_builder_image_follows_the_manifest_runtime(tmp_path):
     build = workflow["jobs"]["build"]
     assert build["container"]["image"] == "ghcr.io/flathub-infra/flatpak-github-actions:gnome-${{ needs.checks.outputs.runtime }}"
     assert MANIFEST["runtime"] == "org.gnome.Platform"
+
+
+def test_the_app_is_built_profile_guided_or_not_at_all():
+    app = module("tililix")
+    assert app["build-options"]["env"]["TILILIX_PGO"] == "require"
+    assert "scripts/pgo.sh build --offline --locked" in app["build-commands"]

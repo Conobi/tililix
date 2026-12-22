@@ -6,7 +6,7 @@
 # release entry; a dev build writes none.
 # No -Dcpu here: build.rs already passes -Dcpu=baseline.
 { lib, stdenv, rustPlatform, zig, cacert, pkg-config, wrapGAppsHook4, gettext
-, ncurses, python3, desktop-file-utils, appstream, glib, gtk4, libadwaita, pango
+, ncurses, python3, rustc, desktop-file-utils, appstream, glib, gtk4, libadwaita, pango
 , cairo, graphene, harfbuzz, fontconfig, wayland, libepoxy, libglvnd
 , libcanberra, src, ghostty, version, releaseDate }:
 
@@ -54,6 +54,18 @@ rustPlatform.buildRustPackage {
   ];
   buildInputs = [ gtk4 libadwaita pango cairo glib graphene harfbuzz fontconfig wayland libepoxy ];
 
+  # Profile-guided (scripts/pgo.sh), in place of cargoBuildHook: the trainer and the app must
+  # be built by the same cargo calls. A release package never ships without the profile.
+  buildPhase = ''
+    runHook preBuild
+    # As cargoBuildHook does: stdenv strips.
+    export CARGO_PROFILE_RELEASE_STRIP=false
+    patchShebangs scripts/pgo.sh
+    scripts/pgo.sh build -j "$NIX_BUILD_CORES" --offline \
+      --target ${stdenv.hostPlatform.rust.rustcTargetSpec}
+    runHook postBuild
+  '';
+
   # nixpkgs' zig puts build phases on the Zig hook; cargo drives the Zig build.
   dontUseZigBuild = true;
   dontUseZigCheck = true;
@@ -63,6 +75,9 @@ rustPlatform.buildRustPackage {
   env = lib.optionalAttrs (version != "dev") { TILILIX_VERSION = version; } // {
     ZIG_PATH = "${zig}/bin/zig";
     TILILIX_ZIG_SYSTEM_DIR = "${zigDeps}";
+    TILILIX_PGO = "require";
+    # The llvm-profdata of the LLVM that nixpkgs' rustc is built with.
+    TILILIX_LLVM_PROFDATA = "${rustc.llvmPackages.llvm}/bin/llvm-profdata";
   };
 
   # Zig 0.17 wants an empty, writable global cache next to --system.

@@ -1,24 +1,32 @@
-//! Speed comparison: the engine's parse-and-print path against libghostty on the harness's own shapes.
+//! Speed comparison of the engine against libghostty as the app runs it, with unlimited lines
+//! (`speed::app_oracle_config`): task-clock time, minimum of interleaved runs per side with idle subtracted, 24x80.
 //!
-//! Run: cargo test --release --manifest-path conformance/Cargo.toml --test speed_printer -- --ignored --nocapture
-//! Needs `perf` and `perf_event_paranoid <= 1`; without counters it prints "not run here" and passes. Gated, at
-//! 1.2 times the oracle (speed::judge): task-clock time, minimum of interleaved runs per side with idle subtracted,
-//! on the eight shapes at 4 MiB and on the four `{shape}-long` floods of 16 to 36 MiB (`SPEED_LONG=1`, or no
-//! `SPEED_ONLY`). The gated engine is the product facade (`Engine::feed`, the code the app calls) and the gated
-//! oracle is libghostty as the app runs it, with unlimited lines (`speed::app_oracle_config`). Printed and never
-//! judged: the run spread on `{name}-spread`, the exact per-change instruction counts on `{name}-instructions`, the
-//! Rig (parser, decoder and printer without the apply loop) on `{shape}-rig`, the 1,000-line oracle on
-//! `{shape}-oracle-1000`, `sgr-heavy` without any maintenance (the path a host that never gets a call degrades to)
-//! and the cost of draining the compression both subjects leave for idle time. The engine calls `maintain` after
-//! each 64 KiB chunk the way a host does during a flood: a busy call, so deferred freeze work runs but no idle
-//! compression does, and libghostty compresses nothing either.
+//! Run: TILILIX_SPEED_CAPTURES=<dir> cargo test --release --manifest-path conformance/Cargo.toml --test speed_printer \
+//!      -- --ignored --nocapture --test-threads=1
+//! Needs `perf` and `perf_event_paranoid <= 1`; without counters it prints "not run here" and passes.
+//!
+//! Judged, at 1.2 times the oracle (speed::judge): the recordings of `speed-captures/captures.toml`, read from
+//! `TILILIX_SPEED_CAPTURES` after their size and sum are checked, one `{name}: ...` row each, 40 runs a side. The
+//! engine side is `tililix-engine-train` built with a profile by `scripts/pgo.sh trainer` (`pgo.sh` says what that
+//! needs); without a profile the run fails rather than time a plain build.
+//!
+//! Printed and never judged, on the eight synthetic shapes at 4 MiB and the four `{shape}-long` floods of 16 to
+//! 36 MiB (`SPEED_LONG=1`, or no `SPEED_ONLY`), with the engine built without a profile: the product facade
+//! (`Engine::feed`) on `{name} (not gated)`, 10 runs a side, the run spread on `{name}-spread`, the exact per-change
+//! instruction counts on `{name}-instructions`, the Rig (parser, decoder and printer without the apply loop) on
+//! `{shape}-rig`, the 1,000-line oracle on `{shape}-oracle-1000`, `sgr-heavy` without any maintenance (the path a
+//! host that never gets a call degrades to) and the cost of draining the compression both subjects leave for idle
+//! time. The Rig calls `maintain` after each 64 KiB chunk the way a host does during a flood: a busy call, so
+//! deferred freeze work runs but no idle compression does, and libghostty compresses nothing either.
 
 use std::fmt::Write as _;
 use std::process::Command;
+use tililix_conformance::gate::{read_speed, Verdict};
 use tililix_conformance::oracle::OracleSubject;
 use tililix_conformance::shapes::{generate, Rng};
 use tililix_conformance::speed::{
-    app_oracle_config, judge, parse_perf_csv, parse_task_clock_csv, SpeedResult,
+    app_oracle_config, captures, judge, parse_perf_csv, parse_task_clock_csv, verified_capture,
+    SpeedResult,
 };
 use tililix_conformance::subject::{Subject, SubjectNew};
 use tililix_conformance::types::{Size, SubjectConfig};
@@ -34,12 +42,12 @@ const SHAPES: [&str; 8] = [
     "short-runs",
 ];
 const LEN: usize = 4 << 20;
-/// Interleaved runs per side of every timed row, and of the idle measurement.
+/// Interleaved runs per side of every synthetic row, and of its idle measurement.
 const RUNS: usize = 10;
-/// Printed once above the table: how the gated figures are taken.
-const HEADER: &str = "speed: task-clock, N=10 interleaved runs per side, minimum; idle = minimum of 10 empty-input runs per side, subtracted";
+/// Interleaved runs per side of every recording, and of their idle measurement.
+const CAPTURE_RUNS: usize = 40;
 
-/// Floods gated on their own `{shape}-long` rows: at least twice the rows a 4 MiB feed keeps in the raw budget.
+/// Floods timed on their own `{shape}-long` rows: at least twice the rows a 4 MiB feed keeps in the raw budget.
 /// Each is `(row name, shape, bytes)`.
 const LONG: [(&str, &str, usize); 4] = [
     ("ascii-flood-long", "ascii-flood", 16 << 20),
@@ -48,67 +56,32 @@ const LONG: [(&str, &str, usize); 4] = [
     ("short-runs-long", "short-runs", 16 << 20),
 ];
 
-/// Every gated row name: the eight shapes at 4 MiB and the four long floods.
-fn gated_names() -> Vec<&'static str> {
-    SHAPES
-        .iter()
-        .copied()
-        .chain(LONG.iter().map(|&(name, ..)| name))
-        .collect()
-}
-
-/// The gated row: `{name}: oracle {o}, engine {e}, ratio {r:.2}, engine {x:.1}/B -> PASS|FAIL`, with `o` and `e`
-/// in task-clock nanoseconds and `x` the engine's nanoseconds per input byte (`len`).
-fn verdict_line(name: &str, o: f64, e: f64, len: usize, verdict: &str) -> String {
+/// `oracle {o}, engine {e}, ratio {r}, engine {x}/B`, with `o` and `e` in task-clock nanoseconds and `x` the
+/// engine's nanoseconds per input byte (`len`).
+fn figures(o: f64, e: f64, len: usize) -> String {
     format!(
-        "{name}: oracle {o:.0}, engine {e:.0}, ratio {:.2}, engine {:.1}/B -> {verdict}",
+        "oracle {o:.0}, engine {e:.0}, ratio {:.3}, engine {:.1}/B",
         e / o.max(1.0),
         e / len as f64
     )
 }
 
-/// The verdict pattern `<name>: oracle <n>, engine <n>, ratio <d.dd>, engine <d.d>/B -> PASS|FAIL` with a gated
-/// name, matched by hand: the conformance crate takes no regex dependency.
-fn is_verdict(line: &str) -> bool {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let fixed = |s: &str, places: usize| {
-        s.split_once('.')
-            .is_some_and(|(i, f)| digits(i) && f.len() == places && digits(f))
-    };
-    let Some((name, rest)) = line.split_once(": oracle ") else {
-        return false;
-    };
-    let Some((o, rest)) = rest.split_once(", engine ") else {
-        return false;
-    };
-    let Some((e, rest)) = rest.split_once(", ratio ") else {
-        return false;
-    };
-    let Some((ratio, rest)) = rest.split_once(", engine ") else {
-        return false;
-    };
-    let Some((per_byte, verdict)) = rest.split_once("/B -> ") else {
-        return false;
-    };
-    gated_names().contains(&name)
-        && digits(o)
-        && digits(e)
-        && fixed(ratio, 2)
-        && fixed(per_byte, 1)
-        && matches!(verdict, "PASS" | "FAIL")
+/// The judged row of a recording, as `gate::read_speed` reads it.
+fn recording_line(name: &str, o: f64, e: f64, len: usize) -> String {
+    match judge(name, o, e) {
+        SpeedResult::Pass { .. } => format!("{name}: {} -> PASS", figures(o, e, len)),
+        SpeedResult::Fail { .. } => format!("{name}: {} -> FAIL", figures(o, e, len)),
+        SpeedResult::NotEvaluated(why) => not_evaluated_line(name, &why),
+    }
 }
 
-/// The `expected` names no verdict line in `lines` carries.
-fn missing_gated<'a>(lines: &[String], expected: &[&'a str]) -> Vec<&'a str> {
-    expected
-        .iter()
-        .copied()
-        .filter(|name| {
-            !lines
-                .iter()
-                .any(|l| is_verdict(l) && l.starts_with(&format!("{name}: ")))
-        })
-        .collect()
+fn not_evaluated_line(name: &str, why: &str) -> String {
+    format!("{name}: not evaluated: {why}")
+}
+
+/// The row of a synthetic shape: the same figures, no verdict.
+fn shape_line(name: &str, o: f64, e: f64, len: usize) -> String {
+    format!("{name} (not gated): {}", figures(o, e, len))
 }
 
 /// The value of a measurement the harness cannot go on without; panics naming `row` once counters worked.
@@ -261,92 +234,68 @@ fn a_failed_child_yields_no_count() {
     assert_eq!(counted_if_succeeded(true, ""), None);
 }
 
-/// Every ungated line the table prints, built by the real formatters.
-fn every_new_line() -> Vec<String> {
-    vec![
-        rig_line("ascii-flood", 1.0e8, 4.2e7),
-        oracle_1000_line("ascii-flood", 5.0e7),
-        spread_line("ascii-flood", (1, 2, 3), (4, 5, 6)),
-        spread_line("sgr-heavy-long", (1, 2, 3), (4, 5, 6)),
-        instructions_line("ascii-flood", 9.0e8, 2.0e9),
-        instructions_line("sgr-heavy-long", 9.0e8, 2.0e9),
-        "ascii-flood-worst-head (not gated): 9.1/B".to_owned(),
-        "sgr-heavy-no-maintenance (not gated): oracle 1, engine 2, ratio 2.00, engine 0.0/B"
-            .to_owned(),
-    ]
+#[test]
+fn the_printed_rows_are_what_the_gate_reads() {
+    let recordings = captures().capture;
+    let report = |engine: f64| -> String {
+        let mut out: Vec<String> = recordings
+            .iter()
+            .map(|c| recording_line(&c.name, 4.0e7, 4.0e7, LEN))
+            .collect();
+        out[0] = recording_line(&recordings[0].name, 4.0e7, engine, LEN);
+        // Every ungated line, over the limit, built by the real formatters.
+        out.extend([
+            shape_line("sgr-heavy", 1.0, 9.0, LEN),
+            shape_line("sgr-heavy-long", 1.0, 9.0, LEN),
+            spread_line("tree", (1, 2, 3), (4, 5, 6)),
+            instructions_line("tree", 1.0, 9.0),
+            rig_line("tree", 1.0e8, 4.2e7),
+            oracle_1000_line("tree", 5.0e7),
+        ]);
+        out.join("\n")
+    };
+    assert!(matches!(read_speed(&report(4.8e7), true), Verdict::Pass(_)));
+    assert!(matches!(read_speed(&report(4.9e7), true), Verdict::Fail(_)));
+    // A zero count is no measurement, and reads as such.
+    assert!(matches!(read_speed(&report(0.0), true), Verdict::NotRun(_)));
 }
 
 #[test]
-fn the_gated_set_is_the_twelve_rows() {
-    let mut names = gated_names();
-    assert_eq!(names.len(), 12);
-    names.sort_unstable();
-    names.dedup();
-    assert_eq!(names.len(), 12);
-    for long in [
-        "ascii-flood-long",
-        "sgr-heavy-long",
-        "wide-heavy-long",
-        "short-runs-long",
-    ] {
-        assert!(names.contains(&long), "{long}");
+fn the_trainer_keeps_unlimited_history_like_the_app_mode_oracle() {
+    use tililix_engine::storage::ScreenKey;
+    const LINES: u64 = 200_000;
+    let mut bytes = String::new();
+    for i in 0..LINES {
+        let _ = write!(bytes, "line {i}\r\n");
     }
-    for shape in SHAPES {
-        assert!(names.contains(&shape), "{shape}");
+    let mut oracle = OracleSubject::new(Size::new(24, 80), &app_oracle_config());
+    bytes
+        .as_bytes()
+        .chunks(64 << 10)
+        .for_each(|c| oracle.feed(c));
+    let mut engine = tililix_engine_train::feed(bytes.as_bytes()).expect("the trainer's engine");
+    engine.screens_mut().settle();
+    let frozen = engine.screens().get(ScreenKey::Primary).frozen();
+    let (mut id, end) = (frozen.first_line(), frozen.frozen_end());
+    let oldest = frozen.line(id).and_then(Result::ok).map(|l| l.text);
+    assert_eq!(
+        oldest.as_deref().map(str::trim_end),
+        Some("line 0"),
+        "the oldest line is gone"
+    );
+    let mut kept = 0u64;
+    while id < end {
+        kept += 1;
+        id = id.saturating_add(1);
     }
-}
-
-#[test]
-fn the_verdict_pattern_matches_exactly_the_gated_lines_and_none_of_the_others() {
-    // Key mutation: a new line starts with `{gated name}: `.
-    for name in gated_names() {
-        for verdict in ["PASS", "FAIL"] {
-            let line = verdict_line(name, 4.0e7, 6.0e7, LEN, verdict);
-            assert!(is_verdict(&line), "{line}");
-        }
-    }
-    let original =
-        "cup-heavy: oracle 311186049, engine 513760000, ratio 1.65, engine 122.5/B -> FAIL";
-    assert!(is_verdict(original));
-    for bad in [
-        "short-runs: oracle 1, engine 2, ratio 0.50, engine 0.0/B -> PASS (at or below the base)",
-        "ascii-flood: oracle 1, engine 2, ratio 0.5, engine 0.0/B -> PASS",
-        "ascii-flood: oracle 1, engine 2, ratio 0.50, engine 0.00/B -> PASS",
-        "zig-flood: oracle 1, engine 2, ratio 0.50, engine 0.0/B -> PASS",
-        "ascii-flood-long (not gated): 16 MiB, oracle 1, engine 2, ratio 0.50",
-        " ascii-flood: oracle 1, engine 2, ratio 0.50, engine 0.0/B -> PASS",
-    ] {
-        assert!(!is_verdict(bad), "{bad}");
-    }
-    for line in every_new_line() {
-        assert!(!is_verdict(&line), "{line}");
-        assert!(
-            !gated_names()
-                .iter()
-                .any(|s| line.starts_with(&format!("{s}: "))),
-            "{line}"
-        );
-    }
-}
-
-#[test]
-fn a_full_run_prints_all_twelve_gated_rows() {
-    let mut lines: Vec<String> = gated_names()
-        .iter()
-        .map(|n| verdict_line(n, 4.0e7, 6.0e7, LEN, "PASS"))
-        .collect();
-    let all = gated_names();
-    assert!(missing_gated(&lines, &all).is_empty());
-    let dropped = lines.remove(7);
-    assert_eq!(missing_gated(&lines, &all), ["short-runs"]);
-    // A gated name only in an ungated line does not count.
-    lines.push(spread_line("short-runs", (1, 2, 3), (4, 5, 6)));
-    assert_eq!(missing_gated(&lines, &all), ["short-runs"]);
-    // A selection is checked against its own names only.
-    assert!(missing_gated(&lines, &["cup-heavy"]).is_empty());
-    assert_eq!(missing_gated(&lines, &["short-runs"]), ["short-runs"]);
-    lines.push(dropped);
-    assert!(missing_gated(&lines, &all).is_empty());
+    // Settled, only the screen is left unfrozen.
+    let live = u64::from(engine.size().rows);
+    assert!(kept + live >= LINES, "the engine kept {kept} of {LINES}");
+    assert!(
+        oracle.retained_rows() >= LINES,
+        "libghostty kept {} of {LINES}",
+        oracle.retained_rows()
+    );
 }
 
 #[test]
@@ -550,48 +499,132 @@ fn counted_engine(mode: &str, input: &str) -> Option<u64> {
     instructions(engine_cmd(mode, input))
 }
 
-/// `RUNS` task-clock runs per side, alternating oracle and engine so slow drift in machine load hits both.
-fn interleaved(shape: &str, input: &str) -> Option<(Vec<u64>, Vec<u64>)> {
+/// `runs` task-clock runs per side, alternating oracle and engine so slow drift in machine load hits both.
+fn interleaved(
+    runs: usize,
+    input: &str,
+    engine: impl Fn(&str) -> Command,
+) -> Option<(Vec<u64>, Vec<u64>)> {
     let (mut o, mut e) = (Vec::new(), Vec::new());
-    for _ in 0..RUNS {
-        o.push(task_clock(oracle_cmd("oracle", shape, input)?)?);
-        e.push(task_clock(engine_cmd("facade", input))?);
+    for _ in 0..runs {
+        o.push(task_clock(oracle_cmd("oracle", "idle", input)?)?);
+        e.push(task_clock(engine(input))?);
     }
     Some((o, e))
 }
 
 /// The timed rows' shared figures: each side's idle (minimum of empty-input runs), taken once.
-fn idle_floor(dir: &std::path::Path) -> Option<(u64, u64)> {
+fn idle_floor(
+    dir: &std::path::Path,
+    runs: usize,
+    engine: impl Fn(&str) -> Command,
+) -> Option<(u64, u64)> {
     let empty = dir.join("empty.bin");
     std::fs::write(&empty, b"").ok()?;
-    let (o, e) = interleaved("idle", empty.to_str()?)?;
+    let (o, e) = interleaved(runs, empty.to_str()?, engine)?;
     Some((*o.iter().min()?, *e.iter().min()?))
 }
 
-/// Prints the gated verdict line and its ungated spread line for one row; returns the verdict line.
-fn print_timed(
-    name: &str,
-    len: usize,
+/// Takes each side's idle off its runs and returns their spreads.
+fn less_idle(
     idle: (u64, u64),
     mut o: Vec<u64>,
     mut e: Vec<u64>,
-) -> String {
+) -> ((u64, u64, u64), (u64, u64, u64)) {
     for t in &mut o {
         *t = t.saturating_sub(idle.0);
     }
     for t in &mut e {
         *t = t.saturating_sub(idle.1);
     }
-    let (so, se) = (spread(&mut o), spread(&mut e));
-    let verdict = match judge(name, so.0 as f64, se.0 as f64) {
-        SpeedResult::Pass { .. } => "PASS",
-        SpeedResult::Fail { .. } => "FAIL",
-        _ => "not evaluated",
-    };
-    let line = verdict_line(name, so.0 as f64, se.0 as f64, len, verdict);
-    println!("{line}");
+    (spread(&mut o), spread(&mut e))
+}
+
+/// The non-profile engine facade, which the synthetic rows time.
+fn facade(input: &str) -> Command {
+    engine_cmd("facade", input)
+}
+
+/// Prints the row of one synthetic shape and its spread line.
+fn print_shape(name: &str, len: usize, idle: (u64, u64), o: Vec<u64>, e: Vec<u64>) {
+    let (so, se) = less_idle(idle, o, e);
+    println!("{}", shape_line(name, so.0 as f64, se.0 as f64, len));
     println!("{}", spread_line(name, so, se));
-    line
+}
+
+/// The trainer built with a profile of this very tree, or why there is none.
+fn profile_guided_trainer() -> Result<std::path::PathBuf, String> {
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../scripts/pgo.sh");
+    let out = Command::new(script)
+        .args(["trainer", "--locked"])
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|e| format!("pgo.sh: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("pgo.sh trainer: {}", out.status));
+    }
+    let path = std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim_end());
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err("pgo.sh printed no trainer".to_owned())
+    }
+}
+
+#[test]
+#[ignore = "local speed comparison: needs the recordings, perf and perf_event_paranoid <= 1"]
+fn engine_against_libghostty_per_recording() {
+    if counted_oracle("generate", "idle", "/dev/null").is_none() {
+        println!("not run here: no hardware counters (needs perf and `sudo sysctl kernel.perf_event_paranoid=1`)");
+        return;
+    }
+    let dir = std::env::var_os("TILILIX_SPEED_CAPTURES").map(std::path::PathBuf::from);
+    let pinned = captures();
+    let mut usable = Vec::new();
+    for capture in &pinned.capture {
+        let checked = dir
+            .as_deref()
+            .ok_or_else(|| "TILILIX_SPEED_CAPTURES is not set".to_owned())
+            .and_then(|d| verified_capture(d, capture, pinned.bytes));
+        match checked {
+            Ok(path) => usable.push((&capture.name, path)),
+            Err(why) => println!("{}", not_evaluated_line(&capture.name, &why)),
+        }
+    }
+    if usable.is_empty() {
+        return;
+    }
+    let trainer = profile_guided_trainer().unwrap_or_else(|why| {
+        println!("speed: no profile-guided trainer: {why}");
+        panic!("{why}");
+    });
+    let trained = |input: &str| {
+        let mut cmd = Command::new(&trainer);
+        cmd.arg(input);
+        cmd
+    };
+    let scratch = ScratchDir::create_in(&std::env::temp_dir(), "speed-captures")
+        .expect("a fresh private temp directory");
+    let idle = required(
+        "idle",
+        "the task-clock idle measurement",
+        idle_floor(&scratch.0, CAPTURE_RUNS, trained),
+    );
+    println!("speed: recordings, profile-guided engine, task-clock, N={CAPTURE_RUNS} interleaved runs per side, minimum; idle = minimum of {CAPTURE_RUNS} empty-input runs per side, subtracted (oracle {} ns, engine {} ns)", idle.0, idle.1);
+    for (name, path) in usable {
+        let input = required(name, "a UTF-8 path", path.to_str());
+        let (o, e) = required(
+            name,
+            "the timed children",
+            interleaved(CAPTURE_RUNS, input, trained),
+        );
+        let (so, se) = less_idle(idle, o, e);
+        println!(
+            "{}",
+            recording_line(name, so.0 as f64, se.0 as f64, pinned.bytes as usize)
+        );
+        println!("{}", spread_line(name, so, se));
+    }
 }
 
 /// Records `shape` of `len` bytes into a file under the temp directory, once, for every child to read back.
@@ -628,18 +661,23 @@ fn engine_against_libghostty_per_shape() {
     let scratch = ScratchDir::create_in(&std::env::temp_dir(), "speed-printer")
         .expect("a fresh private temp directory");
     let dir = scratch.0.clone();
-    let idle = required("idle", "the task-clock idle measurement", idle_floor(&dir));
-    println!("{HEADER}");
-    let mut printed = Vec::new();
-    let mut expected = Vec::new();
+    let idle = required(
+        "idle",
+        "the task-clock idle measurement",
+        idle_floor(&dir, RUNS, facade),
+    );
+    println!("speed: synthetic shapes (not gated), engine without a profile, task-clock, N={RUNS} interleaved runs per side, minimum, idle subtracted");
     for shape in SHAPES {
         if !selected(&only, shape) {
             continue;
         }
-        expected.push(shape);
         let input = required(shape, "recording the input", record(shape, LEN, &dir));
-        let (o_runs, e_runs) = required(shape, "the timed children", interleaved(shape, &input));
-        printed.push(print_timed(shape, LEN, idle, o_runs, e_runs));
+        let (o_runs, e_runs) = required(
+            shape,
+            "the timed children",
+            interleaved(RUNS, &input, facade),
+        );
+        print_shape(shape, LEN, idle, o_runs, e_runs);
         // What each child spends starting up and reading the file, taken off its own count.
         let base_o = required(
             shape,
@@ -713,10 +751,13 @@ fn engine_against_libghostty_per_shape() {
             if !selected(&only, name) {
                 continue;
             }
-            expected.push(name);
             let input = required(name, "recording the input", record(shape, len, &dir));
-            let (o_runs, e_runs) = required(name, "the timed children", interleaved(shape, &input));
-            printed.push(print_timed(name, len, idle, o_runs, e_runs));
+            let (o_runs, e_runs) = required(
+                name,
+                "the timed children",
+                interleaved(RUNS, &input, facade),
+            );
+            print_shape(name, len, idle, o_runs, e_runs);
             let base_o = required(
                 name,
                 "the oracle baseline child",
@@ -744,11 +785,5 @@ fn engine_against_libghostty_per_shape() {
         }
     }
     drop(scratch);
-    // Only a missing row is an error: a FAIL verdict is a result the switch gate reads from the lines.
-    let missing = missing_gated(&printed, &expected);
-    assert!(
-        missing.is_empty(),
-        "gated rows without a verdict: {missing:?}"
-    );
     println!("skipped (OSC or alternate screen, not run by the test dispatcher): alt-screen-app, prompt-redraw, status-line");
 }

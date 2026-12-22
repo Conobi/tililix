@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use crate::scratch::Scratch;
+use crate::speed::captures;
 
 /// The five checks, in report order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,18 +177,19 @@ pub fn run_gate(eval: &mut dyn FnMut(Check) -> Verdict, only: Option<&[Check]>) 
 pub const SPEED_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// The most lines of the speed run that are read.
 pub const SPEED_OUTPUT_LINES: usize = 2_000;
-/// The ratio every gated shape must stay at or under.
+/// The ratio every recording must stay at or under.
 pub const SPEED_LIMIT: f64 = 1.2;
 
-/// One gated line: `{shape}: oracle {o}, engine {e}, ratio {r}, engine {x}/B -> VERDICT`.
-struct SpeedLine {
-    shape: String,
-    ratio: f64,
-    said_pass: bool,
-    line: String,
+/// One recording's row: `{name}: oracle {o}, engine {e}, ratio {r}, engine {x}/B -> PASS|FAIL`, or
+/// `{name}: not evaluated: {why}`.
+enum SpeedRow {
+    Measured { ratio: f64, said_pass: bool },
+    NotEvaluated,
 }
 
-fn parse_speed_line(line: &str) -> Option<SpeedLine> {
+/// The row of `line` and the name it claims. Ungated rows carry `(not gated)` before their colon, so no
+/// name with a space is a row.
+fn parse_speed_row(line: &str) -> Option<(&str, SpeedRow)> {
     // `--nocapture` makes libtest print `test <name> ... ` in front of the first line a test prints.
     let line = match line
         .strip_prefix("test ")
@@ -196,58 +198,33 @@ fn parse_speed_line(line: &str) -> Option<SpeedLine> {
         Some((_, rest)) => rest,
         None => line,
     };
-    let (shape, rest) = line.split_once(": oracle ")?;
-    if shape.is_empty() || shape.contains(' ') {
+    let (name, rest) = line.split_once(": ")?;
+    if name.is_empty() || name.contains(' ') {
         return None;
     }
-    let (head, verdict) = rest.split_once(" -> ")?;
+    if rest.starts_with("not evaluated: ") {
+        return Some((name, SpeedRow::NotEvaluated));
+    }
+    let (head, verdict) = rest.strip_prefix("oracle ")?.split_once(" -> ")?;
     let ratio = head
         .split(", ")
         .find_map(|p| p.strip_prefix("ratio "))?
         .parse::<f64>()
         .ok()?;
-    let said_pass = if verdict.starts_with("PASS") {
-        true
-    } else if verdict.starts_with("FAIL") {
-        false
-    } else {
-        return None;
+    let said_pass = match verdict {
+        "PASS" => true,
+        "FAIL" => false,
+        _ => return None,
     };
-    Some(SpeedLine {
-        shape: shape.to_owned(),
-        ratio,
-        said_pass,
-        line: line.trim().to_owned(),
-    })
-}
-
-/// The twelve required rows, each `{name}: oracle {ns}, engine {ns}, ratio {r}, engine {ns}/B -> PASS|FAIL`
-/// in task-clock nanoseconds. `-spread` and `-instructions` rows and the header are not gated.
-const REQUIRED_SHAPES: [&str; 12] = [
-    "ascii-flood",
-    "sgr-heavy",
-    "cup-heavy",
-    "wide-heavy",
-    "scroll-region-heavy",
-    "combining-flood",
-    "zwj-flood",
-    "short-runs",
-    "ascii-flood-long",
-    "sgr-heavy-long",
-    "wide-heavy-long",
-    "short-runs-long",
-];
-
-/// The required shapes.
-pub fn gated_shapes() -> Vec<String> {
-    REQUIRED_SHAPES.iter().map(|s| (*s).to_owned()).collect()
+    Some((name, SpeedRow::Measured { ratio, said_pass }))
 }
 
 /// Reads the printed `speed_printer` report. `exit_ok` is the run's exit status.
 ///
-/// Only lines that start with a gated shape and `: oracle ` count; every report-only row is
-/// ignored. The ratio is re-checked here against [`SPEED_LIMIT`]; a verdict that disagrees with its
-/// ratio fails the check.
+/// Every recording of [`captures`] needs exactly one row and no other name may have one. Each ratio is
+/// re-checked here against [`SPEED_LIMIT`]; a verdict that disagrees with its ratio fails the check.
+/// A recording that was not evaluated makes the check `NotRun`, unless something else already fails it.
+/// Synthetic shapes are printed `(not gated)` and ignored.
 pub fn read_speed(out: &str, exit_ok: bool) -> Verdict {
     if out.len() > SPEED_OUTPUT_BYTES || out.lines().count() > SPEED_OUTPUT_LINES {
         return Verdict::NotRun("the speed output is over its read cap".to_owned());
@@ -255,34 +232,60 @@ pub fn read_speed(out: &str, exit_ok: bool) -> Verdict {
     if let Some(l) = out.lines().find(|l| l.starts_with("not run here")) {
         return Verdict::NotRun(l.to_owned());
     }
-    let lines: Vec<SpeedLine> = out.lines().filter_map(parse_speed_line).collect();
-    let mut failures = Vec::new();
+    let mut failures: Vec<String> = out
+        .lines()
+        .filter(|l| l.starts_with("speed: no profile"))
+        .map(str::to_owned)
+        .collect();
+    let rows: Vec<(&str, SpeedRow, &str)> = out
+        .lines()
+        .filter_map(|l| parse_speed_row(l).map(|(name, row)| (name, row, l)))
+        .collect();
+    let names: Vec<String> = captures().capture.into_iter().map(|c| c.name).collect();
     let mut missing = Vec::new();
-    for shape in gated_shapes() {
-        match lines.iter().find(|l| l.shape == *shape) {
-            None => missing.push(shape),
-            Some(l) => {
-                let within = l.ratio <= SPEED_LIMIT + f64::EPSILON;
-                if within != l.said_pass {
-                    failures.push(format!("{} (verdict disagrees with its ratio)", l.line));
+    let mut unevaluated = Vec::new();
+    for name in &names {
+        let mut found = rows.iter().filter(|(n, ..)| n == name);
+        let Some((_, row, line)) = found.next() else {
+            missing.push(name.as_str());
+            continue;
+        };
+        if found.next().is_some() {
+            failures.push(format!("more than one row for: {name}"));
+        }
+        match *row {
+            SpeedRow::NotEvaluated => unevaluated.push((*line).to_owned()),
+            SpeedRow::Measured { ratio, said_pass } => {
+                let within = ratio <= SPEED_LIMIT + f64::EPSILON;
+                if within != said_pass {
+                    failures.push(format!("{line} (verdict disagrees with its ratio)"));
                 } else if !within {
-                    failures.push(l.line.clone());
+                    failures.push((*line).to_owned());
                 }
             }
         }
     }
+    for (name, ..) in &rows {
+        if !names.iter().any(|n| n == name) {
+            failures.push(format!("row with an unknown name: {name}"));
+        }
+    }
     if !missing.is_empty() {
-        failures.push(format!("no gated line for: {}", missing.join(", ")));
+        failures.push(format!("no row for: {}", missing.join(", ")));
     }
     if !failures.is_empty() {
+        failures.extend(unevaluated);
         return Verdict::Fail(failures.join("; "));
     }
     if !exit_ok {
         return Verdict::Fail("every ratio holds but the speed run exited non-zero".to_owned());
     }
+    if !unevaluated.is_empty() {
+        return Verdict::NotRun(unevaluated.join("; "));
+    }
     Verdict::Pass(format!(
-        "{} shapes at most {SPEED_LIMIT}x the oracle",
-        lines.len()
+        "{} recordings at most {SPEED_LIMIT}x the oracle",
+        names.len()
     ))
 }
 
@@ -595,7 +598,8 @@ pub fn run_suites(root: &Path, shuttle_target: &Path) -> Verdict {
     judge_suites(&runs)
 }
 
-/// Runs the speed measurement and the two freeze gates, and reads them.
+/// Runs the speed measurement and the two freeze gates, and reads them. The measurement needs
+/// `TILILIX_SPEED_CAPTURES`, `perf` and what `scripts/pgo.sh trainer` needs; local machines only.
 pub fn run_speed(root: &Path) -> Verdict {
     let measure = [
         "test",
@@ -611,10 +615,14 @@ pub fn run_speed(root: &Path) -> Verdict {
         "--test-threads=1",
     ];
     let printer = match run_cargo(root, &strings(&measure), &[]) {
-        Ok((ok, out)) => read_speed(&out, ok),
+        // The verdict names only what fails: the whole table is the report of the run.
+        Ok((ok, out)) => {
+            print!("{out}");
+            read_speed(&out, ok)
+        }
         Err(e) => return Verdict::NotRun(e),
     };
-    let mut parts = vec![format!("printer: {}", verdict_text(&printer))];
+    let mut parts = vec![format!("recordings: {}", verdict_text(&printer))];
     let mut worst = printer;
     for (test, name) in [
         ("storage_freeze_gate", "freeze_instruction_budgets"),

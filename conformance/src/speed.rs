@@ -1,12 +1,58 @@
-//! The speed gate: instructions per byte of each subject, in separate processes.
+//! The speed gate: the pinned recordings it is judged on, and the counters of each subject in separate processes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use serde::Deserialize;
+
+use crate::fetch::sha256_of;
 use crate::oracle::OracleSubject;
 use crate::shapes::{generate, SHAPES};
 use crate::subject::{Subject, SubjectNew};
 use crate::types::{Size, SubjectConfig};
+
+/// One recording of real terminal output, pinned by its sum.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Capture {
+    pub name: String,
+    pub sha256: String,
+}
+
+/// `speed-captures/captures.toml`: the recordings the speed gate is judged on.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Captures {
+    /// The size of every recording.
+    pub bytes: u64,
+    pub capture: Vec<Capture>,
+}
+
+/// The committed list, built in so that no run can be pointed at another one.
+#[must_use]
+pub fn captures() -> Captures {
+    toml::from_str(include_str!("../speed-captures/captures.toml"))
+        .expect("the committed captures.toml parses")
+}
+
+/// The path of `capture` in `dir`, once its size and sum are the pinned ones.
+///
+/// # Errors
+///
+/// What is wrong with the file, naming it but not the directory.
+pub fn verified_capture(dir: &Path, capture: &Capture, bytes: u64) -> Result<PathBuf, String> {
+    let file = format!("{}.4m", capture.name);
+    let path = dir.join(&file);
+    let size = std::fs::metadata(&path)
+        .map_err(|e| format!("{file}: {e}"))?
+        .len();
+    if size != bytes {
+        return Err(format!("{file}: size {size}, pinned {bytes}"));
+    }
+    let sum = sha256_of(&path).map_err(|e| format!("{file}: {e}"))?;
+    if sum != capture.sha256 {
+        return Err(format!("{file}: sha256 {sum}, pinned {}", capture.sha256));
+    }
+    Ok(path)
+}
 
 /// The result of one shape.
 #[derive(Clone, Debug, PartialEq)]

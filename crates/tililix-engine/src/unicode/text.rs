@@ -373,8 +373,9 @@ impl<'a> Printable<'a> {
 }
 
 /// The first scalar of valid UTF-8 `bytes` and its length, when it is one column wide and can neither join the
-/// scalar before it nor be joined by another of this set: printable ASCII, U+00A0 to U+017F, the general
-/// punctuation U+2010 to U+2027, arrows, box drawing, blocks and geometric shapes up to U+25FC.
+/// scalar before it nor be joined by another of this set: printable ASCII, U+00A0 to U+02FF (Latin),
+/// U+0380 to U+047F (Greek, Cyrillic), the general punctuation U+2010 to U+2027, arrows, box drawing, blocks
+/// and geometric shapes up to U+25FC.
 // Inlined: the whole per-scalar cost of the narrow row writer.
 #[inline(always)]
 #[must_use]
@@ -382,7 +383,8 @@ pub fn narrow_lone(bytes: &[u8]) -> Option<(char, usize)> {
     match *bytes {
         [b @ 0x20..=0x7E, ..] => Some((char::from(b), 1)),
         [0xC2, b @ 0xA0..=0xBF, ..] => Some((char::from(b), 2)),
-        [lead @ 0xC3..=0xC5, b @ 0x80..=0xBF, ..] => {
+        // One range less the leads of U+0300 to U+037F (combining marks): two ranges cost box drawing a compare.
+        [lead @ 0xC3..=0xD1, b @ 0x80..=0xBF, ..] if !matches!(lead, 0xCC | 0xCD) => {
             let cp = (u32::from(lead & 0x1F) << 6) | u32::from(b & 0x3F);
             char::from_u32(cp).map(|c| (c, 2))
         }

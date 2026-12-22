@@ -23,4 +23,5 @@ curl -fsSL --retry 3 -o "$tmp/rustup-init" \
   "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${triple}/rustup-init"
 echo "$sha  $tmp/rustup-init" | sha256sum -c -
 chmod +x "$tmp/rustup-init"
-"$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+"$tmp/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" \
+  --component llvm-tools # llvm-profdata, for scripts/pgo.sh

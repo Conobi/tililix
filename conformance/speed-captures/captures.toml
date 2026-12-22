@@ -1,0 +1,92 @@
+# The terminal output the speed gate is judged on: every file, at most 1.2 times libghostty.
+# Recorded by record.sh and kept on the machine that recorded them. The list was fixed before
+# its new files were timed: a file that turns out slow stays in it.
+bytes = 4194304
+
+[[capture]]
+name = "bat-256"
+sha256 = "26966fdd8067e3b38fb231f7c93fdf99b0314cef6ff3a1f3c280096dcebb3e4f"
+
+[[capture]]
+name = "bat-truecolor"
+sha256 = "60ea663abb5d8264524775f7b7d0ced414af6bda221f5500ff908f6d9ff840a9"
+
+[[capture]]
+name = "git-log-p"
+sha256 = "212fec7f16c7ebc51c7e507c7a4ad4668b309d82566c36ab551fc2d288a52c71"
+
+[[capture]]
+name = "ls-la-R"
+sha256 = "50bd5421af3db8a8c3e490812f713a00ce22ff698980833b56326b2e3c264158"
+
+[[capture]]
+name = "tree"
+sha256 = "b914e6e1cdb5292cbf5ecdff82dd34cd2bc020ac8b839efe01e0a4d0253486fa"
+
+[[capture]]
+name = "eza-la-R"
+sha256 = "ed3441162897bbdd0fd8497825a76e42e45e7ae9c13829681b129dc4bfc02e58"
+
+[[capture]]
+name = "cargo-test-colour"
+sha256 = "9d70aea328fc5cdf7c7cf8c4e5d6a8defe31cfec627cfdafbe2ae48e3ac72bbb"
+
+[[capture]]
+name = "plain-logs"
+sha256 = "aa5374da9417511ef709ef01d2828e94229d8f2cdeb0d810ae2e961109b6703d"
+
+[[capture]]
+name = "cjk-po-zh"
+sha256 = "11bdd4d27c835f69bbaa9fcc57e0d83f36a3a8818d9fdfc9b7c6860bb4f3fc99"
+
+[[capture]]
+name = "cjk-po-ja"
+sha256 = "fc6a533441a289d3b72d331f36e68b055f2518bf214266b9f98d29ac25b48d51"
+
+[[capture]]
+name = "cjk-po-ko"
+sha256 = "59a1622e9a4ae6f03c929cb7745be8bec42770be60f92fc01ae315c88c5ee2a3"
+
+[[capture]]
+name = "cjk-man"
+sha256 = "42733db12f5d48ed594ac5e70cb8360ceb0137cbd1f5e5ee85e7646469352485"
+
+[[capture]]
+name = "accent-po"
+sha256 = "6c5d202b575bb9b0cfb9576aa3f05cefd6086d5b75f4e7d3bdc0f5dfb3dcaf3b"
+
+[[capture]]
+name = "accent-man"
+sha256 = "0315fd37ca789a2a08e73d34f2f62ad9dc8a250ad7122e8e9858a428ccc6479b"
+
+[[capture]]
+name = "vim-redraw"
+sha256 = "a9541e7eec92fb89ce0c48e73ffaa81306c94daedfbf267e07f5fc4814b10843"
+
+[[capture]]
+name = "htop-redraw"
+sha256 = "20c7608f09bc66a228bda94b32f7235bc3a3f28790926447dc6a39d8c1715fa1"
+
+[[capture]]
+name = "btop-boxes"
+sha256 = "1c9b5beec388a874eab054312631c716988e47f05da8fc8f67add9562dff5148"
+
+[[capture]]
+name = "text-ru"
+sha256 = "8ed1d867d822f8269080d9dc18b35961ef552a93f1062b86a3288e1e0cb81f82"
+
+[[capture]]
+name = "text-el"
+sha256 = "24be5f4d618fed00a5695f3f224b73c1740598d473b48f231bc3d05fb8ab41d1"
+
+[[capture]]
+name = "text-ja"
+sha256 = "dca485b92274c893c936738279dcff00328d20712b7be421f09dd160f4220261"
+
+[[capture]]
+name = "text-zh"
+sha256 = "6bc1c25861c4cb96c3bffe8021fd29d71c4831783a3b7a55dd16085d9fa35e29"
+
+[[capture]]
+name = "man-ru"
+sha256 = "a3e1ee0848697feb15acaf4d20e3e4e3bd0fe7d88b97174d3ce292ceaf83c417"

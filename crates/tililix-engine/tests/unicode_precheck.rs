@@ -101,10 +101,10 @@ fn every_narrow_lone_scalar_is_one_cell_and_breaks_after_every_other_one() {
     // Key mutation: a range widened over a wide or joining scalar.
     let set = narrow_set();
     assert!(set.len() > 700);
-    assert!([0x20, 0xA0, 0x17F, 0x2500, 0x25FC]
+    assert!([0x20, 0xA0, 0x2FF, 0x380, 0x47F, 0x2500, 0x25FC]
         .iter()
         .all(|c| set.contains(c)));
-    assert!([0x1F, 0x7F, 0x80, 0x180, 0x200D, 0x25FD]
+    assert!([0x1F, 0x7F, 0x80, 0x300, 0x37F, 0x483, 0x200D, 0x25FD]
         .iter()
         .all(|c| !set.contains(c)));
     for &b in &set {

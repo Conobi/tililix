@@ -7,7 +7,7 @@ arch=(x86_64 aarch64)
 url='https://github.com/Conobi/tililix'
 license=(MIT)
 depends=(cairo fontconfig gcc-libs glib2 glibc graphene gtk4 harfbuzz libadwaita libepoxy libglvnd pango wayland)
-makedepends=(gettext ncurses python-polib rust)
+makedepends=(gettext llvm ncurses python-polib rust)
 optdepends=('libcanberra: event sounds'
             'xdg-terminal-exec: set Tililix as the default terminal'
             'nautilus-python: "Open in Tililix" in GNOME Files')
@@ -40,7 +40,9 @@ build() {
   export ZIG_GLOBAL_CACHE_DIR="$srcdir/zig-build-cache"
   export CARGO_HOME="$srcdir/cargo"
   export TILILIX_VERSION="$pkgver"
-  cargo build --frozen --release -p tililix-gtk
+  # Profile-guided when llvm-profdata matches rustc's LLVM, a plain release build otherwise
+  # (TILILIX_PGO=require, as the release build sets, makes that an error).
+  scripts/pgo.sh build --frozen
 }
 
 package() {

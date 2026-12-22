@@ -49,3 +49,16 @@ xz_hash = "aee540abf132920f791ef781489851a078d69dff493fb628d49c1d573f92bb3a"
 available = true
 xz_url = "https://static.rust-lang.org/dist/2026-04-16/rust-std-1.95.0-aarch64-unknown-linux-musl.tar.xz"
 xz_hash = "f6710416ed9a7d5cf2a15efa761eb79a1deeb43f9961bbe05cc97bec4ef9064a"
+
+[pkg.llvm-tools-preview]
+version = "1.95.0 (59807616e 2026-04-14)"
+
+[pkg.llvm-tools-preview.target.x86_64-unknown-linux-gnu]
+available = true
+xz_url = "https://static.rust-lang.org/dist/2026-04-16/llvm-tools-1.95.0-x86_64-unknown-linux-gnu.tar.xz"
+xz_hash = "037d534bb21bf1d833bb9ef6e2304878ecc5cc04176b6674a90a73fa7a4ac0b1"
+
+[pkg.llvm-tools-preview.target.aarch64-unknown-linux-gnu]
+available = true
+xz_url = "https://static.rust-lang.org/dist/2026-04-16/llvm-tools-1.95.0-aarch64-unknown-linux-gnu.tar.xz"
+xz_hash = "6ddb95a935eb75683890e284117dedb2e9d0e6cb51876dfa9ca884332c966370"

@@ -151,11 +151,11 @@ def toolchain_channel(toolchain: Path) -> str:
 
 
 def rust_entries(channel_toml: str, version: str) -> list[dict]:
-    """Sources for rustc, cargo and the gnu and musl `rust-std` of each architecture.
+    """Sources for rustc, cargo, llvm-tools and the gnu and musl `rust-std` of each architecture.
 
     `channel_toml` is static.rust-lang.org's `channel-rust-<version>.toml`; its sums and
     URLs are used as published. Each source unpacks into `dest` (`rustc`, `cargo`,
-    `rust-std-gnu`, `rust-std-musl`), where the component's `install.sh` lives.
+    `rust-std-gnu`, `rust-std-musl`, `llvm-tools`), where the component's `install.sh` lives.
     """
     pkgs = tomllib.loads(channel_toml).get("pkg", {})
     if not str(pkgs.get("rustc", {}).get("version", "")).startswith(f"{version} ("):
@@ -163,7 +163,8 @@ def rust_entries(channel_toml: str, version: str) -> list[dict]:
     entries = []
     for arch in ARCHES:
         for dest, pkg, libc in (("rustc", "rustc", "gnu"), ("cargo", "cargo", "gnu"),
-                                ("rust-std-gnu", "rust-std", "gnu"), ("rust-std-musl", "rust-std", "musl")):
+                                ("rust-std-gnu", "rust-std", "gnu"), ("rust-std-musl", "rust-std", "musl"),
+                                ("llvm-tools", "llvm-tools-preview", "gnu")):
             triple = f"{arch}-unknown-linux-{libc}"
             target = pkgs.get(pkg, {}).get("target", {}).get(triple, {})
             url, digest = target.get("xz_url", ""), target.get("xz_hash", "")

@@ -2574,6 +2574,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tililix-engine-train"
+version = "0.0.0-dev"
+dependencies = [
+ "tililix-engine",
+]
+
+[[package]]
 name = "tililix-gtk"
 version = "0.0.0-dev"
 dependencies = [

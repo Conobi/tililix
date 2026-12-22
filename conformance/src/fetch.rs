@@ -112,7 +112,8 @@ pub fn cache_root() -> Result<PathBuf, String> {
 const MAX_ENTRIES: usize = 5000;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-fn sha256_of(path: &Path) -> Result<String, String> {
+/// The lower-case hex sha256 of the file at `path`.
+pub(crate) fn sha256_of(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
     let (mut hasher, mut buf) = (Sha256::new(), vec![0u8; 64 * 1024]);
     loop {

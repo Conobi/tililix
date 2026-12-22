@@ -160,7 +160,8 @@ def test_rust_entries_cover_both_arches_with_gnu_and_musl_std():
         by_arch.setdefault(e["only-arches"][0], {})[e["dest"]] = e
     assert set(by_arch) == {"x86_64", "aarch64"}
     for arch, parts in by_arch.items():
-        assert set(parts) == {"rustc", "cargo", "rust-std-gnu", "rust-std-musl"}
+        assert set(parts) == {"rustc", "cargo", "rust-std-gnu", "rust-std-musl", "llvm-tools"}
+        assert parts["llvm-tools"]["url"].endswith(f"/llvm-tools-1.95.0-{arch}-unknown-linux-gnu.tar.xz")
         assert parts["rustc"]["url"].endswith(f"/rustc-1.95.0-{arch}-unknown-linux-gnu.tar.xz")
         assert parts["rust-std-musl"]["url"].endswith(f"/rust-std-1.95.0-{arch}-unknown-linux-musl.tar.xz")
         for e in parts.values():

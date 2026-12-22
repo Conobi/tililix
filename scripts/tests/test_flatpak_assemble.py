@@ -93,7 +93,7 @@ def test_the_generated_lists_come_from_the_repository_pins(tmp_path):
     for entry in zig:
         assert entry["sha256"] in pins and entry["url"] in pins
     rust = json.loads((out / "rust.json").read_text())
-    assert {e["dest"] for e in rust} == {"rustc", "cargo", "rust-std-gnu", "rust-std-musl"}
+    assert {e["dest"] for e in rust} == {"rustc", "cargo", "rust-std-gnu", "rust-std-musl", "llvm-tools"}
     assert all(e["dest"].split("/")[0] == "cargo" for e in json.loads((out / "cargo-sources.json").read_text()))
     assert all(e["dest"].startswith("vendor/p/") for e in json.loads((out / "zig-packages-vt.json").read_text()))
 

@@ -8,7 +8,7 @@ them next to a verbatim copy of the manifest.
   tililix-src.json       the source tarball (local copy, or the published release asset)
   cargo-sources.json     the crates of Cargo.lock
   zig-packages-vt.json   libghostty-vt's Zig packages, from the Ghostty submodule
-  rust.json              rustc, cargo and the gnu and musl std of rust-toolchain.toml
+  rust.json              rustc, cargo, llvm-tools and the gnu and musl std of rust-toolchain.toml
   zig.json               Zig, from packaging/zig.env
 
 Usage:

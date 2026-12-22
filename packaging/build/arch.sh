@@ -39,7 +39,7 @@ for pkg in tililix tililix-bin; do
     pacman -S --needed --noconfirm "${depends[@]}" ${makedepends[@]+"${makedepends[@]}"}
   )
   runuser -u builder -- env HOME="$home" PKGDEST="$dir/out" PACKAGER="Conobi <contact@cono.bi>" \
-    TILILIX_VERSION="$v" bash -c "cd '$dir' && makepkg --noconfirm --nocheck"
+    TILILIX_VERSION="$v" TILILIX_PGO=require bash -c "cd '$dir' && makepkg --noconfirm --nocheck"
 done
 # Both built: publish.
 cp "$home"/build/tililix/out/*.pkg.tar.zst "$home"/build/tililix-bin/out/*.pkg.tar.zst /dist/

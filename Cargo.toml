@@ -6,6 +6,7 @@ exclude = ["conformance"]
 members = [
     "crates/tililix-vt",
     "crates/tililix-engine",
+    "crates/tililix-engine-train",
     "crates/tililix-core",
     "crates/tililix-pty",
     "crates/tililix-agent",

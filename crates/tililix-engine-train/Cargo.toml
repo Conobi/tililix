@@ -1,0 +1,13 @@
+[package]
+name = "tililix-engine-train"
+version.workspace = true
+publish.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Runs tililix-engine over generated terminal output, to record a PGO profile"
+
+# Only what the app also depends on, with no feature of its own: the trainer must compile the
+# very same engine unit as tililix-gtk, or the profile it records does not apply to the app.
+[dependencies]
+tililix-engine = { path = "../tililix-engine" }

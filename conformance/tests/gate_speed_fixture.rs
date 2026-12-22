@@ -1,88 +1,144 @@
-//! Check (e) reads the speed session's printed report; the two fixtures pin both short-runs forms.
-//! Numbers are task-clock nanoseconds and nanoseconds per input byte; `-instructions` and `-spread`
-//! rows are never gated.
+//! The speed check reads the printed report: one gated row per real recording, synthetic shapes printed
+//! beside them and never judged. Numbers are task-clock nanoseconds and nanoseconds per input byte.
 
-use tililix_conformance::gate::{gated_shapes, load_note, read_speed, Verdict};
+use tililix_conformance::gate::{load_note, read_speed, Verdict};
 
-const TODAY: &str = include_str!("data/speed_printer_today.txt");
-const TASK_CLOCK: &str = include_str!("data/speed_report_task_clock.txt");
-const SAMPLE: &str = include_str!("data/speed_report_sample.txt");
-const COMING: &str = include_str!("data/speed_printer_coming.txt");
+/// The recordings the check is judged on, written out so that a shorter list in `captures.toml` shows here.
+const RECORDINGS: [&str; 22] = [
+    "bat-256",
+    "bat-truecolor",
+    "git-log-p",
+    "ls-la-R",
+    "tree",
+    "eza-la-R",
+    "cargo-test-colour",
+    "plain-logs",
+    "cjk-po-zh",
+    "cjk-po-ja",
+    "cjk-po-ko",
+    "cjk-man",
+    "accent-po",
+    "accent-man",
+    "vim-redraw",
+    "htop-redraw",
+    "btop-boxes",
+    "text-ru",
+    "text-el",
+    "text-ja",
+    "text-zh",
+    "man-ru",
+];
 
-fn all_pass() -> String {
-    gated_shapes()
-        .iter()
-        .map(|s| format!("{s}: oracle 100, engine 110, ratio 1.10, engine 5.0/B -> PASS\n"))
-        .collect()
+fn row(name: &str, ratio: &str, verdict: &str) -> String {
+    format!("{name}: oracle 100, engine 110, ratio {ratio}, engine 5.0/B -> {verdict}\n")
 }
 
-#[test]
-fn gate_reads_the_speed_report() {
-    for text in [TODAY, COMING] {
-        let Verdict::Fail(why) = read_speed(text, true) else {
-            panic!("today's numbers must fail");
-        };
-        for needle in [
-            "ascii-flood: oracle",
-            "ratio 3.92",
-            "ratio 2.91",
-            "ratio 1.65",
-            "ratio 3.33",
-            "ratio 1.21",
-            "short-runs: oracle",
-            "ratio 3.39",
-        ] {
-            assert!(why.contains(needle), "{needle} missing from {why}");
-        }
-        assert!(!why.contains("-rig"), "report-only rows are ignored: {why}");
+/// A report in which every recording passes.
+fn all_pass() -> String {
+    RECORDINGS.iter().map(|n| row(n, "1.100", "PASS")).collect()
+}
+
+/// [`all_pass`] with the row of `name` replaced.
+fn with_row(name: &str, replacement: &str) -> String {
+    all_pass().replace(&row(name, "1.100", "PASS"), replacement)
+}
+
+fn failure(text: &str) -> String {
+    match read_speed(text, true) {
+        Verdict::Fail(why) => why,
+        other => panic!("expected a failure, got {other:?}"),
     }
 }
 
 #[test]
-fn a_passing_report_is_pass() {
-    assert!(matches!(read_speed(&all_pass(), true), Verdict::Pass(_)));
+fn every_recording_within_the_limit_passes() {
+    let Verdict::Pass(why) = read_speed(&all_pass(), true) else {
+        panic!("{:?}", read_speed(&all_pass(), true));
+    };
+    assert!(why.contains("22 recordings"), "{why}");
 }
 
 #[test]
-fn a_report_only_row_never_counts() {
-    let text = format!("{}ascii-flood-long (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL\nascii-flood-oracle-1000 (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL\n", all_pass());
+fn a_synthetic_shape_over_the_limit_passes() {
+    let text = format!(
+        "{}sgr-heavy (not gated): oracle 100, engine 300, ratio 3.000, engine 5.0/B\n\
+         short-runs-long (not gated): oracle 100, engine 300, ratio 3.000, engine 5.0/B\n\
+         sgr-heavy-spread (not gated): oracle min/median/max 1/2/3 ns, engine min/median/max 4/5/6 ns\n",
+        all_pass()
+    );
+    assert!(matches!(read_speed(&text, true), Verdict::Pass(_)));
+}
+
+#[test]
+fn a_recording_over_the_limit_fails() {
+    let why = failure(&with_row("tree", &row("tree", "1.210", "FAIL")));
+    assert!(
+        why.contains("tree: oracle") && why.contains("1.210"),
+        "{why}"
+    );
+}
+
+#[test]
+fn the_limit_itself_passes() {
+    let text = with_row("tree", &row("tree", "1.200", "PASS"));
     assert!(matches!(read_speed(&text, true), Verdict::Pass(_)));
 }
 
 #[test]
 fn a_verdict_that_disagrees_with_its_ratio_fails() {
-    let text = all_pass().replace(
-        "ascii-flood: oracle 100, engine 110, ratio 1.10, engine 5.0/B -> PASS",
-        "ascii-flood: oracle 100, engine 300, ratio 3.00, engine 5.0/B -> PASS",
-    );
-    let Verdict::Fail(why) = read_speed(&text, true) else {
-        panic!("must fail")
-    };
+    let why = failure(&with_row("tree", &row("tree", "3.000", "PASS")));
     assert!(why.contains("disagrees"), "{why}");
 }
 
 #[test]
-fn ratio_one_point_two_is_the_limit_for_every_shape() {
-    let text = all_pass().replace("ratio 1.10", "ratio 1.20");
-    assert!(matches!(read_speed(&text, true), Verdict::Pass(_)));
-    let text = all_pass().replace(
-        "ratio 1.10, engine 5.0/B -> PASS",
-        "ratio 1.21, engine 5.0/B -> FAIL",
-    );
-    assert!(matches!(read_speed(&text, true), Verdict::Fail(_)));
+fn a_missing_recording_fails_naming_it() {
+    for name in RECORDINGS {
+        let why = failure(&with_row(name, ""));
+        assert!(why.contains(&format!("no row for: {name}")), "{why}");
+    }
 }
 
 #[test]
-fn missing_short_runs_line_fails() {
-    let text: String = all_pass()
-        .lines()
-        .filter(|l| !l.starts_with("short-runs"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let Verdict::Fail(why) = read_speed(&text, true) else {
-        panic!("a missing required row fails")
+fn a_duplicate_recording_fails_even_when_both_rows_pass() {
+    let text = format!("{}{}", all_pass(), row("tree", "1.000", "PASS"));
+    let why = failure(&text);
+    assert!(why.contains("more than one row for: tree"), "{why}");
+}
+
+#[test]
+fn an_unknown_name_fails() {
+    let text = format!(
+        "{}ascii-flood: oracle 100, engine 110, ratio 1.100, engine 5.0/B -> PASS\n",
+        all_pass()
+    );
+    let why = failure(&text);
+    assert!(why.contains("unknown name: ascii-flood"), "{why}");
+}
+
+#[test]
+fn a_recording_not_evaluated_does_not_pass() {
+    let text = with_row("tree", "tree: not evaluated: tree.4m: missing\n");
+    let Verdict::NotRun(why) = read_speed(&text, true) else {
+        panic!("{:?}", read_speed(&text, true));
     };
-    assert!(why.contains("short-runs"), "{why}");
+    assert!(why.contains("tree.4m: missing"), "{why}");
+}
+
+#[test]
+fn a_failure_outweighs_a_recording_not_evaluated() {
+    let text = with_row("tree", "tree: not evaluated: tree.4m: missing\n").replace(
+        &row("cjk-man", "1.100", "PASS"),
+        &row("cjk-man", "2.000", "FAIL"),
+    );
+    let why = failure(&text);
+    assert!(why.contains("cjk-man") && why.contains("tree.4m"), "{why}");
+}
+
+#[test]
+fn a_missing_profile_fails_saying_why() {
+    let text = "speed: no profile-guided trainer: pgo.sh exit status 3\n";
+    let why = failure(text);
+    assert!(why.contains("no profile-guided trainer"), "{why}");
 }
 
 #[test]
@@ -109,83 +165,15 @@ fn a_nonzero_exit_with_good_ratios_fails() {
 
 #[test]
 fn a_libtest_prefix_on_the_first_row_does_not_hide_it() {
-    let mut out = String::from("test engine_against_libghostty_per_shape ... ");
-    out.push_str(&all_pass());
+    let out = format!(
+        "test engine_against_libghostty_per_recording ... {}",
+        all_pass()
+    );
     assert!(
         matches!(read_speed(&out, true), Verdict::Pass(_)),
         "{:?}",
         read_speed(&out, true)
     );
-    let fixture = format!("test engine_against_libghostty_per_shape ... {TODAY}");
-    let Verdict::Fail(why) = read_speed(&fixture, true) else {
-        panic!("today's numbers must fail");
-    };
-    assert!(why.contains("ascii-flood: oracle"), "{why}");
-}
-
-#[test]
-fn instruction_and_spread_rows_are_not_gated() {
-    let text = format!(
-        "{}ascii-flood-instructions (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL\nascii-flood-spread (not gated): oracle 1, engine 99, ratio 99.00, engine 1.0/B -> FAIL\n",
-        all_pass()
-    );
-    assert!(matches!(read_speed(&text, true), Verdict::Pass(_)));
-}
-
-#[test]
-fn the_task_clock_report_with_its_twelve_rows_passes() {
-    assert!(matches!(read_speed(TASK_CLOCK, true), Verdict::Pass(_)));
-    assert_eq!(gated_shapes().len(), 12);
-}
-
-#[test]
-fn a_report_without_the_long_rows_fails_naming_them() {
-    let text: String = TASK_CLOCK
-        .lines()
-        .filter(|l| !l.starts_with("wide-heavy-long"))
-        .map(|l| format!("{l}\n"))
-        .collect();
-    let Verdict::Fail(why) = read_speed(&text, true) else {
-        panic!("a missing required row fails")
-    };
-    assert!(why.contains("wide-heavy-long"), "{why}");
-}
-
-#[test]
-fn todays_reports_lack_the_new_rows_and_fail() {
-    for text in [TODAY, COMING] {
-        let Verdict::Fail(why) = read_speed(text, true) else {
-            panic!("fails")
-        };
-        assert!(
-            why.contains("zwj-flood") && why.contains("short-runs-long"),
-            "{why}"
-        );
-    }
-}
-
-#[test]
-fn the_speed_sessions_own_report_fails_on_exactly_six_lines() {
-    let Verdict::Fail(why) = read_speed(SAMPLE, true) else {
-        panic!("the report has ratios above 1.2");
-    };
-    let failing = [
-        "sgr-heavy",
-        "wide-heavy",
-        "short-runs",
-        "sgr-heavy-long",
-        "wide-heavy-long",
-        "short-runs-long",
-    ];
-    for shape in failing {
-        assert!(
-            why.contains(&format!("{shape}: oracle")),
-            "{shape} missing from {why}"
-        );
-    }
-    assert_eq!(why.matches("-> FAIL").count(), failing.len(), "{why}");
-    assert!(!why.contains("cup-heavy: oracle"), "1.19 passes: {why}");
-    assert!(!why.contains("disagrees"), "{why}");
 }
 
 #[test]

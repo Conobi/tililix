@@ -42,9 +42,10 @@ target_dir() {
   printf '%s\n' "${CARGO_TARGET_DIR:-$ROOT/target}"
 }
 
-# Release build of the binary with the pinned lockfile.
+# Release build of the binary with the pinned lockfile, profile-guided (scripts/pgo.sh).
+# A package of ours must not ship without the profile: TILILIX_PGO=require unless set.
 build_release() {
-  (cd "$ROOT" && cargo build --release --locked -p tililix-gtk)
+  (cd "$ROOT" && TILILIX_PGO="${TILILIX_PGO:-require}" scripts/pgo.sh build --locked)
 }
 
 
