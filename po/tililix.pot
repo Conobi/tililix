@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: tililix\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-14 22:50+0100\n"
+"POT-Creation-Date: 2026-12-15 10:10+0100\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -19,398 +19,394 @@ msgstr ""
 "Plural-Forms: nplurals=INTEGER; plural=EXPRESSION;\n"
 
 #. Translators: [error] Preferences › Profile › Name. Shown above the name field while it is empty.
-#: crates/tililix-core/src/config.rs:1530
+#: crates/tililix-core/src/config.rs
 msgid "A profile needs a name."
 msgstr ""
 
 #. Translators: [error] Preferences › Profile › Name. The typed name is already another profile's. {name}: the typed name, e.g. `work`.
-#: crates/tililix-core/src/config.rs:1534
+#: crates/tililix-core/src/config.rs
 #, rust-format
 msgid "Another profile is already called “{name}”."
 msgstr ""
 
 #. Translators: [error] Preferences › Profile › Name. The profile was deleted while being renamed. {name}: its old name, e.g. `work`.
-#: crates/tililix-core/src/config.rs:1540
+#: crates/tililix-core/src/config.rs
 #, rust-format
 msgid "There is no profile called “{name}”."
 msgstr ""
 
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml and TOML as written. {detail}: the TOML parser's message, in English, e.g. `expected '='`.
-#: crates/tililix-core/src/config.rs:1578
+#: crates/tililix-core/src/config.rs
 #, rust-format
 msgid "config.toml is not valid TOML ({detail})"
 msgstr ""
 
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. Keep config.toml as written. {key}: a config key, e.g. `profiles.work.notifications`.
-#: crates/tililix-core/src/config.rs:1584
+#: crates/tililix-core/src/config.rs
 #, rust-format
 msgid "config.toml has an unexpected value for {key} (a table was expected)"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:29
+#: crates/tililix-core/src/context.rs
 msgid "Red"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the sea animal. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:35
+#: crates/tililix-core/src/context.rs
 msgid "Coral"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:41
+#: crates/tililix-core/src/context.rs
 msgid "Orange"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:47
+#: crates/tililix-core/src/context.rs
 msgid "Yellow"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the fruit. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:53
+#: crates/tililix-core/src/context.rs
 msgid "Lime"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:59
+#: crates/tililix-core/src/context.rs
 msgid "Green"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the duck. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:65
+#: crates/tililix-core/src/context.rs
 msgid "Teal"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:71
+#: crates/tililix-core/src/context.rs
 msgid "Cyan"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:77
+#: crates/tililix-core/src/context.rs
 msgid "Blue"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the plant. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:83
+#: crates/tililix-core/src/context.rs
 msgid "Indigo"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:89
+#: crates/tililix-core/src/context.rs
 msgid "Purple"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:95
+#: crates/tililix-core/src/context.rs
 msgid "Pink"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Colour dot. Names a context colour, the hue a pane or tab is marked with. A colour name, not the flower. Also the accessible name. Max 20 chars.
-#: crates/tililix-core/src/context.rs:101
+#: crates/tililix-core/src/context.rs
 msgid "Rose"
 msgstr ""
 
 #. Translators: [status] Pane header › Progress badge, zoom button and tab indicator tooltip; Preferences › opacity, tint and unfocused-text sliders. A percentage: the progress of a program, the font zoom level or the value of a slider. Use your language's percent typography (French: “40 %” with a no-break space). {percent}: a whole number, e.g. `40`.
-#: crates/tililix-core/src/font_zoom.rs:55
-#: crates/tililix-core/src/pane_indicators.rs:57
-#: crates/tililix-gtk/src/pane_status.rs:435
-#: crates/tililix-gtk/src/pane_status.rs:1764
-#: crates/tililix-gtk/src/preferences/percent_scale.rs:20
+#: crates/tililix-core/src/font_zoom.rs
+#: crates/tililix-core/src/pane_indicators.rs
+#: crates/tililix-gtk/src/pane_status.rs
+#: crates/tililix-gtk/src/preferences/percent_scale.rs
 #, rust-format
 msgid "{percent}%"
 msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Terminal section. Shortcuts that act on the focused pane's terminal. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:872
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Terminal"
 msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Search section. Shortcuts that find text in the focused pane's terminal. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:874
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Search"
 msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Pane section. Shortcuts that split, focus and resize panes. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:876
-#: crates/tililix-core/src/keybinds.rs:1292
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Pane"
 msgstr ""
 
 #. Translators: [group-title] Keyboard Shortcuts › Tab section. Shortcuts that create, close and switch tabs. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:878
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Copies the selected text to the clipboard. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:912
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Copy"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Pastes the clipboard into the focused terminal. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:921
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Paste"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Closes the focused pane and ends its program. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:930
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Close Pane"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text larger. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:937
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Zoom In"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Makes the focused pane's text smaller. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:941
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Zoom Out"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Returns the focused pane's text to the profile's font size. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:947
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Reset Zoom"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Terminal. Opens the emoji chooser to type an emoji into the terminal. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:953
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Insert Emoji"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Search. Opens the find bar of the focused pane. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:970
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Find"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Search. Selects the next match of the search. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:974
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Find Next"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Search. Selects the previous match of the search. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:980
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Find Previous"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:999
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Split Right"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Splits the pane and puts the new one below it. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1008
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Split Down"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Pane. Splits the pane along its longer side. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1017
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Split Auto"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane above. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1028
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Focus Up"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane below. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1037
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Focus Down"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the left, also in right-to-left languages. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1046
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Focus Left"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the focus to the pane on the right, also in right-to-left languages. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1055
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Focus Right"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider upwards. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1066
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Resize Up"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider downwards. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1075
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Resize Down"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the left, also in right-to-left languages. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1084
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Resize Left"
 msgstr ""
 
 #. Translators: [row-title, physical] Keyboard Shortcuts › Pane. Moves the pane's divider to the right, also in right-to-left languages. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1093
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Resize Right"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Opens a new tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1104
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "New Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Closes the current tab and every pane in it. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1113
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Close Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab after the current one. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1122
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Next Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab before the current one. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1131
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Previous Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the tab used before the current one; holding Ctrl opens a list of tabs to pick from. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1140
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Recently Used Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1149
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "First Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the last tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1158
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Last Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Shows the tab overview, or hides it when it is open. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1167
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Toggle Overview"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Fills the tab with the focused pane, or restores the layout when it is maximized. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1176
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Toggle Maximize"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Opens the field to type a new title for the current tab. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1185
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Rename Tab"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the first tab. Keep the digit 1. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1196
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 1"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the second tab. Keep the digit 2. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1205
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 2"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the third tab. Keep the digit 3. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1214
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 3"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fourth tab. Keep the digit 4. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1223
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 4"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the fifth tab. Keep the digit 5. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1232
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 5"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the sixth tab. Keep the digit 6. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1241
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 6"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the seventh tab. Keep the digit 7. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1250
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 7"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the eighth tab. Keep the digit 8. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1259
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 8"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. Selects the ninth tab. Keep the digit 9. Max 40 chars.
-#: crates/tililix-core/src/keybinds.rs:1268
+#: crates/tililix-core/src/keybinds.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 9"
 msgstr ""
 
 #. Translators: [default-title] Tab bar › Tab. Title of a tab whose program set none. {n}: the tab's position, e.g. `3`. Max 30 chars.
-#: crates/tililix-core/src/notify/sanitize.rs:159
-#: crates/tililix-gtk/src/tab_rename.rs:52
-#: crates/tililix-gtk/src/window.rs:1758 crates/tililix-gtk/src/window.rs:1805
-#: crates/tililix-gtk/src/window.rs:2469
+#: crates/tililix-core/src/notify/sanitize.rs
+#: crates/tililix-gtk/src/tab_rename.rs crates/tililix-gtk/src/window.rs
 #, rust-format
 msgid "Tab {n}"
 msgstr ""
 
 #. Translators: [label] Notification toast › Source line. Names the pane that notified when it is in another window. {n}: that window's number, e.g. `2`. {label}: the tab or pane title, e.g. `vim`. Max 60 chars.
-#: crates/tililix-core/src/notify/sanitize.rs:204
+#: crates/tililix-core/src/notify/sanitize.rs
 #, rust-format
 msgid "Window {n} · {label}"
 msgstr ""
 
 #. Translators: [tooltip] Tab bar › Tab indicator. The tab's program rang the bell. Max 40 chars.
 #. Translators: [tooltip] Pane header › Bell icon. Shown while the pane's program rings the bell. Also the accessible name. Max 40 chars.
-#: crates/tililix-core/src/notify/state.rs:133
-#: crates/tililix-gtk/src/pane_status.rs:75
+#: crates/tililix-core/src/notify/state.rs
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Bell"
 msgstr ""
 
 #. Translators: [tooltip] Tab bar › Tab indicator. Why the tab is marked. {n}: number of unread notifications, e.g. `3`. Max 40 chars.
-#: crates/tililix-core/src/notify/state.rs:137
+#: crates/tililix-core/src/notify/state.rs
 #, rust-format
 msgid "{n} unread notification"
 msgid_plural "{n} unread notifications"
@@ -419,59 +415,58 @@ msgstr[1] ""
 
 #. Translators: [status] Pane header › Progress badge. The program reported that its task failed. Max 20 chars.
 #. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program reported that its task failed. Max 20 chars.
-#: crates/tililix-core/src/pane_indicators.rs:64
-#: crates/tililix-gtk/src/pane_status.rs:447
-#: crates/tililix-gtk/src/pane_status.rs:1769
+#: crates/tililix-core/src/pane_indicators.rs
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Failed"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured shader path is empty.
-#: crates/tililix-core/src/profile.rs:225
+#: crates/tililix-core/src/profile.rs
 msgid "empty shader path"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path holds a NUL byte, which no file name can.
-#: crates/tililix-core/src/profile.rs:227
+#: crates/tililix-core/src/profile.rs
 msgid "shader path contains a NUL byte"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. The configured path is too long for the system.
-#: crates/tililix-core/src/profile.rs:229
+#: crates/tililix-core/src/profile.rs
 msgid "shader path longer than 4096 bytes"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~user/` as written: it is path syntax.
-#: crates/tililix-core/src/profile.rs:231
+#: crates/tililix-core/src/profile.rs
 msgid "`~user/` paths are not supported"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. Keep `~` and $HOME as written: the home-directory shortcut and the environment variable it needs.
-#: crates/tililix-core/src/profile.rs:233
+#: crates/tililix-core/src/profile.rs
 msgid "`~` needs $HOME"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it would be a hidden file. Keep `.` as written.
-#: crates/tililix-core/src/profile.rs:235
+#: crates/tililix-core/src/profile.rs
 msgid "a shader name cannot start with `.`"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it holds a slash. Keep `/` as written.
-#: crates/tililix-core/src/profile.rs:237
+#: crates/tililix-core/src/profile.rs
 msgid "a shader name cannot hold `/`"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is refused because it starts like a home-directory path. Keep `~` as written.
-#: crates/tililix-core/src/profile.rs:239
+#: crates/tililix-core/src/profile.rs
 msgid "a shader name cannot start with `~`"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ” or “Import failed: ”. A shader library name is too long to be a file name.
-#: crates/tililix-core/src/profile.rs:241
+#: crates/tililix-core/src/profile.rs
 msgid "shader name longer than 250 bytes"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shaders this profile runs. {n}: number of shaders that run, e.g. `2`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:128
+#: crates/tililix-core/src/shader_chain.rs
 #, rust-format
 msgid "{n} active"
 msgid_plural "{n} active"
@@ -479,7 +474,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. How many shader files the library holds. {n}: number of shader files not ticked, e.g. `3`. Max 20 chars.
-#: crates/tililix-core/src/shader_chain.rs:132
+#: crates/tililix-core/src/shader_chain.rs
 #, rust-format
 msgid "{n} available"
 msgid_plural "{n} available"
@@ -487,12 +482,12 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. The shader library is empty. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:136
+#: crates/tililix-core/src/shader_chain.rs
 msgid "No shaders yet"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. No shader runs; the library holds some. {n}: number of shader files, e.g. `3`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:139
+#: crates/tililix-core/src/shader_chain.rs
 #, rust-format
 msgid "None active · {n} available"
 msgid_plural "None active · {n} available"
@@ -500,100 +495,100 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders list. Joins the two counts. {active}: the active count, e.g. `2 active`. {available}: the available count, e.g. `3 available`. Max 40 chars.
-#: crates/tililix-core/src/shader_chain.rs:147
+#: crates/tililix-core/src/shader_chain.rs
 #, rust-format
 msgid "{active} · {available}"
 msgstr ""
 
 #. Translators: [label] Pane › Size pill. Shown while a pane is resized or zoomed. {zoom}: the zoom level, e.g. `130%`. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 30 chars.
-#: crates/tililix-core/src/size_hint.rs:22
+#: crates/tililix-core/src/size_hint.rs
 #, rust-format
 msgid "{zoom} · {cols} × {rows}"
 msgstr ""
 
 #. Translators: [label] Pane › Size pill. Shown while a pane is resized. {cols}: columns, e.g. `96`. {rows}: rows, e.g. `30`. Max 20 chars.
-#: crates/tililix-core/src/size_hint.rs:26
+#: crates/tililix-core/src/size_hint.rs
 #, rust-format
 msgid "{cols} × {rows}"
 msgstr ""
 
 #. Translators: [about] About dialog › hero. One-line description of the application. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word.
-#: crates/tililix-gtk/src/about_dialog.rs:76
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "A tiling terminal emulator for Linux"
 msgstr ""
 
 #. Translators: [about] About dialog › row. Opens the source code repository. Max 20 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:87
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Source Code"
 msgstr ""
 
 #. Translators: [about] About dialog › row. Opens the bug report form. Max 20 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:89
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Report an Issue"
 msgstr ""
 
 #. Translators: [about] About dialog › row. Opens the page where translators coordinate. Max 20 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:91
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Help Translate"
 msgstr ""
 
 #. Translators: [about] About dialog › row and page title. Third-party licences. Max 20 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:93
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Licenses"
 msgstr ""
 
 #. Translators: [about] About dialog › first page. Title of the page, shown in the header bar. Max 20 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:138
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "About"
 msgstr ""
 
 #. Translators: [about] Licenses page › group title. Projects Tililix thanks. Max 30 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:342
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Thanks"
 msgstr ""
 
 #. Translators: [about] Licenses page › Thanks group description. One warm sentence of gratitude to the projects listed below.
-#: crates/tililix-gtk/src/about_dialog.rs:344
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Tililix wouldn’t exist without these amazing projects."
 msgstr ""
 
 #. Translators: [about] Licenses page › Thanks row subtitle. Tilix is the terminal Tililix succeeds and takes its layout and shortcuts from.
-#: crates/tililix-gtk/src/about_dialog.rs:351
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "The terminal that inspired Tililix"
 msgstr ""
 
 #. Translators: [about] Licenses page › Thanks row subtitle. Ghostty provides the terminal emulation library Tililix is built on.
-#: crates/tililix-gtk/src/about_dialog.rs:358
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "The terminal engine under every pane"
 msgstr ""
 
 #. Translators: [about] Licenses page › Tililix group description. Introduces Tililix's own licence, shown below.
-#: crates/tililix-gtk/src/about_dialog.rs:382
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Tililix is free software, released under this licence."
 msgstr ""
 
 #. Translators: [about] Licenses page › group title. The libraries, fonts and artwork Tililix is made from, listed below with their licences. Max 40 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:389
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Built With"
 msgstr ""
 
 #. Translators: [about] Licenses page › Built With group description. Describes the rows below.
-#: crates/tililix-gtk/src/about_dialog.rs:391
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Libraries, fonts and artwork shipped inside Tililix."
 msgstr ""
 
 #. Translators: [about] Licenses page › description above the Rust Crates row. Describes what the row opens.
-#: crates/tililix-gtk/src/about_dialog.rs:400
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "The open source Rust libraries Tililix is built with."
 msgstr ""
 
 #. Translators: [about] Licenses page › row. Opens the licences of the Rust libraries Tililix uses. Max 30 chars.
-#: crates/tililix-gtk/src/about_dialog.rs:405
+#: crates/tililix-gtk/src/about_dialog.rs
 msgid "Rust Crates"
 msgstr ""
 
 #. Translators: [about] Licenses page › Rust Crates row subtitle. Counts the Rust libraries listed on the next page. {n}: how many Rust libraries, e.g. `170`.
-#: crates/tililix-gtk/src/about_dialog.rs:408
+#: crates/tililix-gtk/src/about_dialog.rs
 #, rust-format
 msgid "{n} crate"
 msgid_plural "{n} crates"
@@ -601,54 +596,54 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a pane whose program is still running. Max 40 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:33
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "Close Pane?"
 msgstr ""
 
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a tab whose programs are still running. Max 40 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:35
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "Close Tab?"
 msgstr ""
 
 #. Translators: [dialog-heading] Close confirmation dialog. Asked before closing a window with running programs or several tabs. Max 40 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:37
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "Close Window?"
 msgstr ""
 
 #. Translators: [row-title] Close confirmation dialog › List of running programs. Stands for a program whose name could not be read. Max 40 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:65
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "unknown process"
 msgstr ""
 
 #. Translators: [check-label, mnemonic] Close confirmation dialog. Ticked, closing turns this question off in Preferences › Behavior; keep exactly one underscore before the access key. Max 30 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:181
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "_Don't ask again"
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] Close confirmation dialog. Closes the dialog and keeps everything open; keep exactly one underscore before the access key. Max 20 chars.
 #. Translators: [dialog-response, mnemonic] Preferences › General › Themes and Shaders › Restore question. Closes the dialog and writes nothing; keep exactly one underscore before the access key. Max 20 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:187
-#: crates/tililix-gtk/src/preferences.rs:2834
+#: crates/tililix-gtk/src/close_confirm.rs
+#: crates/tililix-gtk/src/preferences.rs
 msgid "_Cancel"
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] Close confirmation dialog. Closes and ends the running programs; keep exactly one underscore before the access key. Max 20 chars.
-#: crates/tililix-gtk/src/close_confirm.rs:189
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "_Close"
 msgstr ""
 
 #. Translators: [dialog-body] Close confirmation dialog. Over a list of one running program, which closing would end.
-#: crates/tililix-gtk/src/close_confirm.rs:249
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "A process is still running."
 msgstr ""
 
 #. Translators: [dialog-body] Close confirmation dialog. Over a list of two or more running programs, which closing would end; the count is not shown.
-#: crates/tililix-gtk/src/close_confirm.rs:252
+#: crates/tililix-gtk/src/close_confirm.rs
 msgid "Some processes are still running."
 msgstr ""
 
 #. Translators: [dialog-body] Close Window confirmation dialog. Asked before closing a window with several tabs. {n}: how many tabs the window has, e.g. `3`.
-#: crates/tililix-gtk/src/close_confirm.rs:260
+#: crates/tililix-gtk/src/close_confirm.rs
 #, rust-format
 msgid "This window has {n} tab open."
 msgid_plural "This window has {n} tabs open."
@@ -656,300 +651,296 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [toast] Settings save failure notification › Title. A change made in Preferences could not be written to the config file. Max 50 chars.
-#: crates/tililix-gtk/src/config_save.rs:22
+#: crates/tililix-gtk/src/config_save.rs
 msgid "Settings couldn't be saved"
 msgstr ""
 
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The existing config file could not be read, so nothing was saved; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:33
+#: crates/tililix-gtk/src/config_save.rs
 #, rust-format
 msgid "config.toml couldn't be read ({detail})"
 msgstr ""
 
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The folder that holds the config file could not be created. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:39
+#: crates/tililix-gtk/src/config_save.rs
 #, rust-format
 msgid "the config folder couldn't be created ({detail})"
 msgstr ""
 
 #. Translators: [error] Preferences › Save failure banner; terminal window › Save failure toast. Follows “Settings couldn't be saved: ” in the banner, and is the whole body of the toast titled “Settings couldn't be saved”: a sentence fragment starting in lowercase. The config file could not be written; keep "config.toml" as written. {detail}: the kind of I/O error, in English, e.g. `permission denied`.
-#: crates/tililix-gtk/src/config_save.rs:44
+#: crates/tililix-gtk/src/config_save.rs
 #, rust-format
 msgid "config.toml couldn't be written ({detail})"
 msgstr ""
 
 #. Translators: [banner] Preferences › Save failure banner. A change could not be written to the config file. {reason}: what went wrong, e.g. `config.toml couldn't be written (permission denied)`.
-#: crates/tililix-gtk/src/config_save.rs:55
+#: crates/tililix-gtk/src/config_save.rs
 #, rust-format
 msgid "Settings couldn't be saved: {reason}"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Custom colour dot. Shown when the pane or tab uses a colour picked by hand rather than a named one. Also the accessible name. Max 20 chars.
-#: crates/tililix-gtk/src/context_menu.rs:21
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Custom color"
 msgstr ""
 
 #. Translators: [tooltip] Context colour menu › Palette button. Opens a colour chooser to mark the pane or tab with any colour. Also the accessible name. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:173
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Pick custom color"
 msgstr ""
 
 #. Translators: [menu-item] Terminal context menu. Opens the link under the pointer in its default application. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:299
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Open Link"
 msgstr ""
 
 #. Translators: [menu-item] Terminal context menu. Copies the address of the link under the pointer to the clipboard. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:304
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Copy Link Address"
 msgstr ""
 
 #. Translators: [menu-item] Terminal context menu. Copies the selected text to the clipboard. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:312
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Copy"
 msgstr ""
 
 #. Translators: [menu-item] Terminal context menu. Pastes the clipboard into this terminal. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:314
+#: crates/tililix-gtk/src/context_menu.rs
 msgctxt "pane-menu"
 msgid "Paste"
 msgstr ""
 
 #. Translators: [menu-item] Terminal context menu. Opens the find bar to search this pane's text and scrollback. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:317
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Find…"
 msgstr ""
 
 #. Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:323
-#: crates/tililix-gtk/src/context_menu.rs:383
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Split Right"
 msgstr ""
 
 #. Translators: [menu-item, physical] Pane context menu. Splits the pane and puts the new one below it. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:328
-#: crates/tililix-gtk/src/context_menu.rs:388
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Split Down"
 msgstr ""
 
 #. Translators: [menu-item] Pane context menu. Submenu listing the profiles to switch this pane to. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:336
-#: crates/tililix-gtk/src/context_menu.rs:396
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Profile"
 msgstr ""
 
 #. Translators: [menu-item] Pane context menu. Closes this pane and ends its program. Max 30 chars.
-#: crates/tililix-gtk/src/context_menu.rs:344
-#: crates/tililix-gtk/src/context_menu.rs:404
+#: crates/tililix-gtk/src/context_menu.rs
 msgid "Close Pane"
 msgstr ""
 
 #. Translators: [label] GNOME Settings › Keyboard › Custom Shortcuts. Name of the shortcut that opens the default terminal. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/gnome_shortcut.rs:36
+#: crates/tililix-gtk/src/default_terminal/gnome_shortcut.rs
 msgctxt "gnome-shortcut"
 msgid "Terminal"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when Tililix is the default terminal. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:103
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "Tililix"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Default Terminal. Shown when the name of the current default terminal cannot be found. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:107
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "Another terminal"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is a symbolic link, so it was left alone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:149
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The terminal list is managed by another program"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file is too big to edit safely. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:151
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The terminal list is too large to edit safely"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A terminal list file does not hold valid text. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:153
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The terminal list is not valid text"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. Writing or reading the default terminal failed for another reason. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:155
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The default terminal could not be changed"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. The change was written but the system still names another terminal; it was undone. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:157
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The system did not pick Tililix as the default"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A system tool did not answer in time. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:159
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "A system tool did not answer in time"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Default Terminal, or the main window after first run. A change failed and going back also failed. Max 60 chars.
-#: crates/tililix-gtk/src/default_terminal/mod.rs:162
+#: crates/tililix-gtk/src/default_terminal/mod.rs
 msgid "The previous default terminal could not be fully restored"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Starts with the name of the terminal that is the default at this moment, before any change. {name}: that terminal's name, never translated, e.g. `Ptyxis`. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:23
+#: crates/tililix-gtk/src/default_terminal/offer.rs
 #, rust-format
 msgid "{name} is currently the default terminal"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim second line. Says the default terminal at this moment, before any change, is another program, whose name could not be found. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:27
+#: crates/tililix-gtk/src/default_terminal/offer.rs
 msgid "Another terminal is currently the default"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Default terminal checkbox, dim third line. Says the Ctrl+Alt+T keyboard shortcut will start Tililix too once Start is pressed with the box ticked. `Ctrl+Alt+T` is the key combination and is not translated. Max 50 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:31
+#: crates/tililix-gtk/src/default_terminal/offer.rs
 msgid "Ctrl+Alt+T will open Tililix too"
 msgstr ""
 
 #. Translators: [check-label] First-run setup › Last step. Ticked, Start Using Tililix also makes Tililix the system's default terminal. Max 40 chars.
-#: crates/tililix-gtk/src/default_terminal/offer.rs:66
+#: crates/tililix-gtk/src/default_terminal/offer.rs
 msgid "Make Tililix my default terminal"
 msgstr ""
 
 #. Translators: [button] Preferences › General › Default Terminal. Makes Tililix the system's default terminal. Max 25 chars.
-#: crates/tililix-gtk/src/default_terminal/row.rs:45
+#: crates/tililix-gtk/src/default_terminal/row.rs
 msgid "Use Tililix"
 msgstr ""
 
 #. Translators: [button] Preferences › General › Default Terminal. Puts back the terminal that was the default before Tililix. Max 25 chars.
-#: crates/tililix-gtk/src/default_terminal/row.rs:47
+#: crates/tililix-gtk/src/default_terminal/row.rs
 msgid "Restore Previous"
 msgstr ""
 
 #. Translators: [button] Preferences › General › Default Terminal. Removes Tililix as the default so the system's own default applies again. Max 25 chars.
-#: crates/tililix-gtk/src/default_terminal/row.rs:49
+#: crates/tililix-gtk/src/default_terminal/row.rs
 msgid "Restore Default"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Default Terminal. Names the terminal that other programs open. Max 30 chars.
-#: crates/tililix-gtk/src/default_terminal/row.rs:119
+#: crates/tililix-gtk/src/default_terminal/row.rs
 msgctxt "default-terminal-row"
 msgid "Default Terminal"
 msgstr ""
 
 #. Translators: [notification] Desktop notification › Default action. Brings the pane that notified to the front. Max 20 chars.
-#: crates/tililix-gtk/src/desktop_notify/fdo.rs:391
+#: crates/tililix-gtk/src/desktop_notify/fdo.rs
 msgid "Show"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen path does not start at the root folder.
-#: crates/tililix-gtk/src/event_sound/file.rs:47
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "The path isn't absolute"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's name is not valid text.
-#: crates/tililix-gtk/src/event_sound/file.rs:49
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "The file name isn't valid UTF-8"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The path cannot be written to the settings file.
-#: crates/tililix-gtk/src/event_sound/file.rs:53
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid ""
 "The settings can't store this path: it is too long or has control characters"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file could not be opened or read. {reason}: the system's error, e.g. `permission denied`.
-#: crates/tililix-gtk/src/event_sound/file.rs:58
+#: crates/tililix-gtk/src/event_sound/file.rs
 #, rust-format
 msgid "The file can't be read ({reason})"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The chosen file is not a regular file (a folder, a device).
-#: crates/tililix-gtk/src/event_sound/file.rs:62
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "This isn't a regular file"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file is over the size limit; keep “MiB” or use your language's unit symbol.
-#: crates/tililix-gtk/src/event_sound/file.rs:64
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "The file is larger than 5 MiB"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. Keep “Ogg Vorbis” and “WAV”: format names. {format}: the file's format, e.g. `MP3`.
-#: crates/tililix-gtk/src/event_sound/file.rs:68
+#: crates/tililix-gtk/src/event_sound/file.rs
 #, rust-format
 msgid ""
 "{format} isn't supported for event sounds — convert it to Ogg Vorbis or WAV"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The file's content is no known sound format. Keep “Ogg Vorbis” and “WAV”: format names.
-#: crates/tililix-gtk/src/event_sound/file.rs:74
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "This file isn't Ogg Vorbis or WAV — convert it to one of them"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. The check took too long; says nothing about the file.
-#: crates/tililix-gtk/src/event_sound/file.rs:77
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "Couldn't check this file right now"
 msgstr ""
 
 #. Translators: [error] Preferences › Sound row. After “<file path>: ”. No background task could read the file; says nothing about the file.
-#: crates/tililix-gtk/src/event_sound/file.rs:81
+#: crates/tililix-gtk/src/event_sound/file.rs
 msgid "Couldn't check this file right now (no thread could read it)"
 msgstr ""
 
 #. Translators: [placeholder] Terminal pane › Find bar › Search field. Shown in the empty field where the search text is typed. Max 15 chars.
-#: crates/tililix-gtk/src/find_card.rs:150
+#: crates/tililix-gtk/src/find_card.rs
 msgctxt "find-bar"
 msgid "Find…"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane › Find bar › Search field. Read by screen readers: the field searches the pane's text and scrollback. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:159
+#: crates/tililix-gtk/src/find_card.rs
 msgid "Find in terminal"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane › Find bar › Up arrow button. Read by screen readers: selects the next match. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:191
+#: crates/tililix-gtk/src/find_card.rs
 msgctxt "find-bar"
 msgid "Find Next"
 msgstr ""
 
 #. Translators: [tooltip] Terminal pane › Find bar › Up arrow button. Selects the next match. {keys}: the key that does the same, in GTK's key names, e.g. `Return`. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:194
+#: crates/tililix-gtk/src/find_card.rs
 #, rust-format
 msgid "Find Next ({keys})"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane › Find bar › Down arrow button. Read by screen readers: selects the previous match. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:204
+#: crates/tililix-gtk/src/find_card.rs
 msgctxt "find-bar"
 msgid "Find Previous"
 msgstr ""
 
 #. Translators: [tooltip] Terminal pane › Find bar › Down arrow button. Selects the previous match. {keys}: the keys that do the same, in GTK's key names, e.g. `Shift+Return`. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:207
+#: crates/tililix-gtk/src/find_card.rs
 #, rust-format
 msgid "Find Previous ({keys})"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane › Find bar › Close button. Read by screen readers: hides the find bar. Max 20 chars.
-#: crates/tililix-gtk/src/find_card.rs:217
+#: crates/tililix-gtk/src/find_card.rs
 msgctxt "find-bar"
 msgid "Close"
 msgstr ""
 
 #. Translators: [tooltip] Terminal pane › Find bar › Close button. Hides the find bar. {keys}: the key that does the same, in GTK's key names, e.g. `Escape`. Max 30 chars.
-#: crates/tililix-gtk/src/find_card.rs:220
+#: crates/tililix-gtk/src/find_card.rs
 #, rust-format
 msgid "Close ({keys})"
 msgstr ""
 
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search text is nowhere in the pane. Max 40 chars.
-#: crates/tililix-gtk/src/find_card.rs:725
+#: crates/tililix-gtk/src/find_card.rs
 msgid "No matches"
 msgstr ""
 
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers: the search stopped counting at a limit. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: the limit, e.g. `10000`. Max 60 chars.
-#: crates/tililix-gtk/src/find_card.rs:731
+#: crates/tililix-gtk/src/find_card.rs
 #, rust-format
 msgid "{k} of more than {n} match"
 msgid_plural "{k} of more than {n} matches"
@@ -957,7 +948,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [a11y-description] Terminal pane › Find bar › Match counter. Read by screen readers. {k}: the selected match's number, 0 when none is selected, e.g. `3`. {n}: how many matches there are, e.g. `120`. Max 60 chars.
-#: crates/tililix-gtk/src/find_card.rs:739
+#: crates/tililix-gtk/src/find_card.rs
 #, rust-format
 msgid "{k} of {n} match"
 msgid_plural "{k} of {n} matches"
@@ -965,233 +956,231 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [toast] Terminal window › Notification after the First-run setup. Another Tililix window saved its settings first, so this setup's choices were dropped. Max 60 chars.
-#: crates/tililix-gtk/src/first_run.rs:346
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Settings from another Tililix window were kept"
 msgstr ""
 
 #. Translators: [dialog-heading] First-run setup › Skip question. Asked before leaving the setup without choosing a theme or font. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:532
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Skip setup?"
 msgstr ""
 
 #. Translators: [dialog-body] First-run setup › Skip question. Says what skipping keeps.
-#: crates/tililix-gtk/src/first_run.rs:535
+#: crates/tililix-gtk/src/first_run.rs
 msgid ""
 "Tililix will use the default profile. You can change it later in Preferences."
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] First-run setup › Skip question. Goes back to the setup; keep exactly one underscore before the access key. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:539
+#: crates/tililix-gtk/src/first_run.rs
 msgid "_Continue Setup"
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] First-run setup › Skip question. Leaves the setup with the default profile; keep exactly one underscore before the access key. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:541
+#: crates/tililix-gtk/src/first_run.rs
 msgid "_Skip"
 msgstr ""
 
 #. Translators: [window-title] First-run setup dialog. Read by screen readers as the dialog's name; the steps show their own titles. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:622
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Welcome"
 msgstr ""
 
 #. Translators: [tooltip] First-run setup › Back button. Returns to the previous step. Max 40 chars.
 #. Translators: [tooltip] Preferences › Profile editor › Back button. Returns to the profile list. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:638
-#: crates/tililix-gtk/src/preferences.rs:1164
+#: crates/tililix-gtk/src/first_run.rs crates/tililix-gtk/src/preferences.rs
 msgid "Back"
 msgstr ""
 
 #. Translators: [button] First-run setup › Header bar. Goes to the next step. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:641
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Next"
 msgstr ""
 
 #. Translators: [button] First-run setup › Header bar. Asks whether to leave the setup with the default profile. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:657
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Skip"
 msgstr ""
 
 #. Translators: [button] First-run setup › Welcome step. Starts the steps that pick a theme, a font and shaders. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:662
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Customize quickly"
 msgstr ""
 
 #. Translators: [button] First-run setup › Last step. Saves the choices and closes the setup. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:667
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Start Using Tililix"
 msgstr ""
 
 #. Translators: [toast] Terminal window › Notification after the First-run setup. Tililix was just made the default terminal; an Undo button follows. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:839
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Tililix is now your default terminal"
 msgstr ""
 
 #. Translators: [button] Terminal window › Notification after the First-run setup. Puts the previous default terminal back. Max 15 chars.
-#: crates/tililix-gtk/src/first_run.rs:845
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Undo"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Shown instead of keys when the action has no shortcut. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:928
+#: crates/tililix-gtk/src/first_run.rs
 msgid "No shortcut"
 msgstr ""
 
 #. Translators: [label] First-run setup › Theme step › Title. Heads the step that picks the colour theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1046
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Choose a Theme"
 msgstr ""
 
 #. Translators: [label] First-run setup › Theme step › Subtitle. Says what the theme colours. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1048
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Colours for your terminal and tabs."
 msgstr ""
 
 #. Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the dark themes. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1051
+#: crates/tililix-gtk/src/first_run.rs
 msgctxt "theme-style"
 msgid "Dark"
 msgstr ""
 
 #. Translators: [button] First-run setup › Theme step › Dark | Light switch. Shows the light themes. Max 12 chars.
-#: crates/tililix-gtk/src/first_run.rs:1053
+#: crates/tililix-gtk/src/first_run.rs
 msgctxt "theme-style"
 msgid "Light"
 msgstr ""
 
 #. Translators: [row-title] First-run setup › Theme step. Opens the list of every theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1113
+#: crates/tililix-gtk/src/first_run.rs
 msgid "More themes"
 msgstr ""
 
 #. Translators: [window-title] First-run setup › More themes page. Heads the list of every theme. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1288
+#: crates/tililix-gtk/src/first_run.rs
 msgid "All Themes"
 msgstr ""
 
 #. Translators: [label] First-run setup › Welcome step › Title. Greets a new user on Tililix's first launch. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1311
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Welcome to Tililix"
 msgstr ""
 
 #. Translators: [label] First-run setup › Welcome step. Says what the steps pick; shaders are animated effects. Keep the line break, with up to 45 characters on each line. Max 90 chars.
-#: crates/tililix-gtk/src/first_run.rs:1319
+#: crates/tililix-gtk/src/first_run.rs
 msgid ""
 "Pick a theme, a font and a few shaders.\n"
 "It only takes a minute."
 msgstr ""
 
 #. Translators: [label] First-run setup › Welcome step. Says what the steps pick, when shaders are turned off. Keep the line break, with up to 45 characters on each line. Max 90 chars.
-#: crates/tililix-gtk/src/first_run.rs:1322
+#: crates/tililix-gtk/src/first_run.rs
 msgid ""
 "Pick a theme and a font.\n"
 "It only takes a minute."
 msgstr ""
 
 #. Translators: [button] First-run setup › Welcome step. A link that asks whether to leave the setup with the default profile. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1344
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Skip setup"
 msgstr ""
 
 #. Translators: [label, physical] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one on its right, also in right-to-left languages. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1365
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Split right"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Splits the pane and puts the new one below it. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1371
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Split down"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Opens a new tab. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1377
+#: crates/tililix-gtk/src/first_run.rs
 msgid "New tab"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Moves the focus to the pane beside, with the arrow keys. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1383
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Move focus"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Opens the find bar to search a pane's text. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1389
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Search"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Shortcut tile. Closes the focused pane and ends its program. Max 25 chars.
-#: crates/tililix-gtk/src/first_run.rs:1395
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Close pane"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Title. The setup is done. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1452
+#: crates/tililix-gtk/src/first_run.rs
 msgid "You're all set"
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step › Subtitle. Introduces the shortcut tiles below. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1454
+#: crates/tililix-gtk/src/first_run.rs
 msgid "A few shortcuts to get around."
 msgstr ""
 
 #. Translators: [label] First-run setup › Last step. Says what lives in the folder whose path is shown on the next line, so it ends without punctuation. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1524
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Settings, themes and shaders are in"
 msgstr ""
 
 #. Translators: [button] First-run setup › Last step. A link that opens the folder of settings, themes and shaders in the file manager. Max 20 chars.
-#: crates/tililix-gtk/src/first_run.rs:1552
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Open Folder"
 msgstr ""
 
 #. Translators: [toast] Terminal window › Notification from the First-run setup. The folder of themes and shaders could not be opened; the reason shows below. Max 40 chars.
-#: crates/tililix-gtk/src/first_run.rs:1570
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Could not open the folder"
 msgstr ""
 
 #. Translators: [label] First-run setup › Font step › Title. Heads the step that picks the terminal font. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1598
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Choose a Font"
 msgstr ""
 
 #. Translators: [label] First-run setup › Font step › Subtitle. Says where the font is used. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1600
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Used in every pane of the default profile."
 msgstr ""
 
 #. Translators: [label] First-run setup › Look step › Title. Heads the step that sets the window look and the sounds. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1667
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Look & Notifications"
 msgstr ""
 
 #. Translators: [label] First-run setup › Look step › Subtitle. Says what the step sets: window transparency, accent colour and sounds. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1669
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Transparency, accent and sounds."
 msgstr ""
 
 #. Translators: [row-title] First-run setup › Look step. The sound the terminal bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1697
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Bell Sound"
 msgstr ""
 
 #. Translators: [row-title] First-run setup › Look step. The sound a notification plays. Max 30 chars.
 #. Translators: [row-title] Preferences › Profile › Notifications. The sound a notification plays. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1720
-#: crates/tililix-gtk/src/preferences.rs:1759
+#: crates/tililix-gtk/src/first_run.rs crates/tililix-gtk/src/preferences.rs
 msgid "Notification Sound"
 msgstr ""
 
 #. Translators: [label] First-run setup › Shaders step › Title. Shaders are animated effects. Max 30 chars.
-#: crates/tililix-gtk/src/first_run.rs:1800
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Add Shaders"
 msgstr ""
 
 #. Translators: [label] First-run setup › Shaders step › Subtitle. Says what a shader is. Max 50 chars.
-#: crates/tililix-gtk/src/first_run.rs:1802
+#: crates/tililix-gtk/src/first_run.rs
 msgid "Animated effects drawn behind and over your text."
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `GL support disabled via GDK_DISABLE`.
-#: crates/tililix-gtk/src/gl_context.rs:57
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers no OpenGL "
@@ -1199,7 +1188,7 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. Tililix cannot draw without OpenGL; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the system's error, in English, e.g. `unable to create a GL context`.
-#: crates/tililix-gtk/src/gl_context.rs:62
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL context "
@@ -1207,20 +1196,20 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. The display offers an OpenGL version too old for Tililix; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {found}: the version the display offers, e.g. `OpenGL ES 2.0`.
-#: crates/tililix-gtk/src/gl_context.rs:67
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display offers {found}."
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. A system library is missing; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {library}: a library file name, e.g. `libepoxy.so.0`.
-#: crates/tililix-gtk/src/gl_context.rs:72
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; {library} could not be loaded."
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL lacks a function Tililix needs; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {symbol}: an OpenGL function name, e.g. `glBlitFramebuffer`.
-#: crates/tililix-gtk/src/gl_context.rs:77
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL lacks "
@@ -1228,14 +1217,14 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. The graphics context failed twice in a row; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written.
-#: crates/tililix-gtk/src/gl_context.rs:82
+#: crates/tililix-gtk/src/gl_context.rs
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; the OpenGL context was lost twice "
 "within 10 seconds."
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert. The display's OpenGL reported an error; keep "OpenGL 3.3" and "OpenGL ES 3.0" as written. {detail}: the graphics error, in English, e.g. `GL error 0x0505`.
-#: crates/tililix-gtk/src/gl_context.rs:86
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "Tililix needs OpenGL 3.3 or OpenGL ES 3.0; this display's OpenGL failed: "
@@ -1243,7 +1232,7 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body] OpenGL Unavailable alert, second paragraph. Tells how to start without custom shaders. {command}: the command to type, never translated, e.g. `tililix --no-shaders`.
-#: crates/tililix-gtk/src/gl_context.rs:93
+#: crates/tililix-gtk/src/gl_context.rs
 #, rust-format
 msgid ""
 "A custom shader may have caused this. To start Tililix without shaders, run: "
@@ -1251,36 +1240,36 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-heading] OpenGL Unavailable alert. Tililix cannot start on this display. Max 40 chars.
-#: crates/tililix-gtk/src/gl_context.rs:409
+#: crates/tililix-gtk/src/gl_context.rs
 msgid "OpenGL Unavailable"
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] OpenGL Unavailable alert. Quits Tililix; keep exactly one underscore before the access key.
-#: crates/tililix-gtk/src/gl_context.rs:413
+#: crates/tililix-gtk/src/gl_context.rs
 msgid "_Quit"
 msgstr ""
 
 #. Translators: [toast] Sandbox shell notification › Title. Shown once when Tililix, running as a Flatpak, cannot use the host shell: new panes run inside its sandbox, where the user's own shell (zsh, fish…) and installed programs are missing. Max 40 chars.
-#: crates/tililix-gtk/src/host_mode.rs:142
+#: crates/tililix-gtk/src/host_mode.rs
 msgid "Your shell and programs are unavailable"
 msgstr ""
 
 #. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells could not be started, most likely because Tililix lost its permission to talk to org.freedesktop.Flatpak; keep that name as written.
-#: crates/tililix-gtk/src/host_mode.rs:149
+#: crates/tililix-gtk/src/host_mode.rs
 msgid ""
 "Panes run inside the Flatpak sandbox because the host helper did not start. "
 "Check that Tililix may talk to org.freedesktop.Flatpak."
 msgstr ""
 
 #. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells did not answer in time.
-#: crates/tililix-gtk/src/host_mode.rs:153
+#: crates/tililix-gtk/src/host_mode.rs
 msgid ""
 "Panes run inside the Flatpak sandbox because the host helper did not answer "
 "in time."
 msgstr ""
 
 #. Translators: [toast] Sandbox shell notification › Body. The helper that starts host shells belongs to another Tililix version than the app.
-#: crates/tililix-gtk/src/host_mode.rs:158
+#: crates/tililix-gtk/src/host_mode.rs
 msgid ""
 "Panes run inside the Flatpak sandbox because the host helper is from another "
 "Tililix version."
@@ -1291,27 +1280,25 @@ msgstr ""
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Closes the dialog and imports nothing. Max 20 chars.
 #. Translators: [dialog-response] Preferences › Apply Changes and Delete Profile dialogs. Closes the dialog and does nothing. Max 20 chars.
 #. Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
-#: crates/tililix-gtk/src/link_open.rs:193
-#: crates/tililix-gtk/src/preferences.rs:453
-#: crates/tililix-gtk/src/preferences.rs:624
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:359
-#: crates/tililix-gtk/src/preferences/shaders.rs:343
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:100
+#: crates/tililix-gtk/src/link_open.rs crates/tililix-gtk/src/preferences.rs
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
+#: crates/tililix-gtk/src/preferences/shaders.rs
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Cancel"
 msgstr ""
 
 #. Translators: [dialog-response] Open Link dialog. Opens the link with the program the dialog names. Max 20 chars.
-#: crates/tililix-gtk/src/link_open.rs:195
+#: crates/tililix-gtk/src/link_open.rs
 msgid "Open"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. The link names a file on another computer. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:235
+#: crates/tililix-gtk/src/link_open.rs
 msgid "File on Another Computer"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes around the host. {host}: the other computer's name, e.g. `fileserver.example`.
-#: crates/tililix-gtk/src/link_open.rs:238
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid ""
 "This link points to a file on “{host}”. Tililix opens files on this computer "
@@ -1319,22 +1306,22 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. The link is not a valid address. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:246
+#: crates/tililix-gtk/src/link_open.rs
 msgid "Link Not Understood"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened.
-#: crates/tililix-gtk/src/link_open.rs:248
+#: crates/tililix-gtk/src/link_open.rs
 msgid "This link is not a valid address, so no application can open it."
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. The link opens a file on this computer. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:253
+#: crates/tililix-gtk/src/link_open.rs
 msgid "Open This File?"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. A local file may be a program; the user should open it only from a trusted source. {app}: the program that will open it, e.g. `Text Editor`.
-#: crates/tililix-gtk/src/link_open.rs:259
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid ""
 "{app} will open this file. Open it only if you trust where the link came "
@@ -1342,30 +1329,30 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. No program is registered for this file type, so the system picks one.
-#: crates/tililix-gtk/src/link_open.rs:266
+#: crates/tililix-gtk/src/link_open.rs
 msgid ""
 "No application is set up for this kind of file; the system will decide what "
 "opens it."
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. No program handles this kind of link. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:279
+#: crates/tililix-gtk/src/link_open.rs
 msgid "No Application for This Link"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. Nothing will be opened. Keep your language's quotes and the colon after the scheme. {scheme}: the link's scheme, never translated, e.g. `vscode`.
-#: crates/tililix-gtk/src/link_open.rs:282
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid "No application is set up to open “{scheme}:” links."
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. A mail link that attaches a file from this computer. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:290
+#: crates/tililix-gtk/src/link_open.rs
 msgid "Open This Email Link?"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file; the second sentence says the link was normalised and the dialog shows how it will open. {app}: the mail program, e.g. `Thunderbird`.
-#: crates/tililix-gtk/src/link_open.rs:294
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid ""
 "This link asks {app} to attach a file from this computer to the email. It is "
@@ -1373,18 +1360,18 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. The mail program would send a local file. {app}: the mail program, e.g. `Thunderbird`.
-#: crates/tililix-gtk/src/link_open.rs:300
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid "This link asks {app} to attach a file from this computer to the email."
 msgstr ""
 
 #. Translators: [dialog-heading, security] Open Link dialog. The link opens in another program. Max 50 chars.
-#: crates/tililix-gtk/src/link_open.rs:307
+#: crates/tililix-gtk/src/link_open.rs
 msgid "Open This Link?"
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. The second sentence says the link was normalised and the dialog shows how it will open. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
-#: crates/tililix-gtk/src/link_open.rs:311
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid ""
 "{app} will open this “{scheme}:” link. It is written unusually; this is how "
@@ -1392,646 +1379,638 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body, security] Open Link dialog. Names the program the link starts. Keep your language's quotes and the colon. {app}: the program, e.g. `Code`. {scheme}: the link's scheme, never translated, e.g. `vscode`.
-#: crates/tililix-gtk/src/link_open.rs:317
+#: crates/tililix-gtk/src/link_open.rs
 #, rust-format
 msgid "{app} will open this “{scheme}:” link."
 msgstr ""
 
 #. Translators: [toast] Copy notification › Title. Shown after a pane copies text; keep the same words as the “Confirm Copies” setting's description. Max 40 chars.
-#: crates/tililix-gtk/src/notifications.rs:34
+#: crates/tililix-gtk/src/notifications.rs
 msgid "Copied to clipboard"
 msgstr ""
 
 #. Translators: [toast] Refused split notification › Title. The pane is too small to be split in two. Max 40 chars.
-#: crates/tililix-gtk/src/notifications.rs:40
+#: crates/tililix-gtk/src/notifications.rs
 msgid "Not enough room to split"
 msgstr ""
 
 #. Translators: [toast] Refused zoom notification › Title. The pane is too small for a bigger font, so the zoom stays as it is. Max 40 chars.
-#: crates/tililix-gtk/src/notifications.rs:45
+#: crates/tililix-gtk/src/notifications.rs
 msgid "Not enough room to zoom in"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Shader icon. Says why the pane looks different: custom shaders draw it. Also the accessible name.
-#: crates/tililix-gtk/src/pane_status.rs:96
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Custom shaders are running in this pane"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Zoom button. A click puts the pane's font size back to the default. Max 40 chars.
-#: crates/tililix-gtk/src/pane_status.rs:99
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Reset zoom"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Attention icon. The pane's program sent a notification not seen yet. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/pane_status.rs:379
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Unread notification"
 msgstr ""
 
 #. Translators: [a11y-name] Pane header › Zoom button. Read by screen readers; a click resets the font zoom. {zoom}: the zoom level, e.g. `130%`.
-#: crates/tililix-gtk/src/pane_status.rs:393
+#: crates/tililix-gtk/src/pane_status.rs
 #, rust-format
 msgid "Reset zoom ({zoom})"
 msgstr ""
 
 #. Translators: [status] Pane header › Progress badge. The program is busy and reports no percentage. Max 20 chars.
 #. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program is busy and reports no percentage. Max 20 chars.
-#: crates/tililix-gtk/src/pane_status.rs:441
-#: crates/tililix-gtk/src/pane_status.rs:1779
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "In progress"
 msgstr ""
 
 #. Translators: [status] Pane header › Progress badge. The program paused its task. Max 20 chars.
 #. Translators: [status] Tab bar › Tab indicator tooltip. The tab's program paused its task. Max 20 chars.
-#: crates/tililix-gtk/src/pane_status.rs:453
-#: crates/tililix-gtk/src/pane_status.rs:1774
+#: crates/tililix-gtk/src/pane_status.rs
 msgid "Paused"
 msgstr ""
 
 #. Translators: [window-title] Preferences window. Title of the settings window. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:299
-#: crates/tililix-gtk/src/preferences.rs:350
-#: crates/tililix-gtk/src/preferences.rs:391
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences"
 msgid "Preferences"
 msgstr ""
 
 #. Translators: [label] Preferences › Page switcher. The page listing the profiles. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:315
-#: crates/tililix-gtk/src/preferences.rs:668
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences-page"
 msgid "Profiles"
 msgstr ""
 
 #. Translators: [label] Preferences › Page switcher. The page with settings shared by every profile. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:332
-#: crates/tililix-gtk/src/preferences.rs:2353
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences-page"
 msgid "General"
 msgstr ""
 
 #. Translators: [dialog-heading] Preferences › Apply Changes dialog. Asks whether to apply the edits before leaving. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:446
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Apply Changes?"
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › Apply Changes dialog. Shown when closing with unapplied edits.
-#: crates/tililix-gtk/src/preferences.rs:449
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Your changes are not applied yet. Discarded changes are lost."
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Apply Changes dialog. Throws the edits away. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:455
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Discard"
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Apply Changes dialog. Saves the edits, then leaves. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:457
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Apply"
 msgstr ""
 
 #. Translators: [dialog-heading] Preferences › Delete Profile dialog. Asks before deleting the profile. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:616
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Delete Profile?"
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › Delete Profile dialog. Deletion cannot be undone; keep the typographic quotes of your language. {name}: the profile's name, e.g. `work`.
-#: crates/tililix-gtk/src/preferences.rs:619
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid ""
 "“{name}” is deleted right away. Panes using it switch to the default profile."
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Delete Profile dialog. Deletes the profile. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:626
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Delete"
 msgstr ""
 
 #. Translators: [button] Preferences › Profiles. Creates a new profile from the default one. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:685
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Add Profile"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › General group. Holds the profile's name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:746
+#: crates/tililix-gtk/src/preferences.rs
 msgid "General"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › General. The profile's name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:751
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Name"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Appearance group. Colours and cursor of a profile. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:846
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Appearance"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Appearance. Picks the profile's colour scheme. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:857
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Color Scheme"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Color Scheme. Explains the row.
-#: crates/tililix-gtk/src/preferences.rs:859
+#: crates/tililix-gtk/src/preferences.rs
 msgid "The color palette for this terminal."
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Cursor Shape. A filled box over the character. Translate as a plain noun. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:898
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Block"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Cursor Shape. A thin vertical line before the character. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:900
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Bar"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Cursor Shape. A line under the character. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:902
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Underline"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Appearance. Picks how the text cursor is drawn. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:909
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Cursor Shape"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Cursor Shape. Explains the row.
-#: crates/tililix-gtk/src/preferences.rs:911
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How the text cursor appears."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Appearance. A slider for how much a tab's colour tints the pane. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:943
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Context Tint Strength"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Context Tint Strength. Explains the slider.
-#: crates/tililix-gtk/src/preferences.rs:945
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How strongly a tab color tints the background."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Shell group. The program a profile starts and where. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:973
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Shell"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shell. The command line run in new panes; empty means the login shell. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:978
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Command"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shell. The folder new panes start in. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1003
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Working Directory"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Terminal group. Scrollback settings of a profile. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:1029
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences"
 msgid "Terminal"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Terminal. Names the scrollback size field. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1043
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Scrollback Lines"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Scrollback Lines. "0" is typed as a digit and means no line limit. "GiB" is a unit of memory (gibibytes).
-#: crates/tililix-gtk/src/preferences.rs:1046
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Lines of history kept in memory. 0 for unlimited, up to 1 GiB per pane."
 msgstr ""
 
 #. Translators: [button] Preferences › Profile editor. Copies this profile under a new name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1091
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Clone Profile"
 msgstr ""
 
 #. Translators: [button] Preferences › Profile editor. Deletes this profile after asking. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1129
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Delete Profile"
 msgstr ""
 
 #. Translators: [button] Preferences › Profile editor. Saves the edited profile. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:1211
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences"
 msgid "Apply"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Font group. Typeface, ligatures and font features of a profile. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:1335
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences"
 msgid "Font"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Font. Opens the list of the font's optional glyph styles. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1341
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Font Features"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Font. Opens the font picker for the typeface, size and weights. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1374
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Font"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Font. A switch that joins character sequences into one glyph. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1469
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Ligatures"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Ligatures. Keep "->" and "!=" as written: they are code.
-#: crates/tililix-gtk/src/preferences.rs:1472
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Join character sequences such as -> and != into one symbol."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Font, and First-run setup › Font step. The font size, in points. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:1503
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Size"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font row. The profile uses the system's monospace font. {name}: the translated “System monospace font”. {resolved}: the font the system picks, e.g. `DejaVu Sans Mono`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences.rs:1558
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{name} ({resolved})"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font row. The profile's font is not installed, so the system picks another. {family}: the font the profile names, e.g. `Fira Code`. {resolved}: the font used instead, e.g. `DejaVu Sans Mono`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences.rs:1567
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{family} — not installed, using {resolved}"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Bell group. What happens when a program rings the terminal bell. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:1659
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "preferences"
 msgid "Bell"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Bell. The sound the bell plays. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1667
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Sound"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Bell. A switch that marks a pane that rang the bell. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1688
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Show Indicator"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Show Indicator. Explains what the mark looks like.
-#: crates/tililix-gtk/src/preferences.rs:1690
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Tint the pane header and mark its tab."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Notifications group and General › Notifications group. Notifications that programs send. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:1718
-#: crates/tililix-gtk/src/preferences.rs:1925
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Notifications"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Notifications. A switch for notifications that programs send. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1724
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Program Notifications"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Program Notifications. Keep “OSC 9/777” as written: escape sequence names.
-#: crates/tililix-gtk/src/preferences.rs:1726
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Notifications sent by programs (OSC 9/777)"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Notifications. A switch for progress that programs report. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1741
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Progress"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Progress. Keep “OSC 9;4” as written: an escape sequence name.
-#: crates/tililix-gtk/src/preferences.rs:1743
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Show progress that programs report (OSC 9;4)."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Notifications. A switch: notifications shown inside the window play the sound too. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:1768
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Play Sound for In-Window Notifications"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Play Sound for In-Window Notifications. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:1771
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Notifications shown inside Tililix play the notification sound too"
 msgstr ""
 
 #. Translators: [option, physical] Preferences › General › Notification Position. The window's top-left corner, also in right-to-left languages. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1795
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Top Left"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Notification Position. Centred along the window's top edge. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1797
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Top Center"
 msgstr ""
 
 #. Translators: [option, physical] Preferences › General › Notification Position. The window's top-right corner, also in right-to-left languages. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1799
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Top Right"
 msgstr ""
 
 #. Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-left corner, also in right-to-left languages. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1801
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Bottom Left"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Notification Position. Centred along the window's bottom edge. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1803
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Bottom Center"
 msgstr ""
 
 #. Translators: [option, physical] Preferences › General › Notification Position. The window's bottom-right corner, also in right-to-left languages. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1805
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Bottom Right"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Notification Destination. Tililix decides per notification. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1814
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Automatic"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Notification Destination. Prefer showing notifications inside Tililix. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1816
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Tililix First"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Notification Destination. Only desktop notifications. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1818
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Desktop Only"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Automatic”.
-#: crates/tililix-gtk/src/preferences.rs:1829
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "In Tililix for hidden tabs, on the desktop when Tililix isn't the active "
 "window"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Tililix First”.
-#: crates/tililix-gtk/src/preferences.rs:1833
+#: crates/tililix-gtk/src/preferences.rs
 msgid "In whichever Tililix window is active; on the desktop only when none is"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Notification Destination. Explains “Desktop Only”.
-#: crates/tililix-gtk/src/preferences.rs:1837
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "On the desktop whenever a notification service runs; in Tililix otherwise"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. Follow the colour scheme's accent. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1847
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Theme (auto)"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's red. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1849
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Red"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's green. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1851
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Green"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's yellow. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1853
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Yellow"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's blue. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1855
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Blue"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's magenta. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1857
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Magenta"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's cyan. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1859
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Cyan"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright red. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1861
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Red"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright green. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1863
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Green"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright yellow. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1865
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Yellow"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright blue. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1867
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Blue"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright magenta. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1869
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Magenta"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The colour scheme's bright cyan. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1871
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Bright Cyan"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour. The desktop's accent colour. Max 30 chars.
 #. Translators: [option] Preferences › General › Accent Colour chips, and First-run setup › Look step. Short name on the chip that uses the desktop's accent colour. Max 10 chars.
-#: crates/tililix-gtk/src/preferences.rs:1873
-#: crates/tililix-gtk/src/preferences.rs:2160
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "System"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Clipboard. Programs may do it without asking. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:1882
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Allow"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Clipboard. A dialog asks each time. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:1884
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Ask"
 msgstr ""
 
 #. Translators: [option] Preferences › General › Clipboard. Always refused. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:1886
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Deny"
 msgstr ""
 
 #. Translators: [group-description] Preferences › General › Notifications. These settings apply to every profile. Max 80 chars.
-#: crates/tililix-gtk/src/preferences.rs:1928
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Program notifications from every profile."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Notifications. Picks where in-window notifications show. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1935
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Notification Position"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Notification Position. Explains the row.
-#: crates/tililix-gtk/src/preferences.rs:1938
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Where notifications appear inside a Tililix window"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Notifications. Picks whether notifications show in Tililix or on the desktop. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:1949
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Notification Destination"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Notifications, and first-run setup. Picks the colour of marks and highlights. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2086
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Accent Colour"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Accent Colour, and first-run setup. What the accent colour paints: notification marks, progress, selected text and buttons. Max 60 chars.
-#: crates/tililix-gtk/src/preferences.rs:2104
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Marks, progress, selection and buttons."
 msgstr ""
 
 #. Translators: [option] Preferences › General › Accent Colour chips, and First-run setup › Look step. Short name on the chip that follows the colour scheme's accent. Max 10 chars.
-#: crates/tililix-gtk/src/preferences.rs:2157
+#: crates/tililix-gtk/src/preferences.rs
 msgctxt "accent-colour"
 msgid "Auto"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Window, and first-run setup. A slider for the window background's opacity. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2237
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Background Opacity"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Background Opacity, and first-run setup. Explains the slider.
-#: crates/tililix-gtk/src/preferences.rs:2239
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How transparent the window is."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Bell, and first-run setup. A switch that flashes the pane's header on a bell. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2255
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Flash Header"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Flash Header, and first-run setup. "It" is the pane; keep the typographic apostrophe of your language.
-#: crates/tililix-gtk/src/preferences.rs:2257
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Briefly flash the pane’s header when it rings."
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Clipboard group. What programs may do with the clipboard. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2274
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Clipboard"
 msgstr ""
 
 #. Translators: [group-description] Preferences › General › Clipboard. Keep “Neovim” and “SSH” as written: product and protocol names.
-#: crates/tililix-gtk/src/preferences.rs:2276
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "Requests from programs, such as copying from Neovim over SSH. Only the pane "
 "in use can make them."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Clipboard. Whether programs (e.g. over SSH) may set the clipboard.
-#: crates/tililix-gtk/src/preferences.rs:2283
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Programs can write to the clipboard"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Clipboard. Whether programs may read the clipboard.
-#: crates/tililix-gtk/src/preferences.rs:2289
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Programs can read the clipboard"
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Default Terminal group. The terminal other programs open. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2329
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Default Terminal"
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Window group. Settings of the whole window. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2360
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Window"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Window. A switch that blurs what shows through a translucent window. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2368
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Blur Background"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Window › Blur Background. Only some compositors (the desktop's window manager) can blur. Max 80 chars.
-#: crates/tililix-gtk/src/preferences.rs:2371
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Blur what shows through the window, where the compositor supports it."
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Unfocused Panes group. Panes without the keyboard focus. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2423
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Unfocused Panes"
 msgstr ""
 
 #. Translators: [group-description] Preferences › General › Unfocused Panes. Explains the group. Max 80 chars.
-#: crates/tililix-gtk/src/preferences.rs:2427
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How inactive panes appear when another pane is focused."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Unfocused Panes. A slider that fades the text of unfocused panes. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2435
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Text Transparency"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Text Transparency. Explains the slider.
-#: crates/tililix-gtk/src/preferences.rs:2437
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How transparent text is in unfocused panes."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Unfocused Panes. A slider that greys out unfocused panes. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2474
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Text Desaturation"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Text Desaturation. Explains the slider.
-#: crates/tililix-gtk/src/preferences.rs:2476
+#: crates/tililix-gtk/src/preferences.rs
 msgid "How much color to remove from unfocused panes."
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Context Indicators group. Marks showing which tab colour a pane has. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2514
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Context Indicators"
 msgstr ""
 
 #. Translators: [group-description] Preferences › General › Context Indicators. Explains the group. Max 80 chars.
-#: crates/tililix-gtk/src/preferences.rs:2516
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Visual cues for tab identity."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Context Indicators. A switch for a coloured border inside panes. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2522
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Inner Border"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Inner Border. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:2524
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Colored line around panes with a tab color."
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”. {n}: how many themes, e.g. `2`.
-#: crates/tililix-gtk/src/preferences.rs:2567
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{n} theme"
 msgid_plural "{n} themes"
@@ -2039,7 +2018,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”; a shader is an animated effect file. {n}: how many shaders, e.g. `1`.
-#: crates/tililix-gtk/src/preferences.rs:2579
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{n} shader"
 msgid_plural "{n} shaders"
@@ -2047,19 +2026,19 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Part of the sentence “Adds 2 themes and 1 shader: …”. {themes}: a count of themes, e.g. `2 themes`. {shaders}: a count of shaders, e.g. `1 shader`.
-#: crates/tililix-gtk/src/preferences.rs:2596
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{themes} and {shaders}"
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › General › Restore Default Themes and Shaders dialog. Says which default files the restore would add. {items}: the counts, e.g. `2 themes and 1 shader`. {names}: up to five file names, comma-separated, e.g. `Dracula (new), Nord, crt`.
-#: crates/tililix-gtk/src/preferences.rs:2615
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "Adds {items}: {names}"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Also the first half of “Restored 3 files, 1 could not be restored: …”. {n}: how many files were written, e.g. `3`. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2629
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "Restored {n} file"
 msgid_plural "Restored {n} files"
@@ -2067,12 +2046,12 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Every missing default file appeared meanwhile. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2638
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Nothing to restore"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. No file could be written. {n}: how many files failed, e.g. `2`. {reason}: the system's error for the first one, in English, e.g. `Permission denied (os error 13)`.
-#: crates/tililix-gtk/src/preferences.rs:2642
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{n} file could not be restored: {reason}"
 msgid_plural "{n} files could not be restored: {reason}"
@@ -2080,13 +2059,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Some files were written and some failed. {restored}: what was written, e.g. `Restored 3 files`. {failed}: what failed, e.g. `1 could not be restored: Permission denied (os error 13)`.
-#: crates/tililix-gtk/src/preferences.rs:2649
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{restored}, {failed}"
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Restore Default Themes and Shaders › Result. Second half of “Restored 3 files, 1 could not be restored: …”: “files” is understood from the first half. {n}: how many files failed, e.g. `1`. {reason}: the system's error for the first one, in English, e.g. `Permission denied (os error 13)`.
-#: crates/tililix-gtk/src/preferences.rs:2656
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgid "{n} could not be restored: {reason}"
 msgid_plural "{n} could not be restored: {reason}"
@@ -2094,460 +2073,460 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [group-title] Preferences › General › Themes and Shaders group. Opens the folders of colour themes and shaders, and restores the default ones. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2736
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Themes and Shaders"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Themes and Shaders. Opens the folder of colour themes in the file manager. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2741
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Open Themes Folder"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Themes and Shaders › Open Themes Folder. Keep .toml as written: a file extension. Max 60 chars.
-#: crates/tililix-gtk/src/preferences.rs:2743
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Color themes, one .toml file each."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Themes and Shaders. Opens the folder of shaders (animated effects) in the file manager. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2748
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Open Shaders Folder"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Themes and Shaders › Open Shaders Folder. Keep .glsl as written: a file extension. Max 60 chars.
-#: crates/tililix-gtk/src/preferences.rs:2750
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Shaders, one .glsl file each."
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Themes and Shaders › Open Themes Folder and Open Shaders Folder. The folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the shader library folder shaders is not an absolute path`. Max 80 chars.
-#: crates/tililix-gtk/src/preferences.rs:2767
+#: crates/tililix-gtk/src/preferences.rs
 #, rust-format
 msgctxt "toast"
 msgid "Could not open the folder: {reason}"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Themes and Shaders. Puts back the themes and shaders Tililix ships. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2777
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Restore Default Themes and Shaders"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. A default file the user edited is kept, and the default is added next to it under another name. Max 100 chars.
-#: crates/tililix-gtk/src/preferences.rs:2780
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "Adds the ones that are missing. Edited files are kept; the default comes "
 "beside them."
 msgstr ""
 
 #. Translators: [toast] Preferences › General › Themes and Shaders › Restore Default Themes and Shaders. Nothing is missing, so nothing is restored. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2809
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Default themes and shaders are all in place"
 msgstr ""
 
 #. Translators: [dialog-heading] Preferences › General › Themes and Shaders › Restore question. Asks before adding the missing default files. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2830
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Restore Default Themes and Shaders?"
 msgstr ""
 
 #. Translators: [dialog-response, mnemonic] Preferences › General › Themes and Shaders › Restore question. Adds the missing default files; keep exactly one underscore before the access key. Max 20 chars.
-#: crates/tililix-gtk/src/preferences.rs:2836
+#: crates/tililix-gtk/src/preferences.rs
 msgid "_Restore"
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Behavior group. Switches for questions asked before closing. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2880
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Behavior"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Behavior. A switch: ask before a close ends a running command. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2888
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Confirm Closing Running Processes"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Running Processes. Explains the switch; a command is a program started from the shell. Max 100 chars.
-#: crates/tililix-gtk/src/preferences.rs:2890
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "Ask before closing a pane, tab or window whose shell is running a command."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Behavior. A switch: ask before closing a window with several tabs. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2895
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Confirm Closing Windows with Several Tabs"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Behavior › Confirm Closing Windows with Several Tabs. Explains the switch. Max 100 chars.
-#: crates/tililix-gtk/src/preferences.rs:2897
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Ask before closing a window that has two tabs or more open."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Behavior. A switch: Ctrl+Tab goes to the tab used before instead of the next one in the tab bar. Max 50 chars.
-#: crates/tililix-gtk/src/preferences.rs:2902
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Switch Tabs in Recently Used Order"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Behavior › Switch Tabs in Recently Used Order. Explains the switch; Ctrl+Tab, Ctrl+Page Up and Ctrl+Page Down are key combinations, keep the key names as they are written on keyboards. Max 100 chars.
-#: crates/tililix-gtk/src/preferences.rs:2904
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "Ctrl+Tab goes back to the tab used before; Ctrl+Page Up and Page Down keep "
 "the tab bar order."
 msgstr ""
 
 #. Translators: [group-title] Preferences › General › Pane Feedback group. Brief hints a pane shows. Max 40 chars.
-#: crates/tililix-gtk/src/preferences.rs:2938
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Pane Feedback"
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the size hint shown while resizing. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2946
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Show Size While Resizing"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Show Size While Resizing. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:2948
+#: crates/tililix-gtk/src/preferences.rs
 msgid ""
 "Columns and rows briefly appear in the middle of a pane when its size or "
 "zoom changes."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for the notification shown after a copy. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2954
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Confirm Copies"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Confirm Copies. Keep the same words as the “Copied to clipboard” notification, in your language's quotes.
-#: crates/tililix-gtk/src/preferences.rs:2956
+#: crates/tililix-gtk/src/preferences.rs
 msgid "A brief “Copied to clipboard” toast names the pane that copied."
 msgstr ""
 
 #. Translators: [row-title] Preferences › General › Pane Feedback. A switch for showing a hovered link's address. Max 30 chars.
-#: crates/tililix-gtk/src/preferences.rs:2962
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Show Link Targets"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › General › Show Link Targets. Explains the switch.
-#: crates/tililix-gtk/src/preferences.rs:2964
+#: crates/tililix-gtk/src/preferences.rs
 msgid "Hovering a link shows where it leads."
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a digit. Singular, used as a category. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:84
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Digit"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a letter. Singular, used as a category. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:86
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Letter"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a symbol or punctuation mark. Singular, used as a category. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:88
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Symbol"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: a sequence of characters such as “->”. Singular, used as a category. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:90
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Sequence"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. What the feature changes: groups of characters. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:92
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Several characters"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row: the kind of character, then the feature. {kind}: what the feature changes, e.g. `Letter`. {feature}: the feature's name from the font, e.g. `Character variant 1`.
-#: crates/tililix-gtk/src/preferences/font_features.rs:152
+#: crates/tililix-gtk/src/preferences/font_features.rs
 #, rust-format
 msgid "{kind} · {feature}"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. A switch row for a feature that changes several characters. {glyphs}: the characters it changes, separated by spaces, e.g. `0 1 2 3`.
-#: crates/tililix-gtk/src/preferences/font_features.rs:160
+#: crates/tililix-gtk/src/preferences/font_features.rs
 #, rust-format
 msgid "Changes: {glyphs}"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. The chosen font offers no feature to switch.
-#: crates/tililix-gtk/src/preferences/font_features.rs:333
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "This font has no optional features."
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Font Features. Explains the list below.
-#: crates/tililix-gtk/src/preferences/font_features.rs:336
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Alternative glyph styles this font offers."
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Font Features › Style combo. Keeps the font's own glyphs. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_features.rs:413
+#: crates/tililix-gtk/src/preferences/font_features.rs
 msgid "Default"
 msgstr ""
 
 #. Translators: [placeholder] Font dialog and First-run setup › Font step › Search field. Shown in the empty field; also read by screen readers as its name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:257
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Search fonts"
 msgstr ""
 
 #. Translators: [button] Font dialog and First-run setup › Font step. A toggle that lists only fonts whose letters all have the same width. Max 15 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:266
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Monospace"
 msgstr ""
 
 #. Translators: [a11y-name] Font dialog and First-run setup › Font step › Font list. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:286
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Fonts"
 msgstr ""
 
 #. Translators: [row-title] Font dialog and First-run setup › Font step. Picks how thick the font's normal text is. Max 25 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:299
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Weight"
 msgstr ""
 
 #. Translators: [row-title] Font dialog. Picks how thick the font's bold text is. Max 25 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:308
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Bold weight"
 msgstr ""
 
 #. Translators: [window-title] Font dialog. Picks a profile's font, opened from Preferences › Profile › Font. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:354
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgctxt "font-dialog"
 msgid "Font"
 msgstr ""
 
 #. Translators: [button] Font dialog › Header bar. Uses the selected font for the profile. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs:361
+#: crates/tililix-gtk/src/preferences/font_picker/dialog.rs
 msgid "Select"
 msgstr ""
 
 #. Translators: [a11y-name] Font dialog › Preview. Read by screen readers: sample terminal text drawn in the selected font. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/preview.rs:58
+#: crates/tililix-gtk/src/preferences/font_picker/preview.rs
 msgid "Font preview"
 msgstr ""
 
 #. Translators: [row-title] Font dialog › Font list, and Preferences › Profile › Font row. The first row: the font the system uses for monospace text. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:13
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "System monospace font"
 msgstr ""
 
 #. Translators: [label] Font dialog › Font list › Badge after a font's name. Keep “Nerd” as written: short for Nerd Fonts, a project that adds icons to fonts. Max 12 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:46
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "Nerd"
 msgstr ""
 
 #. Translators: [label] Font dialog › Font list › Badge after a font's name. The font has icons from an old version of Nerd Fonts; keep “Nerd” as written. Max 12 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:48
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "Old Nerd"
 msgstr ""
 
 #. Translators: [label] Font dialog › Font list › Badge after a font's name. A variable font: one file that holds every weight. Max 12 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:50
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgctxt "font-badge"
 msgid "Variable"
 msgstr ""
 
 #. Translators: [tooltip] Font dialog › Font list › Nerd badge. Keep “Nerd Font” as written: icons from the Nerd Fonts project. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:58
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "Draws Nerd Font icons itself"
 msgstr ""
 
 #. Translators: [tooltip] Font dialog › Font list › Old Nerd badge. Some of the font's icons replace Chinese, Japanese or Korean characters; keep “Nerd Fonts 2” as written. Max 80 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:61
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "Patched with Nerd Fonts 2: some of its icons sit on CJK characters"
 msgstr ""
 
 #. Translators: [tooltip] Font dialog › Font list › Variable badge. One file that holds every weight. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:64
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 msgid "Variable font"
 msgstr ""
 
 #. Translators: [row-title] Font dialog › Font list. The profile's font, which is not installed. {family}: the font's name, e.g. `Fira Code`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/font_picker/rows.rs:106
+#: crates/tililix-gtk/src/preferences/font_picker/rows.rs
 #, rust-format
 msgid "{family} (not installed)"
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profiles. Heads the list of profiles. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:49
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgid "Profiles"
 msgstr ""
 
 #. Translators: [group-description] Preferences › Profiles. Explains what a profile is. Max 80 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:51
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgid "Manage terminal presets."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profiles › Current group. Heads the row of the profile the focused pane uses. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:275
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgctxt "profiles"
 msgid "Current"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Profiles list › Drag handle. Drag the row to change the profile order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
 #. Translators: [tooltip] Preferences › Shaders list › Drag handle. Drag the row to change the shader order, or use the keys. {keys}: the keyboard alternative, in GTK's key names, e.g. `Alt+Up / Alt+Down`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:304
-#: crates/tililix-gtk/src/preferences/shaders.rs:1132
+#: crates/tililix-gtk/src/preferences/profile_list.rs
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "Drag to reorder ({keys})"
 msgstr ""
 
 #. Translators: [a11y-name] Preferences › Profiles list › Drag handle. Read by screen readers. Max 20 chars.
 #. Translators: [a11y-name] Preferences › Shaders list › Drag handle. Read by screen readers. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:309
-#: crates/tililix-gtk/src/preferences/shaders.rs:1137
+#: crates/tililix-gtk/src/preferences/profile_list.rs
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Reorder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Profiles list › Star button, greyed out. A new profile must be applied before it can be the default. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:480
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgid "Apply first to make this the default"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Profiles list › Star button. This profile is the default one. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:484
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgid "Default profile"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Profiles list › Star button. Click to make this profile the default. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:488
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 msgid "Set as default"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profiles list. The profile's font and size; pt abbreviates points, the font size unit: use your language's usual abbreviation. {family}: font family, e.g. `JetBrains Mono`. {size}: size in points, with up to two decimals, e.g. `10.5`. Max 60 chars.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:505
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 #, rust-format
 msgid "{family} · {size} pt"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profiles list. The font, then the colour theme when it differs from the profile's name. {font}: the profile's font, e.g. `JetBrains Mono · 12 pt`. {scheme}: colour theme name, e.g. `Nord`.
-#: crates/tililix-gtk/src/preferences/profile_list.rs:516
+#: crates/tililix-gtk/src/preferences/profile_list.rs
 #, rust-format
 msgid "{font} — {scheme}"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Shaders never animate. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:109
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Off"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Only the focused pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:111
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "When focused"
 msgstr ""
 
 #. Translators: [option] Preferences › Profile › Shaders animation. Every visible pane animates. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:113
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Always"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader was added or changed and Apply was not pressed yet. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:208
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Not applied yet"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader is being compiled. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:211
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Compiling…"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader compiled and runs. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:213
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Ready"
 msgstr ""
 
 #. Translators: [status] Preferences › Shaders list › Shader row. The shader file is missing, so the shader is left out. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:215
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Skipped: file not found"
 msgstr ""
 
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Keep “GLSL”: a language name. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:263
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "GLSL shaders"
 msgstr ""
 
 #. Translators: [option] Preferences › Import Shader dialog › File type filter. Shows every file. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:267
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "All files"
 msgstr ""
 
 #. Translators: [window-title] Import Shader dialog. Picks a shader file to copy into the shader library. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:274
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Import Shader"
 msgstr ""
 
 #. Translators: [button] Import Shader dialog › Accept button. Copies the chosen file into the library. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:276
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Import"
 msgstr ""
 
 #. Translators: [dialog-heading] Preferences › Shaders › Replace dialog. An imported file has the same name as a library shader; keep your language's quotes. {name}: the shader's name, e.g. `crt`. Max 50 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:334
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "Replace “{name}”?"
 msgstr ""
 
 #. Translators: [dialog-body] Preferences › Shaders › Replace dialog. Explains why it asks.
-#: crates/tililix-gtk/src/preferences/shaders.rs:339
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "The shader library already has a shader with this name."
 msgstr ""
 
 #. Translators: [dialog-response] Preferences › Shaders › Replace dialog. Overwrites the library's shader with the imported file. Max 20 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:345
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Replace"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Profile › Shaders animation. Describes the options in this order: When focused, Always, Off.
-#: crates/tililix-gtk/src/preferences/shaders.rs:435
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid ""
 "When shaders animate: in the focused pane only, in every visible pane, or "
 "never."
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Shown while the shader library is empty. Keep “.glsl”: a file extension.
-#: crates/tililix-gtk/src/preferences/shaders.rs:441
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "No shaders yet. Import a .glsl file or drop it into the shader folder."
 msgstr ""
 
 #. Translators: [group-description] Preferences › Profile › Shaders. Keep “--no-shaders” as written: a command-line option.
-#: crates/tililix-gtk/src/preferences/shaders.rs:447
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid ""
 "Shaders are off for this session (started with --no-shaders). Changes are "
 "saved and apply at the next normal start."
 msgstr ""
 
 #. Translators: [group-title] Preferences › Profile › Shaders group. Visual effects drawn over the terminal. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:550
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Shaders"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Folder button. Opens the shader library folder in the file manager. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:555
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Open shader folder"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders › Reload button. Reads the shader files again. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:560
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Reload shaders"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Opens the list of library shaders to tick. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:570
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Shaders list"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Shaders list. Opens a file dialog to add a shader file to the library. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:576
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Import…"
 msgstr ""
 
 #. Translators: [row-title] Preferences › Profile › Shaders. Picks when shaders animate. Max 30 chars.
-#: crates/tililix-gtk/src/preferences/shaders.rs:586
+#: crates/tililix-gtk/src/preferences/shaders.rs
 msgid "Shaders animation"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. The shader folder could not be opened in the file manager. {reason}: why, from the system, e.g. `the folder shaders is not an absolute path`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:672
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "Could not open the folder: {reason}"
 msgstr ""
 
 #. Translators: [label] Preferences › Shaders › Import note. The file was imported but not ticked. {name}: the new shader's name, e.g. `crt`. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:958
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "Imported {name}; not added: the chain already holds {n} shader"
 msgid_plural "Imported {name}; not added: the chain already holds {n} shaders"
@@ -2555,13 +2534,13 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [label] Preferences › Shaders › Note under the list. A chosen shader file was not imported. {reason}: why, e.g. `not a regular file (device)`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:984
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "Import failed: {reason}"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Shaders list › Unticked shader. Why it cannot be ticked. {n}: the most shaders a profile runs, e.g. `16`.
-#: crates/tililix-gtk/src/preferences/shaders.rs:1219
+#: crates/tililix-gtk/src/preferences/shaders.rs
 #, rust-format
 msgid "The chain already holds {n} shader"
 msgid_plural "The chain already holds {n} shaders"
@@ -2569,329 +2548,328 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [tooltip] New-pane profile picker › Check mark. The marked profile is used when the user picks none. Max 40 chars.
-#: crates/tililix-gtk/src/profile_picker.rs:209
+#: crates/tililix-gtk/src/profile_picker.rs
 msgid "Used when you do not choose"
 msgstr ""
 
 #. Translators: [a11y-name] New-pane profile picker › Check mark. Read by screen readers instead of the icon. Max 30 chars.
-#: crates/tililix-gtk/src/profile_picker.rs:211
+#: crates/tililix-gtk/src/profile_picker.rs
 msgctxt "profile-picker"
 msgid "Default profile"
 msgstr ""
 
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip while the search copy is still being built. {percent}: whole percent done, e.g. `40`. Max 50 chars.
-#: crates/tililix-gtk/src/search_spinner.rs:43
+#: crates/tililix-gtk/src/search_spinner.rs
 #, rust-format
 msgid "Searching, {percent} % of the history"
 msgstr ""
 
 #. Translators: [a11y-name] Find card › Busy spinner. Read by screen readers and shown as its tooltip before the first progress numbers arrive. Max 40 chars.
-#: crates/tililix-gtk/src/search_spinner.rs:47
+#: crates/tililix-gtk/src/search_spinner.rs
 msgid "Searching the history…"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The chosen file's name is not valid text.
-#: crates/tililix-gtk/src/shader_library.rs:95
+#: crates/tililix-gtk/src/shader_library.rs
 msgid "its file name is not UTF-8"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. {name}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shader_library.rs:101
+#: crates/tililix-gtk/src/shader_library.rs
 #, rust-format
 msgid "the library already has a shader named {name}"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders › Import note. Follows “Import failed: ”. The copy stopped before it finished.
-#: crates/tililix-gtk/src/shader_library.rs:105
+#: crates/tililix-gtk/src/shader_library.rs
 msgid "the import stopped unexpectedly"
 msgstr ""
 
 #. Translators: [error] Preferences › Shaders note, General › Themes and Shaders toast, and first-run setup. Follows “Could not open the folder: ”. {folder}: the folder, e.g. `shaders`.
-#: crates/tililix-gtk/src/shader_library.rs:158
+#: crates/tililix-gtk/src/shader_library.rs
 #, rust-format
 msgid "the folder {folder} is not an absolute path"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”.
-#: crates/tililix-gtk/src/shader_loader.rs:53
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "file not found"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The path is not a file that can be read. {kind}: what the path is instead, e.g. `device`.
-#: crates/tililix-gtk/src/shader_loader.rs:57
+#: crates/tililix-gtk/src/shader_loader.rs
 #, rust-format
 msgid "not a regular file ({kind})"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”.
-#: crates/tililix-gtk/src/shader_loader.rs:61
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "permission denied"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The path loops through symbolic links.
-#: crates/tililix-gtk/src/shader_loader.rs:63
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "too many symbolic links"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. MiB is the binary megabyte unit.
-#: crates/tililix-gtk/src/shader_loader.rs:65
-#: crates/tililix-render/src/shader/source.rs:194
+#: crates/tililix-gtk/src/shader_loader.rs
+#: crates/tililix-render/src/shader/source.rs
 msgid "larger than 4 MiB"
 msgstr ""
 
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A named pipe. Max 20 chars.
-#: crates/tililix-gtk/src/shader_loader.rs:223
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "FIFO"
 msgstr ""
 
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A device file. Max 20 chars.
-#: crates/tililix-gtk/src/shader_loader.rs:227
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "device"
 msgstr ""
 
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A folder. Max 20 chars.
-#: crates/tililix-gtk/src/shader_loader.rs:231
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "directory"
 msgstr ""
 
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. A network or local socket file. Max 20 chars.
-#: crates/tililix-gtk/src/shader_loader.rs:235
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "socket"
 msgstr ""
 
 #. Translators: [error] Shader notice › Not a regular file. Fills the parentheses of “not a regular file (…)”. Any other kind of file that is not plain data. Max 20 chars.
-#: crates/tililix-gtk/src/shader_loader.rs:239
+#: crates/tililix-gtk/src/shader_loader.rs
 msgid "special file"
 msgstr ""
 
 #. Translators: [toast] Shader failure notification › Title. A custom shader of a pane stopped working. Max 40 chars.
-#: crates/tililix-gtk/src/shaders/rules.rs:32
+#: crates/tililix-gtk/src/shaders/rules.rs
 msgid "Custom shader failed"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. Tililix's own shader code failed; only restarting Tililix fixes it.
-#: crates/tililix-gtk/src/shaders/rules.rs:37
+#: crates/tililix-gtk/src/shaders/rules.rs
 msgid ""
 "built-in shader composite failed; reloading won't help until Tililix restarts"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. Too many shader files were being read at once. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:41
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: loader busy"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. The profile names a shader the library does not have. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:44
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: not in the shader library"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. Keep "OpenGL ES" as written. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:48
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid ""
 "{file}: needs float buffers, which this display's OpenGL ES does not offer"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. The renderer stopped this shader in one pane. {file}: the shader's name, e.g. `crt`. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0505`.
-#: crates/tililix-gtk/src/shaders/rules.rs:53
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: stopped in this pane after graphics errors ({detail})"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. The shader used all the graphics card's memory, so this pane stopped it. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:58
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: stopped in this pane: out of graphics memory"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. A pane-sized buffer of the shader exceeds what the graphics card can hold. {file}: the shader's name, e.g. `crt`. {name}: the buffer's one-letter name, never translated, e.g. `A`.
-#: crates/tililix-gtk/src/shaders/rules.rs:63
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: buffer {name} is too large for this graphics card"
 msgstr ""
 
 #. Translators: [error] Shader failure notification. The renderer stopped every shader of one pane. {detail}: the graphics driver's error, in English, e.g. `GL error 0x0502`.
-#: crates/tililix-gtk/src/shaders/rules.rs:68
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "shaders stopped in this pane after graphics errors ({detail})"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. A shader file could not be used. {file}: the shader's name or file, e.g. `crt.glsl`. {reason}: why it did not load, e.g. `file not found`.
-#: crates/tililix-gtk/src/shaders/rules.rs:148
-#: crates/tililix-gtk/src/shaders/rules.rs:166
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: {reason}"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. The graphics driver gave no message. {file}: the shader's name, e.g. `crt`.
-#: crates/tililix-gtk/src/shaders/rules.rs:187
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{file}: compile or link failed"
 msgstr ""
 
 #. Translators: [error] Shader failure notification and Preferences › Shaders list. Added after the graphics driver's first error line; keep "OpenGL ES" as written. {line}: that line, in English, e.g. `crt:12: error: 'texture2D' undeclared`.
-#: crates/tililix-gtk/src/shaders/rules.rs:196
+#: crates/tililix-gtk/src/shaders/rules.rs
 #, rust-format
 msgid "{line} (this display offers only OpenGL ES)"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Tab. One row for the nine "switch to tab N" shortcuts; the en dash marks the range. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:66
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "Switch to Tab 1–9"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the focus to the neighbouring pane, by arrow key. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:74
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "Focus Pane"
 msgstr ""
 
 #. Translators: [row-title] Keyboard Shortcuts › Pane. One row for the four shortcuts that move the pane's divider, by arrow key. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:82
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "Resize Pane"
 msgstr ""
 
 #. Translators: [status] Keyboard Shortcuts › search with no match. Title of the page shown when no shortcut matches the search. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:336
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "No Results Found"
 msgstr ""
 
 #. Translators: [placeholder] Keyboard Shortcuts › search field. Finds a shortcut by its name or its keys. Max 30 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:344
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "Search shortcuts"
 msgstr ""
 
 #. Translators: [window-title] Keyboard Shortcuts dialog. Lists every keyboard shortcut. Max 40 chars.
-#: crates/tililix-gtk/src/shortcuts_window.rs:365
+#: crates/tililix-gtk/src/shortcuts_window.rs
 msgctxt "shortcut"
 msgid "Keyboard Shortcuts"
 msgstr ""
 
 #. Translators: [option] Preferences › Sound combo. Plays no sound. Max 30 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:115
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "None"
 msgstr ""
 
 #. Translators: [option] Preferences › Bell › Sound combo. The desktop's own bell sound. Max 30 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:121
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Desktop Bell"
 msgstr ""
 
 #. Translators: [option] Preferences › Sound combo. A theme sound the current sound theme no longer has. {sound}: its name, e.g. `Message new instant`.
-#: crates/tililix-gtk/src/sound_picker.rs:134
+#: crates/tililix-gtk/src/sound_picker.rs
 #, rust-format
 msgid "{sound} (not in current theme)"
 msgstr ""
 
 #. Translators: [option] Preferences › Sound combo. The sound file picked earlier; its path shows below. Max 30 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:143
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Custom File"
 msgstr ""
 
 #. Translators: [option] Preferences › Sound combo. Opens a file dialog to pick a sound file. Max 30 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:148
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Choose File…"
 msgstr ""
 
 #. Translators: [option] Preferences › Sound file dialog › File type filter. Keep “Ogg Vorbis” and “WAV”: format names. Max 30 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:287
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Ogg Vorbis or WAV"
 msgstr ""
 
 #. Translators: [window-title] Sound file dialog. Picks the file a notification plays. Max 40 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:298
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Choose a Notification Sound"
 msgstr ""
 
 #. Translators: [window-title] Sound file dialog. Picks the file the terminal bell plays. Max 40 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:300
+#: crates/tililix-gtk/src/sound_picker.rs
 msgid "Choose a Bell Sound"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Sound row › Play button. Plays the selected sound once. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:350
+#: crates/tililix-gtk/src/sound_picker.rs
 msgctxt "sound-picker"
 msgid "Preview"
 msgstr ""
 
 #. Translators: [tooltip] Preferences › Sound row › Open button. Opens a file dialog to pick a sound file. Also the accessible name. Max 40 chars.
-#: crates/tililix-gtk/src/sound_picker.rs:355
+#: crates/tililix-gtk/src/sound_picker.rs
 msgctxt "sound-picker"
 msgid "Choose File…"
 msgstr ""
 
 #. Translators: [row-subtitle] Preferences › Sound row. The chosen file was refused. {path}: the file's path, e.g. `~/Music/ding.mp3`. {reason}: why, e.g. `MP3 isn't supported for event sounds — convert it to Ogg Vorbis or WAV`.
-#: crates/tililix-gtk/src/sound_picker.rs:426
+#: crates/tililix-gtk/src/sound_picker.rs
 #, rust-format
 msgid "{path}: {reason}"
 msgstr ""
 
 #. Translators: [a11y-name] Tab switcher card. Names the list of tabs shown while Ctrl+Tab is held. Max 30 chars.
-#: crates/tililix-gtk/src/switcher_card.rs:62
+#: crates/tililix-gtk/src/switcher_card.rs
 msgctxt "tab-switcher"
 msgid "Recently Used Tabs"
 msgstr ""
 
 #. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes side by side. Max 30 chars.
-#: crates/tililix-gtk/src/tab.rs:1044
+#: crates/tililix-gtk/src/tab.rs
 msgid "Split horizontal"
 msgstr ""
 
 #. Translators: [a11y-name] Pane divider. Read by screen readers for the handle between two panes stacked top to bottom. Max 30 chars.
-#: crates/tililix-gtk/src/tab.rs:1046
+#: crates/tililix-gtk/src/tab.rs
 msgid "Split vertical"
 msgstr ""
 
 #. Translators: [default-title] Pane header. Title of a pane whose program set none. {n}: the pane's number, e.g. `2`. Max 30 chars.
-#: crates/tililix-gtk/src/tab.rs:1747
+#: crates/tililix-gtk/src/tab.rs
 #, rust-format
 msgid "Terminal {n}"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Maximize button. Makes the pane fill the whole tab. Max 20 chars.
-#: crates/tililix-gtk/src/tab.rs:1762 crates/tililix-gtk/src/tab.rs:4344
+#: crates/tililix-gtk/src/tab.rs
 msgid "Maximize"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Close button. Closes this pane and ends its program. Max 20 chars.
-#: crates/tililix-gtk/src/tab.rs:1768
+#: crates/tililix-gtk/src/tab.rs
 msgid "Close"
 msgstr ""
 
 #. Translators: [a11y-name] Pane header › Context badge. Read by screen readers for the coloured dot showing the pane's context colour. Max 30 chars.
-#: crates/tililix-gtk/src/tab.rs:1783
+#: crates/tililix-gtk/src/tab.rs
 msgid "Context badge"
 msgstr ""
 
 #. Translators: [a11y-name] Pane header. Read by screen readers for the pane's toolbar. {title}: the pane's title, e.g. `vim`.
-#: crates/tililix-gtk/src/tab.rs:1811 crates/tililix-gtk/src/tab.rs:1952
+#: crates/tililix-gtk/src/tab.rs
 #, rust-format
 msgid "Pane header: {title}"
 msgstr ""
 
 #. Translators: [menu-item] Tab menu. Opens a field to type a new title for this tab; the ellipsis says more input follows. Max 30 chars.
-#: crates/tililix-gtk/src/tab.rs:3351
+#: crates/tililix-gtk/src/tab.rs
 msgid "Rename Tab…"
 msgstr ""
 
 #. Translators: [tooltip] Pane header › Maximize button, while maximized. Brings back the tab's other panes. Max 20 chars.
-#: crates/tililix-gtk/src/tab.rs:4340
+#: crates/tililix-gtk/src/tab.rs
 msgid "Restore"
 msgstr ""
 
 #. Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title holds control characters. Max 40 chars.
-#: crates/tililix-gtk/src/tab_rename.rs:62
+#: crates/tililix-gtk/src/tab_rename.rs
 msgid "No control characters"
 msgstr ""
 
 #. Translators: [error] Rename Tab popover › Warning icon tooltip. The typed title is too long. {n}: the limit, e.g. `256`. Max 40 chars.
-#: crates/tililix-gtk/src/tab_rename.rs:67
+#: crates/tililix-gtk/src/tab_rename.rs
 #, rust-format
 msgid "At most {n} character"
 msgid_plural "At most {n} characters"
@@ -2899,17 +2877,17 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [a11y-name] Rename Tab popover › Text field. Read by screen readers for the field holding the tab's new title. Max 30 chars.
-#: crates/tililix-gtk/src/tab_rename.rs:90
+#: crates/tililix-gtk/src/tab_rename.rs
 msgid "Tab title"
 msgstr ""
 
 #. Translators: [label, security] Clipboard dialog › Preview. Shown instead of the text when the program asks to empty the clipboard.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:66
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 msgid "(empty: the clipboard will be cleared)"
 msgstr ""
 
 #. Translators: [label] Clipboard dialog › Preview. Under a cut preview of the text. {n}: characters not shown, e.g. `120`.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:75
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 #, rust-format
 msgid "+{n} more character"
 msgid_plural "+{n} more characters"
@@ -2917,73 +2895,72 @@ msgstr[0] ""
 msgstr[1] ""
 
 #. Translators: [dialog-response, security] Clipboard dialog. Refuses the program's clipboard request. Max 20 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:98
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 msgctxt "dialog"
 msgid "Deny"
 msgstr ""
 
 #. Translators: [dialog-response, security] Clipboard dialog. Lets the program set or read the clipboard this once. Max 20 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:101
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 msgctxt "dialog"
 msgid "Allow"
 msgstr ""
 
 #. Translators: [check-label] Clipboard dialog. Stops these questions for the current tab only. Max 50 chars.
 #. Translators: [check-label] Paste warning. Stops this kind of warning for the current tab only. Max 50 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:436
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:619
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:139
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Don't ask again in this tab"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to replace the clipboard's content. Max 50 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:439
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 msgid "Allow this pane to set your clipboard?"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Clipboard dialog. The program in this pane wants to read the clipboard's content. Max 50 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs:622
+#: crates/tililix-gtk/src/terminal_widget/imp/clipboard.rs
 msgid "Allow this pane to read your clipboard?"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Paste warning. The text about to be pasted holds control characters that could act as commands. Max 40 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:90
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Confirm Paste"
 msgstr ""
 
 #. Translators: [dialog-body, security] Paste warning. Shown above a preview of the text about to be pasted; the user should read it before pasting.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:95
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "This content may be unsafe to paste. Review it before proceeding."
 msgstr ""
 
 #. Translators: [dialog-response] Paste warning. Pastes the text as it is. Max 20 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:102
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgctxt "dialog"
 msgid "Paste"
 msgstr ""
 
 #. Translators: [dialog-response] Paste warning. Closes the dialog without pasting. Max 20 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:144
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Don't Paste"
 msgstr ""
 
 #. Translators: [dialog-response, security] Paste warning. Pastes the risky command despite the warning. Max 20 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:146
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Paste Anyway"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Paste warning. The pasted text runs a command as administrator (sudo, su, doas). Max 40 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:226
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Administrative Access"
 msgstr ""
 
 #. Translators: [dialog-heading, security] Paste warning. The pasted command downloads a script and runs it at once. Max 40 chars.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:228
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid "Run a Downloaded Script?"
 msgstr ""
 
 #. Translators: [dialog-body, security] Paste warning. The pasted text runs a command as administrator; keep the blank line between the two paragraphs.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:236
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid ""
 "This command is asking for administrative access to your computer. Copying "
 "commands from the internet can be dangerous.\n"
@@ -2992,7 +2969,7 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it without showing it first.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:242
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid ""
 "This command downloads code from the internet and runs it right away, "
 "without giving you a chance to read it first. Only paste it if you "
@@ -3000,7 +2977,7 @@ msgid ""
 msgstr ""
 
 #. Translators: [dialog-body, security] Paste warning. The pasted command downloads a script and runs it as administrator without showing it first.
-#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs:248
+#: crates/tililix-gtk/src/terminal_widget/imp/paste.rs
 msgid ""
 "This command downloads code from the internet and runs it right away with "
 "administrative access, without giving you a chance to read it first. Only "
@@ -3008,242 +2985,242 @@ msgid ""
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane. Read by screen readers; the number tells panes apart and matches `tililix list`. {n}: the pane's number, e.g. `2`.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:55
+#: crates/tililix-gtk/src/terminal_widget/mod.rs
 #, rust-format
 msgid "Terminal pane {n}"
 msgstr ""
 
 #. Translators: [a11y-name] Terminal pane. Read by screen readers for a pane that has no number yet.
-#: crates/tililix-gtk/src/terminal_widget/mod.rs:57
+#: crates/tililix-gtk/src/terminal_widget/mod.rs
 msgid "Terminal pane"
 msgstr ""
 
 #. Translators: [tooltip] Notification toast › Close button. Also the accessible name. Max 20 chars.
-#: crates/tililix-gtk/src/toast.rs:345
+#: crates/tililix-gtk/src/toast.rs
 msgid "Dismiss"
 msgstr ""
 
 #. Translators: [a11y-name] Header bar › New tab button. Screen-reader name of the icon button that opens a new tab in this window. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:285
+#: crates/tililix-gtk/src/window.rs
 msgctxt "header-bar"
 msgid "New Tab"
 msgstr ""
 
 #. Translators: [a11y-name] Header bar › Split vertically button. Screen-reader name of the icon button that splits the focused pane in two, one above the other. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:287
+#: crates/tililix-gtk/src/window.rs
 msgctxt "header-bar"
 msgid "Split Vertically"
 msgstr ""
 
 #. Translators: [a11y-name] Header bar › Split horizontally button. Screen-reader name of the icon button that splits the focused pane in two, side by side. Also its tooltip.
-#: crates/tililix-gtk/src/window.rs:289
+#: crates/tililix-gtk/src/window.rs
 msgctxt "header-bar"
 msgid "Split Horizontally"
 msgstr ""
 
 #. Translators: [a11y-name] Window › Title. Read by screen readers for the coloured mark of the current tab's context colour. Max 30 chars.
-#: crates/tililix-gtk/src/window.rs:411
+#: crates/tililix-gtk/src/window.rs
 msgid "Tab context mark"
 msgstr ""
 
 #. Translators: [tooltip] Header bar › Main menu button. Tooltip of the icon
 #. button that opens the main menu; screen readers also read it as the
 #. button's name.
-#: crates/tililix-gtk/src/window.rs:478
+#: crates/tililix-gtk/src/window.rs
 msgid "Main Menu"
 msgstr ""
 
 #. Translators: [tooltip] Header bar › Tab overview button. Shows every tab of the window as a grid of thumbnails. Max 30 chars.
-#: crates/tililix-gtk/src/window.rs:495
+#: crates/tililix-gtk/src/window.rs
 msgid "Tab Overview"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens a new tab in this window.
-#: crates/tililix-gtk/src/window.rs:1121
+#: crates/tililix-gtk/src/window.rs
 msgctxt "main-menu"
 msgid "New Tab"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens a new Tililix window.
-#: crates/tililix-gtk/src/window.rs:1126
+#: crates/tililix-gtk/src/window.rs
 msgctxt "main-menu"
 msgid "New Window"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the Preferences window.
-#: crates/tililix-gtk/src/window.rs:1133
+#: crates/tililix-gtk/src/window.rs
 msgctxt "main-menu"
 msgid "Preferences"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the window listing
 #. every keyboard shortcut.
-#: crates/tililix-gtk/src/window.rs:1139
+#: crates/tililix-gtk/src/window.rs
 msgctxt "main-menu"
 msgid "Keyboard Shortcuts"
 msgstr ""
 
 #. Translators: [menu-item] Header bar › Main menu. Opens the About dialog.
-#: crates/tililix-gtk/src/window.rs:1144
+#: crates/tililix-gtk/src/window.rs
 msgctxt "main-menu"
 msgid "About Tililix"
 msgstr ""
 
 #. Translators: [window-title] Window › Title. Shown by window switchers (Alt+Tab) and the taskbar. Keep `Tililix` untranslated; the order of the two parts may change. {title}: the selected tab's title, e.g. `htop`.
-#: crates/tililix-gtk/src/window.rs:3227
+#: crates/tililix-gtk/src/window.rs
 #, rust-format
 msgid "{title} — Tililix"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The thinnest font weight (100), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:28
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Thin"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 200, between Thin and Light, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:32
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "ExtraLight"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 300, lighter than Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:36
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Light"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 350, between Light and Regular, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:38
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "SemiLight"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 380, slightly lighter than Regular, for running text, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:40
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Book"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The normal font weight (400), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:42
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Regular"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 450, between Regular and Medium, named after Fira Code's face for high-density screens, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Keep it as written unless your language has a usual term for it. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:44
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Retina"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 500, between Regular and SemiBold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:46
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Medium"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 600, between Medium and Bold, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:48
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "SemiBold"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The usual bold font weight (700), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:50
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Bold"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. Font weight 800, between Bold and Black, shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:54
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "ExtraBold"
 msgstr ""
 
 #. Translators: [option] Font dialog and First-run setup › Weight lists, and Preferences › Profile › Font row. The heaviest font weight (900), shown when the font gives that weight no name of its own; the same list shows each font's own style names untranslated. Use your language's usual typographic term, as GTK and LibreOffice do. Max 20 chars.
-#: crates/tililix-render/src/font/catalog.rs:58
+#: crates/tililix-render/src/font/catalog.rs
 msgctxt "font-weight"
 msgid "Black"
 msgstr ""
 
 #. Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the set's number, 1 to 20, e.g. `3`. Max 40 chars.
-#: crates/tililix-render/src/font/features.rs:415
+#: crates/tililix-render/src/font/features.rs
 #, rust-format
 msgid "Stylistic set {n}"
 msgstr ""
 
 #. Translators: [label] Preferences › Profile › Font Features. OpenType feature name, used when the font names none. {n}: the variant's number, 1 to 99, e.g. `7`. Max 40 chars.
-#: crates/tililix-render/src/font/features.rs:421
+#: crates/tililix-render/src/font/features.rs
 #, rust-format
 msgid "Character variant {n}"
 msgstr ""
 
 #. Translators: [label] Preferences › Profile › Font Features. OpenType “zero” feature: a zero with a slash, told apart from the letter O. Max 40 chars.
-#: crates/tililix-render/src/font/features.rs:426
+#: crates/tililix-render/src/font/features.rs
 msgid "Slashed zero"
 msgstr ""
 
 #. Translators: [label] Preferences › Profile › Font Features. OpenType “onum” feature: digits with ascenders and descenders, like lowercase letters. Max 40 chars.
-#: crates/tililix-render/src/font/features.rs:428
+#: crates/tililix-render/src/font/features.rs
 msgid "Old-style figures"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The shader file is not UTF-8 text. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:198
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: not UTF-8"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds a NUL character, which text cannot. Keep NUL as written. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:204
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: NUL byte"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The file holds no code.
-#: crates/tililix-render/src/shader/source.rs:208
+#: crates/tililix-render/src/shader/source.rs
 msgid "empty or comments only"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #version as written: a GLSL directive. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:212
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: #version is set by Tililix"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #extension as written: a GLSL directive. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:218
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: #extension is not allowed"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. {line}: line number, e.g. `12`. {ident}: the GLSL identifier from the file, e.g. `_tl_time`. {prefix}: the GLSL name prefix kept for Tililix’s own code, e.g. `_tl_`.
-#: crates/tililix-render/src/shader/source.rs:224
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: `{ident}` uses the reserved prefix {prefix}"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:230
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: #pragma tililix must come before the first line of code"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:236
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: #pragma tililix appears twice"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix as written: a shader directive. {line}: line number, e.g. `12`. {word}: the unknown word from the file, e.g. `bufer`.
-#: crates/tililix-render/src/shader/source.rs:242
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: unknown #pragma tililix `{word}`"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep everything after “expected” as written: it is the directive’s syntax. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:248
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: expected #pragma tililix buffer A–D [size pane|WxH] [precision "
@@ -3251,26 +3228,26 @@ msgid ""
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer with a fixed size is too big. Keep 512×512 as written: width × height in pixels. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:254
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: a fixed buffer is at most 512×512"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader buffer (A to D) is declared on two lines. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:260
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: this buffer is declared twice"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The function name after “but” is GLSL code: keep it as written. {line}: line number, e.g. `12`. {name}: the buffer letter, A to D, e.g. `A`.
-#: crates/tililix-render/src/shader/source.rs:266
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: buffer {name} is declared but buffer{name}() is not defined"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep everything after “expected” as written: it is the directive’s syntax. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:272
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: expected #pragma tililix cell-age SECONDS (0 < SECONDS ≤ 10) "
@@ -3278,26 +3255,26 @@ msgid ""
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep #pragma tililix cell-age as written: a shader directive. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:279
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: #pragma tililix cell-age appears twice"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep mainImage as written: a GLSL function name. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:285
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: a Tililix shader cannot define mainImage"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Keep the function names as written: GLSL code.
-#: crates/tililix-render/src/shader/source.rs:289
+#: crates/tililix-render/src/shader/source.rs
 msgid ""
 "a Tililix shader needs background(), moveLetter(), warp(), cursor() or "
 "front()"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Everything after “expected” is the directive’s syntax: keep it as written, translating only the word “or”. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:293
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: expected #pragma tililix image NAME size WxH format r8|rgba8|"
@@ -3305,37 +3282,37 @@ msgid ""
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The image name in the file is a word GLSL or Tililix already uses. {line}: line number, e.g. `12`. {name}: the name from the file, e.g. `texture`.
-#: crates/tililix-render/src/shader/source.rs:299
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: `{name}` cannot name an image (a GLSL or Tililix name)"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader image is too big. Keep 512×512 as written: width × height in pixels. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:305
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: an image is at most 512×512"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A shader image's size line appears twice. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:311
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: this image is declared twice"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The shader declares more images than allowed. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:317
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: a shader holds at most 2 images"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Image pixels or colours come before the line that gives the image's size. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:323
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: image data or palette before the image's size line"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. Image pixels are written in a wrong form. Keep “base64” and “A–Z a–z 0–9 + -” as written. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:329
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: image data is one run of hex digits, an even count per line, or "
@@ -3343,7 +3320,7 @@ msgid ""
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. An image's colour list is written in a wrong form or place. Keep RRGGBB as written: a colour format. {line}: line number, e.g. `12`.
-#: crates/tililix-render/src/shader/source.rs:335
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: a palette is RRGGBB hex colours, one space apart, on an indexed "
@@ -3351,48 +3328,48 @@ msgid ""
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. An image's colour list has too few or too many colours. {line}: line number, e.g. `12`. {colours}: how many colours the file gives, e.g. `300`.
-#: crates/tililix-render/src/shader/source.rs:341
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid "line {line}: a palette holds 2 to 256 colours, not {colours}"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. A pixel names a colour the image's colour list does not have. {line}: line number, e.g. `12`. {index}: the colour number from the file, counted from 0, e.g. `9`. {colours}: how many colours the list has, e.g. `8`.
-#: crates/tililix-render/src/shader/source.rs:351
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: palette index {index} is past the palette's {colours} colours"
 msgstr ""
 
 #. Translators: [error] Shader notice and Preferences › Shaders list. Follows “<file>: ”. The image has fewer or more pixels than its size says. {line}: line number, e.g. `12`. {got}: how many bytes the file gives, e.g. `1000`. {expected}: how many the size needs, e.g. `1024`.
-#: crates/tililix-render/src/shader/source.rs:361
+#: crates/tililix-render/src/shader/source.rs
 #, rust-format
 msgid ""
 "line {line}: the image data holds {got} bytes, its size needs {expected}"
 msgstr ""
 
 #. Translators: [desktop] Application launcher › Generic name. What kind of program this is, as menus show under the name. Max 30 chars.
-#: data/bi.cono.tililix.Tililix.desktop:5
+#: data/bi.cono.tililix.Tililix.desktop
 msgid "Terminal"
 msgstr ""
 
 #. Translators: [desktop] Application launcher › Tooltip. One-line description of the program. "Tiling" means the window is split into panes: use the word your language has for splitting a window into panes, not one for a mosaic or for tiles. The launcher tooltip and the About dialog's description use the same word. Max 80 chars.
-#: data/bi.cono.tililix.Tililix.desktop:7
+#: data/bi.cono.tililix.Tililix.desktop
 msgid "Fast, customizable tiling terminal"
 msgstr ""
 
 #. Translators: [desktop, semicolon-list] Application launcher › Search keywords. Words people type to find the program; translate each, keep the English ones too if your language uses them, separate with semicolons and end with a semicolon.
-#: data/bi.cono.tililix.Tililix.desktop:9
+#: data/bi.cono.tililix.Tililix.desktop
 msgid "terminal;shell;prompt;command;commandline;tiling;"
 msgstr ""
 
 #. Translators: [menu-item] GNOME Files › folder context menu. Opens a Tililix window in the selected folder. Max 30 chars.
-#: data/nautilus/tililix.py:125
+#: data/nautilus/tililix.py
 msgctxt "files-menu"
 msgid "Open in Tililix"
 msgstr ""
 
 #. Translators: [menu-item] GNOME Files › empty-space context menu. Opens a Tililix window in the folder being viewed. Max 30 chars.
-#: data/nautilus/tililix.py:142
+#: data/nautilus/tililix.py
 msgctxt "files-menu"
 msgid "Open Tililix Here"
 msgstr ""
