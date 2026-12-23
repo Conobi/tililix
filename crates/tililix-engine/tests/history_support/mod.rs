@@ -1,6 +1,8 @@
 //! A tiny line printer and readers for the history and resize tests.
 #![allow(dead_code, clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
+pub mod brute_rows;
+
 use tililix_engine::storage::{
     Cell, CellAttrs, CursorTrack, Fill, FreezeLimits, LineId, PromptRedraw, Region, ResizeOpts,
     ResizeReport, RowFlags, Screen, ScreenKey, Size, StyleId, TableBudgets, Tables, Wide,

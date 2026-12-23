@@ -442,8 +442,9 @@ fn a_corrupt_block_under_a_mark_is_skipped_not_fatal() {
 }
 
 #[test]
-fn not_ready_widths_degrade_to_whole_rows_and_a_retry_answers_exactly() {
-    let mut v = ERig::numbered_lines(24, 80, 3_000);
+fn a_new_width_with_no_counts_still_places_the_match_exactly() {
+    // A wide cell on each line: lines with none are counted from their cells, with no scan to wait for.
+    let mut v = ERig::numbered_lines_ending(24, 80, 3_000, " \u{4e2d}");
     v.scroll_to_line(1_000);
     let line = v.line_id(1_005);
     // A new width whose row counts the inline scan cannot reach: the answer is not ready.
@@ -460,9 +461,12 @@ fn not_ready_widths_degrade_to_whole_rows_and_a_retry_answers_exactly() {
     let mut r = v.resolver(marks.clone(), None, ResolveLimits::DEFAULT);
     let c = done(drive(&mut r, &mut v, &mut cache()));
     assert!(!c.matches.is_empty());
-    assert!(
-        c.matches.iter().all(|m| m.first == 0 && m.last == 4),
-        "whole rows while not ready: {c:?}"
+    // The match is placed from its line's own text: counts are not waited for.
+    assert_eq!(c.matches.len(), 1, "{c:?}");
+    assert_eq!(
+        (c.matches[0].first, c.matches[0].last),
+        (0, 2),
+        "exact before the scan"
     );
     v.scan_widths_at(5);
     v.capture(); // the numbers are exact now

@@ -277,12 +277,13 @@ impl Frozen {
         step: crate::storage::line_api::WidthStep,
     ) -> crate::storage::line_api::WidthProgress {
         let (view, codec) = self.reader_parts();
-        crate::storage::line_api::advance_blocks(
-            &view.list,
+        crate::storage::line_api::advance_view(
+            &view,
             &*codec,
             &mut self.cache.borrow_mut(),
             width,
             step,
+            true,
         )
     }
 

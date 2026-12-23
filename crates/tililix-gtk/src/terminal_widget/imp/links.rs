@@ -136,7 +136,7 @@ impl super::TerminalWidget {
         let (found, tracking) = {
             let snap = self.snapshot();
             let frame = snap.frame();
-            let key = (frame.generation(), frame.viewport().offset);
+            let key = (frame.generation(), frame.viewport().top);
             let skip = !force
                 && cell.is_some_and(|(row, col)| {
                     self.sel.last_probe.get() == Some((row, col, key.0, key.1))

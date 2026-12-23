@@ -98,16 +98,30 @@ fn push_runs(frame: &Frame, span: Span, out: &mut Vec<SearchRun>) {
     }
 }
 
-/// The selected match as `placed` found it, as runs of `frame`: rows count from the base the
-/// match was placed at, so only a frame of that base shows it.
+/// The selected match as `placed` found it, as runs of `frame`: its rows count from the first
+/// row of its line, and the frame row holding the match's first byte (by the rows' own offsets
+/// into the line) is where they start, so a match deep in a line that starts above the frame
+/// still shows.
 fn placed_runs(frame: &Frame, p: &Placed) -> Vec<SearchRun> {
-    let top = frame.viewport().offset;
-    let shown = u64::try_from(frame.rows()).unwrap_or(u64::MAX);
+    let (line, byte) = (p.key.line, p.key.byte);
+    let holds = |r: usize| {
+        frame
+            .row(r)
+            .key()
+            .is_some_and(|k| k.line.get() == line && u64::from(k.start) <= u64::from(byte))
+    };
+    let Some(first) = (0..frame.rows()).rev().find(|&r| holds(r)) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for row in p.start.0.max(top)..=p.end.0.min(top.saturating_add(shown).saturating_sub(1)) {
-        let Ok(fr) = usize::try_from(row - top) else {
+    for row in p.start.0..=p.end.0 {
+        let Ok(delta) = usize::try_from(row - p.start.0) else {
             break;
         };
+        let fr = first.saturating_add(delta);
+        if fr >= frame.rows() || (delta > 0 && !frame.row(fr - 1).wraps()) {
+            break;
+        }
         let last = if row == p.end.0 {
             usize::from(p.end.1)
         } else {

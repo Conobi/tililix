@@ -20,17 +20,17 @@ use tililix_core::search::matcher::Key;
 use tililix_core::search::matches::{MatchSet, Nav, Want};
 use tililix_core::search::progress::Progress;
 use tililix_core::search::select::{
-    after_update_patient, applies, navigate, typing_pick, PendingPick, PickFrom, Selection, ViewLines,
+    after_update_patient, applies, navigate, typing_pick, PendingPick, PickFrom, Selection,
+    ViewLines,
 };
 use tililix_core::search::{
-    card_state, marks_on_screen, normalize_query, scroll_target, Corner, MarkView, Spinner,
-    ViewNumbers,
+    card_state, marks_on_screen, normalize_query, Corner, MarkView, Spinner,
 };
+use tililix_engine::engine::ViewScroll;
 use tililix_engine::readers::frame::Frame;
 use tililix_engine::readers::search::locate_joined_byte;
-use tililix_engine::storage::batch::MaintainBudget;
 use tililix_engine::storage::{
-    BlockCache, Cell as EngineCell, LineCell, LineId as EngineLine, LocateLimits, LocateResume,
+    BlockCache, Cell as EngineCell, LineCellRel, LineId as EngineLine, LocateLimits, LocateResume,
     ReadError, ScreenKey, DEFAULT_CACHE_BYTES,
 };
 use tililix_term::maintainer::{
@@ -43,7 +43,7 @@ use crate::find_card::{counter_description, CardEvent, FindCard};
 /// deeper into a huge line takes several turns.
 const PLACE_SCAN_BYTES: usize = 256 << 10;
 
-/// Turns a placement may wait for a frame or exact row numbers before it gives up.
+/// Turns a placement may wait for a frame that agrees with the history before it gives up.
 const PLACE_TRIES: u8 = 8;
 
 /// Bytes of the unsealed tail a placement copies to read a line above the frame.
@@ -59,7 +59,7 @@ pub(super) fn eid(raw: u64) -> EngineLine {
 pub(in crate::terminal_widget) struct PlaceProgress {
     resume: Option<LocateResume>,
     /// The match's first byte, once located.
-    start: Option<LineCell>,
+    start: Option<LineCellRel>,
     /// Turns spent waiting for a frame or exact numbers.
     tries: u8,
 }
@@ -68,14 +68,15 @@ pub(in crate::terminal_widget) struct PlaceProgress {
 /// copy behind for as long as it runs.
 const PICK_PATIENCE: Duration = Duration::from_secs(1);
 
-/// Where the selected match was located: rows (counted from the oldest kept line, `base`) and
-/// columns of its first and last byte, valid while the pane's width and `base` hold.
+/// Where the selected match was located: rows (counted from the first row of its line, across
+/// the pieces that continue it) and columns of its first and last byte, valid while the pane's
+/// width and `base` hold.
 #[derive(Clone, Copy)]
 pub(in crate::terminal_widget) struct Placed {
     pub(in crate::terminal_widget) key: Key,
-    /// `(row, col)` of the first byte.
+    /// `(row in the line, col)` of the first byte.
     pub(in crate::terminal_widget) start: (u64, u16),
-    /// `(row, col)` of the last byte.
+    /// `(row in the line, col)` of the last byte.
     pub(in crate::terminal_widget) end: (u64, u16),
     /// The pane width the rows were counted at.
     pub(in crate::terminal_widget) layout: u64,
@@ -232,11 +233,30 @@ enum PlaceStep {
     More(PlaceProgress),
 }
 
-/// Where a located match starts and ends, as `(row, col)`, or why not yet.
+/// Where a located match starts and ends, as `(row in its line, col)`, or why not yet.
 enum Ends {
     Cells((u64, u16), (u64, u16)),
     Pruned,
     More(PlaceProgress),
+}
+
+/// Whether the rows of the unsealed-or-sealed line `line` up to its row `row` are all on the
+/// frame: its first row starts the line and the rows run through `row` within the frame.
+fn rows_shown(frame: &Frame, line: u64, row: u64) -> bool {
+    let Some(top) =
+        (0..frame.rows()).find(|&r| frame.row(r).key().is_some_and(|k| k.line.get() == line))
+    else {
+        return false;
+    };
+    if frame.row(top).key().is_none_or(|k| k.start != 0) {
+        return false;
+    }
+    let (mut last, mut left) = (top, row);
+    while left > 0 && last + 1 < frame.rows() && frame.row(last).wraps() {
+        last += 1;
+        left -= 1;
+    }
+    left == 0
 }
 
 /// How a line on the frame's own rows resolved.
@@ -249,7 +269,7 @@ enum Located {
 }
 
 /// The cells of the first and last byte of `bytes` (one or two) of the unsealed line `line`,
-/// from the frame's rows; rows count from the frame's base.
+/// from the frame's rows; rows count from the line's first row.
 fn locate_in_frame(frame: &Frame, line: u64, bytes: &[u64]) -> Located {
     let rows: Vec<usize> = (0..frame.rows())
         .filter(|&r| frame.row(r).key().is_some_and(|k| k.line.get() == line))
@@ -272,11 +292,9 @@ fn locate_in_frame(frame: &Frame, line: u64, bytes: &[u64]) -> Located {
         let r = rows.get(i).copied().unwrap_or(0);
         u32::try_from(frame.cluster(r, cell).len()).unwrap_or(u32::MAX)
     };
-    let offset = frame.viewport().offset;
     let at = |byte: u64| {
         let (i, col) = locate_joined_byte(&pairs, byte, &cluster)?;
-        let row = offset.checked_add(u64::try_from(*rows.get(i)?).ok()?)?;
-        Some((row, u16::try_from(col).ok()?))
+        Some((u64::try_from(i).ok()?, u16::try_from(col).ok()?))
     };
     let (Some(a), Some(b)) = (
         bytes.first().and_then(|&x| at(x)),
@@ -777,16 +795,8 @@ impl super::TerminalWidget {
         let last = first + needle_len - 1;
         let all = [first, last];
         let all = if last == first { &all[..1] } else { &all[..] };
-        let mut hs = shared.history_snapshot()?;
-        // Exact row counts come from the idle maintenance: a navigation does not
-        // wait for the timer, it runs a step and shows the result.
-        if !self.snapshot().frame().viewport().exact {
-            self.with_terminal(tililix_core::bench::LockSite::Other, |t| {
-                t.maintain(MaintainBudget::IDLE)
-            });
-            self.refresh_snapshot_blocking();
-            hs = shared.history_snapshot()?;
-        } else if scroll {
+        let hs = shared.history_snapshot()?;
+        if scroll {
             // The view moves from where it is now, not from the frame a scroll just before left.
             self.refresh_snapshot_blocking();
         }
@@ -794,72 +804,71 @@ impl super::TerminalWidget {
             // Pruned whatever the frame shows: waiting for a frame that agrees would not bring it back.
             return Some(PlaceStep::Pruned);
         }
-        let (vp, ends) = {
+        let (vp, ends, visible) = {
             let snap = self.snapshot();
             let frame = snap.frame();
             let vp = frame.viewport();
-            if !vp.exact || vp.width == 0 || vp.base != hs.first_line() {
+            if vp.width == 0 || vp.base != hs.first_line() {
                 // The frame lags the history (a prune, a resize): a newer one will agree.
                 return again(wait);
             }
-            let ends = if key.line < hs.sealed_end().get() {
-                self.locate_via(
-                    |line, offsets, limits, cache, out| {
-                        hs.locate(vp.width, line, offsets, limits, cache, out)
-                    },
-                    key,
-                    all,
-                    progress,
-                )?
-            } else {
-                match locate_in_frame(frame, key.line, all) {
-                    Located::At(ends) => ends,
-                    Located::NotShown => {
-                        // Unsealed history above the frame: read it from a copy of the tail.
-                        let mem = self.with_terminal(tililix_core::bench::LockSite::Other, |t| {
-                            let set = t.engine().screens();
-                            set.get(ScreenKey::Primary)
-                                .lines_from(set.tables(), hs.sealed_end(), PLACE_COPY_BYTES)
-                                .ok()
-                        });
-                        let Some(mem) = mem.flatten() else {
-                            return again(wait);
-                        };
-                        self.locate_via(
-                            |line, offsets, limits, cache, out| {
-                                mem.locate(vp.width, line, offsets, limits, cache, out)
-                            },
-                            key,
-                            all,
-                            progress,
-                        )?
-                    }
-                    Located::Unplaceable => return None,
+            let sealed = key.line < hs.sealed_end().get();
+            let in_frame = (!sealed).then(|| locate_in_frame(frame, key.line, all));
+            let (ends, visible) = match in_frame {
+                Some(Located::At(ends)) => (ends, true),
+                Some(Located::Unplaceable) => return None,
+                _ if sealed => {
+                    let ends = self.locate_via(
+                        |line, offsets, limits, cache, out| {
+                            hs.locate_in_line(vp.width, line, offsets, limits, cache, out)
+                        },
+                        key,
+                        all,
+                        progress,
+                    )?;
+                    let seen = match ends {
+                        Ends::Cells(_, end) => rows_shown(frame, key.line, end.0),
+                        _ => false,
+                    };
+                    (ends, seen)
+                }
+                _ => {
+                    // Unsealed history above the frame: read it from a copy of the tail.
+                    let mem = self.with_terminal(tililix_core::bench::LockSite::Other, |t| {
+                        let set = t.engine().screens();
+                        set.get(ScreenKey::Primary)
+                            .lines_from(set.tables(), hs.sealed_end(), PLACE_COPY_BYTES)
+                            .ok()
+                    });
+                    let Some(mem) = mem.flatten() else {
+                        return again(wait);
+                    };
+                    let ends = self.locate_via(
+                        |line, offsets, limits, cache, out| {
+                            mem.locate_in_line(vp.width, line, offsets, limits, cache, out)
+                        },
+                        key,
+                        all,
+                        progress,
+                    )?;
+                    (ends, false)
                 }
             };
-            (vp, ends)
+            (vp, ends, visible)
         };
         let (start, end) = match ends {
             Ends::Pruned => return Some(PlaceStep::Pruned),
             Ends::More(next) => return Some(PlaceStep::More(next)),
             Ends::Cells(start, end) => (start, end),
         };
-        let offset = vp.offset;
-        let numbers = ViewNumbers {
-            total: vp.total,
-            offset,
-            len: vp.len,
-        };
-        let rows = (
-            usize::try_from(start.0).unwrap_or(usize::MAX),
-            usize::try_from(end.0).unwrap_or(usize::MAX),
-        );
-        let target = scroll.then(|| scroll_target(rows, numbers)).flatten();
-        if let Some(target) = target {
-            let delta =
-                i64::try_from(target).unwrap_or(i64::MAX) - i64::try_from(offset).unwrap_or(0);
-            let delta = isize::try_from(delta).unwrap_or(0);
-            self.scroll_viewport(super::pointer::lines_scroll(delta));
+        let scrolled = scroll && !visible;
+        if scrolled {
+            // The engine finds the row from the line itself: no row count is needed.
+            self.scroll_viewport(ViewScroll::ToLineRow {
+                line: eid(key.line),
+                row_in_line: u32::try_from(start.0).unwrap_or(u32::MAX),
+                context_rows: u16::try_from(vp.len / 3).unwrap_or(u16::MAX),
+            });
         }
         let placed = Placed {
             key,
@@ -868,7 +877,7 @@ impl super::TerminalWidget {
             layout: u64::from(vp.width),
             base: vp.base.get(),
         };
-        Some(PlaceStep::Done(placed, target.is_some()))
+        Some(PlaceStep::Done(placed, scrolled))
     }
 
     /// The first and last byte of a match, read through `locate` (the history snapshot for a sealed
@@ -880,7 +889,7 @@ impl super::TerminalWidget {
             &[usize],
             &LocateLimits,
             &mut BlockCache,
-            &mut Vec<LineCell>,
+            &mut Vec<LineCellRel>,
         ) -> Result<tililix_engine::storage::Located, ReadError>,
         key: Key,
         all: &[u64],
@@ -914,9 +923,9 @@ impl super::TerminalWidget {
                 return None;
             }
         };
-        let mut found: Vec<LineCell> = progress.start.into_iter().collect();
+        let mut found: Vec<LineCellRel> = progress.start.into_iter().collect();
         found.extend(out.iter().take(located.located).copied());
-        if found.contains(&LineCell::Pruned) {
+        if found.contains(&LineCellRel::Pruned) {
             return Some(Ends::Pruned);
         }
         if found.len() < all.len() {
@@ -927,8 +936,10 @@ impl super::TerminalWidget {
                 ..progress
             }));
         }
-        let at = |c: &LineCell| match c {
-            LineCell::At { row, col, .. } => Some((*row, *col)),
+        let at = |c: &LineCellRel| match c {
+            LineCellRel::At {
+                row_in_line, col, ..
+            } => Some((u64::from(*row_in_line), *col)),
             _ => None,
         };
         let (a, b) = (at(found.first()?)?, at(found.last()?)?);

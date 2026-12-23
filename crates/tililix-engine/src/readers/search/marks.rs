@@ -9,7 +9,8 @@
 use crate::readers::frame::Frame;
 use crate::readers::search::cells::{locate_joined_byte, SearchCells, SearchRun};
 use crate::storage::{
-    BlockCache, ClearEpoch, HistorySnapshot, LineCell, LineId, LocateLimits, ReadError, Wide,
+    BlockCache, ClearEpoch, HistorySnapshot, LineCellRel, LineId, LocateLimits, ReadError,
+    SealedRows, Wide,
 };
 
 /// Marks examined (not resolved) per step before it yields: a mark outside the frame costs O(1).
@@ -260,7 +261,7 @@ impl MarkResolver {
         self.exact = self.exact.saturating_add(exact.len());
         let width = u16::try_from(frame.cols()).unwrap_or(u16::MAX).max(1);
         let located = if mark.line < hs.sealed_end() {
-            self.sealed_runs(frame, hs, cache, mark, end, &exact, width)
+            self.sealed_runs(frame, hs, cache, (mark, end), &rows, &exact, width)
         } else {
             Ok(None)
         };
@@ -290,8 +291,8 @@ impl MarkResolver {
         frame: &Frame,
         hs: &HistorySnapshot,
         cache: &mut BlockCache,
-        mark: &LineMarks,
-        end: LineId,
+        (mark, end): (&LineMarks, LineId),
+        rows: &[usize],
         exact: &[(u32, u32)],
         width: u16,
     ) -> Result<Option<()>, ReadError> {
@@ -304,14 +305,17 @@ impl MarkResolver {
         if floor > self.limits.locate_rows {
             return Err(ReadError::NotReady);
         }
-        if !frame.viewport().exact {
-            // The window's row offset is a bound, not a fact: absolute rows cannot be mapped to it.
-            return Err(ReadError::NotReady);
+        // Rows of the line's pieces, from the lines themselves: no count of the rest of the
+        // history is needed, so a mark is placed whatever the width scan has reached.
+        let mut line_rows = 0_usize;
+        for raw in mark.line.get()..=end.get() {
+            let rows = hs.line_rows(width, crate::storage::freeze::id_of(raw), cache)?;
+            line_rows = line_rows.saturating_add(usize::try_from(rows).unwrap_or(usize::MAX));
+            if line_rows > self.limits.locate_rows {
+                return Err(ReadError::NotReady);
+            }
         }
-        let span = hs.rows_of_lines(width, mark.line..end.saturating_add(1), cache)?;
-        if usize::try_from(span.rows).unwrap_or(usize::MAX) > self.limits.locate_rows {
-            return Err(ReadError::NotReady);
-        }
+        let first_row = Self::first_row_in_line(frame, hs, cache, mark.line, rows, width)?;
         let mut offs: Vec<usize> = Vec::new();
         offs.try_reserve(exact.len().saturating_mul(2))
             .map_err(|_| ReadError::BudgetTooLarge)?;
@@ -325,7 +329,7 @@ impl MarkResolver {
         let lim = LocateLimits {
             max_scan_bytes: self.limits.step_scan_bytes,
         };
-        let r = match hs.locate(width, mark.line, &offs, &lim, cache, &mut cells) {
+        let r = match hs.locate_in_line(width, mark.line, &offs, &lim, cache, &mut cells) {
             Ok(r) => r,
             Err(ReadError::NotSealed { .. }) => return Ok(None),
             Err(e) => return Err(e),
@@ -333,26 +337,26 @@ impl MarkResolver {
         if !r.complete {
             return Err(ReadError::NotReady);
         }
-        let top = frame.viewport().offset;
         let cell_of = |byte: u32| -> Option<(u64, usize)> {
             let i = offs.binary_search(&usize::try_from(byte).ok()?).ok()?;
             match cells.get(i)? {
-                LineCell::At { row, col, .. } => Some((*row, usize::from(*col))),
-                LineCell::Pruned => None,
+                LineCellRel::At {
+                    row_in_line, col, ..
+                } => Some((u64::from(*row_in_line), usize::from(*col))),
+                LineCellRel::Pruned => None,
             }
         };
         for &(s, e) in exact {
             let (Some((r0, c0)), Some((r1, c1))) = (cell_of(s), cell_of(e)) else {
                 continue;
             };
-            let from = r0.max(top);
-            let to_row = u64::try_from(frame.rows())
-                .unwrap_or(u64::MAX)
-                .saturating_add(top);
-            let upto = r1.min(to_row.saturating_sub(1));
+            let shown = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+            let from = r0.max(first_row);
+            let upto = r1.min(first_row.saturating_add(shown).saturating_sub(1));
             let mut row = from;
             while row <= upto {
-                let fr = usize::try_from(row.saturating_sub(top)).unwrap_or(usize::MAX);
+                let at = usize::try_from(row.saturating_sub(first_row)).unwrap_or(usize::MAX);
+                let Some(&fr) = rows.get(at) else { break };
                 let cols = frame.row(fr).cells().len();
                 let first_col = if row == r0 { c0 } else { 0 };
                 let last_col = if row == r1 {
@@ -380,6 +384,36 @@ impl MarkResolver {
             }
         }
         Ok(Some(()))
+    }
+
+    /// The row, counted from the first row of the line `line`, that the first of its frame rows
+    /// `rows` shows.
+    fn first_row_in_line(
+        frame: &Frame,
+        hs: &HistorySnapshot,
+        cache: &mut BlockCache,
+        line: LineId,
+        rows: &[usize],
+        width: u16,
+    ) -> Result<u64, ReadError> {
+        let key = rows
+            .first()
+            .and_then(|&r| frame.row(r).key())
+            .ok_or(ReadError::NotReady)?;
+        let mut before = 0_u64;
+        for raw in line.get()..key.line.get() {
+            let id = crate::storage::freeze::id_of(raw);
+            before = before.saturating_add(u64::from(hs.line_rows(width, id, cache)?));
+        }
+        if key.start > 0 {
+            let l = hs
+                .line_cached(key.line, cache)?
+                .ok_or(ReadError::NotReady)?;
+            let text = crate::storage::line_api::LineText::from(&l);
+            let inside = crate::storage::line_api::row_before(&text, width, key.start);
+            before = before.saturating_add(u64::from(inside));
+        }
+        Ok(before)
     }
 
     /// Exact runs of an unsealed line from the frame's own rows; whole rows when the line starts

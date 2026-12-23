@@ -82,6 +82,23 @@ pub enum LineCell {
     },
 }
 
+/// A byte offset resolved to a place inside its line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineCellRel {
+    /// The line is below the kept history.
+    Pruned,
+    /// Row counted from the first row of the line asked about, across the pieces that continue
+    /// it; the column; and whether the cluster was clipped at the edge.
+    At {
+        /// Row inside the line.
+        row_in_line: u32,
+        /// Column.
+        col: u16,
+        /// A wide cluster wider than the row, drawn clipped.
+        clipped: bool,
+    },
+}
+
 /// The rows a line range spans at a width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RowSpan {

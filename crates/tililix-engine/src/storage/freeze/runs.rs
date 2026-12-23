@@ -2,6 +2,13 @@
 
 use super::row::pad_wide;
 use crate::storage::cell::{Cell, Wide};
+use crate::unicode::is_lone_narrow;
+
+/// Whether the content bits are one scalar that nothing can join ([`is_lone_narrow`]).
+#[inline(always)] // reason: the per-cell loop's one test for a scalar past ASCII
+fn lone(bits: u32) -> bool {
+    char::from_u32(bits).is_some_and(is_lone_narrow)
+}
 
 /// What the open line has taken so far, kept in registers for a whole run and written back once.
 #[derive(Clone, Copy, Debug)]
@@ -40,7 +47,7 @@ fn emit_rare(out: &mut Vec<u8>, cell: &Cell, refused: bool, acc: &mut Acc) {
                 pad_wide(out, c);
             }
             acc.ascii &= c.is_ascii();
-            acc.simple &= !two && matches!(cell.scalar(), Some(' '..='~' | '\u{A0}'..='\u{FF}'));
+            acc.simple &= !two && cell.scalar().is_some_and(is_lone_narrow);
         }
         None => {
             out.push(b' ');
@@ -109,7 +116,7 @@ pub(super) fn encode_cells<const KEYED: bool>(
         } else if bits < 0x800 {
             out.extend_from_slice(&[0xC0 | (bits >> 6) as u8, 0x80 | (bits & 0x3F) as u8]);
             ascii = false;
-            simple &= !two & (bits <= 0xFF);
+            simple &= !two && lone(bits);
         } else if bits < 0x1_0000 {
             out.extend_from_slice(&[
                 0xE0 | (bits >> 12) as u8,
@@ -117,7 +124,7 @@ pub(super) fn encode_cells<const KEYED: bool>(
                 0x80 | (bits & 0x3F) as u8,
             ]);
             ascii = false;
-            simple = false;
+            simple &= !two && lone(bits);
         } else {
             out.extend_from_slice(&[
                 0xF0 | (bits >> 18) as u8,
@@ -126,7 +133,7 @@ pub(super) fn encode_cells<const KEYED: bool>(
                 0x80 | (bits & 0x3F) as u8,
             ]);
             ascii = false;
-            simple = false;
+            simple &= !two && lone(bits);
         }
     }
     *acc = Acc {

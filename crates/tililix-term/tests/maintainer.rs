@@ -40,6 +40,8 @@ struct Pane {
 struct Seen {
     matches: Option<MatchesUpdate>,
     marks: Option<MarksUpdate>,
+    /// Marks events received, however many were replaced by newer ones.
+    marks_posts: usize,
     progress: Option<(u64, Progress)>,
 }
 
@@ -182,7 +184,10 @@ impl Pane {
         for event in self.rx.try_iter() {
             match event {
                 Event::Matches(u) => self.seen.matches = Some(u),
-                Event::Marks(u) => self.seen.marks = Some(u),
+                Event::Marks(u) => {
+                    self.seen.marks = Some(u);
+                    self.seen.marks_posts += 1;
+                }
                 Event::Progress(u) => self.seen.progress = Some((u.generation, u.state)),
             }
         }
@@ -1042,6 +1047,118 @@ fn marks_are_the_rows_of_the_matching_lines() {
     assert_eq!(&*marks.rows, rows.as_slice());
     assert_eq!(marks.layout_generation, 80, "the pane width");
     assert!(marks.rows.windows(2).all(|w| w[0] < w[1]));
+}
+
+/// Line `n` of wide text: cells the storage-time count cannot size, so rows stay estimated until
+/// the width scan has run. Every tenth line says NEEDLE.
+fn wide_text(n: usize) -> String {
+    let tag = if n.is_multiple_of(10) { " NEEDLE" } else { "" };
+    format!(
+        "Row {n} \u{4e2d}\u{6587} members {}{tag}",
+        "records ".repeat(8)
+    )
+}
+
+/// The row of each matching line at the pane's width, as the terminal counts them now.
+fn exact_mark_rows(pane: &Pane) -> Vec<u64> {
+    let lines = pane.set().marks_input();
+    pane.shared
+        .with_terminal(LockSite::Other, |t| {
+            let e = t.engine_mut();
+            let snap = e.history_snapshot();
+            let screen = e.screens().get(ScreenKey::Primary);
+            let mem = screen
+                .lines_from(e.screens().tables(), snap.sealed_end(), usize::MAX)
+                .expect("tail");
+            let mut cache = BlockCache::new(DEFAULT_CACHE_BYTES);
+            let mut out = Vec::new();
+            for &raw in &lines {
+                let id = LineId::ORIGIN.saturating_add(raw - LineId::ORIGIN.get());
+                let next = id.saturating_add(1);
+                let span = if id < snap.sealed_end() {
+                    snap.rows_of_lines(80, id..next, &mut cache)
+                } else {
+                    mem.rows_of_lines(80, id..next, &mut cache)
+                }
+                .expect("rows");
+                if span != tililix_engine::storage::RowSpan::PRUNED {
+                    out.push(span.first_row);
+                }
+            }
+            out
+        })
+        .expect("lock")
+}
+
+/// Catches: a marks pass that ran on estimated rows and then either reruns every interval while
+/// the width scan is still going (a pass per interval, forever), or never reruns once the counts
+/// finish (marks left on estimates).
+#[test]
+fn a_marks_pass_on_estimates_waits_for_the_counts_then_reruns_once() {
+    let cfg = Config {
+        marks_interval: Duration::from_millis(20),
+        ..test_config()
+    };
+    let mut pane = Pane::on(new_shared(24, 80), cfg);
+    let mut chunk = String::new();
+    for n in 0..40_000 {
+        chunk.push_str(&wide_text(n));
+        chunk.push_str("\r\n");
+        if chunk.len() > 48 * 1024 {
+            feed(&pane.shared, &chunk);
+            chunk.clear();
+        }
+    }
+    feed(&pane.shared, &chunk);
+    pane.settle();
+    // One small idle step, as the host's timer takes: the scan has begun and is far from done.
+    pane.shared
+        .with_terminal(LockSite::Other, |t| {
+            t.maintain(MaintainBudget {
+                fed_bytes: 0,
+                compress_bytes: 0,
+                width_scan_bytes: 64 << 10,
+            })
+        })
+        .expect("lock");
+    let counting = |p: &Pane| {
+        p.shared
+            .with_terminal(LockSite::Other, |t| {
+                t.work_remaining().contains(WorkRemaining::WIDTHS)
+            })
+            .expect("lock")
+    };
+    assert!(
+        counting(&pane),
+        "the flood must leave its width scan undone"
+    );
+    // Not `search`: that waits for `settled`, which a pass on estimates never reaches.
+    pane.m.set_needle(b"needle".to_vec());
+    wait_until("the first marks are posted", || {
+        pane.pump();
+        pane.seen.marks_posts > 0
+    });
+    assert!(counting(&pane), "the first pass ran on estimates");
+    // Many marks intervals go by with the scan undone: no pass may start again.
+    // (The maintainer is not `settled` meanwhile: it polls for the counts.)
+    std::thread::sleep(Duration::from_millis(400));
+    pane.pump();
+    assert_eq!(pane.seen.marks_posts, 1, "a pass per interval on estimates");
+
+    maintain_all(&pane.shared);
+    assert!(!counting(&pane));
+    pane.m.poke();
+    wait_until("marks are rerun on the finished counts", || {
+        pane.pump();
+        pane.seen.marks_posts > 1
+    });
+    pane.settle_quietly();
+    let posts = pane.seen.marks_posts;
+    let marks = pane.seen.marks.clone().expect("marks");
+    assert_eq!(&*marks.rows, exact_mark_rows(&pane).as_slice());
+    std::thread::sleep(Duration::from_millis(200));
+    pane.pump();
+    assert_eq!(pane.seen.marks_posts, posts, "the exact pass is final");
 }
 
 #[test]

@@ -59,8 +59,8 @@ pub struct HistoryView {
     pub(crate) first_line: u64,
     pub(crate) sealed_end: u64,
     pub(crate) tail_epoch: u64,
-    /// Row counts per block at the last width asked: built once every block is exact.
-    pub(crate) index: Mutex<Option<Arc<crate::storage::line_api::RowIndex>>>,
+    /// The row index every view of this history shares.
+    pub(crate) index: Arc<crate::storage::line_api::RowIndex>,
 }
 
 /// The state one snapshot handle and the engine's registry share.
@@ -187,23 +187,26 @@ pub(crate) struct Publisher {
     clear_epoch: Arc<AtomicU64>,
     pub(crate) held: Held,
     codec: Arc<dyn BlockCodec>,
+    index: Arc<crate::storage::line_api::RowIndex>,
 }
 
 impl Publisher {
     pub(crate) fn new(codec: Arc<dyn BlockCodec>, first: u64) -> Publisher {
+        let index = Arc::new(crate::storage::line_api::RowIndex::new());
         let view = HistoryView {
             id: 0,
             list: BlockList::default(),
             first_line: first,
             sealed_end: first,
             tail_epoch: 0,
-            index: Mutex::new(None),
+            index: Arc::clone(&index),
         };
         Publisher {
             current: Arc::new(view),
             clear_epoch: Arc::new(AtomicU64::new(0)),
             held: Held::default(),
             codec,
+            index,
         }
     }
 
@@ -245,7 +248,7 @@ impl Publisher {
             first_line,
             sealed_end,
             tail_epoch,
-            index: Mutex::new(None),
+            index: Arc::clone(&self.index),
         });
         self.held.settle();
     }

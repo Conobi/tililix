@@ -28,16 +28,6 @@ pub(crate) fn rows_of_line(text: &str, cells: u32, flags: LineFlags, width: u16)
     rows_by_cells(cells, flags, width).unwrap_or_else(|| rows_of_text(text, mode_of(flags), width))
 }
 
-/// Cumulative rows per block at one width, built once every block is exact.
-#[derive(Debug)]
-pub struct RowIndex {
-    pub(crate) width: u16,
-    /// `ends[i]`: rows from the first block's first line up to the end of block `i`.
-    pub(crate) ends: Vec<u64>,
-    /// Rows of the lines of the first block that lie below `first_line` (hidden).
-    pub(crate) base: u64,
-}
-
 /// What one `scan_block` call did.
 pub(crate) struct BlockScan {
     pub(crate) state: WidthState,
@@ -45,8 +35,19 @@ pub(crate) struct BlockScan {
 }
 
 /// The state remembered for `block` at `width`.
+///
+/// A block whose every line is told by its cell count is exact at once, from its resident table,
+/// and remembered like a scanned one.
 pub(crate) fn state_of(block: &Block, width: u16) -> Option<WidthState> {
-    lock(block.memo()).get(width)
+    super::row_map::note_state_of();
+    let mut memo = lock(block.memo());
+    if let Some(s) = memo.get(width) {
+        return Some(s);
+    }
+    let rows = block.rows_from_cells(width)?;
+    let state = WidthState::Exact { rows };
+    memo.put(width, state);
+    Some(state)
 }
 
 /// Whether `new` is further along than `old`.

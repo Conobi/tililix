@@ -33,7 +33,6 @@ pub type SelectionSpan = ((usize, usize), (usize, usize));
 pub type CellSpan = SelectionSpan;
 
 pub use locals::{FrameLocals, LOCAL_CLUSTER_BYTES_MAX, LOCAL_LINKS_MAX, LOCAL_LINK_BYTES_MAX};
-pub(crate) use numbers::live_row_of;
 pub use numbers::Viewport;
 pub use rows::{Built, Counts, FrameRows};
 pub use tail::{TailCount, TailStep, TAIL_LINES_MAX, TAIL_STEP_CELLS, TAIL_STEP_LINES};

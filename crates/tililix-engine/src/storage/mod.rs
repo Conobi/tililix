@@ -64,9 +64,10 @@ pub use history::{
 };
 pub use ids::{Gen, LineId, Pos, RowKey, RowUid};
 pub use line_api::{
-    BlockCache, LineBounds, LineCell, LineRead, LineResume, LineSource, LineWindow, LocateLimits,
-    LocateResume, Located, ReadLimits, RowCount, RowRef, RowSpan, ScreenLines, WidthProgress,
-    WidthStep, DEFAULT_CACHE_BYTES, MAX_READ_BYTES, MIN_CACHE_BYTES,
+    scan_block_calls, state_of_calls, BlockCache, BlockSpan, LineBounds, LineCell, LineCellRel,
+    LineRead, LineResume, LineSource, LineWindow, LocateLimits, LocateResume, Located, ReadLimits,
+    RowCount, RowGuess, RowIndex, RowRef, RowSpan, Rows, ScreenLines, SealedRows, WidthProgress,
+    WidthStep, DEFAULT_CACHE_BYTES, MAX_READ_BYTES, MIN_CACHE_BYTES, REFINE_MAX_BYTES,
 };
 pub use notice::{EventFlags, Notice, NoticeKind, NoticeQueue, NoticeRegion, NOTICE_QUEUE_MAX};
 pub use resize::{

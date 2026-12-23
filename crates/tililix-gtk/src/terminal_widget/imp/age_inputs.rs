@@ -44,19 +44,32 @@ impl super::TerminalWidget {
     }
 
     /// Scrolls the view and tells the cell-age tracker how far it really moved: the signed rows
-    /// the view moved after clamping (negative toward history, 0 when it could not move). Every
-    /// Tililix viewport scroll runs through here.
+    /// the view moved after clamping (negative toward history, 0 when it could not move). A
+    /// move measured with estimated counts is told as a jump instead, and the next frame's
+    /// offset replaces the scrollbar's. Every Tililix viewport scroll runs through here.
     pub(in crate::terminal_widget) fn scroll_viewport(&self, by: ViewScroll) -> i64 {
-        let moved = self
-            .with_terminal(LockSite::Other, |t| {
-                t.engine_mut().scroll_view_by(by).rows_moved
-            })
-            .unwrap_or(0);
-        self.note_viewport_move(moved);
-        self.age
-            .scrollbar_offset
-            .set(self.age.scrollbar_offset.get().saturating_add(moved));
+        let by = self
+            .with_terminal(LockSite::Other, |t| t.engine_mut().scroll_view_by(by))
+            .map(|s| (s.rows_moved, s.rows_moved_exact));
+        let (moved, exact) = by.unwrap_or((0, true));
+        if exact {
+            self.note_viewport_move(moved);
+            self.age
+                .scrollbar_offset
+                .set(self.age.scrollbar_offset.get().saturating_add(moved));
+        } else {
+            self.note_viewport_jump();
+        }
         moved
+    }
+
+    /// A viewport scroll moved the view by an unknown number of rows; the next snapshot copy
+    /// shows it as a teleport.
+    fn note_viewport_jump(&self) {
+        let generation = self.snapshot().generation();
+        let mut moves = self.age.viewport.get();
+        moves.note_jump(generation);
+        self.age.viewport.set(moves);
     }
 
     /// A viewport scroll moved the view by `delta` rows (see `scroll_viewport`); the next
@@ -73,7 +86,11 @@ impl super::TerminalWidget {
     /// to this frame), the viewport moves that snapshot shows and whether it shows a background
     /// reflow's re-laid rows. The writer's queue is read
     /// only while a paste may be in flight.
-    pub(super) fn frame_age_inputs(&self, now_us: i64, generation: u64) -> AgeInputs {
+    pub(in crate::terminal_widget) fn frame_age_inputs(
+        &self,
+        now_us: i64,
+        generation: u64,
+    ) -> AgeInputs {
         let paste = self.age.paste.get();
         let queued = if paste.active() {
             self.io
@@ -124,6 +141,13 @@ impl super::TerminalWidget {
     /// resolves on the moved frame.
     pub(in crate::terminal_widget) fn scroll_for_test(&self, rows: i32) {
         self.scroll_viewport(ViewScroll::Lines(rows));
+        self.refresh_snapshot_blocking();
+    }
+
+    /// Scrolls to the oldest row of the history in one move: a relative move walks at most 20,000
+    /// lines per call, so a long history needs `Top`.
+    pub(in crate::terminal_widget) fn scroll_to_top_for_test(&self) {
+        self.scroll_viewport(ViewScroll::Top);
         self.refresh_snapshot_blocking();
     }
 

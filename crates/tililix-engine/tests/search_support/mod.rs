@@ -52,8 +52,18 @@ impl ERig {
 
     /// `n` lines `line 000`, `line 001`, ... sealed as far as they can be.
     pub fn numbered_lines(rows: u16, cols: u16, n: usize) -> ERig {
+        ERig::numbered_lines_ending(rows, cols, n, "")
+    }
+
+    /// Like `numbered_lines`, each line ending in `tail` (a wide character makes the history need the
+    /// width scan: a line with no wide cell is counted from its cells).
+    pub fn numbered_lines_ending(rows: u16, cols: u16, n: usize, tail: &str) -> ERig {
         let mut v = ERig::new(rows, cols);
-        v.push_lines(n);
+        for _ in 0..n {
+            let i = v.next;
+            v.next += 1;
+            v.feed(format!("line {i:03}{tail}\r\n").as_bytes());
+        }
         v.settle();
         v.capture();
         v

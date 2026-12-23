@@ -31,7 +31,8 @@ pub struct LineFlags(u16);
 impl LineFlags {
     /// Every scalar is ASCII.
     pub const ASCII: LineFlags = LineFlags(0x0001);
-    /// Every cluster is a narrow scalar of width 1.
+    /// Every cluster is one narrow scalar of width 1 that nothing can join: no wide cell, no mark,
+    /// joiner or cluster, so the rows at any width are `ceil(cells / width)`.
     pub const SIMPLE_WIDTH: LineFlags = LineFlags(0x0002);
     /// At least one run carries a link.
     pub const HAS_LINK: LineFlags = LineFlags(0x0004);

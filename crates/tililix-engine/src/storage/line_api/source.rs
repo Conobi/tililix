@@ -2,12 +2,14 @@
 
 use std::ops::Range;
 
-use super::rows::{scan_block, state_of};
+use super::index::advance_view;
+use super::row_map::scan_counted;
+use super::rows::state_of;
 use super::screen_lines::ScreenLines;
 use super::space::LineSpace;
 use super::types::{
-    LineBounds, LineCell, LineRead, LineResume, LineWindow, LocateLimits, Located, ReadLimits,
-    RowCount, RowRef, RowSpan, WidthProgress, WidthStep,
+    LineBounds, LineCell, LineCellRel, LineRead, LineResume, LineWindow, LocateLimits, Located,
+    ReadLimits, RowCount, RowRef, RowSpan, WidthProgress, WidthStep,
 };
 use super::{BlockCache, LineSource};
 use crate::storage::block::WidthState;
@@ -17,7 +19,8 @@ use crate::storage::history::{BlockList, HistorySnapshot, ReadError};
 use crate::storage::ids::{LineId, Pos};
 use crate::sync::lock;
 
-/// Scans the blocks of `list` that are not exact at `width`, oldest first, within `step`.
+/// Scans the blocks of `list` that are not exact at `width`, oldest first, within `step`, keeping
+/// the result in the block memos only: for a view the shared index cannot serve.
 pub(crate) fn advance_blocks(
     list: &BlockList,
     codec: &dyn BlockCodec,
@@ -32,7 +35,7 @@ pub(crate) fn advance_blocks(
             Some(WidthState::Exact { .. }) => true,
             _ if budget == 0 => false,
             _ => {
-                let s = scan_block(&e.block, codec, cache, width, budget);
+                let s = scan_counted(&e.block, codec, cache, width, budget);
                 budget = budget.saturating_sub(s.scanned);
                 scanned = scanned.saturating_add(s.scanned);
                 matches!(s.state, WidthState::Exact { .. })
@@ -91,6 +94,21 @@ macro_rules! source_methods {
                 out: &mut Vec<LineCell>,
             ) -> Result<Located, ReadError> {
                 self.run(|s| s.locate(width, line, offsets, limits, cache, out))
+            }
+
+            /// [`locate`](Self::locate) with rows counted from the first row of `line` (across
+            /// the pieces that continue it); it never reads the row index, so it never answers
+            /// `NotReady`. Offsets and resuming work as in `locate`.
+            pub fn locate_in_line(
+                &self,
+                width: u16,
+                line: LineId,
+                offsets: &[usize],
+                limits: &LocateLimits,
+                cache: &mut BlockCache,
+                out: &mut Vec<LineCellRel>,
+            ) -> Result<Located, ReadError> {
+                self.run(|s| s.locate_in_line(width, line, offsets, limits, cache, out))
             }
 
             /// See [`LineSource::rows_of_lines`].
@@ -277,6 +295,7 @@ impl HistorySnapshot {
             mem: &[],
             codec: &*self.0.codec,
             index: &view.index,
+            view_id: view.id,
         };
         f(&space)
     }
@@ -301,7 +320,7 @@ impl HistorySnapshot {
             };
         };
         let mut cache = lock(&self.0.cache);
-        advance_blocks(&view.list, &*self.0.codec, &mut cache, width, step)
+        advance_view(&view, &*self.0.codec, &mut cache, width, step, false)
     }
 }
 

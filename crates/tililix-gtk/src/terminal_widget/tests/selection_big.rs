@@ -20,7 +20,7 @@ fn copying_a_selection_of_a_hundred_thousand_rows_delivers_all_of_it() {
     // The drag of `a_drag_from_history_to_the_screen_copies_every_row`, from the top of the
     // history down past the grid; the far overshoot makes each auto-scroll step about a
     // thousand rows, so the whole history scrolls by in seconds.
-    term.imp().scroll_for_test(-1_000_000);
+    term.imp().scroll_to_top_for_test();
     let (x, y) = cell_point(&term, 0, 0);
     term.imp().on_press(gdk4::BUTTON_PRIMARY, 1, x, y, NONE);
     let (_, bottom) = term

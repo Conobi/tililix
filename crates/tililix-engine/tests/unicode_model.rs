@@ -2,7 +2,9 @@
 //! iterator streams, so equality checks that the two paths of the same rule agree.
 
 use proptest::prelude::*;
-use tililix_engine::unicode::{clusters, is_simple_width, str_width, ClusterLimits, WidthMode};
+use tililix_engine::unicode::{
+    clusters, is_lone_narrow, is_simple_width, str_width, ClusterLimits, WidthMode,
+};
 
 #[path = "support/mini_printer.rs"]
 mod mini_printer;
@@ -131,6 +133,36 @@ fn assert_invariants(text: &str, mode: WidthMode, limits: ClusterLimits) {
     }
 }
 
+/// Every scalar that `is_lone_narrow` accepts is one cell and joins nothing: beside each of a spread
+/// of lone neighbours, on either side, in both modes, it stays its own one-cell cluster.
+#[test]
+fn every_lone_narrow_scalar_joins_nothing() {
+    let neighbours = [
+        'a',
+        ' ',
+        '\u{A0}',
+        '\u{FF}',
+        '\u{23CE}',
+        '\u{3A9}',
+        '\u{2500}',
+        '\u{1D11E}',
+    ];
+    for c in (0..=0x10_FFFF_u32)
+        .filter_map(char::from_u32)
+        .filter(|&c| is_lone_narrow(c))
+    {
+        for n in neighbours {
+            for text in [format!("{c}{n}"), format!("{n}{c}"), format!("{c}{c}")] {
+                for mode in [WidthMode::Grapheme, WidthMode::Legacy] {
+                    let got: Vec<(&str, u8)> = clusters(&text, mode, STORAGE).collect();
+                    assert_eq!(got.len(), 2, "{text:?} {mode:?}");
+                    assert!(got.iter().all(|&(_, w)| w == 1), "{text:?} {mode:?}");
+                }
+            }
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(10_000))]
 
@@ -168,9 +200,16 @@ proptest! {
     }
 
     #[test]
-    fn is_simple_width_means_every_scalar_is_in_the_simple_set(text in any_text()) {
-        let expected = text.chars().all(|c| matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'));
-        prop_assert_eq!(is_simple_width(&text), expected);
+    fn lone_narrow_text_is_one_cell_per_scalar_in_both_modes(
+        scalars in proptest::collection::vec(any::<char>(), 0..24),
+    ) {
+        let text: String = scalars.into_iter().filter(|&c| is_lone_narrow(c)).collect();
+        prop_assert!(is_simple_width(&text));
+        for mode in [WidthMode::Grapheme, WidthMode::Legacy] {
+            let got: Vec<(&str, u8)> = clusters(&text, mode, STORAGE).collect();
+            prop_assert_eq!(got.len(), text.chars().count(), "{:?}", text);
+            prop_assert!(got.iter().all(|&(_, w)| w == 1), "{:?}", text);
+        }
     }
 
     #[test]

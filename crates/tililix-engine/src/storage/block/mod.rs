@@ -36,11 +36,23 @@ pub struct Block {
     kind: BlockKind,
     cells: Box<[u32]>,
     flags: Box<[LineFlags]>,
+    /// Lines without `SIMPLE_WIDTH`, counted once at construction: zero means the cells alone give the
+    /// block's rows at any width, so no text is read and no scan is needed.
+    walk_lines: u32,
     text_bytes: u64,
     raw_len: usize,
     data: Box<[u8]>,
     packed: bool,
     memo: Arc<Mutex<WidthMemo>>,
+}
+
+/// Lines of `flags` that are not `SIMPLE_WIDTH`.
+fn count_walk_lines(flags: &[LineFlags]) -> u32 {
+    let n = flags
+        .iter()
+        .filter(|f| !f.has(LineFlags::SIMPLE_WIDTH))
+        .count();
+    u32::try_from(n).unwrap_or(u32::MAX)
 }
 
 impl Block {
@@ -58,9 +70,11 @@ impl Block {
         flags: Vec<LineFlags>,
         text_bytes: u64,
     ) -> Block {
+        let walk_lines = count_walk_lines(&flags);
         Block {
             kind: BlockKind::Ordinary,
             raw_len: payload.len(),
+            walk_lines,
             cells: cells.into_boxed_slice(),
             flags: flags.into_boxed_slice(),
             text_bytes,
@@ -85,6 +99,17 @@ impl Block {
     /// Flags of line `i`.
     pub fn flags(&self, i: usize) -> Option<LineFlags> {
         self.flags.get(i).copied()
+    }
+    /// Rows the block takes at `width` when its cell counts alone tell, i.e. every line is `SIMPLE_WIDTH`
+    /// (no wide cell, nothing that joins): `None` when some line's text has to be walked. Reads the
+    /// resident table only, never the payload.
+    pub fn rows_from_cells(&self, width: u16) -> Option<u32> {
+        (self.walk_lines == 0).then(|| {
+            let w = u32::from(width.max(1));
+            self.cells.iter().fold(0_u32, |rows, &c| {
+                rows.saturating_add(if c <= w { 1 } else { c.div_ceil(w) })
+            })
+        })
     }
     /// Total text bytes the payload must hold.
     pub fn text_bytes(&self) -> u64 {
@@ -126,6 +151,7 @@ impl Block {
             kind: self.kind,
             cells: self.cells.clone(),
             flags: self.flags.clone(),
+            walk_lines: self.walk_lines,
             text_bytes: self.text_bytes,
             raw_len: self.raw_len,
             data: out.into_boxed_slice(),
@@ -152,6 +178,7 @@ impl Block {
             kind: self.kind,
             cells: self.cells.clone(),
             flags: self.flags.clone(),
+            walk_lines: self.walk_lines,
             text_bytes: self.text_bytes.saturating_add(1),
             raw_len: self.raw_len,
             data: self.data.clone(),

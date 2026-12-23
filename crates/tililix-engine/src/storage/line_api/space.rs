@@ -4,15 +4,17 @@
 
 use std::ops::Range;
 
-use super::rows::{mode_of, rows_of_line, scan_block, state_of, RowIndex};
-use super::types::{RowCount, RowSpan};
+use super::index::IndexedRows;
+use super::row_map::SealedRows;
+use super::rows::{mode_of, rows_of_line};
+use super::types::{RowCount, RowSpan, WidthStep};
 use super::BlockCache;
-use crate::storage::block::{DecodedBlock, LineFlags, WidthState};
+use crate::storage::block::{DecodedBlock, LineFlags};
 use crate::storage::codec::BlockCodec;
 use crate::storage::freeze::id_of;
 use crate::storage::history::{BlockList, Entry, ReadError};
 use crate::storage::wrap::Wrapped;
-use crate::sync::{lock, Arc, Mutex};
+use crate::sync::Arc;
 use crate::unicode::WidthMode;
 
 /// Scan work a position query may spend finishing the width scan before it answers `NotReady`.
@@ -90,7 +92,10 @@ pub(crate) struct LineSpace<'a> {
     pub(crate) mem_first: u64,
     pub(crate) mem: &'a [LineText],
     pub(crate) codec: &'a dyn BlockCodec,
-    pub(crate) index: &'a Mutex<Option<Arc<RowIndex>>>,
+    pub(crate) index: &'a super::RowIndex,
+    /// Id of the published view the sealed blocks come from; an index synced to a newer view
+    /// answers this one privately.
+    pub(crate) view_id: u64,
 }
 
 impl<'a> LineSpace<'a> {
@@ -100,7 +105,7 @@ impl<'a> LineSpace<'a> {
             .saturating_add(u64::try_from(self.mem.len()).unwrap_or(u64::MAX))
     }
 
-    fn corrupt(e: &Entry) -> ReadError {
+    pub(crate) fn corrupt(e: &Entry) -> ReadError {
         ReadError::Corrupt {
             first_line: id_of(e.start),
             end_line: id_of(e.end()),
@@ -188,63 +193,42 @@ impl<'a> LineSpace<'a> {
             .is_some_and(|f| f.has(LineFlags::CONTINUES)))
     }
 
-    /// The row index at `width`, scanning inline for at most [`INLINE_SCAN_BYTES`] when `scan`;
-    /// `NotReady` while a block is not exact.
-    pub(crate) fn index(
+    /// Rows of the sealed part once every block is counted at `width`: scans inline for at most
+    /// [`INLINE_SCAN_BYTES`] when `scan` and the count is short; `NotReady` while a block is not
+    /// exact. The scan never changes the index's width.
+    pub(crate) fn exact_sealed(
         &self,
         width: u16,
         cache: &mut BlockCache,
         scan: bool,
-    ) -> Result<Arc<RowIndex>, ReadError> {
-        let width = width.max(1);
-        let mut slot = lock(self.index);
-        if let Some(ix) = slot.as_ref() {
-            if ix.width == width && ix.ends.len() == self.list.len() {
-                return Ok(Arc::clone(ix));
-            }
-        }
-        let mut ends: Vec<u64> = Vec::new();
-        ends.try_reserve_exact(self.list.len())
-            .map_err(|_| ReadError::NotReady)?;
-        let (mut total, mut inline) = (0_u64, if scan { INLINE_SCAN_BYTES } else { 0 });
-        for e in self.list.iter() {
-            let mut state = state_of(&e.block, width);
-            if !matches!(state, Some(WidthState::Exact { .. })) && inline > 0 {
-                let s = scan_block(&e.block, self.codec, cache, width, inline);
-                inline = inline.saturating_sub(s.scanned);
-                state = Some(s.state);
-            }
-            let Some(WidthState::Exact { rows }) = state else {
-                return Err(ReadError::NotReady);
+    ) -> Result<u64, ReadError> {
+        let ix = IndexedRows::new(self);
+        let mut t = ix.sealed_rows(width, cache)?;
+        if !t.exact && scan {
+            let step = WidthStep {
+                max_scan_bytes: INLINE_SCAN_BYTES,
             };
-            total = total.saturating_add(u64::from(rows));
-            ends.push(total);
+            self.index.advance(
+                self.list,
+                self.view_id,
+                self.first,
+                self.codec,
+                cache,
+                width,
+                step,
+                false,
+            );
+            t = ix.sealed_rows(width, cache)?;
         }
-        let mut base = 0_u64;
-        if let Some(e) = self.list.first() {
-            let hidden = usize::try_from(self.first.saturating_sub(e.start)).unwrap_or(0);
-            if hidden > 0 {
-                let d = cache
-                    .get(&e.block, self.codec)
-                    .map_err(|_| Self::corrupt(e))?;
-                for i in 0..hidden {
-                    base = base
-                        .saturating_add(u64::from(d.line(i).map_or(1, |l| view_rows(&l, width))));
-                }
-            }
+        if t.exact {
+            Ok(t.rows)
+        } else {
+            Err(ReadError::NotReady)
         }
-        let ix = Arc::new(RowIndex { width, ends, base });
-        *slot = Some(Arc::clone(&ix));
-        Ok(ix)
-    }
-
-    /// Rows of the sealed part.
-    fn sealed_rows(ix: &RowIndex) -> u64 {
-        ix.ends.last().copied().unwrap_or(0).saturating_sub(ix.base)
     }
 
     /// Rows of the lines of `entry` before local line `k`, at `width`.
-    fn rows_before(
+    pub(crate) fn rows_before(
         &self,
         entry: &Entry,
         k: usize,
@@ -272,31 +256,23 @@ impl<'a> LineSpace<'a> {
         Ok(rows)
     }
 
-    /// Row (relative to `first`) of the first row of line `id`; the line must be in range.
+    /// Row (relative to `first`) of the first row of line `id`, which must be in range;
+    /// `sealed` is [`exact_sealed`](Self::exact_sealed).
     pub(crate) fn first_row_of(
         &self,
         id: u64,
-        ix: &RowIndex,
+        sealed: u64,
         width: u16,
         cache: &mut BlockCache,
     ) -> Result<u64, ReadError> {
         if id < self.sealed_end {
-            let Some(b) = self.list.find(id) else {
-                return Ok(0);
+            let pos = crate::storage::ids::Pos {
+                line: id_of(id),
+                off: 0,
             };
-            let Some(entry) = self.list.get(b) else {
-                return Ok(0);
-            };
-            let before = if b == 0 {
-                0
-            } else {
-                ix.ends.get(b.saturating_sub(1)).copied().unwrap_or(0)
-            };
-            let k = usize::try_from(id.saturating_sub(entry.start)).unwrap_or(0);
-            let inside = self.rows_before(entry, k, width, cache)?;
-            return Ok(before.saturating_add(inside).saturating_sub(ix.base));
+            return Ok(IndexedRows::new(self).row_of_pos(width, pos, cache)?.rows);
         }
-        let mut row = Self::sealed_rows(ix);
+        let mut row = sealed;
         let upto = usize::try_from(id.saturating_sub(self.mem_first)).unwrap_or(usize::MAX);
         for l in self.mem.iter().take(upto) {
             row = row.saturating_add(u64::from(Got::Mem(l).rows(width)));
@@ -315,8 +291,8 @@ impl<'a> LineSpace<'a> {
         if from < self.first || from >= self.end() || to <= from {
             return Ok(RowSpan::PRUNED);
         }
-        let ix = self.index(width, cache, true)?;
-        let first_row = self.first_row_of(from, &ix, width, cache)?;
+        let sealed = self.exact_sealed(width, cache, true)?;
+        let first_row = self.first_row_of(from, sealed, width, cache)?;
         let mut rows = 0_u64;
         for id in from..to {
             let Some(g) = self.line_free(id, cache)? else {
@@ -341,21 +317,11 @@ impl<'a> LineSpace<'a> {
             .iter()
             .map(|l| u64::from(Got::Mem(l).rows(width)))
             .sum();
-        if let Ok(ix) = self.index(width, cache, false) {
-            return Ok(RowCount {
-                rows: Self::sealed_rows(&ix).saturating_add(mem),
-                exact: true,
-            });
-        }
-        let mut rows = mem;
-        for e in self.list.iter() {
-            rows = rows.saturating_add(match state_of(&e.block, width.max(1)) {
-                Some(WidthState::Exact { rows }) => u64::from(rows),
-                Some(WidthState::Partial { rows_so_far, .. }) => u64::from(rows_so_far),
-                None => u64::try_from(e.block.line_count()).unwrap_or(0),
-            });
-        }
-        Ok(RowCount { rows, exact: false })
+        let sealed = IndexedRows::new(self).sealed_rows(width, cache)?;
+        Ok(RowCount {
+            rows: sealed.rows.saturating_add(mem),
+            exact: sealed.exact,
+        })
     }
 }
 

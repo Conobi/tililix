@@ -164,8 +164,18 @@ fn str_width_measures_only_the_first_cluster() {
 }
 
 #[test]
-fn is_simple_width_accepts_only_printable_ascii_and_latin_1() {
-    for yes in ["", "abc é", "aé", "\u{A0}", "\u{FF}", " ~"] {
+fn is_simple_width_accepts_only_lone_one_cell_scalars() {
+    for yes in [
+        "",
+        "abc é",
+        "aé",
+        "\u{A0}",
+        "\u{FF}",
+        " ~",
+        "\u{100}",
+        "\u{23CE}",
+        "\u{2500}\u{3A9}\u{44F}",
+    ] {
         assert!(is_simple_width(yes), "{yes:?}");
     }
     for no in [
@@ -175,8 +185,12 @@ fn is_simple_width_accepts_only_printable_ascii_and_latin_1() {
         "\u{7F}",
         "a\tb",
         "a\nb",
-        "\u{100}",
         "\u{1F600}",
+        "\u{1100}",
+        "\u{1F1FA}",
+        "\u{94D}",
+        "\u{200D}",
+        "\u{FE0F}",
         "\u{200B}",
     ] {
         assert!(!is_simple_width(no), "{no:?}");

@@ -108,8 +108,8 @@ fn a_long_latin_line_is_counted_without_reading_it() {
 #[test]
 fn width_progress_inside_a_one_mib_line_resumes() {
     let mut rig = Rig::new(4, 80).small_blocks(2);
-    // Not Latin: a line of plain Latin is counted from its cells, without a scan.
-    rig.line(&"\u{436}".repeat(500_000));
+    // Wide text: a line with no wide cell is counted from its cells, without a scan.
+    rig.line(&"\u{4e2d}".repeat(300_000));
     rig.lines(4, "t");
     rig.s.settle(&rig.t);
     let snap = rig.s.history();
@@ -169,4 +169,52 @@ fn a_corrupt_block_counts_one_row_per_line_and_does_not_stop_the_scan() {
         snap.line(id_at(first + 15)).unwrap().is_some(),
         "the neighbour still reads"
     );
+}
+
+/// Catches: a block of lines with no wide cell waiting for the width scan: its rows come from the
+/// resident cell counts, so the total is exact at once, at any width, with nothing scanned.
+#[test]
+fn a_history_of_narrow_non_ascii_lines_is_exact_before_any_scan() {
+    let mut rig = Rig::new(4, 30).small_blocks(4);
+    for i in 0..200 {
+        rig.line(&format!("{i:03} {}", "\u{23ce}".repeat(400)));
+    }
+    rig.s.settle(&rig.t);
+    let snap = rig.s.history();
+    for width in [1u16, 7, 30, 80, 250, 400, 401, 1000] {
+        let got = snap
+            .total_rows(width, &mut BlockCache::new(DEFAULT_CACHE_BYTES))
+            .unwrap();
+        assert!(got.exact, "width {width}");
+        assert_eq!(got.rows, reference_total(&snap, width), "width {width}");
+        let p = snap.advance_widths(
+            width,
+            WidthStep {
+                max_scan_bytes: 16 * 1024,
+            },
+        );
+        assert_eq!(p.scanned_bytes, 0, "width {width}");
+        assert_eq!(p.blocks_done, p.blocks_total, "width {width}");
+    }
+}
+
+/// Catches: a wide cell sliding under the cell-count rule: such a block still waits for its scan.
+#[test]
+fn a_history_with_wide_cells_still_waits_for_the_scan() {
+    let mut rig = Rig::new(4, 30).small_blocks(4);
+    for i in 0..200 {
+        rig.line(&format!("{i:03} \u{4e2d}{}", "\u{23ce}".repeat(400)));
+    }
+    rig.s.settle(&rig.t);
+    let snap = rig.s.history();
+    let got = snap
+        .total_rows(37, &mut BlockCache::new(DEFAULT_CACHE_BYTES))
+        .unwrap();
+    assert!(!got.exact);
+    converge(&snap, 37, 4096);
+    let got = snap
+        .total_rows(37, &mut BlockCache::new(DEFAULT_CACHE_BYTES))
+        .unwrap();
+    assert!(got.exact);
+    assert_eq!(got.rows, reference_total(&snap, 37));
 }

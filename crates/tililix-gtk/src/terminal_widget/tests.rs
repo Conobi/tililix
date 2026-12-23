@@ -10,6 +10,7 @@ mod animation;
 mod clipboard;
 mod input;
 mod maintain;
+mod scrollbar_estimates;
 mod search;
 mod selection_big;
 

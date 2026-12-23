@@ -12,6 +12,7 @@ use crate::storage::cell::{Cell, Semantic, Wide};
 use crate::storage::grid::{Row, RowFlags, RowPrompt};
 use crate::storage::style::{CoreKey, StyleId};
 use crate::storage::tables::Tables;
+use crate::unicode::is_lone_narrow;
 
 /// Most payload bytes one plain scalar can add: four of text and two five-byte varints of a style run.
 const RUN_CELL_BYTES: usize = 14;
@@ -669,10 +670,7 @@ impl OpenTail {
                     if cells == 2 && refused {
                         pad_wide(self.writer.text_mut(), c);
                     }
-                    (
-                        ascii,
-                        cells == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'),
-                    )
+                    (ascii, cells == 1 && is_lone_narrow(c))
                 }
                 None => {
                     self.writer.text_mut().push(b' ');

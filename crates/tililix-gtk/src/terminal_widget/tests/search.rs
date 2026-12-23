@@ -1420,10 +1420,12 @@ fn a_match_deep_in_a_huge_line_places_over_several_turns() {
         .imp()
         .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("the terminal");
-    let match_row = (80 * 6_000 / cols) as u64;
+    // Row counts of the open tail are estimates, so the view is judged by its anchor: the line
+    // it hangs from is the deep line, past the rows its cells need.
     let on_deep_match = || {
-        let (_, offset, len) = term.imp().viewport_for_test();
-        (offset..offset + len).contains(&match_row)
+        term.imp().refresh_snapshot_blocking();
+        let top = term.imp().snapshot().frame().viewport().top;
+        top.is_some_and(|p| p.off as usize >= cols * 5_000)
     };
     assert!(!on_deep_match());
     assert!(term.find_nav(Nav::Next));

@@ -19,7 +19,7 @@ use tililix_core::search::progress::{Progress, Tracker};
 use tililix_core::search::schedule::SLICE_TARGET;
 use tililix_core::search::store::{DecodeError, LineId, ROW_PRUNED};
 use tililix_core::search::HISTORY_CAP;
-use tililix_engine::storage::{ReadError, RowSpan, ScreenKey, WidthStep};
+use tililix_engine::storage::{Pos, ReadError, RowSpan, ScreenKey, SealedRows};
 
 use super::run::Run;
 use super::source::eid;
@@ -29,9 +29,6 @@ use crate::shared::{HistoryGuard, TerminalShared};
 
 /// Time before a marks pass whose row counts were not ready asks again.
 const MARKS_RETRY: Duration = Duration::from_millis(50);
-
-/// Bytes of text one width-scan step of a marks pass covers.
-const WIDTH_STEP_BYTES: usize = 256 * 1024;
 
 /// The state of the current needle.
 pub(super) struct Search {
@@ -135,6 +132,8 @@ pub(super) struct MarksJob {
     version: u64,
     matches: usize,
     slice: usize,
+    /// Some rows are lower bounds: the width scan has not finished.
+    estimated: bool,
 }
 
 impl Run<'_> {
@@ -143,6 +142,7 @@ impl Run<'_> {
         self.search = Some(Search::new(generation, &needle.to_ascii_lowercase()));
         self.marks = None;
         self.marks_done = None;
+        self.marks_estimated = None;
         self.alt_key = None;
         self.poked = true; // a turn reads the alternate screen, if it is up
         self.restart_scan();
@@ -153,6 +153,7 @@ impl Run<'_> {
         self.search = None;
         self.marks = None;
         self.marks_done = None;
+        self.marks_estimated = None;
     }
 
     /// Scans again from the newest chunk: a new epoch of the same needle.
@@ -466,12 +467,7 @@ impl Run<'_> {
         let content = self.content;
         let behind = self.holding();
         let alt = self.alt_screen;
-        let unread = unread_ranges(
-            self.store.gap(),
-            self.held_end(),
-            self.store.tail(),
-            behind,
-        );
+        let unread = unread_ranges(self.store.gap(), self.held_end(), self.store.tail(), behind);
         let screen = if alt {
             ScreenKey::Alternate
         } else {
@@ -580,6 +576,23 @@ impl Run<'_> {
         Some(stable.max(spaced))
     }
 
+    /// The last pass ran on estimated rows for this needle and width, and the width scan is still
+    /// running: another pass now would read the same estimates.
+    pub(super) fn awaiting_counts(&self) -> bool {
+        let Some(s) = self.search.as_ref() else {
+            return false;
+        };
+        self.marks_estimated == Some((s.version, u64::from(self.cols)))
+            && self
+                .ctx
+                .shared
+                .with_terminal(LockSite::Other, |t| {
+                    t.work_remaining()
+                        .contains(tililix_engine::storage::batch::WorkRemaining::WIDTHS)
+                })
+                .unwrap_or(false)
+    }
+
     /// Starts a marks pass over the lines holding matches.
     pub(super) fn begin_marks(&mut self) {
         let Some(s) = self.search.as_ref() else {
@@ -595,6 +608,7 @@ impl Run<'_> {
             version: s.version,
             matches: s.set.len(),
             slice: 256,
+            estimated: false,
         });
         self.marks_retry = None;
         self.last_marks = Some(Instant::now());
@@ -628,23 +642,16 @@ impl Run<'_> {
         };
         let sealed_end = snapshot.sealed_end();
         job.base = snapshot.first_line().get();
-        // Row counts at this width come from scanning the blocks once; the pass scans them
-        // itself, a bounded step at a time, rather than wait for the idle timer.
-        loop {
-            if matches!(snapshot.total_rows(width, &mut self.cache), Ok(rc) if rc.exact) {
-                break;
-            }
-            if !keep_going() || epoch.current() != seen {
+        // Rows come from the row index at once: estimates (lower bounds) while the width scan
+        // is behind, which the strip shows like the thumb; the pass runs again until they are exact.
+        let sealed = match snapshot.sealed_rows(width, &mut self.cache) {
+            Ok(r) => r,
+            Err(_) => {
                 self.marks_retry = Some(Instant::now() + MARKS_RETRY);
                 return false;
             }
-            snapshot.advance_widths(
-                width,
-                WidthStep {
-                    max_scan_bytes: WIDTH_STEP_BYTES,
-                },
-            );
-        }
+        };
+        job.estimated = !sealed.exact;
         let mem = shared.with_terminal(LockSite::Other, |t| {
             let set = t.engine().screens();
             set.get(ScreenKey::Primary)
@@ -663,21 +670,33 @@ impl Run<'_> {
             for i in job.at..end {
                 let id = eid(job.lines[i]);
                 let next = id.saturating_add(1);
-                let got = if id < sealed_end {
-                    snapshot.rows_of_lines(width, id..next, &mut self.cache)
-                } else if let Some(m) = &mem {
-                    m.rows_of_lines(width, id..next, &mut self.cache)
-                } else {
-                    Err(ReadError::NotReady)
-                };
-                job.rows[i] = match got {
-                    Ok(s) if s != RowSpan::PRUNED => s.first_row,
-                    Err(ReadError::NotReady) => {
-                        // Widths moved under the pass: next turn.
-                        self.marks_retry = Some(Instant::now() + MARKS_RETRY);
-                        return false;
+                job.rows[i] = if id < sealed_end {
+                    let at = Pos { line: id, off: 0 };
+                    match snapshot.row_of_pos(width, at, &mut self.cache) {
+                        Ok(r) if id >= snapshot.first_line() => r.rows,
+                        Ok(_) => ROW_PRUNED,
+                        Err(ReadError::NotSealed { .. }) => ROW_PRUNED,
+                        Err(_) => {
+                            self.marks_retry = Some(Instant::now() + MARKS_RETRY);
+                            return false;
+                        }
                     }
-                    _ => ROW_PRUNED,
+                } else if let Some(m) = &mem {
+                    match m.rows_of_lines(width, id..next, &mut self.cache) {
+                        Ok(s) if s != RowSpan::PRUNED => s.first_row,
+                        Err(ReadError::NotReady) => {
+                            // The tail's rows are counted after the sealed part's: one row per
+                            // line is the lower bound until those are in.
+                            job.estimated = true;
+                            sealed
+                                .rows
+                                .saturating_add(id.get().saturating_sub(sealed_end.get()))
+                        }
+                        _ => ROW_PRUNED,
+                    }
+                } else {
+                    self.marks_retry = Some(Instant::now() + MARKS_RETRY);
+                    return false;
                 };
             }
             let took = began.elapsed().max(Duration::from_nanos(1));
@@ -704,7 +723,12 @@ impl Run<'_> {
             .copied()
             .filter(|&r| r != ROW_PRUNED)
             .collect();
-        self.marks_done = Some((job.version, job.layout_generation));
+        if job.estimated {
+            self.marks_estimated = Some((job.version, job.layout_generation));
+        } else {
+            self.marks_done = Some((job.version, job.layout_generation));
+            self.marks_estimated = None;
+        }
         (self.ctx.post)(Event::Marks(MarksUpdate {
             generation: s.generation,
             rows: rows.into(),

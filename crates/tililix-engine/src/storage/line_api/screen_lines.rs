@@ -36,6 +36,7 @@ impl ScreenLines {
             mem: &self.mem,
             codec: &*self.codec,
             index: &self.view.index,
+            view_id: self.view.id,
         }
     }
 
@@ -68,7 +69,7 @@ impl ScreenLines {
         step: WidthStep,
         cache: &mut BlockCache,
     ) -> WidthProgress {
-        super::source::advance_blocks(&self.view.list, &*self.codec, cache, width, step)
+        super::advance_view(&self.view, &*self.codec, cache, width, step, false)
     }
 }
 

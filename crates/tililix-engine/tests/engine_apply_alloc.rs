@@ -63,7 +63,7 @@ fn classes_allocate_nothing_after_warm_up() {
     }
 }
 
-/// The first wheel tick builds the view state, and the first read of sealed history fills the block cache; later
+/// The first wheel tick builds the view state, and the first read of sealed history builds the view state (a jump to the top decodes no block: it moves on estimates); later
 /// ticks (up, down, by pages, to either end) allocate a few small blocks and never the cache again.
 fn the_wheel_allocates_its_cache_once() {
     for sealed in [false, true] {
@@ -113,8 +113,8 @@ fn the_wheel_allocates_its_cache_once() {
             "sealed={sealed}: the first wheel builds the view state"
         );
         assert!(
-            !sealed || first_bytes >= 64 << 10,
-            "sealed: the first read of sealed history fills the block cache ({first_bytes} bytes)"
+            !sealed || first_bytes >= 4 << 10,
+            "sealed: the first read of sealed history builds the view state (a jump to the top decodes no block: it moves on estimates) ({first_bytes} bytes)"
         );
         // Later ticks allocate a few small blocks (the stored line's text, the anchor slot), never the cache
         // again and nothing that grows with the history.
@@ -134,6 +134,16 @@ fn the_wheel_allocates_its_cache_once() {
             let at = dhat::HeapStats::get();
             e.scroll_view(by);
             let now = dhat::HeapStats::get();
+            // A jump to the top reads the tail counter and the totals as well: it may allocate
+            // more than a tick, still a constant, never something that grows with the history.
+            if matches!(by, ViewScroll::Top) {
+                assert!(
+                    now.total_bytes - at.total_bytes <= 64 << 10,
+                    "sealed={sealed}: a jump to the top allocated {} bytes",
+                    now.total_bytes - at.total_bytes
+                );
+                continue;
+            }
             worst_blocks = worst_blocks.max(now.total_blocks - at.total_blocks);
             worst_bytes = worst_bytes.max(now.total_bytes - at.total_bytes);
         }

@@ -108,6 +108,9 @@ pub(super) struct Run<'a> {
     pub(super) scan_blocked: bool,
     pub(super) marks: Option<MarksJob>,
     pub(super) marks_done: Option<(u64, u64)>,
+    /// `(version, width)` of the last pass whose rows were estimates: it runs again only once
+    /// the width scan has finished, not on every interval.
+    pub(super) marks_estimated: Option<(u64, u64)>,
     /// A marks pass whose row counts were not ready waits until then.
     pub(super) marks_retry: Option<Instant>,
     pub(super) last_marks: Option<Instant>,
@@ -172,6 +175,7 @@ impl<'a> Run<'a> {
             scan_blocked: false,
             marks: None,
             marks_done: None,
+            marks_estimated: None,
             marks_retry: None,
             last_marks: None,
         }

@@ -2,10 +2,16 @@
 
 use super::tail::{TailCount, TAIL_STEP_LINES};
 use crate::readers::frame::Frame;
-use crate::storage::{HistorySnapshot, LineId, Pos, ReadError, Screen, ViewTop, ROWS_ABOVE_CAP};
+use crate::storage::{
+    HistorySnapshot, LineId, Pos, ReadError, Screen, SealedRows, ViewTop, ROWS_ABOVE_CAP,
+};
 
 /// What the scrollbar shows. `base` is the first kept line the numbers count from: a number is
 /// meaningful only against the same `base`.
+///
+/// While `exact` is false `total` and `offset` come from estimates that counting corrects later;
+/// the text a frame shows never depends on them. Equal `top`, `width` and `base` mean the same
+/// text, whatever `total` and `offset` say.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Viewport {
     /// Rows of the whole history and the grid; a lower bound while `exact` is false.
@@ -20,9 +26,22 @@ pub struct Viewport {
     pub base: LineId,
     /// The width the rows were counted at.
     pub width: u16,
+    /// The anchor's resolved place; `None` when the view follows the live rows.
+    pub top: Option<Pos>,
 }
 
 impl Viewport {
+    /// Both views show the same text: an anchored view with equal `top`, `width` and `base`, or
+    /// identical numbers (a live view's text moves with them). A correction of the estimates
+    /// (`total`, `offset`, `exact`) alone never changes the text of an anchored view.
+    pub fn shows_same_text(&self, other: &Viewport) -> bool {
+        match (self.top, other.top) {
+            (Some(a), Some(b)) => a == b && self.width == other.width && self.base == other.base,
+            (None, None) => self == other,
+            _ => false,
+        }
+    }
+
     /// What a frame that never captured reports.
     pub const EMPTY: Viewport = Viewport {
         total: 0,
@@ -31,6 +50,7 @@ impl Viewport {
         exact: true,
         base: LineId::ORIGIN,
         width: 0,
+        top: None,
     };
 }
 
@@ -55,7 +75,6 @@ pub(crate) struct NumbersKey {
 pub(in crate::readers) struct Work {
     snapshot: Option<HistorySnapshot>,
     first_line: LineId,
-    frozen_end: u64,
     width: u16,
     window: u64,
     grid_rows: u64,
@@ -156,7 +175,6 @@ impl Frame {
             n.work = Some(Work {
                 snapshot: None,
                 first_line: f.first_line(),
-                frozen_end: f.frozen_end().get(),
                 width: size.cols,
                 window: u64::from(window),
                 grid_rows: u64::from(size.rows),
@@ -210,13 +228,15 @@ impl Frame {
         n.work = Some(Work {
             snapshot,
             first_line: hs.first_line,
-            frozen_end: hs.frozen_end.get(),
             width,
             window: u64::from(window),
             grid_rows: u64::from(size.rows),
             pending: u64::try_from(pending).unwrap_or(u64::MAX),
             open_rows: u64::from(open_cells).div_ceil(cols),
-            tail_rows: n.tail.rows(),
+            tail_rows: n
+                .tail
+                .rows()
+                .saturating_add(hs.frozen_end.get().saturating_sub(n.tail.counted_end())),
             tail_complete: n.tail.is_complete(),
             tail_capped: n.tail.is_capped(),
             top: top_pos,
@@ -240,7 +260,7 @@ impl Frame {
         let mut sealed_rows = 0_u64;
         if let Some(snap) = &w.snapshot {
             self.view.numbers.reads = self.view.numbers.reads.saturating_add(1);
-            match snap.total_rows(w.width, &mut self.view.cache) {
+            match snap.sealed_rows(w.width, &mut self.view.cache) {
                 Ok(rc) => {
                     sealed_rows = rc.rows;
                     if !rc.exact {
@@ -264,20 +284,22 @@ impl Frame {
         let base = w.first_line;
         let mut offset = total.saturating_sub(w.window);
         if let Some(top) = w.top {
+            // The numbers last shown, else one row per line above: a lower bound that is never
+            // the top of the history for a view far below it.
+            let lines_above = top.line.get().saturating_sub(base.get());
             if top.line.get() < w.sealed_end {
                 let read = w
                     .snapshot
                     .as_ref()
-                    .map(|s| s.row_of(w.width, top, &mut self.view.cache));
+                    .map(|s| s.row_of_pos(w.width, top, &mut self.view.cache));
                 match read {
-                    Some(Ok(r)) => offset = r.row,
+                    Some(Ok(r)) => offset = r.rows,
                     _ => {
                         exact = false;
                         retry = true;
-                        offset = match kept {
-                            Some(v) if v.base == base => v.offset,
-                            _ => estimate(total, top, &w),
-                        };
+                        offset = kept
+                            .filter(|v| v.base == base)
+                            .map_or(lines_above, |v| v.offset);
                     }
                 }
             } else {
@@ -289,11 +311,19 @@ impl Frame {
                         offset = total.saturating_sub(from_bottom);
                     }
                     _ => {
+                        // Far above the live rows: the counted tail up to the line, the rest of
+                        // the line unknown.
                         exact = false;
-                        offset = estimate(total, top, &w);
+                        offset = match self.view.numbers.tail.rows_before(top.line.get()) {
+                            Some(before) => sealed_rows.saturating_add(before),
+                            None => kept
+                                .filter(|v| v.base == base)
+                                .map_or(lines_above, |v| v.offset),
+                        };
                     }
                 }
             }
+            total = total.max(offset.saturating_add(w.window));
         }
         if failed {
             if let Some(v) = kept.filter(|v| v.base == base) {
@@ -307,6 +337,7 @@ impl Frame {
             exact,
             base,
             width: w.width,
+            top: w.top,
         };
         report.viewport_changed = Some(viewport) != kept;
         report.needs_retry |= retry;
@@ -315,18 +346,4 @@ impl Frame {
         n.last_top_line = w.top.map(|p| p.line.get());
         n.last = Some(viewport);
     }
-}
-
-/// The offset of `top` guessed from its line's place among the stored lines.
-fn estimate(total: u64, top: Pos, w: &Work) -> u64 {
-    let span = w.frozen_end.saturating_sub(w.first_line.get());
-    if span == 0 {
-        return 0;
-    }
-    let at = top.line.get().saturating_sub(w.first_line.get()).min(span);
-    let wide = u128::from(total)
-        .saturating_mul(u128::from(at))
-        .checked_div(u128::from(span))
-        .unwrap_or(0);
-    u64::try_from(wide).unwrap_or(u64::MAX)
 }

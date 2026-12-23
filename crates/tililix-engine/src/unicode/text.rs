@@ -87,12 +87,22 @@ pub fn str_width(cluster: &str, mode: WidthMode) -> u8 {
     scan.width()
 }
 
-/// Whether every scalar is printable ASCII or in `U+00A0..=U+00FF`: one cell each, and no
-/// scalar can join its neighbour, in either mode. Wide, combining and emoji text is never
-/// simple, even when it happens to be narrow.
+/// Whether `c` is one cell by itself and nothing can join it to a neighbour, in either mode: printable
+/// ASCII, `U+00A0..=U+00FF`, or a scalar past that whose width is 1 and whose break class is `Other`
+/// (controls included: they break on both sides). Marks, joiners, jamo, regional indicators, prepend
+/// scalars, emoji and wide scalars are never lone.
+pub fn is_lone_narrow(c: char) -> bool {
+    if c <= '\u{FF}' {
+        return matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}');
+    }
+    let p = props(u32::from(c));
+    p.cell_width() == 1 && p.gb() == Gb::Other
+}
+
+/// Whether every scalar is a lone narrow one ([`is_lone_narrow`]): one cell each, so a line's rows
+/// at any width follow from its cell count. Wide, combining and emoji text is never lone.
 pub fn is_simple_width(text: &str) -> bool {
-    text.chars()
-        .all(|c| matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}'))
+    text.chars().all(is_lone_narrow)
 }
 
 /// A scalar read ahead that starts the next cluster: its span, value and properties.

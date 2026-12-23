@@ -4,8 +4,10 @@
 //! width asked.
 
 mod cache;
+mod index;
 mod locate;
 mod read;
+mod row_map;
 mod rows;
 mod screen_lines;
 mod source;
@@ -15,17 +17,21 @@ mod types;
 use std::ops::Range;
 
 pub use cache::{BlockCache, DEFAULT_CACHE_BYTES, MIN_CACHE_BYTES};
+pub(crate) use index::advance_view;
+pub use index::RowIndex;
 pub(crate) use locate::offset_at_row;
-pub use rows::RowIndex;
+pub use row_map::{
+    scan_block_calls, state_of_calls, BlockSpan, RowGuess, Rows, SealedRows, REFINE_MAX_BYTES,
+};
 pub(crate) use rows::{mode_of, rows_of_line};
 pub use screen_lines::ScreenLines;
-pub(crate) use source::advance_blocks;
 pub(crate) use space::{
     cell_place as cell_place_of, line_rows, row_before, Got, LineMap, LineSpace, LineText,
 };
 pub use types::{
-    LineBounds, LineCell, LineRead, LineResume, LineWindow, LocateLimits, LocateResume, Located,
-    ReadLimits, RowCount, RowRef, RowSpan, WidthProgress, WidthStep, MAX_READ_BYTES,
+    LineBounds, LineCell, LineCellRel, LineRead, LineResume, LineWindow, LocateLimits,
+    LocateResume, Located, ReadLimits, RowCount, RowRef, RowSpan, WidthProgress, WidthStep,
+    MAX_READ_BYTES,
 };
 
 use crate::storage::history::ReadError;

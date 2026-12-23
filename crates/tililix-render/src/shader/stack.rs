@@ -1887,6 +1887,7 @@ mod plan_tests {
             exact: true,
             base: LineId::ORIGIN,
             width: 80,
+            top: None,
         };
         assert_eq!(scroll_rows(live), (0, 76));
         assert_eq!(scroll_rows(Viewport { offset: 50, ..live }), (26, 76));
@@ -1897,6 +1898,7 @@ mod plan_tests {
             exact: true,
             base: LineId::ORIGIN,
             width: 80,
+            top: None,
         };
         assert_eq!(scroll_rows(fresh), (0, 0));
     }

@@ -14,10 +14,13 @@ use tililix_engine::readers::frame::Frame;
 use tililix_engine::readers::selection::{Granularity, Hit, Selection, SelectionError, Synced};
 use tililix_engine::readers::view::{SelectionSpan, Viewport};
 use tililix_engine::storage::{
-    BlockCache, Cell as EngineCell, ScreenKey, Wide, DEFAULT_CACHE_BYTES,
+    BlockCache, Cell as EngineCell, Pos, ScreenKey, Wide, DEFAULT_CACHE_BYTES,
 };
 
 use crate::url_detector;
+
+/// What a hover probe was taken against: cells, size, generation and the view's anchor.
+pub(in crate::terminal_widget) type ProbeKey = (usize, usize, u64, Option<Pos>);
 
 /// The selection gesture, its drag auto-scroll, and the URL under the pointer. The selection's
 /// ends are anchors the engine keeps; the widget holds the value that names them.
@@ -37,9 +40,9 @@ pub(in crate::terminal_widget) struct SelectionState {
     pub(in crate::terminal_widget) selection_scroll_state: Cell<(isize, usize)>,
     /// Link under the mouse pointer, if any.
     pub(in crate::terminal_widget) hovered_url: RefCell<Option<HoveredUrl>>,
-    /// `(viewport row, col, generation, view offset)` of the last lookup: a motion over the
+    /// `(viewport row, col, generation, view anchor)` of the last lookup: a motion over the
     /// same cell of the same frame and view looks nothing up.
-    pub(in crate::terminal_widget) last_probe: Cell<Option<(usize, usize, u64, u64)>>,
+    pub(in crate::terminal_widget) last_probe: Cell<Option<ProbeKey>>,
     /// Ctrl was held at the last pointer motion: a newly hovered link's pill
     /// shows without its delay.
     pub(in crate::terminal_widget) hover_ctrl: Cell<bool>,
@@ -159,7 +162,7 @@ impl HoveredUrl {
     pub(in crate::terminal_widget) fn is_fresh(&self, frame: &Frame) -> bool {
         let (first, last) = self.lines;
         self.generation == frame.generation()
-            || (self.viewport == frame.viewport()
+            || (self.viewport.shows_same_text(&frame.viewport())
                 && !frame
                     .rows_changed_since(self.generation)
                     .any(|row| (first.saturating_sub(1)..=last).contains(&row)))

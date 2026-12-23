@@ -11,7 +11,7 @@ use crate::input::MouseTracking;
 use crate::readers::frame::{FrameInputs, FrameModes, SideState};
 use crate::storage::batch::{MaintainBudget, MaintainReport, WorkRemaining};
 use crate::storage::{
-    AnchorState, ClearEpoch, EventFlags, HistorySnapshot, Notice, ScreenKey, ViewTop,
+    AnchorState, ClearEpoch, EventFlags, HistorySnapshot, LineId, Notice, Pos, ScreenKey, ViewTop,
 };
 
 /// An anchor event with the screen it came from; an `Anchor` itself carries no screen id.
@@ -24,7 +24,11 @@ pub struct ScreenAnchorEvent {
 }
 
 /// How the host moves the view.
+///
+/// Relative moves (`Lines`, `Pages`) walk from the anchored line and need no row counts, so they
+/// work at once on a history whose counts are still arriving.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ViewScroll {
     /// Lines; negative is toward older rows.
     Lines(i32),
@@ -34,15 +38,41 @@ pub enum ViewScroll {
     Top,
     /// The newest rows (`Follow`).
     Bottom,
+    /// An absolute row in `Viewport.offset` coordinates (a scrollbar drag), clamped to the last
+    /// legal top row. While counts are estimated it lands on the line the estimate falls in.
+    ToRow(u64),
+    /// Puts `pos` this many rows below the view top (`context_rows` is clamped to the grid
+    /// height). Exact; a `pos` pruned meanwhile lands on the oldest row.
+    ToPos {
+        /// The position to show.
+        pos: Pos,
+        /// Rows to leave above it.
+        context_rows: u16,
+    },
+    /// Like `ToPos` for a search match: row `row_in_line` of `line`, counted from the line's
+    /// first row across the stored pieces that continue it.
+    ToLineRow {
+        /// The line the match starts in.
+        line: LineId,
+        /// Rows from the line's first row.
+        row_in_line: u32,
+        /// Rows to leave above it.
+        context_rows: u16,
+    },
 }
 
 /// Result of a measured view scroll.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ScrolledBy {
     /// Where the view's top is now.
     pub top: ViewTop,
     /// Rows the view moved after clamping, negative toward history; 0 when nothing could move.
     pub rows_moved: i64,
+    /// `rows_moved` is the true row distance; false when it came from estimated counts.
+    pub rows_moved_exact: bool,
+    /// A relative move stopped at its work limit before the rows asked for.
+    pub stopped_early: bool,
 }
 
 impl Engine {
@@ -50,7 +80,14 @@ impl Engine {
     /// empty): compresses, scans widths and sweeps within `budget`.
     pub fn maintain(&mut self, budget: MaintainBudget) -> MaintainReport {
         let report = self.m.screens.maintain(budget);
-        self.m.work = report.work_remaining;
+        // A call that skips the scan (a seal-only call) did not look at the widths: what an earlier
+        // call left undone is still undone.
+        self.m.work = if budget.width_scan_bytes == 0 && self.m.work.contains(WorkRemaining::WIDTHS)
+        {
+            report.work_remaining.with(WorkRemaining::WIDTHS)
+        } else {
+            report.work_remaining
+        };
         report
     }
 

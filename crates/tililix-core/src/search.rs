@@ -176,35 +176,6 @@ fn grouped(n: usize) -> String {
     out
 }
 
-/// The numbers of a scrollbar: all rows, the first visible row, the rows shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ViewNumbers {
-    /// Rows of the whole history and the grid.
-    pub total: u64,
-    /// Rows above the first visible one.
-    pub offset: u64,
-    /// Rows in the window.
-    pub len: u64,
-}
-
-/// The viewport row to scroll to so a match spanning absolute rows
-/// `span_rows` shows its start a third of the way down; `None` when the span
-/// is already fully visible. Clamped to `[0, total − len]`, so the start is
-/// visible afterwards (for a start inside the scrollback). Rows are screen
-/// rows (the scrollbar offset's space).
-pub fn scroll_target(span_rows: (usize, usize), view: ViewNumbers) -> Option<u64> {
-    let start = u64::try_from(span_rows.0).unwrap_or(u64::MAX);
-    let end = u64::try_from(span_rows.1).unwrap_or(u64::MAX);
-    if view.len == 0 {
-        return None;
-    }
-    if start >= view.offset && end < view.offset.saturating_add(view.len) {
-        return None;
-    }
-    let highest = view.total.saturating_sub(view.len);
-    Some(start.saturating_sub(view.len / 3).min(highest))
-}
-
 /// The pane corner the find card sits in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Corner {
@@ -599,73 +570,6 @@ mod tests {
             progress_counter_label(false, Some(12_344), 1_234_567, &Progress::Complete, false).0,
             "12\u{202F}345/1\u{202F}234\u{202F}567"
         );
-    }
-
-    #[test]
-    fn scroll_target_none_when_fully_visible() {
-        let view = ViewNumbers {
-            total: 100,
-            offset: 40,
-            len: 30,
-        };
-        assert_eq!(scroll_target((40, 69), view), None);
-        assert_eq!(scroll_target((50, 50), view), None);
-        assert_eq!(
-            scroll_target((39, 41), view),
-            Some(29),
-            "a start above the view"
-        );
-        assert_eq!(
-            scroll_target((60, 75), view),
-            Some(50),
-            "an end below the view"
-        );
-        assert_eq!(
-            scroll_target(
-                (99, 99),
-                ViewNumbers {
-                    total: 100,
-                    offset: 0,
-                    len: 30
-                }
-            ),
-            Some(70),
-            "clamped"
-        );
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(256))]
-
-        #[test]
-        fn scroll_target_places_start_a_third_down_and_clamps(
-            total in 1u64..500, len in 1u64..60, offset in 0u64..500, start in 0u64..500, extent in 0u64..80,
-        ) {
-            let len = len.min(total);
-            let offset = offset % (total - len + 1);
-            let start = start % total;
-            let end = start + extent;
-            let view = ViewNumbers { total, offset, len };
-            match scroll_target((start as usize, end as usize), view) {
-                None => prop_assert!(start >= offset && end < offset + len),
-                Some(row) => {
-                    prop_assert!(row <= total - len);
-                    prop_assert!(row <= start && start < row + len, "start {} not visible from {}", start, row);
-                    prop_assert_eq!(row, start.saturating_sub(len / 3).min(total - len));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn scroll_target_scrolls_for_an_end_one_row_below_the_view() {
-        let view = ViewNumbers {
-            total: 100,
-            offset: 40,
-            len: 30,
-        };
-        assert_eq!(scroll_target((40, 69), view), None, "the last visible row");
-        assert_eq!(scroll_target((40, 70), view), Some(30), "one row below");
     }
 
     #[test]

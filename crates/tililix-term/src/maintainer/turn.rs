@@ -218,6 +218,11 @@ impl Run<'_> {
     /// pass is over.
     pub(super) fn marks_turn(&mut self) {
         if self.marks.is_none() {
+            if self.awaiting_counts() {
+                // The last pass used estimates and the scan is not done: ask again later.
+                self.last_marks = Some(Instant::now());
+                return;
+            }
             self.begin_marks();
         }
         let shared = Arc::clone(&self.ctx.shared);

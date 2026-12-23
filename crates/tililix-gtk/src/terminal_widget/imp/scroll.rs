@@ -127,9 +127,19 @@ impl super::TerminalWidget {
             // be a frame behind a drag's earlier steps.
             let want = adj.value().round() as i64;
             let delta = want - imp.age.scrollbar_offset.get();
+            let dragging = imp.is_user_dragging.get();
             let moved = (delta != 0).then(|| {
-                let by = super::pointer::lines_scroll(isize::try_from(delta).unwrap_or(0));
+                // A drag lands where the thumb was released, even while the rows are only
+                // estimated; any other change is a few rows from where the thumb was.
+                let by = if dragging {
+                    ViewScroll::ToRow(u64::try_from(want).unwrap_or(0))
+                } else {
+                    super::pointer::lines_scroll(isize::try_from(delta).unwrap_or(0))
+                };
                 imp.scroll_viewport(by);
+                if dragging {
+                    imp.age.scrollbar_offset.set(want);
+                }
             });
             if moved.is_some() {
                 // A user scroll, like the wheel: show live content.

@@ -11,6 +11,13 @@ fn long(v: &mut VRig, n: usize, chars: usize) {
     }
 }
 
+/// Like `long`, with one wide cell on each line: its rows need the width scan, which ASCII lines skip.
+fn long_wide(v: &mut VRig, n: usize, chars: usize) {
+    for i in 0..n {
+        v.h.line(&format!("{i:04}\u{4e2d}{}", "x".repeat(chars)));
+    }
+}
+
 #[test]
 fn follow_numbers_are_the_history_rows_plus_the_screen() {
     let mut v = VRig::new(4, 20);
@@ -45,7 +52,7 @@ fn wrapped_lines_count_their_rows_in_both_the_sealed_and_the_unsealed_part() {
 #[test]
 fn viewport_keeps_its_offset_while_not_ready_then_converges() {
     let mut v = VRig::new(4, 20);
-    long(&mut v, 3000, 45);
+    long_wide(&mut v, 3000, 45);
     v.settle();
     let a = v.anchor_on_line(2000);
     v.capture_at(a, 6);

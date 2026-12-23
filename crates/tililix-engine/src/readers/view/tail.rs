@@ -142,6 +142,13 @@ impl TailCount {
         None
     }
 
+    /// One past the last counted line; the lines from here to the frozen end are not counted yet
+    /// and take at least one row each.
+    pub fn counted_end(&self) -> u64 {
+        let have = u64::try_from(self.counts.len()).unwrap_or(u64::MAX);
+        self.from.saturating_add(have)
+    }
+
     /// Every closed unsealed line is counted.
     pub fn is_complete(&self) -> bool {
         self.complete

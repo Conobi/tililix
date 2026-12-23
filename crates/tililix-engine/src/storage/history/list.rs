@@ -30,6 +30,7 @@ impl Entry {
 pub struct BlockList {
     chunks: Vec<Arc<Vec<Entry>>>,
     len: usize,
+    front_ord: u64,
 }
 
 impl BlockList {
@@ -41,6 +42,12 @@ impl BlockList {
     /// Whether no block is held.
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// How many blocks have left the front so far: the ordinal of entry 0. It never decreases, so
+    /// `front_ord() + i` names the block at position `i` for as long as the block is held.
+    pub fn front_ord(&self) -> u64 {
+        self.front_ord
     }
 
     /// Chunks held.
@@ -108,6 +115,7 @@ impl BlockList {
             self.chunks.drain(..1).for_each(drop);
         }
         self.len = self.len.saturating_sub(1);
+        self.front_ord = self.front_ord.saturating_add(1);
         Some(e)
     }
 

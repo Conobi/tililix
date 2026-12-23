@@ -19,6 +19,15 @@ fn flooded(n: usize) -> ScreenSet {
 }
 
 fn flooded_with(n: usize, limits: FreezeLimits) -> ScreenSet {
+    flood(n, limits, false)
+}
+
+/// Rows with a wide cell: their widths need the scan, which lines with none skip.
+fn flooded_wide(n: usize) -> ScreenSet {
+    flood(n, limits(), true)
+}
+
+fn flood(n: usize, limits: FreezeLimits, wide: bool) -> ScreenSet {
     let mut set = ScreenSet::new(Size { rows: 3, cols: 80 }, TableBudgets::default(), 1).unwrap();
     set.get_mut(ScreenKey::Primary)
         .frozen_mut()
@@ -32,6 +41,9 @@ fn flooded_with(n: usize, limits: FreezeLimits) -> ScreenSet {
             D,
             NONE,
         );
+        if wide {
+            let _ = s.grid_mut().put(0, 0, '\u{4e2d}', 2, D, NONE);
+        }
         let full = tililix_engine::storage::Region::full(s.size());
         s.scroll_up(t, full, 1, tililix_engine::storage::Fill::BLANK);
     }
@@ -185,7 +197,7 @@ fn maintain_freezes_pending_rows_without_closing_a_wrapped_line() {
 /// advances the scan to the end.
 #[test]
 fn the_width_scan_runs_on_its_budget_and_a_zero_budget_skips_it() {
-    let mut set = flooded(3_000);
+    let mut set = flooded_wide(3_000);
     let none = MaintainBudget {
         width_scan_bytes: 0,
         ..MaintainBudget::IDLE

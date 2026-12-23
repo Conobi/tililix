@@ -3,6 +3,7 @@
 use crate::storage::cell::{Cell, Semantic, Wide};
 use crate::storage::style::StyleId;
 use crate::storage::tables::Tables;
+use crate::unicode::is_lone_narrow;
 
 /// Whether the cell may be dropped from the end of a hard line: a default-style, unmarked
 /// blank (empty or a space), or any empty cell ([`Cell::is_empty`]), so that a blank with only
@@ -42,7 +43,7 @@ pub(crate) struct Emitted {
     pub cells: u32,
     /// Every emitted byte is ASCII.
     pub ascii: bool,
-    /// The cell is one narrow simple-width scalar.
+    /// The cell is one narrow scalar that nothing can join ([`is_lone_narrow`]).
     pub simple: bool,
 }
 
@@ -93,7 +94,7 @@ pub(crate) fn emit_cell(out: &mut Vec<u8>, cell: &Cell, tables: &Tables) -> Emit
         if width == 2 && tables.clusters_refused() {
             pad_wide(out, c);
         }
-        let s = width == 1 && matches!(c, ' '..='~' | '\u{A0}'..='\u{FF}');
+        let s = width == 1 && is_lone_narrow(c);
         (a, s)
     } else if let Some(index) = cell.cluster_index() {
         let text = tables.cluster(index);

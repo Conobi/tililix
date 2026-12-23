@@ -14,6 +14,7 @@ pub(crate) mod streams;
 #[cfg(test)]
 pub(crate) mod tests;
 mod view;
+mod walk;
 
 pub use checksum::{ChecksumFlags, Rect};
 pub(crate) use graphics::Graphics;

@@ -607,6 +607,12 @@ impl ViewportMoves {
         self.noted_at = generation;
     }
 
+    /// A viewport scroll moved the view by a distance only estimates know (a scrollbar drag
+    /// while rows are counted roughly): the next frame sees a teleport with no known delta.
+    pub(crate) fn note_jump(&mut self, generation: u64) {
+        self.note(i64::MAX, generation);
+    }
+
     /// The (move counter, delta) a frame drawing a snapshot of `generation` hands the
     /// renderer: the moves that snapshot shows and no earlier frame reported. Otherwise the
     /// last counter, with no delta. The delta is `None` when the summed moves do not fit an
@@ -1529,6 +1535,21 @@ mod tests {
         assert_eq!(moves.for_frame(4), (2, None), "reported once");
         moves.note(i64::from(i32::MAX) + 1, 4);
         assert_eq!(moves.for_frame(5), (3, None), "a delta past i32 is unknown");
+    }
+
+    #[test]
+    fn a_jump_counts_as_a_move_with_no_known_delta() {
+        let mut moves = ViewportMoves::default();
+        moves.note(-2, 1);
+        moves.note_jump(1);
+        moves.note(-1, 1);
+        assert_eq!(moves.for_frame(2), (3, None), "all three, the sum unknown");
+        moves.note(-1, 2);
+        assert_eq!(
+            moves.for_frame(3),
+            (4, Some(-1)),
+            "the next move is known again"
+        );
     }
 
     #[test]

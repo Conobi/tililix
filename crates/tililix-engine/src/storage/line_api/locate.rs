@@ -1,12 +1,11 @@
 //! Row maps and byte location over a `LineSpace`.
 
-use crate::sync::Arc;
-
-use super::rows::{rows_by_cells, rows_of_line};
+use super::index::IndexedRows;
 use super::space::{cell_place, Got, LineSpace};
-use super::types::{LineCell, LineWindow, LocateLimits, LocateResume, Located, RowRef};
+use super::types::{
+    LineCell, LineCellRel, LineWindow, LocateLimits, LocateResume, Located, RowRef,
+};
 use super::BlockCache;
-use crate::storage::block::LineFlags;
 use crate::storage::freeze::id_of;
 use crate::storage::history::ReadError;
 use crate::storage::ids::{LineId, Pos};
@@ -23,52 +22,10 @@ impl LineSpace<'_> {
         row: u64,
         cache: &mut BlockCache,
     ) -> Result<Option<(LineId, u32)>, ReadError> {
-        let ix = self.index(width, cache, true)?;
-        let abs = row.saturating_add(ix.base);
-        let sealed_total = ix.ends.last().copied().unwrap_or(0);
+        let sealed_total = self.exact_sealed(width, cache, true)?;
+        let abs = row;
         if abs < sealed_total {
-            let b = ix.ends.partition_point(|&e| e <= abs);
-            let Some(entry) = self.list.get(b) else {
-                return Ok(None);
-            };
-            let mut at = if b == 0 {
-                0
-            } else {
-                ix.ends.get(b.saturating_sub(1)).copied().unwrap_or(0)
-            };
-            let n = entry.block.line_count();
-            let mut dec = None;
-            for i in 0..n {
-                let cells = entry.block.cells(i).unwrap_or(0);
-                let flags = entry.block.flags(i).unwrap_or(LineFlags::empty());
-                let rows = if let Some(known) = rows_by_cells(cells, flags, width) {
-                    known
-                } else {
-                    if dec.is_none() {
-                        dec = Some(
-                            cache
-                                .get(&entry.block, self.codec)
-                                .map_err(|_| corrupt(entry))?,
-                        );
-                    }
-                    let Some(d) = &dec else { break };
-                    d.line(i)
-                        .map_or(1, |l| rows_of_line(l.text, l.cells, l.flags, width))
-                };
-                let next = at.saturating_add(u64::from(rows));
-                if abs < next {
-                    let id = entry.start.saturating_add(u64::try_from(i).unwrap_or(0));
-                    if id < self.first {
-                        break;
-                    }
-                    return Ok(Some((
-                        id_of(id),
-                        u32::try_from(abs.saturating_sub(at)).unwrap_or(0),
-                    )));
-                }
-                at = next;
-            }
-            return Ok(None);
+            return IndexedRows::new(self).line_at_row(width, row, cache);
         }
         let mut at = sealed_total;
         for (i, l) in self.mem.iter().enumerate() {
@@ -103,8 +60,8 @@ impl LineSpace<'_> {
                 end_line: id_of(self.end()),
             });
         };
-        let ix = self.index(width, cache, true)?;
-        let base = self.first_row_of(id, &ix, width, cache)?;
+        let sealed = self.exact_sealed(width, cache, true)?;
+        let base = self.first_row_of(id, sealed, width, cache)?;
         let (r, c, _) = cell_place(&got, width, pos.off);
         Ok(RowRef {
             row: base.saturating_add(u64::from(r)),
@@ -187,6 +144,47 @@ impl LineSpace<'_> {
         cache: &mut BlockCache,
         out: &mut Vec<LineCell>,
     ) -> Result<Located, ReadError> {
+        self.locate_rows(false, width, line, offsets, lim, cache, out)
+    }
+
+    /// [`locate`](Self::locate) with rows counted from the first row of `line` and no row
+    /// index, so it never needs a scanned history.
+    pub(crate) fn locate_in_line(
+        &self,
+        width: u16,
+        line: LineId,
+        offsets: &[usize],
+        lim: &LocateLimits,
+        cache: &mut BlockCache,
+        out: &mut Vec<LineCellRel>,
+    ) -> Result<Located, ReadError> {
+        let mut abs = Vec::new();
+        let located = self.locate_rows(true, width, line, offsets, lim, cache, &mut abs)?;
+        out.try_reserve(abs.len())
+            .map_err(|_| ReadError::BudgetTooLarge)?;
+        out.extend(abs.into_iter().map(|c| match c {
+            LineCell::Pruned => LineCellRel::Pruned,
+            LineCell::At { row, col, clipped } => LineCellRel::At {
+                row_in_line: u32::try_from(row).unwrap_or(u32::MAX),
+                col,
+                clipped,
+            },
+        }));
+        Ok(located)
+    }
+
+    /// `locate`, in absolute rows or, when `relative`, in rows from the first row of `line`.
+    #[allow(clippy::too_many_arguments)]
+    fn locate_rows(
+        &self,
+        relative: bool,
+        width: u16,
+        line: LineId,
+        offsets: &[usize],
+        lim: &LocateLimits,
+        cache: &mut BlockCache,
+        out: &mut Vec<LineCell>,
+    ) -> Result<Located, ReadError> {
         if offsets.windows(2).any(|w| w.first() > w.get(1)) {
             return Err(ReadError::BadResume);
         }
@@ -201,10 +199,11 @@ impl LineSpace<'_> {
                 next: LocateResume::default(),
             });
         }
-        let mut index = None;
+        let mut sealed = None;
         let (mut piece, mut base, mut done) = (id, 0_usize, 0_usize);
         let mut spent = Spent::default();
         let mut visited = 0_usize;
+        let mut walked_rows = 0_u64;
         while done < offsets.len() {
             let Some(got) = self.line_free(piece, cache)? else {
                 return Err(ReadError::NotSealed {
@@ -229,21 +228,28 @@ impl LineSpace<'_> {
                     break;
                 }
                 spent.units = spent.units.saturating_add(cost);
+                if relative {
+                    walked_rows = walked_rows.saturating_add(u64::from(got.rows(width)));
+                }
                 piece = piece.saturating_add(1);
                 base = base.saturating_add(len);
                 spent.prev = base;
                 visited = visited.saturating_add(1);
                 continue;
             }
-            let ix = match &index {
-                Some(ix) => Arc::clone(ix),
-                None => {
-                    let ix = self.index(width, cache, true)?;
-                    index = Some(Arc::clone(&ix));
-                    ix
-                }
+            let row0 = if relative {
+                walked_rows
+            } else {
+                let total = match sealed {
+                    Some(t) => t,
+                    None => {
+                        let t = self.exact_sealed(width, cache, true)?;
+                        sealed = Some(t);
+                        t
+                    }
+                };
+                self.first_row_of(piece, total, width, cache)?
             };
-            let row0 = self.first_row_of(piece, &ix, width, cache)?;
             let placed = place_in_piece(
                 &got,
                 width,
@@ -257,6 +263,9 @@ impl LineSpace<'_> {
             done = done.saturating_add(placed);
             if placed < here {
                 break;
+            }
+            if relative {
+                walked_rows = walked_rows.saturating_add(u64::from(got.rows(width)));
             }
             piece = piece.saturating_add(1);
             base = base.saturating_add(len);
@@ -391,13 +400,6 @@ fn emitted_len(got: &Got<'_>) -> usize {
     }
 }
 
-fn corrupt(e: &crate::storage::history::Entry) -> ReadError {
-    ReadError::Corrupt {
-        first_line: id_of(e.start),
-        end_line: id_of(e.end()),
-    }
-}
-
 /// Emitted length of a line's text.
 fn em_len_of(text: &str, mode: crate::unicode::WidthMode) -> usize {
     clusters(text, mode, CLUSTER_LIMITS)
@@ -417,7 +419,7 @@ pub(crate) fn offset_at_row(line: &super::space::LineText, width: u16, k: u32) -
 }
 
 /// The cell offset at row `k`, column `col` of a line wrapped at `width`.
-fn cell_at(got: &Got<'_>, width: u16, k: u32, col: u16) -> u32 {
+pub(super) fn cell_at(got: &Got<'_>, width: u16, k: u32, col: u16) -> u32 {
     let w = u32::from(width.max(1));
     if got.cells() <= w {
         return k.saturating_mul(w).saturating_add(u32::from(col));
