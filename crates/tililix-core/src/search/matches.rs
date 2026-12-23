@@ -151,7 +151,9 @@ impl MatchSet {
     /// at `after` may not be the newest one up to `through`.
     pub fn has_unread_between(&self, after: LineId, through: LineId) -> bool {
         let from = after.saturating_add(1);
-        self.unread.iter().any(|r| r.start <= through && from < r.end)
+        self.unread
+            .iter()
+            .any(|r| r.start <= through && from < r.end)
     }
 
     /// Records the lines the copy has not read yet; empty ranges are dropped.

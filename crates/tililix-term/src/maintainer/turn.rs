@@ -24,7 +24,6 @@ use tililix_pty::sched::thread_cpu_time;
 use super::reading::{LineJob, Pulled, SLICE_BYTES};
 use super::run::Run;
 use super::source::{alt_lines, map_notices, Mapped, Probe, Source};
-use super::trim;
 use crate::shared::{TermGuard, TerminalShared};
 
 /// A read that fails this often gives its lines up.
@@ -203,15 +202,13 @@ impl Run<'_> {
         }
     }
 
-    /// Trims the heap when the terminal's stored history dropped by more
-    /// than the trimmer's threshold since the last probe (a clear, a reset or
-    /// a big prune). Runs outside the terminal lock.
+    /// Arms a heap trim when the terminal's stored history dropped by the
+    /// trimmer's threshold since the last probe (a clear, a reset or a big
+    /// prune); the trim itself waits for quiet, outside the terminal lock.
     fn trim_after_drop(&mut self) {
         let (before, now) = (self.stored_probed, self.stored_now);
         self.stored_probed = now;
-        if before.saturating_sub(now) > trim::DROP_BYTES {
-            trim::request_trim();
-        }
+        self.trim.probed(before, now, Instant::now());
     }
 
     /// A marks pass slice (it takes the short locks it needs itself), then the post if the

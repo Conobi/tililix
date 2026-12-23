@@ -92,6 +92,8 @@ pub(super) struct Run<'a> {
     /// Stored history bytes at the last probe, and at the one before.
     pub(super) stored_now: usize,
     pub(super) stored_probed: usize,
+    /// Whether a drop of stored history armed a heap trim, and since when it has been quiet.
+    pub(super) trim: super::trim::IdleTrim,
     pub(super) backoff_until: Option<Instant>,
     last_turn: Option<Instant>,
     /// Turns in a row that came within twice [`FLOOD_PERIOD`] of the one before.
@@ -164,6 +166,7 @@ impl<'a> Run<'a> {
             posted_behind: true,
             stored_now: 0,
             stored_probed: 0,
+            trim: Default::default(),
             backoff_until: None,
             last_turn: None,
             fast_turns: 0,
@@ -230,6 +233,9 @@ impl<'a> Run<'a> {
             self.begin_search(generation, &needle);
         }
         while self.gather() {
+            if self.trim.due(Instant::now()) {
+                super::trim::run_trim();
+            }
             if self.turn_due() {
                 self.turn();
             }
@@ -356,6 +362,10 @@ impl<'a> Run<'a> {
         } else {
             self.work_wait()
         };
+        let wait = match (wait, self.trim.wait(Instant::now())) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         let first = match wait {
             None => self.ctx.commands.recv().ok(),
             Some(timeout) if timeout.is_zero() => self.ctx.commands.try_recv().ok(),
@@ -376,7 +386,10 @@ impl<'a> Run<'a> {
                     generation,
                     needle: bytes,
                 } => needle = Some((generation, bytes)),
-                Command::Output => self.poked = true,
+                Command::Output => {
+                    self.poked = true;
+                    self.trim.output(Instant::now());
+                }
                 Command::CardClosed => {
                     *self.ctx.last_needle.lock() = None;
                     needle = None; // a needle queued before the close is moot
