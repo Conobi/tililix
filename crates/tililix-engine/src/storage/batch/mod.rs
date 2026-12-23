@@ -4,8 +4,11 @@ mod maintain;
 
 use crate::storage::block::INLINE_COMPRESS_BYTES;
 
-/// Ceiling of the width scan one `maintain` may do under the lock.
-pub const INLINE_WIDTH_SCAN_BYTES: usize = 64 << 10;
+/// Ceiling of the width scan one `maintain` may do under the lock: one block's text, about 2 ms.
+/// Each call decodes the block it resumes and walks the block list from the oldest, so a smaller
+/// step pays that fixed cost for too little scanning: at 16 KiB a 1.5 GB journal flood needed
+/// 34 000 steps, minutes of idle timer fires, before the view could move.
+pub const INLINE_WIDTH_SCAN_BYTES: usize = 1 << 20;
 /// Closed payload at which an idle or busy `maintain` seals the tail.
 pub const MAINTAIN_SEAL_BYTES: usize = 32 << 10;
 /// Staged lines one idle `maintain` encodes.
@@ -57,11 +60,11 @@ pub struct MaintainBudget {
 }
 
 impl MaintainBudget {
-    /// An idle call with the default budgets (compress 256 KiB, width scan 16 KiB).
+    /// An idle call with the default budgets (compress 256 KiB, width scan 1 MiB).
     pub const IDLE: MaintainBudget = MaintainBudget {
         fed_bytes: 0,
         compress_bytes: 256 << 10,
-        width_scan_bytes: 16 << 10,
+        width_scan_bytes: 1 << 20,
     };
 
     /// Compression budget after the ceiling.

@@ -20,7 +20,7 @@ use tililix_core::search::matcher::Key;
 use tililix_core::search::matches::{MatchSet, Nav, Want};
 use tililix_core::search::progress::Progress;
 use tililix_core::search::select::{
-    after_update, applies, navigate, typing_pick, PendingPick, PickFrom, Selection, ViewLines,
+    after_update_patient, applies, navigate, typing_pick, PendingPick, PickFrom, Selection, ViewLines,
 };
 use tililix_core::search::{
     card_state, marks_on_screen, normalize_query, scroll_target, Corner, MarkView, Spinner,
@@ -63,6 +63,10 @@ pub(in crate::terminal_widget) struct PlaceProgress {
     /// Turns spent waiting for a frame or exact numbers.
     tries: u8,
 }
+
+/// How long a pick waits for the copy to read the output it is behind on; a flood can keep the
+/// copy behind for as long as it runs.
+const PICK_PATIENCE: Duration = Duration::from_secs(1);
 
 /// Where the selected match was located: rows (counted from the oldest kept line, `base`) and
 /// columns of its first and last byte, valid while the pane's width and `base` hold.
@@ -177,6 +181,8 @@ pub(in crate::terminal_widget) struct SearchState {
     /// The current match of each screen (primary, alternate), by key.
     selected: Cell<[Option<Key>; 2]>,
     pub(in crate::terminal_widget) pending: Cell<Option<PendingPick>>,
+    /// When the waiting pick began to wait: after `PICK_PATIENCE` it settles on what is known.
+    pending_since: Cell<Option<Instant>>,
     /// The last applied progress, for the newest needle.
     progress: Cell<Option<ProgressUpdate>>,
     /// When the search began building, and the timer that shows the spinner.
@@ -441,6 +447,7 @@ impl super::TerminalWidget {
         s.selected.set([None; 2]);
         s.placed.set(None);
         s.pending.set(None);
+        s.pending_since.set(None);
         s.progress.set(None);
         s.building_since.set(None);
         for timer in [&s.spinner_timer, &s.place_timer] {
@@ -505,6 +512,7 @@ impl super::TerminalWidget {
             .map(|(_, v)| v);
         let latest = s.latest.borrow();
         let set = latest.as_ref().map(|u| &*u.matches);
+        s.pending_since.set(Some(Instant::now()));
         s.pending.set(Some(typing_pick(
             set,
             s.selected(screen),
@@ -651,12 +659,17 @@ impl super::TerminalWidget {
             .filter(|(on, _)| *on == screen)
             .map(|(_, v)| v);
         let pending = s.pending.get();
-        let mut selection = after_update(
+        let patience_out = s
+            .pending_since
+            .get()
+            .is_some_and(|since| since.elapsed() >= PICK_PATIENCE);
+        let mut selection = after_update_patient(
             &update.matches,
             s.selected(screen),
             pending,
             view.as_ref(),
             s.user_scroll_epoch.get(),
+            patience_out,
         );
         // A set that is not complete (the copy is still being built or read)
         // says nothing final: a pick that found no match waits for the next
@@ -674,7 +687,14 @@ impl super::TerminalWidget {
     fn apply_selection(&self, selection: Selection, screen: ScreenKey) {
         let s = &self.search;
         s.set_selected(screen, selection.key);
-        s.pending.set(selection.pending);
+        let before = s.pending.replace(selection.pending);
+        match selection.pending {
+            None => s.pending_since.set(None),
+            Some(p) if before != Some(p) || s.pending_since.get().is_none() => {
+                s.pending_since.set(Some(Instant::now()));
+            }
+            Some(_) => {}
+        }
         if let Some(timer) = s.place_timer.take() {
             timer.remove();
         }

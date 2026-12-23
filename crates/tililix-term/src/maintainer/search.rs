@@ -466,11 +466,12 @@ impl Run<'_> {
         let content = self.content;
         let behind = self.holding();
         let alt = self.alt_screen;
-        let tail_first = self.store.tail().first_line;
-        let unread = [
-            self.store.gap().unwrap_or(0..0),
-            self.held_end().min(tail_first)..tail_first,
-        ];
+        let unread = unread_ranges(
+            self.store.gap(),
+            self.held_end(),
+            self.store.tail(),
+            behind,
+        );
         let screen = if alt {
             ScreenKey::Alternate
         } else {
@@ -711,5 +712,42 @@ impl Run<'_> {
             layout_generation: job.layout_generation,
             base: job.base,
         }));
+    }
+}
+
+/// The lines a posted set cannot speak for: the gap, output that left the screen before the copy
+/// read it, and, while the copy is `behind`, everything past the tail it last read (the view may
+/// already show those lines, and a pick from its bottom must not settle before they are matched).
+fn unread_ranges(
+    gap: Option<std::ops::Range<LineId>>,
+    held_end: LineId,
+    tail: &tililix_core::search::store::Tail,
+    behind: bool,
+) -> Vec<std::ops::Range<LineId>> {
+    let tail_first = tail.first_line;
+    let mut unread = vec![gap.unwrap_or(0..0), held_end.min(tail_first)..tail_first];
+    if behind {
+        let lines = tail.text.iter().filter(|&&b| b == b'\n').count();
+        let tail_end = tail_first.saturating_add(LineId::try_from(lines).unwrap_or(LineId::MAX));
+        unread.push(tail_end..LineId::MAX);
+    }
+    unread
+}
+
+#[cfg(test)]
+mod unread_tests {
+    use super::*;
+    use tililix_core::search::store::Tail;
+
+    #[test]
+    fn a_copy_behind_leaves_the_lines_past_its_tail_unread() {
+        let tail = Tail {
+            first_line: 100,
+            text: b"a\nb\nc".to_vec(),
+        };
+        let idle = unread_ranges(None, 100, &tail, false);
+        assert!(idle.iter().all(|r| r.is_empty()), "up to date: {idle:?}");
+        let behind = unread_ranges(None, 100, &tail, true);
+        assert!(behind.contains(&(102..LineId::MAX)), "{behind:?}");
     }
 }

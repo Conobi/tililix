@@ -147,6 +147,13 @@ impl MatchSet {
         self.unread.iter().any(|r| r.contains(&line))
     }
 
+    /// The copy has not read some line in `after+1..=through`: a match picked
+    /// at `after` may not be the newest one up to `through`.
+    pub fn has_unread_between(&self, after: LineId, through: LineId) -> bool {
+        let from = after.saturating_add(1);
+        self.unread.iter().any(|r| r.start <= through && from < r.end)
+    }
+
     /// Records the lines the copy has not read yet; empty ranges are dropped.
     pub fn set_unread(&mut self, ranges: impl IntoIterator<Item = Range<LineId>>) {
         self.unread = ranges.into_iter().filter(|r| !r.is_empty()).collect();
@@ -301,6 +308,15 @@ pub fn pick(set: &MatchSet, anchor: Key, want: Want) -> Target {
     };
     match want {
         Want::AtOrAbove => match first_after(true).checked_sub(1) {
+            // A line between the match and the anchor that the copy has not read
+            // may hold a newer match: the answer is not final yet.
+            Some(i)
+                if set
+                    .get(i)
+                    .is_some_and(|m| set.has_unread_between(m.line, anchor.line)) =>
+            {
+                Target::Wait
+            }
             Some(i) => Target::Index(i),
             None if !set.complete => Target::Wait,
             None if len == 0 => Target::NoMatch,

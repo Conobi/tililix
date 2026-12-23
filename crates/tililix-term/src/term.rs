@@ -77,7 +77,8 @@ pub struct TermConfig {
     pub rows: u16,
     /// Initial columns.
     pub cols: u16,
-    /// Scrollback lines kept on the primary screen; 0 keeps none.
+    /// Scrollback lines kept on the primary screen; 0 sets no line limit (the default byte budget
+    /// still applies, 1 GiB stored), as the profile contract says.
     pub scrollback_lines: usize,
     /// The TERM name XTGETTCAP reports.
     pub terminfo_name: String,
@@ -147,7 +148,7 @@ impl TermConfig {
         }
         host.da2_firmware = 1;
         host.history = match u64::try_from(self.scrollback_lines) {
-            Ok(0) => HistoryMode::Off,
+            Ok(0) => HistoryMode::On(HistoryBudget::default()),
             Ok(lines) => {
                 let d = HistoryBudget::default();
                 HistoryMode::On(

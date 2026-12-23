@@ -22,7 +22,7 @@ fn the_effective_budget_never_passes_the_ceiling() {
         width_scan_bytes: u32::MAX,
     };
     assert_eq!(b.effective_compress(), INLINE_COMPRESS_BYTES);
-    assert_eq!(b.effective_width_scan(), 64 << 10);
+    assert_eq!(b.effective_width_scan(), 1 << 20);
     assert_eq!(MaintainBudget::IDLE.fed_bytes, 0);
 }
 

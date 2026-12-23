@@ -11,7 +11,7 @@ use tililix_core::ShaderAnimation;
 use super::shader_tests::{
     focused, pane, shader_app, shader_config_with_paths, surface, two_shader_panes_on, until_shaded,
 };
-use super::visibility_tests::{focused_pane, seeded_app, terminal};
+use super::visibility_tests::{focused_pane, seeded_app, split, terminal};
 use super::{await_frame, drain_idle, presenter_counters, pump_for, pump_until, wait_for, WAIT};
 use crate::application::Application;
 use crate::terminal_widget::TerminalWidget;
@@ -285,6 +285,33 @@ fn wheel_scrolling_bumps_the_viewport_move_counter_and_output_does_not() {
         term.imp().viewport_moves_for_test(),
         before + 2,
         "already at the bottom: no move"
+    );
+}
+
+/// A profile with `scrollback_lines = 0` (no line limit) keeps history: the wheel moves the view.
+#[test]
+#[ignore = "needs a display; run alone via scripts/gtk-test.sh a_pane_with_scrollback_zero_scrolls_back_with_the_wheel"]
+fn a_pane_with_scrollback_zero_scrolls_back_with_the_wheel() {
+    let (app, _wid, tid) = seeded_app();
+    let mut config = app.config();
+    let profile = config.default_profile.clone();
+    config.profiles.entry(profile).or_default().scrollback_lines = 0;
+    app.set_config_for_test(config);
+    let pane = split(&app, tid, focused_pane(&app, tid));
+    let term = terminal(&app, tid, pane);
+    let lines: Vec<u8> = (0..200)
+        .flat_map(|i| format!("line {i}\r\n").into_bytes())
+        .collect();
+    term.imp()
+        .with_terminal(LockSite::Other, |t| t.feed(&lines))
+        .expect("the terminal");
+    let before = term.imp().viewport_moves_for_test();
+    term.imp()
+        .on_wheel(-1.0, (20.0, 100.0), gdk4::ModifierType::empty());
+    assert_eq!(
+        term.imp().viewport_moves_for_test(),
+        before + 1,
+        "the wheel moved the view through the history"
     );
 }
 

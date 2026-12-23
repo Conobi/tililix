@@ -187,6 +187,25 @@ pub fn after_update(
     }
 }
 
+/// [`after_update`] for a waiting pick that has waited long enough: lines the
+/// copy has not read stop holding it back (a flood can keep the copy behind for
+/// as long as it runs), so the pick settles on the newest match known.
+pub fn after_update_patient(
+    set: &MatchSet,
+    key: Option<Key>,
+    pending: Option<PendingPick>,
+    view: Option<&ViewLines>,
+    epoch: u64,
+    out_of_patience: bool,
+) -> Selection {
+    if !(out_of_patience && pending.is_some()) {
+        return after_update(set, key, pending, view, epoch);
+    }
+    let mut known = set.clone();
+    known.set_unread([]);
+    after_update(&known, key, pending, view, epoch)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +263,40 @@ mod tests {
         assert_eq!(off.from, PickFrom::BottomRight, "out of view");
         let gone = typing_pick(Some(&s), Some(k(33, 0)), Some(&v), 0);
         assert_eq!(gone.from, PickFrom::BottomRight, "no longer a match");
+    }
+
+    #[test]
+    fn typing_waits_for_lines_the_copy_has_not_read_below_the_best_match() {
+        // The copy knows the matches up to line 110 but has not read 120..200
+        // yet: the newest match at or above line 199 is not 110.
+        let mut s = set(&[k(10, 0), k(110, 0)], &[]);
+        s.set_unread(std::iter::once(120..200));
+        let v = view(176, 199);
+        let pending = typing_pick(Some(&s), None, Some(&v), 0);
+        let early = resolve(&s, pending, Some(&v), 0);
+        assert_eq!(early.key, None, "an early set must not settle the pick");
+        assert_eq!(early.pending, Some(pending), "the pick waits");
+        // The copy catches up: the newest match is now known.
+        let mut full = set(&[k(10, 0), k(110, 0), k(190, 0)], &[]);
+        full.set_unread([]);
+        let got = resolve(&full, pending, Some(&v), 0);
+        assert_eq!(got.key, Some(k(190, 0)));
+        // Unread lines older than the match change nothing.
+        let mut older = set(&[k(110, 0)], &[]);
+        older.set_unread(std::iter::once(20..30));
+        assert_eq!(resolve(&older, pending, Some(&v), 0).key, Some(k(110, 0)));
+    }
+
+    #[test]
+    fn a_pick_out_of_patience_settles_on_the_newest_known_match() {
+        let mut s = set(&[k(10, 0), k(110, 0)], &[]);
+        s.set_unread(std::iter::once(120..u64::MAX));
+        let v = view(176, 199);
+        let pending = typing_pick(None, None, Some(&v), 0);
+        let waiting = after_update_patient(&s, None, Some(pending), Some(&v), 0, false);
+        assert_eq!((waiting.key, waiting.pending), (None, Some(pending)));
+        let settled = after_update_patient(&s, None, Some(pending), Some(&v), 0, true);
+        assert_eq!((settled.key, settled.pending), (Some(k(110, 0)), None));
     }
 
     #[test]

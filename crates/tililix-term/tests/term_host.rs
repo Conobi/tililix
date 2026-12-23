@@ -484,3 +484,26 @@ fn a_long_line_flood_stays_bounded_without_the_idle_timer() {
         "raw and pending history stays near the raw cap with no idle step: {peak_raw}"
     );
 }
+
+#[test]
+fn a_profile_with_no_line_limit_keeps_history() {
+    use tililix_engine::storage::ScreenKey;
+    let mut t = Term::new(TermConfig {
+        scrollback_lines: 0,
+        ..TermConfig::test(24, 80)
+    })
+    .expect("term");
+    for i in 0..300 {
+        t.feed(format!("line {i}\r\n").as_bytes());
+    }
+    let lines = t
+        .engine()
+        .screens()
+        .get(ScreenKey::Primary)
+        .history_state()
+        .lines;
+    assert!(
+        lines >= 270,
+        "300 lines on 24 rows keep their history: {lines}"
+    );
+}
