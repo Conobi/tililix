@@ -8,7 +8,6 @@ publish.workspace = true
 description = "Per-pane terminal runtime for Tililix: lock, parse thread, events, write queue"
 
 [dependencies]
-tililix-vt = { path = "../tililix-vt" }
 tililix-engine = { path = "../tililix-engine" }
 tililix-pty = { path = "../tililix-pty" }
 tililix-core = { path = "../tililix-core" }
@@ -34,3 +33,5 @@ tililix-core = { path = "../tililix-core", features = ["test-hooks"] }
 tililix-pty = { path = "../tililix-pty", features = ["test-tap"] }
 png = { workspace = true }
 proptest = "1"
+# The libghostty oracle for perf_common; moves to conformance/ with it.
+tililix-vt = { path = "../tililix-vt" }

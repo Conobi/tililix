@@ -591,7 +591,9 @@ impl super::TerminalWidget {
             let moved = (imp.sel.is_selecting.get() && imp.shared.borrow().is_some()).then(|| {
                 let by = ViewScroll::Lines(i32::try_from(scroll_amount).unwrap_or(i32::MAX));
                 imp.scroll_viewport(by);
-                // The edge cell comes from the displayed frame.
+                // The edge cell comes from a frame showing the moved view, not the one
+                // drawn before this tick.
+                imp.refresh_snapshot_blocking();
                 let cell = edge(imp.snapshot().frame(), dir);
                 imp.extend_in(cell);
             });

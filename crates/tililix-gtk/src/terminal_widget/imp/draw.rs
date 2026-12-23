@@ -850,9 +850,8 @@ impl super::TerminalWidget {
         self.refresh_in(mode, LockSite::Draw, false)
     }
 
-    /// `refresh_snapshot` with a blocking lock whatever the policy, for tests that need the
-    /// live frame.
-    #[cfg(test)]
+    /// `refresh_snapshot` with a blocking lock whatever the policy: the frame a selection
+    /// gesture needs to resolve its next cell against, right after the view moved.
     pub(in crate::terminal_widget) fn refresh_snapshot_blocking(&self) -> Refresh {
         self.refresh_in(LockMode::Block, LockSite::Selection, false)
     }
@@ -933,6 +932,18 @@ impl super::TerminalWidget {
             let cells = self.search_cells_for(view.frame(), fed);
             view.set_search(cells);
             self.follow_marks();
+        } else if matches!(refresh, Refresh::NotRead)
+            && self.search.open.get()
+            && self.frame.snapshot_usable.get()
+            && view.search().is_none()
+        {
+            // The rows did not change, but the matches may have arrived since the last capture:
+            // a kept frame with no highlights asks again.
+            let fed = shared.bytes_fed();
+            if let Some(cells) = self.search_cells_for(view.frame(), fed) {
+                view.set_search(Some(cells));
+                self.follow_marks();
+            }
         }
         if self.frame.snapshot_usable.get() {
             let span = self.selection_span(view.frame());
@@ -967,7 +978,10 @@ impl super::TerminalWidget {
 
     /// The window's rows in cells: what a frame following the live grid is asked to show.
     fn window_rows(&self) -> u16 {
-        self.frame.grid.get().map_or(1, |grid| grid.pty_cells().1)
+        self.frame
+            .grid
+            .get()
+            .map_or(super::INITIAL_ROWS as u16, |grid| grid.pty_cells().1)
     }
 
     /// Milliseconds since this pane first captured: the clock frame capture and the Kitty

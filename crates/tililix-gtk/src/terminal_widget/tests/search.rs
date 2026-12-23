@@ -508,12 +508,18 @@ fn reflow_the_card_follows_the_reflow() {
     assert_eq!(total, Some(1_000), "an exact count at the end");
     // The top of the history, at the new width.
     term.imp().scroll_viewport(ViewScroll::Top);
-    term.imp().refresh_snapshot_blocking();
+    // The cells of a view moved to the top come with the next captures, not the first one.
+    assert!(
+        pump_until(WAIT, || {
+            term.imp().refresh_snapshot_blocking();
+            !term.imp().snapshot().visible_search().is_empty()
+        }),
+        "the view's matches are highlighted"
+    );
     {
         // Dropped before the main loop runs: a draw borrows the snapshot.
         let snap = term.imp().snapshot();
         let runs = snap.visible_search();
-        assert!(!runs.is_empty(), "the view's matches are highlighted");
         // A match may wrap over two rows, or run past the view: a run spells part of it.
         for run in runs {
             let text = run_text(&snap, run.row, run.first, run.last).to_lowercase();
@@ -1337,7 +1343,8 @@ fn highlight_cap_falls_back_to_whole_rows() {
         .iter()
         .filter(|(_, first, last)| (*first, *last) == (0, cols - 1))
         .count();
-    assert!(exact <= 256, "{exact} exact matches in a frame");
+    // The cap bounds the plain highlights; the current match is always drawn exactly, on top.
+    assert!(exact <= 256 + 1, "{exact} exact matches in a frame");
     assert!(whole > 0, "the rest fell back to whole rows: {runs:?}");
 }
 
@@ -1389,7 +1396,8 @@ fn next_match_scrolls_to_a_history_match() {
         .map(|run| run_text(&snap, run.row, run.first, run.last))
         .collect();
     assert!(rows.contains("needle"), "{rows:?}");
-    assert!(term.search_counter_for_test().starts_with("4/"));
+    let counter = term.search_counter_for_test();
+    assert!(counter.starts_with("4/"), "{counter}");
 }
 
 /// A match far into one very long line takes several lock turns to place;
@@ -1398,7 +1406,8 @@ fn next_match_scrolls_to_a_history_match() {
 #[ignore = "needs a display; run alone via scripts/gtk-test.sh a_match_deep_in_a_huge_line_places_over_several_turns"]
 fn a_match_deep_in_a_huge_line_places_over_several_turns() {
     let (_app, _tid, term) = open_card();
-    let mut line = "x".repeat(80 * 1_800);
+    // Non-ASCII filler: placing past it costs a scan, ASCII is skipped eight bytes at a time.
+    let mut line = "é".repeat(80 * 6_000);
     line.push_str("needle");
     feed_lines(&term, &[line]);
     let mut rest: Vec<String> = (0..300).map(|i| format!("filler {i}")).collect();
@@ -1411,7 +1420,7 @@ fn a_match_deep_in_a_huge_line_places_over_several_turns() {
         .imp()
         .with_terminal(LockSite::Other, |t| usize::from(t.engine().size().cols))
         .expect("the terminal");
-    let match_row = (80 * 1_800 / cols) as u64;
+    let match_row = (80 * 6_000 / cols) as u64;
     let on_deep_match = || {
         let (_, offset, len) = term.imp().viewport_for_test();
         (offset..offset + len).contains(&match_row)
@@ -1534,16 +1543,31 @@ fn first_line(term: &TerminalWidget) -> u64 {
 
 /// The first row of sealed line `line`, counted from the oldest kept line.
 fn row_of_line(term: &TerminalWidget, line: u64) -> u64 {
-    let shared = term.imp().shared_for_test().expect("the terminal");
-    let hs = shared.history_snapshot().expect("a snapshot");
     let width = term.imp().snapshot().frame().viewport().width;
-    let origin = tililix_engine::storage::LineId::ORIGIN;
-    let id = origin.saturating_add(line.saturating_sub(origin.get()));
+    let id = tililix_engine::storage::LineId::ORIGIN
+        .saturating_add(line.saturating_sub(tililix_engine::storage::LineId::ORIGIN.get()));
     let mut cache =
         tililix_engine::storage::BlockCache::new(tililix_engine::storage::MIN_CACHE_BYTES);
-    hs.rows_of_lines(width, id..id.saturating_add(1), &mut cache)
-        .expect("rows")
-        .first_row
+    let sealed_end = term
+        .imp()
+        .shared_for_test()
+        .and_then(|sh| sh.history_snapshot())
+        .expect("a snapshot")
+        .sealed_end();
+    // The line may be unsealed: read it from a copy of the tail, whose rows are absolute.
+    term.imp()
+        .with_terminal(LockSite::Other, |t| {
+            let set = t.engine().screens();
+            let screen = set.get(ScreenKey::Primary);
+            let lines = screen
+                .lines_from(set.tables(), sealed_end, usize::MAX)
+                .expect("a copy");
+            lines
+                .rows_of_lines(width, id..id.saturating_add(1), &mut cache)
+                .expect("rows")
+                .first_row
+        })
+        .expect("the terminal")
 }
 
 /// A card with no maintainer behind it: the tests say what the search is

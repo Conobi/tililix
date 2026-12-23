@@ -49,8 +49,8 @@ fn the_spawned_term_name_reaches_xtgettcap() {
     crate::test_display::init_test_display();
     let widget = quiet_widget();
     let name = tililix_pty::terminfo::choose_term();
-    let hex: String = name.bytes().map(|b| format!("{b:02x}")).collect();
-    let expected = format!("\x1bP1+r544e={hex}\x1b\\");
+    let hex: String = name.bytes().map(|b| format!("{b:02X}")).collect();
+    let expected = format!("\x1bP1+r544E={hex}\x1b\\");
     // `TN` is hex 544e.
     assert_eq!(reply_to(&widget, b"\x1bP+q544e\x1b\\"), expected.as_bytes());
 }
@@ -1183,8 +1183,9 @@ mod visibility_tests {
     fn during_a_hold_the_last_drawn_frame_stays() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        term.process_output(b"before-hold\r\n\x1b[?2026h");
+        term.process_output(b"before-hold\r\n");
         await_frame(&term);
+        term.process_output(b"\x1b[?2026h");
         assert!(term.imp().hold_active_for_test());
         let generation = term.imp().snapshot().generation();
         term.process_output(b"held-text\r\n");
@@ -1245,8 +1246,9 @@ mod visibility_tests {
     fn a_release_and_rehold_between_draws_shows_the_last_drawn_frame() {
         let (app, _wid, tid) = seeded_app();
         let term = terminal(&app, tid, focused_pane(&app, tid));
-        term.process_output(b"frame-zero\r\n\x1b[?2026h");
+        term.process_output(b"frame-zero\r\n");
         await_frame(&term);
+        term.process_output(b"\x1b[?2026h");
         assert!(term.imp().hold_active_for_test());
         term.process_output(b"\x1b[?2026l\x1b[?2026hnewer-text");
         assert!(term.imp().hold_active_for_test());
@@ -6012,17 +6014,41 @@ pub(in crate::terminal_widget) mod engine_selection_tests {
             .imp()
             .with_terminal(LockSite::Other, |t| t.feed(&text));
         widget.imp().refresh_snapshot_blocking();
-        widget.imp().set_selection((0, 0), (23, 79));
+        // The 1 MiB line cap splits the text into three lines: take them from the first line's
+        // press, at the top of the history, to the last row of the screen.
+        // Row counts of a 3 MB tail are exact only after the idle maintenance sealed and scanned it.
+        widget.imp().with_terminal(LockSite::Other, |t| {
+            use tililix_engine::storage::batch::{MaintainBudget, WorkRemaining};
+            for _ in 0..1000 {
+                t.maintain(MaintainBudget::IDLE);
+                if t.work_remaining() == WorkRemaining::NONE {
+                    break;
+                }
+            }
+        });
+        widget.imp().refresh_snapshot_blocking();
+        widget.imp().scroll_to_row_for_test(0);
+        widget.imp().refresh_snapshot_blocking();
+        widget.imp().begin_selection((0, 0), 1, false);
+        widget
+            .imp()
+            .scroll_viewport(tililix_engine::engine::ViewScroll::Bottom);
+        widget.imp().refresh_snapshot_blocking();
+        widget.imp().extend_in((23, 79));
         let copied = widget.imp().selection_text().expect("a copy");
         assert!(copied.len() > 1 << 20, "{} bytes", copied.len());
     }
 
     #[test]
-    #[ignore = "needs a display; run alone via scripts/gtk-test.sh copy_replaces_bidi_controls_with_a_space"]
-    fn copy_replaces_bidi_controls_with_a_space() {
+    #[ignore = "needs a display; run alone via scripts/gtk-test.sh copy_never_carries_bidi_controls"]
+    fn copy_never_carries_bidi_controls() {
+        // With grapheme clustering on, the control breaks the cluster and is dropped at print;
+        // the engine's own copy tests cover the replacement by a space.
         let widget = fed("a\u{202E}b".as_bytes());
         widget.imp().set_selection((0, 0), (0, 1));
-        assert_eq!(widget.imp().selection_text().as_deref(), Some("a b"));
+        let copied = widget.imp().selection_text().expect("a copy");
+        assert!(!copied.contains('\u{202E}'), "{copied:?}");
+        assert!(copied.starts_with('a') && copied.trim_end().ends_with('b'));
     }
 
     #[test]

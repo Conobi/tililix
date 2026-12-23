@@ -108,16 +108,20 @@ impl super::TerminalWidget {
     /// advanced, asks for a draw exactly as PTY output does.
     pub(in crate::terminal_widget) fn tick_animations(&self) {
         let origin_us = self.anim.origin_us;
-        let Some((now_ms, outcome, hold)) = self.with_terminal(LockSite::Other, |t| {
+        let Some((now_ms, outcome, hold, screen)) = self.with_terminal(LockSite::Other, |t| {
             // Read after the lock is taken, so a wait for the parse thread counts.
             let start_us = glib::monotonic_time();
             let now_ms = clock_ms(start_us, origin_us);
             let outcome = t.engine_mut().kitty_tick(now_ms);
+            let screen = t.engine().active_screen();
             let hold = micros(glib::monotonic_time().saturating_sub(start_us));
-            (now_ms, outcome, hold)
+            (now_ms, outcome, hold, screen)
         }) else {
             return;
         };
+        // The tick's own advance bumps the generation: the next frame shows it, and that is not
+        // a change of the animations that needs a kick.
+        self.anim.last_tick.set(Some((screen, outcome.generation)));
         self.anim.last_hold.set(hold);
         self.anim.last_tick_end_us.set(Some(glib::monotonic_time()));
         #[cfg(test)]
@@ -158,9 +162,10 @@ impl super::TerminalWidget {
     pub(in crate::terminal_widget) fn consider_animation_kick(&self, stamp: Option<KittyStamp>) {
         let Some(stamp) = stamp else { return };
         let last = self.anim.last_tick.replace(Some(stamp));
-        if !should_kick(stamp.1, last.filter(|l| l.0 == stamp.0).map(|l| l.1))
-            || self.anim.kick_queued.replace(true)
-        {
+        if !should_kick(stamp.1, last.filter(|l| l.0 == stamp.0).map(|l| l.1)) {
+            return;
+        }
+        if self.anim.kick_queued.replace(true) {
             return;
         }
         let weak = self.obj().downgrade();

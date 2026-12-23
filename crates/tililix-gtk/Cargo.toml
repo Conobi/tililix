@@ -13,7 +13,6 @@ name = "tililix"
 path = "src/main.rs"
 
 [dependencies]
-tililix-vt = { path = "../tililix-vt" }
 tililix-engine = { path = "../tililix-engine" }
 tililix-core = { path = "../tililix-core" }
 tililix-pty = { path = "../tililix-pty" }

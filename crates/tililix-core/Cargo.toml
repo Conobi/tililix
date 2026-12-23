@@ -8,7 +8,6 @@ publish.workspace = true
 description = "Core types, config model, and pane tree for Tililix"
 
 [dependencies]
-tililix-vt = { path = "../tililix-vt" }
 tililix-engine = { path = "../tililix-engine" }
 serde = { workspace = true }
 serde_json = { workspace = true }

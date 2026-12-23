@@ -11,7 +11,6 @@
 pub mod animation;
 pub mod asker_guard;
 pub mod codec;
-pub mod compression;
 pub mod events;
 pub mod fair_queue;
 pub mod hold;

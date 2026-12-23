@@ -8,7 +8,6 @@ publish.workspace = true
 description = "GL terminal renderer: Pango shaping, glyph atlas, sprites"
 
 [dependencies]
-tililix-vt = { path = "../tililix-vt" }
 tililix-engine = { path = "../tililix-engine" }
 tililix-i18n = { path = "../tililix-i18n" }
 pango = { workspace = true, features = ["v1_50"] }
@@ -41,6 +40,8 @@ png = { workspace = true }
 criterion = { workspace = true }
 sha2 = { workspace = true }
 proptest = "1"
+# The libghostty oracle for the shared perf_common test module; moves to conformance/ with it.
+tililix-vt = { path = "../tililix-vt" }
 
 [[test]]
 name = "fit"

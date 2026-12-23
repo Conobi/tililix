@@ -91,8 +91,9 @@ impl super::TerminalWidget {
         self.refresh_hover(x, y, false);
     }
 
-    /// The link a press at logical `(x, y)` acts on, looked up again on the displayed frame
-    /// (the hover may be stale: text rewritten or concealed since the last motion). The hover,
+    /// The link a press at logical `(x, y)` acts on, looked up again on a frame captured now
+    /// (the hover may be stale: text rewritten or concealed since the last motion, and the
+    /// displayed frame may not have drawn it yet). The hover,
     /// and with it the pill, follows the new reading; `hovered` says whether it shows the same
     /// target as before.
     pub(in crate::terminal_widget) fn link_at_press(&self, x: f64, y: f64) -> Option<PressedLink> {
@@ -102,6 +103,7 @@ impl super::TerminalWidget {
             .borrow()
             .as_ref()
             .map(|h| h.url.clone());
+        self.refresh_snapshot_blocking();
         self.refresh_hover(x, y, true);
         let now = self.sel.hovered_url.borrow();
         let now = now.as_ref()?;
