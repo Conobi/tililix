@@ -61,22 +61,79 @@ pub fn source_rect(g: &Geometry, image_w: u32, image_h: u32) -> Src {
     }
 }
 
-/// The sub-cell offsets clamped inside the first cell; `(0, 0)` while the cell size is unknown.
+/// How a placement sized by its source pixels is scaled at `cell`, as `(num, den)`: the smaller
+/// of the width and height ratios of `cell` to the cell size it was placed at, so it zooms with
+/// the text but never covers more cells than it reserved. `(1, 1)` for a placement with `c` or
+/// `r` (already cell based), while either cell size is unknown, and at the placement's own size.
+///
+/// Kitty and Ghostty keep such an image at its source size when the cell size changes, so a zoom
+/// out draws it over the prompt below and over its neighbours. Scaling it as WezTerm does is a
+/// deliberate choice; a placement drawn at the cell size it was placed at is unchanged.
+pub fn native_scale(g: &Geometry, cell: (u32, u32)) -> (u32, u32) {
+    let (pw, ph) = g.cell;
+    if g.columns > 0 || g.rows > 0 || [pw, ph, cell.0, cell.1].contains(&0) {
+        return (1, 1);
+    }
+    // cell.0 / pw <= cell.1 / ph, compared without dividing.
+    if u64::from(cell.0).saturating_mul(u64::from(ph))
+        <= u64::from(cell.1).saturating_mul(u64::from(pw))
+    {
+        (cell.0, pw)
+    } else {
+        (cell.1, ph)
+    }
+}
+
+/// `value` scaled by `scale`, rounded down so the result never passes `value * scale`.
+fn scaled(value: u32, (num, den): (u32, u32)) -> u32 {
+    if num == den {
+        return value;
+    }
+    sat(u64::from(value)
+        .saturating_mul(u64::from(num))
+        .checked_div(u64::from(den))
+        .unwrap_or(0))
+}
+
+/// A side of the scaled image: at least one pixel while the source has some.
+fn scaled_side(value: u32, scale: (u32, u32)) -> u32 {
+    if value == 0 {
+        0
+    } else {
+        scaled(value, scale).max(1)
+    }
+}
+
+/// How many source pixels `value` device pixels show at `scale`, rounded down.
+fn unscaled(value: u32, (num, den): (u32, u32)) -> u32 {
+    if num == den {
+        return value;
+    }
+    sat(u64::from(value)
+        .saturating_mul(u64::from(den))
+        .checked_div(u64::from(num))
+        .unwrap_or(0))
+}
+
+/// The sub-cell offsets clamped inside the first cell, scaled like the image; `(0, 0)` while the
+/// cell size is unknown.
 pub fn cell_offset(g: &Geometry, cell: (u32, u32)) -> (u32, u32) {
     if cell.0 == 0 || cell.1 == 0 {
         return (0, 0);
     }
+    let scale = native_scale(g, cell);
     (
-        g.x_offset.min(cell.0.saturating_sub(1)),
-        g.y_offset.min(cell.1.saturating_sub(1)),
+        scaled(g.x_offset, scale).min(cell.0.saturating_sub(1)),
+        scaled(g.y_offset, scale).min(cell.1.saturating_sub(1)),
     )
 }
 
-/// The size in pixels of the placement: native, scaled by `c`/`r`, or by `c` or `r` alone with
-/// the other side following the source aspect ratio.
+/// The size in pixels of the placement: native (scaled by [`native_scale`]), scaled by `c`/`r`,
+/// or by `c` or `r` alone with the other side following the source aspect ratio.
 pub fn pixel_size(g: &Geometry, src: Src, cell: (u32, u32)) -> (u32, u32) {
     if g.columns == 0 && g.rows == 0 {
-        return (src.w, src.h);
+        let scale = native_scale(g, cell);
+        return (scaled_side(src.w, scale), scaled_side(src.h, scale));
     }
     let (xo, yo) = cell_offset(g, cell);
     let w = cell.0.saturating_mul(g.columns).saturating_sub(xo);
@@ -123,7 +180,7 @@ pub fn clip_top(
             .saturating_mul(u64::from(count))
             .checked_div(u64::from(span))?)
     } else {
-        cell.1.saturating_mul(count)
+        unscaled(cell.1.saturating_mul(count), native_scale(g, cell))
     };
     if crop >= src.h {
         return None;
@@ -164,8 +221,9 @@ pub fn clip_bottom(
         }
         (src.h.saturating_sub(crop), g.rows.saturating_sub(count))
     } else {
-        let visible = cell.1.saturating_mul(span.saturating_sub(count));
-        let offset = cell_offset(g, cell).1;
+        let scale = native_scale(g, cell);
+        let visible = unscaled(cell.1.saturating_mul(span.saturating_sub(count)), scale);
+        let offset = unscaled(cell_offset(g, cell).1, scale);
         if visible <= offset {
             return None;
         }

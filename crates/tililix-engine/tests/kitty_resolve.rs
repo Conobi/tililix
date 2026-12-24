@@ -237,7 +237,9 @@ fn a_cell_size_change_rebuilds_the_frame() {
     assert_eq!(out.placements[0].cols, 10);
     let mut view = TestView::new(&mut e.scr, 24, 80, (5, 10));
     assert_eq!(e.state.resolve(&mut view, &mut out), Ok(true));
-    assert_eq!((out.placements[0].cols, out.placements[0].rows), (20, 5));
+    // Placed at 10 x 20 pixel cells, the native image shrinks with the cells: it still covers
+    // the 10 columns it reserved, not 20.
+    assert_eq!((out.placements[0].cols, out.placements[0].rows), (10, 3));
 }
 use tililix_engine::graphics::scanner::{diacritics::diacritic, PlaceholderCell};
 use tililix_engine::storage::Color;

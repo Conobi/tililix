@@ -89,7 +89,12 @@ pub enum Anchored {
     },
 }
 
-/// The display keys a placement keeps (source rectangle, offsets, size in cells, layer).
+/// The display keys a placement keeps (source rectangle, offsets, size in cells, layer), and the
+/// cell size in effect when it was placed.
+///
+/// A placement sized by its source pixels (no `c`, no `r`) is drawn scaled by how much the cell
+/// size changed since `cell`, so it zooms with the text around it instead of keeping its pixels
+/// and covering the prompt (see `display::geometry::native_scale`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[allow(missing_docs)] // the field names follow the keys
 pub struct Geometry {
@@ -102,6 +107,8 @@ pub struct Geometry {
     pub columns: u32,
     pub rows: u32,
     pub z: i32,
+    /// Device pixels per cell when placed; `(0, 0)` while that was unknown (never scaled).
+    pub cell: (u32, u32),
 }
 
 impl Geometry {
@@ -124,6 +131,7 @@ impl Geometry {
             columns: d.columns,
             rows: d.rows,
             z: d.z,
+            cell,
         }
     }
 

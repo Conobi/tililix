@@ -78,6 +78,14 @@ limits! {
     work_cap, with_work_cap: u64 = 16_000_000;
     /// Work-meter credit earned per APC byte.
     work_per_byte, with_work_per_byte: u64 = 96;
+    /// Frame-work credit at the start: the per-pixel cost of blending or copying the pixels of
+    /// `a=f` frames, a pool of its own so animations get room without loosening the main meter.
+    frame_work_burst, with_frame_work_burst: u64 = 16_000_000;
+    /// Frame-work credit ceiling: pays one blended rectangle of `compose_pixels` (5 units a pixel).
+    frame_work_cap, with_frame_work_cap: u64 = 80_000_000;
+    /// Frame-work credit earned per byte the program sent or a file medium read. A flat-colour
+    /// 1200 x 768 GIF frame costs about 190 units a byte; 512 keeps such animations whole.
+    frame_work_per_byte, with_frame_work_per_byte: u64 = 512;
     /// Pixels of one compose or frame-copy rectangle.
     compose_pixels, with_compose_pixels: u64 = 16_000_000;
     /// Longest parent chain, in links.
@@ -103,6 +111,9 @@ impl GraphicsLimits {
             work_burst: 1_000,
             work_cap: 4_000,
             work_per_byte: 4,
+            frame_work_burst: 1_000,
+            frame_work_cap: 4_000,
+            frame_work_per_byte: 4,
             compose_pixels: 256,
             parent_chain: 8,
         }
@@ -147,6 +158,11 @@ impl GraphicsLimits {
                 "control_bytes",
             ),
             (self.work_per_byte == 0, "work_per_byte"),
+            (self.frame_work_per_byte == 0, "frame_work_per_byte"),
+            (
+                self.frame_work_cap == 0 || self.frame_work_cap < self.frame_work_burst,
+                "frame_work_cap",
+            ),
             (
                 self.work_cap == 0 || self.work_cap < self.work_burst,
                 "work_cap",

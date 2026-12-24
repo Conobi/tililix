@@ -125,17 +125,21 @@ fn apply(
     } else {
         cost::COPY_PIXEL
     };
-    let work = if adopt {
-        cost::NODE
+    // The base-plane copy is the main meter's (a small rectangle over a huge image is the
+    // amplification it guards); the per-pixel blend or copy of the frame's own block is paid
+    // from the frame-work pool, which the bytes of frame data earn at a rate a flat-colour GIF
+    // frame fits in. Without it every frame of a large animation after the first was refused.
+    let (work, block_work) = if adopt {
+        (cost::NODE, 0)
+    } else if copy {
+        (
+            plane.saturating_mul(cost::COPY_PIXEL),
+            block.saturating_mul(unit),
+        )
     } else {
-        let lap = if copy {
-            plane.saturating_mul(cost::COPY_PIXEL)
-        } else {
-            0
-        };
-        block.saturating_mul(unit).saturating_add(lap)
+        (0, block.saturating_mul(unit))
     };
-    if !meter.spend(work) {
+    if !meter.spend_frame(work, block_work) {
         return Err(KittyMessage::Busy);
     }
     let new_buf: Arc<PixelBuf> = if adopt {

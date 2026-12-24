@@ -61,6 +61,8 @@ impl Transfers {
                 if !genuine {
                     return self.bad_answer(&ctx, KittyMessage::BadFile);
                 }
+                // What the file really held earns frame-work credit, as wire bytes do.
+                self.meter.earn_frame(buf.len() as u64);
                 self.dispatch(ctx, buf, lease, cx, requests)
             }
         }

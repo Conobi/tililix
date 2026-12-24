@@ -586,6 +586,9 @@ pub struct WorkMeter {
     credit: u64,
     cap: u64,
     per_byte: u64,
+    frame_credit: u64,
+    frame_cap: u64,
+    frame_per_byte: u64,
 }
 
 impl WorkMeter {
@@ -595,6 +598,9 @@ impl WorkMeter {
             credit: limits.work_burst(),
             cap: limits.work_cap(),
             per_byte: limits.work_per_byte(),
+            frame_credit: limits.frame_work_burst(),
+            frame_cap: limits.frame_work_cap(),
+            frame_per_byte: limits.frame_work_per_byte(),
         }
     }
 
@@ -609,6 +615,36 @@ impl WorkMeter {
             .credit
             .saturating_add(n.saturating_mul(self.per_byte))
             .min(self.cap);
+        self.earn_frame(n);
+    }
+
+    /// Earns frame-work credit for `n` bytes the program sent or a file medium read.
+    pub fn earn_frame(&mut self, n: u64) {
+        self.frame_credit = self
+            .frame_credit
+            .saturating_add(n.saturating_mul(self.frame_per_byte))
+            .min(self.frame_cap);
+    }
+
+    /// Frame-work credit available now.
+    pub const fn frame_credit(&self) -> u64 {
+        self.frame_credit
+    }
+
+    /// Pays `units` of the main credit and `frame_units` of the frame-work pool together; false
+    /// (and nothing is paid) when either is short.
+    pub fn spend_frame(&mut self, units: u64, frame_units: u64) -> bool {
+        match (
+            self.credit.checked_sub(units),
+            self.frame_credit.checked_sub(frame_units),
+        ) {
+            (Some(rest), Some(frame_rest)) => {
+                self.credit = rest;
+                self.frame_credit = frame_rest;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Pays `units`; false (and nothing is paid) when the credit is short.

@@ -708,3 +708,26 @@ fn a_lease_from_another_pane_is_an_accounting_error_not_a_refusal() {
     assert_eq!(two.pool.refusals(), 0);
     assert_eq!(two.pool.accounting_errors(), 1);
 }
+
+#[test]
+fn the_frame_work_pool_is_paid_with_the_main_meter_or_not_at_all() {
+    let limits = GraphicsLimits::tiny(); // main burst 1,000; frame burst 1,000, cap 4,000, 4 a byte
+    let mut meter = WorkMeter::new(&limits);
+    assert!(
+        !meter.spend_frame(10, 1_001),
+        "short frame credit pays nothing"
+    );
+    assert!(
+        !meter.spend_frame(1_001, 10),
+        "short main credit pays nothing"
+    );
+    assert_eq!((meter.credit(), meter.frame_credit()), (1_000, 1_000));
+    assert!(meter.spend_frame(400, 600));
+    assert_eq!((meter.credit(), meter.frame_credit()), (600, 400));
+    meter.earn_frame(1_000_000);
+    assert_eq!(
+        meter.frame_credit(),
+        4_000,
+        "earned credit stops at the cap"
+    );
+}
